@@ -494,7 +494,7 @@ def previous_object_policy(
     build_dir: Path,
     workspace: Path,
     previous_cache: Path | None,
-    current_saved_objects: set[Path],
+    current_saved_outputs: set[Path],
     inventory: dict[Path, dict],
 ) -> tuple[dict[Path, dict], dict, list[dict], list[str]]:
     """Preserve old successful objects unless their code changed or source was renamed."""
@@ -512,9 +512,13 @@ def previous_object_policy(
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"Could not read previous cache content manifest: {error}") from error
 
-    previous_objects = previous_manifest.get("objects", {})
-    if not isinstance(previous_objects, dict):
-        raise ValueError("Previous cache content manifest has an invalid objects map.")
+    previous_files = previous_manifest.get("files")
+    if not isinstance(previous_files, dict):
+        # Backward compatibility with the first content-tracked manifest,
+        # which recorded object outputs only.
+        previous_files = previous_manifest.get("objects", {})
+    if not isinstance(previous_files, dict):
+        raise ValueError("Previous cache content manifest has an invalid files map.")
 
     current_revision_result = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=workspace,
@@ -535,7 +539,7 @@ def previous_object_policy(
     # when Git history was too shallow to return a rename record.
     known_old_sources = {
         record.get("source"): record.get("source_sha256")
-        for record in previous_objects.values()
+        for record in previous_files.values()
         if record.get("source") and record.get("source_sha256")
     }
     for old_source, old_hash in known_old_sources.items():
@@ -549,10 +553,11 @@ def previous_object_policy(
     rename_events: list[dict] = []
     code_changed_paths: list[str] = []
 
-    for relative_output, record in previous_objects.items():
+    for relative_output, record in previous_files.items():
         old_output = (build_dir / relative_output).resolve()
+        is_object = record.get("kind") == "object" or Path(relative_output).suffix in (".obj", ".o")
         old_source = record.get("source")
-        new_source = renames.get(old_source) if old_source else None
+        new_source = renames.get(old_source) if is_object and old_source else None
 
         if new_source:
             new_output = source_to_output.get(new_source)
@@ -572,6 +577,49 @@ def previous_object_policy(
                 f"Cache rename detected: {old_source} -> {new_source}; "
                 f"old object {relative_output} will not be carried into the new snapshot."
             )
+            continue
+
+        old_cache_file = previous_cache / relative_output
+        previous_artifact_hash = record.get("artifact_sha256")
+
+        # Non-object Ninja outputs (archives and generated build products) do
+        # not have compiler depfiles. Compare their saved bytes directly: if
+        # they are unchanged, carry the last successful copy forward; if their
+        # bytes changed, the prior version is eligible for replacement.
+        if not is_object:
+            active_output = build_dir / relative_output
+            if old_output in current_saved_outputs:
+                if old_cache_file.is_file() and previous_artifact_hash and active_output.is_file():
+                    try:
+                        if sha256_file(active_output) != previous_artifact_hash:
+                            changes["replaced_content"].append(relative_output)
+                            print(
+                                f"Saved build output bytes changed: {relative_output}; "
+                                "the newly successful output replaces the previous cached version."
+                            )
+                    except OSError:
+                        pass
+                continue
+            if active_output.is_file() and previous_artifact_hash:
+                try:
+                    if sha256_file(active_output) != previous_artifact_hash:
+                        changes["code_changed"].append(relative_output)
+                        print(
+                            f"Saved build output content changed: {relative_output}; "
+                            "the prior version will not be carried into the new snapshot."
+                        )
+                        continue
+                except OSError:
+                    pass
+            if not old_cache_file.is_file() or not previous_artifact_hash:
+                continue
+            try:
+                if sha256_file(old_cache_file) != previous_artifact_hash:
+                    print(f"::warning::Prior cached output hash mismatch; not carrying forward {relative_output}.")
+                    continue
+            except OSError:
+                continue
+            preserved[old_output] = record
             continue
 
         old_inputs = record.get("input_hashes") or {}
@@ -616,8 +664,6 @@ def previous_object_policy(
                     code_changed = True
                     break
 
-        old_cache_file = previous_cache / relative_output
-        previous_artifact_hash = record.get("artifact_sha256")
         if not code_changed and not old_inputs and old_cache_file.is_file() and previous_artifact_hash:
             # Old manifests without dependency inventories are handled conservatively.
             # Only a direct saved-file content change authorizes replacement.
@@ -636,7 +682,7 @@ def previous_object_policy(
             )
             continue
 
-        if old_output in current_saved_objects:
+        if old_output in current_saved_outputs:
             # The active output has a successful, clean Ninja record. Compare its
             # actual bytes with the previously saved artifact so rebuilt object
             # content is explicitly recognized as a permitted replacement.
@@ -677,7 +723,7 @@ def copy_preserved_previous_objects(
     build_dir: Path,
     preserved: dict[Path, dict],
 ) -> dict[str, dict]:
-    """Copy byte-verified previous successful objects that were not invalidated."""
+    """Copy byte-verified previous successful build outputs that were not invalidated."""
     records = {}
     if previous_cache is None:
         return records
@@ -693,11 +739,12 @@ def copy_preserved_previous_objects(
             raise ValueError(f"Refusing to overwrite newly collected output while carrying prior object: {relative}")
         shutil.copy2(source, target)
 
-        sidecar_source = Path(str(source) + ".d")
-        sidecar_target = Path(str(target) + ".d")
-        if sidecar_source.is_file() and not sidecar_target.exists():
-            sidecar_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sidecar_source, sidecar_target)
+        if output.suffix in (".obj", ".o"):
+            sidecar_source = Path(str(source) + ".d")
+            sidecar_target = Path(str(target) + ".d")
+            if sidecar_source.is_file() and not sidecar_target.exists():
+                sidecar_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sidecar_source, sidecar_target)
 
         updated = dict(record)
         updated["carried_forward"] = True
@@ -898,13 +945,17 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 2
-            current_saved_objects = {
+            current_saved_outputs = {
                 path for path in (eligible_successes | trusted_outputs)
-                if path.suffix in (".obj", ".o") and path.is_file()
+                if path.is_file() and not path.name.endswith((".obj.d", ".o.d"))
+            }
+            current_saved_objects = {
+                path for path in current_saved_outputs
+                if path.suffix in (".obj", ".o")
             }
             object_inventory = read_object_inventory(build_dir, workspace)
             preserved_previous, change_summary, rename_events, code_changed_paths = previous_object_policy(
-                build_dir, workspace, previous_cache, current_saved_objects, object_inventory
+                build_dir, workspace, previous_cache, current_saved_outputs, object_inventory
             )
             preserved_paths = set(preserved_previous)
 
@@ -928,15 +979,18 @@ def main() -> int:
                 preserved_control_metadata.append(".wkc-bootstrap-objects")
 
             current_records = {}
-            for output in sorted(current_saved_objects):
+            current_object_records = {}
+            for output in sorted(current_saved_outputs):
                 if not output.is_relative_to(build_dir):
                     continue
                 relative = output.relative_to(build_dir).as_posix()
                 staged_output = destination / relative
                 if not staged_output.is_file():
                     continue
-                metadata = object_inventory.get(output, {})
-                current_records[relative] = {
+                is_object = output.suffix in (".obj", ".o")
+                metadata = object_inventory.get(output, {}) if is_object else {}
+                record = {
+                    "kind": "object" if is_object else "artifact",
                     "source": metadata.get("source"),
                     "input_hashes": metadata.get("input_hashes", {}),
                     "dependency_complete": bool(metadata.get("dependency_complete", False)),
@@ -944,13 +998,22 @@ def main() -> int:
                     "artifact_sha256": sha256_file(staged_output),
                     "carried_forward": False,
                 }
+                current_records[relative] = record
+                if is_object:
+                    current_object_records[relative] = record
 
+            all_saved_records = {**carried_records, **current_records}
+            object_records = {
+                path: record for path, record in all_saved_records.items()
+                if record.get("kind") == "object" or Path(path).suffix in (".obj", ".o")
+            }
             cache_manifest = {
                 "schema_version": 1,
                 "source_revision": os.environ.get("GITHUB_SHA") or subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
                 ).strip(),
-                "objects": {**carried_records, **current_records},
+                "files": all_saved_records,
+                "objects": object_records,
                 "changes": change_summary,
                 "renames": rename_events,
             }
@@ -979,8 +1042,8 @@ def main() -> int:
     print(f"Stale compiler object/depfile outputs outside the current Ninja graph excluded: {skipped_stale_compiler_outputs}")
     print(f"Other build metadata and successful outputs copied: {copied}")
     if not args.manifest_only:
-        print(f"Unchanged prior successful objects carried forward: {len(carried_records)}")
-        print(f"Prior objects retired because code inputs/content changed: {len(change_summary.get('code_changed', []))}")
+        print(f"Unchanged prior successful outputs carried forward: {len(carried_records)}")
+        print(f"Prior outputs retired because saved content/code inputs changed: {len(change_summary.get('code_changed', []))}")
         print(f"Prior object paths retired because source filenames were renamed: {len(rename_events)}")
         for event in rename_events[:30]:
             print(
