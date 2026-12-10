@@ -594,13 +594,11 @@ jobs:
         with:
           path: .cmake-build-cache
           key: cmake-build-success-restore-${{ github.run_id }}-${{ github.run_attempt }}
-          # The full snapshot is a verified superset: it includes successful clean WKC
-          # outputs plus the full-engine objects. Prefer it so later runs do not rebuild
-          # the non-WKC WebCore objects already completed by an earlier full-build attempt.
-          # actions/cache uses the first restore prefix with a match, so keep full before WKC.
+          # The full snapshot contains the successful WKC base and all successful
+          # full-engine outputs. The WKC-only snapshot cannot resume the page-engine
+          # build, so it must never be used as a fallback restore.
           restore-keys: |
             cmake-build-success-full-
-            cmake-build-success-wkc-
 
       - name: Use successful-only CMake cache snapshot
         shell: bash
