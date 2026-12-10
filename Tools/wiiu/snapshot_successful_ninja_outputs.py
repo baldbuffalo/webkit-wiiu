@@ -431,6 +431,33 @@ def read_git_renames(workspace: Path, previous_revision: str | None, current_rev
     """Return old-source -> new-source paths for tracked renames since the last saved cache."""
     if not previous_revision or previous_revision == current_revision:
         return {}
+
+    has_revision = subprocess.run(
+        ["git", "cat-file", "-e", f"{previous_revision}^{{commit}}"],
+        cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    ).returncode == 0
+    if not has_revision:
+        ref = os.environ.get("GITHUB_REF")
+        if ref:
+            print(
+                f"Previous cache revision {previous_revision} is outside the shallow checkout; "
+                "fetching branch history before checking renames."
+            )
+            subprocess.run(
+                ["git", "fetch", "--no-tags", "--no-recurse-submodules", "--deepen=100", "origin", ref],
+                cwd=workspace, text=True, capture_output=True, check=False,
+            )
+            has_revision = subprocess.run(
+                ["git", "cat-file", "-e", f"{previous_revision}^{{commit}}"],
+                cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            ).returncode == 0
+    if not has_revision:
+        print(
+            "::warning::Previous cache revision is unavailable even after fetching history; "
+            "old cache files will be retained unless their content can be proven changed."
+        )
+        return {}
+
     result = subprocess.run(
         [
             "git", "diff", "--name-status", "-z", "--find-renames=20%",
@@ -498,8 +525,24 @@ def previous_object_policy(
     renames = read_git_renames(workspace, previous_revision, current_revision)
 
     source_to_output = {}
+    source_hash_to_paths: dict[str, list[str]] = {}
     for output, metadata in inventory.items():
         source_to_output.setdefault(metadata.get("source"), output)
+        if metadata.get("source_sha256"):
+            source_hash_to_paths.setdefault(metadata["source_sha256"], []).append(metadata.get("source"))
+
+    # A byte-identical source whose path changed is an unambiguous rename even
+    # when Git history was too shallow to return a rename record.
+    known_old_sources = {
+        record.get("source"): record.get("source_sha256")
+        for record in previous_objects.values()
+        if record.get("source") and record.get("source_sha256")
+    }
+    for old_source, old_hash in known_old_sources.items():
+        if old_source not in renames and not (workspace / old_source).is_file():
+            candidates = sorted(set(source_hash_to_paths.get(old_hash, [])) - {old_source})
+            if len(candidates) == 1:
+                renames[old_source] = candidates[0]
 
     preserved: dict[Path, dict] = {}
     changes = {"code_changed": [], "renamed": [], "replaced_content": []}
@@ -536,9 +579,16 @@ def previous_object_policy(
         code_changed = False
 
         if current_metadata is not None and old_inputs:
-            # Compare the actual bytes of every compiler input saved in the previous manifest.
-            # Additional or removed dependency paths also count as a code-input change.
-            code_changed = current_metadata.get("input_hashes", {}) != old_inputs
+            # Compare complete dependency inventories only when both manifests
+            # have them. If either side lacks a depfile, fall back to the source
+            # file's own bytes rather than interpreting missing header data as
+            # proof that the code changed.
+            if record.get("dependency_complete") and current_metadata.get("dependency_complete"):
+                code_changed = current_metadata.get("input_hashes", {}) != old_inputs
+            else:
+                old_source_hash = record.get("source_sha256")
+                new_source_hash = current_metadata.get("source_sha256")
+                code_changed = bool(old_source_hash and new_source_hash and old_source_hash != new_source_hash)
         elif old_inputs:
             # The object is no longer in the current compile database. Test the old
             # dependencies directly; missing/changed source or header bytes permit retirement.
@@ -573,6 +623,20 @@ def previous_object_policy(
             continue
 
         if old_output in current_saved_objects:
+            # The active output has a successful, clean Ninja record. Compare its
+            # actual bytes with the previously saved artifact so rebuilt object
+            # content is explicitly recognized as a permitted replacement.
+            if old_cache_file.is_file() and previous_artifact_hash:
+                try:
+                    active_output = build_dir / relative_output
+                    if active_output.is_file() and sha256_file(active_output) != previous_artifact_hash:
+                        changes["replaced_content"].append(relative_output)
+                        print(
+                            f"Saved object bytes changed: {relative_output}; "
+                            "the new successful object replaces the previous cached version."
+                        )
+                except OSError:
+                    pass
             continue
 
         if not old_cache_file.is_file() or not previous_artifact_hash:
@@ -589,12 +653,7 @@ def previous_object_policy(
 
         preserved[old_output] = record
 
-    changes["replaced_content"] = [
-        relative for relative in changes["code_changed"] if relative in {
-            path.relative_to(build_dir).as_posix() for path in current_saved_objects
-            if path.is_relative_to(build_dir)
-        }
-    ]
+    changes["replaced_content"] = sorted(set(changes["replaced_content"]))
     return preserved, changes, rename_events, code_changed_paths
 
 

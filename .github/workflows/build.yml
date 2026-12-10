@@ -49,6 +49,11 @@ jobs:
             .github/workflows
           fetch-depth: 6
 
+      - name: Validate cache collector Python syntax
+        shell: bash
+        run: |
+          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py"
+
       - name: Inventory and audit every WKC source tree
         id: validate-wkc-inventory
         run: python3 Tools/wiiu/validate_wkc_inventory.py
