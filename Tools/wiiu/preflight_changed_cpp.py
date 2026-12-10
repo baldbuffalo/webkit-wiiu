@@ -373,19 +373,17 @@ if safe_to_reuse:
             if path.is_file() and path.resolve() not in active_wkc_objects
         } if wkc_object_directory.is_dir() else set()
 
-        # If an input changed, invalidate only full-only objects whose recorded
-        # dependency list contains that input. Unchanged full-only objects stay
-        # in place for the expanded WebKit graph to reuse.
+        # Never delete restored full-engine objects in the WKC preflight.
+        # Leave dependency timestamps for changed inputs untouched so the later
+        # full WebKit Ninja graph marks only affected full-engine objects dirty.
         changed_dependencies = changed_sources | changed_headers
-        invalidated_full_objects = 0
-        for output in sorted(full_only_objects):
-            if object_dependencies.get(output, set()) & changed_dependencies:
-                output.unlink(missing_ok=True)
-                output.with_name(output.name + ".d").unlink(missing_ok=True)
-                invalidated_full_objects += 1
+        affected_full_objects = {
+            output for output in full_only_objects
+            if object_dependencies.get(output, set()) & changed_dependencies
+        }
         print(
-            f"Preserved {len(full_only_objects) - invalidated_full_objects} full-engine object(s) "
-            f"from the restored cache; invalidated {invalidated_full_objects} affected by source/header changes."
+            f"Preserved all {len(full_only_objects)} full-engine object(s) from the restored cache; "
+            f"Ninja will rebuild {len(affected_full_objects)} whose source/header dependencies changed."
         )
 
         all_cached_objects = [
@@ -403,6 +401,11 @@ if safe_to_reuse:
             for output, dependencies in object_dependencies.items():
                 if output.is_file():
                     workspace_dependencies.update(dependencies)
+            # Changed source/header files must remain newer than cached
+            # full-engine objects that depend on them. Ninja will then rebuild
+            # those objects after full CMake configuration. Never hide these
+            # changes by normalizing their timestamps.
+            workspace_dependencies.difference_update(changed_dependencies)
             normalized_inputs = 0
 
             for dependency in workspace_dependencies:
