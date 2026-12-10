@@ -504,13 +504,16 @@ def previous_object_policy(
 
     manifest_path = previous_cache / ".wkc-cache-manifest.json"
     if not manifest_path.is_file():
-        print("No prior content manifest found; starting the first content-tracked cache snapshot.")
-        return empty
-
-    try:
-        previous_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"Could not read previous cache content manifest: {error}") from error
+        print(
+            "No prior content manifest found; reconstructing a conservative baseline "
+            "from the old cache and its compiler depfiles. Unknown files will be retained."
+        )
+        previous_manifest = read_legacy_cache_manifest(previous_cache, workspace)
+    else:
+        try:
+            previous_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"Could not read previous cache content manifest: {error}") from error
 
     previous_files = previous_manifest.get("files")
     if not isinstance(previous_files, dict):
@@ -753,6 +756,144 @@ def copy_preserved_previous_objects(
     return records
 
 
+
+def read_legacy_cache_manifest(previous_cache: Path, workspace: Path) -> dict:
+    """Build a conservative manifest for an older cache that predates SHA metadata."""
+    records: dict[str, dict] = {}
+    hash_cache: dict[Path, str] = {}
+
+    def digest(path: Path) -> str | None:
+        try:
+            if not path.is_file():
+                return None
+            if path not in hash_cache:
+                hash_cache[path] = sha256_file(path)
+            return hash_cache[path]
+        except OSError:
+            return None
+
+    for cached in previous_cache.rglob("*"):
+        if not cached.is_file() or cached.name.endswith((".obj.d", ".o.d")):
+            continue
+        relative = cached.relative_to(previous_cache).as_posix()
+        is_object = cached.suffix in (".obj", ".o")
+        metadata = {
+            "kind": "object" if is_object else "artifact",
+            "source": None,
+            "input_hashes": {},
+            "dependency_complete": False,
+            "source_sha256": None,
+            "artifact_sha256": digest(cached),
+            "carried_forward": True,
+        }
+
+        if is_object:
+            depfile = Path(str(cached) + ".d")
+            if depfile.is_file():
+                try:
+                    contents = depfile.read_text(encoding="utf-8", errors="replace")
+                    contents = re.sub(r"\\\r?\n", " ", contents)
+                    _, separator, prerequisites = contents.partition(":")
+                    if separator:
+                        dependencies = []
+                        for dependency in shlex.split(prerequisites):
+                            path = Path(dependency)
+                            if not path.is_absolute():
+                                path = workspace / path
+                            path = path.resolve()
+                            if path.is_relative_to(workspace) and path.is_file():
+                                dependencies.append(path)
+                                file_hash = digest(path)
+                                if file_hash is not None:
+                                    metadata["input_hashes"][path.relative_to(workspace).as_posix()] = file_hash
+                        source_candidates = [
+                            path for path in dependencies
+                            if path.suffix.lower() in {".c", ".cc", ".cpp", ".cxx"}
+                        ]
+                        if source_candidates:
+                            source = source_candidates[0]
+                            metadata["source"] = source.relative_to(workspace).as_posix()
+                            metadata["source_sha256"] = digest(source)
+                            metadata["dependency_complete"] = True
+                except (OSError, ValueError):
+                    pass
+
+        records[relative] = metadata
+
+    return {
+        "schema_version": 0,
+        "source_revision": (
+            (previous_cache / ".wkc-cache-base-sha").read_text(encoding="utf-8").strip()
+            if (previous_cache / ".wkc-cache-base-sha").is_file() else None
+        ),
+        "files": records,
+        "objects": {
+            path: record for path, record in records.items()
+            if record.get("kind") == "object"
+        },
+    }
+
+
+def copy_untracked_previous_cache_files(
+    previous_cache: Path | None,
+    destination: Path,
+    retired_outputs: set[str],
+    known_records: dict[str, dict],
+) -> dict[str, dict]:
+    """Carry forward untracked old files unless a recorded code change/rename permits retirement."""
+    carried: dict[str, dict] = {}
+    if previous_cache is None:
+        return carried
+
+    for current_root, directory_names, file_names in os.walk(previous_cache, topdown=True, followlinks=False):
+        current = Path(current_root)
+        for dirname in list(directory_names):
+            source_dir = current / dirname
+            if source_dir.is_symlink():
+                relative_dir = source_dir.relative_to(previous_cache).as_posix()
+                target_dir = destination / relative_dir
+                if not target_dir.exists() and not target_dir.is_symlink():
+                    target_dir.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(os.readlink(source_dir), target_dir, target_is_directory=True)
+                directory_names.remove(dirname)
+
+        for filename in file_names:
+            source = current / filename
+            relative = source.relative_to(previous_cache).as_posix()
+            if relative in {".wkc-cache-manifest.json", ".wkc-bootstrap-objects"}:
+                continue
+            if relative in retired_outputs:
+                continue
+            if relative.endswith((".obj.d", ".o.d")):
+                paired = relative[:-2]
+                if paired in retired_outputs:
+                    continue
+
+            target = destination / relative
+            if target.exists() or target.is_symlink():
+                continue
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_symlink():
+                os.symlink(os.readlink(source), target)
+            else:
+                shutil.copy2(source, target)
+
+            old_record = dict(known_records.get(relative, {}))
+            old_record.setdefault(
+                "kind", "object" if Path(relative).suffix in (".obj", ".o") else "artifact"
+            )
+            old_record.setdefault("source", None)
+            old_record.setdefault("input_hashes", {})
+            old_record.setdefault("dependency_complete", False)
+            old_record.setdefault("source_sha256", None)
+            old_record["artifact_sha256"] = sha256_file(target) if target.is_file() else None
+            old_record["carried_forward"] = True
+            carried[relative] = old_record
+
+    return carried
+
+
 def main() -> int:
     args = parse_args()
     workspace = Path.cwd().resolve()
@@ -966,6 +1107,12 @@ def main() -> int:
             carried_records = copy_preserved_previous_objects(
                 previous_cache, destination, build_dir, preserved_previous
             )
+            retired_outputs = set(change_summary.get("code_changed", []))
+            retired_outputs.update(change_summary.get("renamed", []))
+            legacy_carried_records = copy_untracked_previous_cache_files(
+                previous_cache, destination, retired_outputs, preserved_previous
+            )
+            carried_records.update(legacy_carried_records)
 
             # These sidecars are control metadata, not Ninja target outputs.
             # Preserve them explicitly in each cumulative full-engine snapshot.
