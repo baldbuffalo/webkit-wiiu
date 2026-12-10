@@ -150,6 +150,7 @@ if verified_manifest.is_file():
 dependency_map = {}
 by_source = {}
 object_sources = {}
+object_dependencies = {}
 existing_objects = set()
 missing_depfiles = set()
 
@@ -180,31 +181,16 @@ for entry in commands:
             dependency_path = pathlib.Path(dependency)
             if not dependency_path.is_absolute():
                 dependency_path = pathlib.Path(entry["directory"]) / dependency_path
-            dependency_map.setdefault(dependency_path.resolve(), set()).add(source)
+            resolved_dependency = dependency_path.resolve()
+            dependency_map.setdefault(resolved_dependency, set()).add(source)
+            if output is not None:
+                object_dependencies.setdefault(output, set()).add(resolved_dependency)
     except (OSError, ValueError):
         missing_depfiles.add(source)
 
-# A full-engine cache snapshot can contain older WebCore objects under the same
-# CMake target directory even though the bootstrap compile database does not
-# include them. Remove those orphaned outputs before preflight and the bootstrap
-# build so they cannot be mistaken for WKC cache entries or inflate its manifest.
-wkc_object_directory = (build_dir / "CMakeFiles" / "WebKitWKC.dir").resolve()
-active_wkc_objects = {
-    output for output in object_sources
-    if output.is_relative_to(wkc_object_directory)
-}
-stale_wkc_objects = []
-if wkc_object_directory.is_dir():
-    for output in wkc_object_directory.rglob("*.obj"):
-        resolved = output.resolve()
-        if resolved not in active_wkc_objects:
-            stale_wkc_objects.append(output)
-for output in stale_wkc_objects:
-    output.unlink(missing_ok=True)
-    output.with_name(output.name + ".d").unlink(missing_ok=True)
-if stale_wkc_objects:
-    print(f"Removed {len(stale_wkc_objects)} stale WKC-target object(s) outside the current bootstrap graph.")
-
+# Do not delete objects merely because the bootstrap compile database omits them.
+# The combined Full WebKit cache stores full-only WebCore objects in this same
+# CMake target directory; they become active again after the full CMake configure.
 ninja_dep_sources = set()
 try:
     ninja_result = subprocess.run(
@@ -216,22 +202,26 @@ except OSError as error:
     print(f"::warning::Could not read Ninja's dependency database: {error}")
 
 if ninja_result is not None and ninja_result.returncode == 0:
+    active_output = None
     active_source = None
     for line in ninja_result.stdout.splitlines():
         if not line[:1].isspace():
             target, separator, _ = line.partition(": #deps ")
             if not separator:
+                active_output = None
                 active_source = None
                 continue
             target_path = pathlib.Path(target)
             if not target_path.is_absolute():
                 target_path = build_dir / target_path
-            active_source = object_sources.get(target_path.resolve())
+            active_output = target_path.resolve()
+            object_dependencies.setdefault(active_output, set())
+            active_source = object_sources.get(active_output)
             if active_source is not None:
                 ninja_dep_sources.add(active_source)
             continue
 
-        if active_source is None:
+        if active_output is None:
             continue
         dependency = line.strip()
         if not dependency:
@@ -239,7 +229,10 @@ if ninja_result is not None and ninja_result.returncode == 0:
         dependency_path = pathlib.Path(dependency)
         if not dependency_path.is_absolute():
             dependency_path = build_dir / dependency_path
-        dependency_map.setdefault(dependency_path.resolve(), set()).add(active_source)
+        resolved_dependency = dependency_path.resolve()
+        object_dependencies.setdefault(active_output, set()).add(resolved_dependency)
+        if active_source is not None:
+            dependency_map.setdefault(resolved_dependency, set()).add(active_source)
 
 uncovered_depfiles = (missing_depfiles & existing_objects) - ninja_dep_sources - precompiled_sources
 dependency_inventory_complete = bool(commands) and not uncovered_depfiles
@@ -355,12 +348,9 @@ if failed:
 safe_to_reuse = has_successful_baseline and dependency_inventory_complete and not unsafe_inputs
 
 if safe_to_reuse:
-    # Checkout gives every source/header a fresh timestamp. Do not touch restored
-    # object files: Ninja records each output mtime in .ninja_log, so touching an
-    # output makes Ninja believe that it was modified outside the build.
-    # Instead, after all changed translation units have passed preflight, move
-    # only compiler inputs inside this workspace just before the oldest cached
-    # object. Their contents are unchanged or have already been precompiled.
+    # Confirm every bootstrap object is present. Full-only objects are not in
+    # this bootstrap compile database, but must remain available for the later
+    # full configure/build.
     outputs = []
     missing_outputs = []
     for entry in commands:
@@ -376,52 +366,84 @@ if safe_to_reuse:
         for source in missing_outputs[:12]:
             print(f"  - {source.relative_to(root) if source.is_relative_to(root) else source}")
     elif outputs:
-        oldest_object_mtime_ns = min(path.stat().st_mtime_ns for path in outputs)
-        input_mtime_ns = max(1, oldest_object_mtime_ns - 1_000_000_000)
-        workspace_dependencies = set(dependency_map)
-        workspace_dependencies.update(by_source)
-        normalized_inputs = 0
+        wkc_object_directory = (build_dir / "CMakeFiles" / "WebKitWKC.dir").resolve()
+        active_wkc_objects = set(object_sources)
+        full_only_objects = {
+            path.resolve() for path in wkc_object_directory.rglob("*.obj")
+            if path.is_file() and path.resolve() not in active_wkc_objects
+        } if wkc_object_directory.is_dir() else set()
 
-        for dependency in workspace_dependencies:
-            if not dependency.is_relative_to(root) or not dependency.is_file():
-                continue
-            try:
-                stat = dependency.stat()
-                if stat.st_mtime_ns > input_mtime_ns:
-                    os.utime(dependency, ns=(stat.st_atime_ns, input_mtime_ns))
-                    normalized_inputs += 1
-            except OSError as error:
-                safe_to_reuse = False
-                print(f"::warning::Could not normalize cached compiler input {dependency}: {error}")
-                break
+        # If an input changed, invalidate only full-only objects whose recorded
+        # dependency list contains that input. Unchanged full-only objects stay
+        # in place for the expanded WebKit graph to reuse.
+        changed_dependencies = changed_sources | changed_headers
+        invalidated_full_objects = 0
+        for output in sorted(full_only_objects):
+            if object_dependencies.get(output, set()) & changed_dependencies:
+                output.unlink(missing_ok=True)
+                output.with_name(output.name + ".d").unlink(missing_ok=True)
+                invalidated_full_objects += 1
+        print(
+            f"Preserved {len(full_only_objects) - invalidated_full_objects} full-engine object(s) "
+            f"from the restored cache; invalidated {invalidated_full_objects} affected by source/header changes."
+        )
 
-        if safe_to_reuse:
-            # Prove the restored graph is genuinely clean before allowing the
-            # workflow to call the normal build command. A changed compiler
-            # command, missing output, or newer external toolchain header must
-            # remain dirty and be rebuilt by Ninja.
-            preview = subprocess.run(
-                ["ninja", "-C", str(build_dir), "-n", "WebKitWKC"],
-                text=True, capture_output=True, check=False,
-            )
-            if preview.returncode:
-                sys.stderr.write(preview.stdout + preview.stderr)
-                safe_to_reuse = False
-            else:
-                pending_objects = [
-                    line for line in preview.stdout.splitlines()
-                    if re.search(r"\] Building (?:C|CXX) object ", line)
-                ]
-                print(f"Restored WKC object outputs present: {len(outputs)}")
-                print(f"Workspace compiler-input timestamps normalized: {normalized_inputs}")
-                print(f"Ninja dry-run object compilations pending: {len(pending_objects)}")
-                if pending_objects:
+        all_cached_objects = [
+            path.resolve() for path in wkc_object_directory.rglob("*.obj")
+            if path.is_file()
+        ] if wkc_object_directory.is_dir() else outputs
+        if not all_cached_objects:
+            safe_to_reuse = False
+            print("Incremental cache reuse not approved: no cached WebKitWKC object outputs remain.")
+        else:
+            oldest_object_mtime_ns = min(path.stat().st_mtime_ns for path in all_cached_objects)
+            input_mtime_ns = max(1, oldest_object_mtime_ns - 1_000_000_000)
+            workspace_dependencies = set(dependency_map)
+            workspace_dependencies.update(by_source)
+            for output, dependencies in object_dependencies.items():
+                if output.is_file():
+                    workspace_dependencies.update(dependencies)
+            normalized_inputs = 0
+
+            for dependency in workspace_dependencies:
+                if not dependency.is_relative_to(root) or not dependency.is_file():
+                    continue
+                try:
+                    stat = dependency.stat()
+                    if stat.st_mtime_ns > input_mtime_ns:
+                        os.utime(dependency, ns=(stat.st_atime_ns, input_mtime_ns))
+                        normalized_inputs += 1
+                except OSError as error:
                     safe_to_reuse = False
-                    print("Incremental cache reuse not approved; Ninja must rebuild these objects:")
-                    for line in pending_objects[:20]:
-                        print(f"  {line}")
+                    print(f"::warning::Could not normalize cached compiler input {dependency}: {error}")
+                    break
+
+            if safe_to_reuse:
+                # Prove the bootstrap graph is genuinely clean before allowing
+                # the workflow to skip its WKC compilation step.
+                preview = subprocess.run(
+                    ["ninja", "-C", str(build_dir), "-n", "WebKitWKC"],
+                    text=True, capture_output=True, check=False,
+                )
+                if preview.returncode:
+                    sys.stderr.write(preview.stdout + preview.stderr)
+                    safe_to_reuse = False
                 else:
-                    print("Ninja confirms that no cached WKC object needs recompilation.")
+                    pending_objects = [
+                        line for line in preview.stdout.splitlines()
+                        if re.search(r"\] Building (?:C|CXX) object ", line)
+                    ]
+                    print(f"Restored WKC object outputs present: {len(outputs)}")
+                    print(f"Restored full-only WebKit object outputs retained: {len(full_only_objects) - invalidated_full_objects}")
+                    print(f"Workspace compiler-input timestamps normalized: {normalized_inputs}")
+                    print(f"Ninja dry-run WKC object compilations pending: {len(pending_objects)}")
+                    if pending_objects:
+                        safe_to_reuse = False
+                        print("Incremental cache reuse not approved; Ninja will rebuild these WKC objects:")
+                        for line in pending_objects[:20]:
+                            print(f"  {line}")
+                    else:
+                        print("Ninja confirms that no cached WKC object needs recompilation.")
 
 if safe_to_reuse:
     state = "objects-preflighted" if affected_sources else "unchanged"

@@ -793,6 +793,16 @@ target_include_directories(WebKitWKC PRIVATE
     /tmp/psl-headers
 )
 
+# XMLDocumentParser.h reaches libxml/parser.h from these two translation units.
+# Restrict the host libxml2 include root to the affected files so cached WKC
+# and unrelated full-WebCore compile commands remain unchanged.
+set_property(SOURCE
+    "${WEBCORE_DIR}/dom/Document.cpp"
+    "${WEBCORE_DIR}/dom/DocumentFragment.cpp"
+    APPEND PROPERTY INCLUDE_DIRECTORIES
+    "/tmp/libxml-headers"
+)
+
 # The full in-process browser must not quietly compile without its embedded
 # trust store: that would make HTTPS depend on a conventional filesystem CA
 # bundle which Wii U installations do not necessarily have. Validate the generated

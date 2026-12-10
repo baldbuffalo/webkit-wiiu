@@ -28,7 +28,12 @@ def workspace_path(value: str, workspace: Path) -> Path:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", default="build", help="Active Ninja build directory (source)")
-    parser.add_argument("--destination", required=True, help="New cache snapshot directory")
+    parser.add_argument("--destination", help="New cache snapshot directory")
+    parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="validate outputs and write --object-manifest without copying a cache snapshot",
+    )
     parser.add_argument("--log", required=True, help="Ninja output log containing FAILED lines")
     parser.add_argument(
         "--require-failures",
@@ -43,7 +48,12 @@ def parse_args() -> argparse.Namespace:
         "--trusted-object-manifest",
         help="WKC object paths already validated before the full build; carry them forward without rechecking",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.manifest_only and not args.destination:
+        parser.error("--destination is required unless --manifest-only is used")
+    if args.manifest_only and not args.object_manifest:
+        parser.error("--manifest-only requires --object-manifest")
+    return args
 
 
 def target_path(value: str, build_dir: Path) -> Path:
@@ -297,7 +307,7 @@ def main() -> int:
     args = parse_args()
     workspace = Path.cwd().resolve()
     build_dir = workspace_path(args.build_dir, workspace)
-    destination = workspace_path(args.destination, workspace)
+    destination = workspace_path(args.destination, workspace) if args.destination else None
     log_path = workspace_path(args.log, workspace)
     manifest_path = workspace_path(args.object_manifest, workspace) if args.object_manifest else None
     trusted_manifest_path = (
@@ -305,18 +315,26 @@ def main() -> int:
         if args.trusted_object_manifest else None
     )
 
-    for label, path in (("Build directory", build_dir), ("Cache destination", destination)):
+    try:
+        build_dir.relative_to(workspace)
+    except ValueError:
+        print(f"Refusing build directory outside the workspace: {build_dir}", file=sys.stderr)
+        return 2
+
+    if destination is not None:
         try:
-            path.relative_to(workspace)
+            destination.relative_to(workspace)
         except ValueError:
-            print(f"Refusing {label.lower()} outside the workspace: {path}", file=sys.stderr)
+            print(f"Refusing cache destination outside the workspace: {destination}", file=sys.stderr)
             return 2
 
     if not build_dir.is_dir():
         print(f"Ninja build directory does not exist: {build_dir}", file=sys.stderr)
         return 2
 
-    if destination == build_dir or destination.is_relative_to(build_dir) or build_dir.is_relative_to(destination):
+    if destination is not None and (
+        destination == build_dir or destination.is_relative_to(build_dir) or build_dir.is_relative_to(destination)
+    ):
         print("The cache destination must be separate from the active build directory.", file=sys.stderr)
         return 2
 
@@ -424,31 +442,42 @@ def main() -> int:
             print(f"Could not write successful WKC object manifest: {error}", file=sys.stderr)
             return 2
 
-    if destination.is_symlink():
-        print(f"Refusing to replace a symlink cache destination: {destination}", file=sys.stderr)
-        return 2
+    copied = 0
+    skipped_unbuilt = 0
+    skipped_failed = 0
+    skipped_dirty = 0
+    skipped_stale_compiler_outputs = 0
+    preserved_control_metadata: list[str] = []
 
-    try:
-        if destination.exists():
-            shutil.rmtree(destination)
-        copied, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs = copy_snapshot(
-            build_dir, destination, graph_files, successful, failed, dirty, trusted_outputs
-        )
+    if args.manifest_only:
+        print("Manifest-only validation requested; no WKC-only cache snapshot will be created.")
+    else:
+        if destination is None:
+            print("A cache destination is required when manifest-only mode is disabled.", file=sys.stderr)
+            return 2
+        if destination.is_symlink():
+            print(f"Refusing to replace a symlink cache destination: {destination}", file=sys.stderr)
+            return 2
 
-        # These sidecars are control metadata, not Ninja target outputs. Preserve
-        # them explicitly so a successful-output snapshot keeps its source baseline
-        # and the verified bootstrap object manifest across workflow runs.
-        preserved_control_metadata: list[str] = []
-        for name in (".wkc-cache-base-sha", ".wkc-bootstrap-objects"):
-            source_item = build_dir / name
-            if source_item.is_file():
-                shutil.copy2(source_item, destination / name)
-                preserved_control_metadata.append(name)
-    except OSError as error:
-        print(f"Could not create successful-output cache snapshot: {error}", file=sys.stderr)
-        if destination.exists() and not destination.is_symlink():
-            shutil.rmtree(destination, ignore_errors=True)
-        return 2
+        try:
+            if destination.exists():
+                shutil.rmtree(destination)
+            copied, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs = copy_snapshot(
+                build_dir, destination, graph_files, successful, failed, dirty, trusted_outputs
+            )
+
+            # These sidecars are control metadata, not Ninja target outputs.
+            # Preserve them explicitly in each cumulative full-engine snapshot.
+            for name in (".wkc-cache-base-sha", ".wkc-bootstrap-objects"):
+                source_item = build_dir / name
+                if source_item.is_file():
+                    shutil.copy2(source_item, destination / name)
+                    preserved_control_metadata.append(name)
+        except OSError as error:
+            print(f"Could not create successful-output cache snapshot: {error}", file=sys.stderr)
+            if destination.exists() and not destination.is_symlink():
+                shutil.rmtree(destination, ignore_errors=True)
+            return 2
 
     print(f"Ninja build-graph output files checked: {len(graph_files - trusted_outputs)}")
     if trusted_manifest_path is not None:

@@ -157,6 +157,12 @@ jobs:
           mkdir -p /tmp/psl-headers
           cp -n /usr/include/libpsl.h /tmp/psl-headers/ 2>/dev/null || true
           for d in /usr/include/*-linux-gnu; do cp -n "$d"/libpsl.h /tmp/psl-headers/ 2>/dev/null || true; done
+          # XMLDocumentParser.h includes libxml/parser.h. Keep the host parser
+          # headers isolated and add them only to the translation units that use
+          # the host libxml2 API.
+          mkdir -p /tmp/libxml-headers/libxml
+          cp -rn /usr/include/libxml2/libxml/. /tmp/libxml-headers/libxml/
+          test -s /tmp/libxml-headers/libxml/parser.h
 
       - name: Generate embedded CA bundle for Wii U HTTPS
         run: |
@@ -1218,10 +1224,11 @@ jobs:
         run: |
           printf '%s\n' "$GITHUB_SHA" > build/.wkc-cache-base-sha
 
-      - name: Create WKC cache snapshot from successful outputs
-        id: prepare-wkc-cache-snapshot
-        # An unchanged, verified cache was already saved under an immutable key.
-        # Do not create another snapshot or save an identical run-specific copy.
+      - name: Validate WKC outputs and create bootstrap manifest
+        id: prepare-wkc-manifest
+        # The Full WebKit cache is the only restore/save cache. This step validates
+        # the bootstrap outputs and records their trusted object list for the
+        # cumulative full-engine snapshot; it does not create a separate WKC cache.
         if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outcome != 'cancelled' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
         shell: bash
         env:
@@ -1232,7 +1239,7 @@ jobs:
             SNAPSHOT_ARGS+=(--require-failures)
           fi
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-            --build-dir build --destination .cmake-build-cache --log build.log \
+            --build-dir build --log build.log --manifest-only \
             --object-manifest build/.wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       # The object manifest was generated from successful, clean Ninja outputs
@@ -1247,17 +1254,6 @@ jobs:
           cp build/libWebKitWKC.a dist-bootstrap/lib/libWebKitWKC.a
           test -s dist-bootstrap/lib/libWebKitWKC.a
           echo "Preserved the bootstrap archive separately before the full-engine expansion."
-
-      # Save the staged WKC snapshot before the full-engine expansion.
-      # Only successful outputs are present in this snapshot after a failed WKC build.
-      - name: Save WKC files in cache
-        # Do not create a new run-specific cache key when the existing WKC
-        # snapshot was restored and verified unchanged.
-        if: always() && steps.prepare-wkc-cache-snapshot.outcome == 'success' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .cmake-build-cache
-          key: cmake-build-success-wkc-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Apply port-only patches before either full WebCore+WebRTC or the standalone
       # WebRTC diagnostic build. The script only edits the ephemeral CI checkout; the
@@ -1418,19 +1414,57 @@ jobs:
                   print(f"  {path}")
               raise SystemExit(1)
 
-          cached_count = len(cached_objects)
-          # The manifest tracks cached WKC object files. Count the completed
-          # archive/link action as one additional completed Ninja progress slot.
-          bootstrap_progress_slots = cached_count + 1
+          import importlib.util
 
-          print(f"Cached bootstrap WKC object files and completed archive action: {bootstrap_progress_slots}")
-          print("Cached bootstrap object compilations still pending: 0")
-          print(f"Bootstrap progress slots already completed: {bootstrap_progress_slots}")
-          print("The final progress denominator is taken from Ninja after its CMake/glob regeneration.")
-          print("All cached WKC files remain in WebKitWKC and are included in the final full-engine build.")
-          print("https://github.com/baldbuffalo/webkit-wiiu/actions/runs/45626662345/job/139248658515")
+          workspace = pathlib.Path.cwd().resolve()
+          build_dir = (workspace / "build").resolve()
+          snapshot_script = workspace / "Tools/wiiu/snapshot_successful_ninja_outputs.py"
+          spec = importlib.util.spec_from_file_location("webkit_snapshot_helpers", snapshot_script)
+          if spec is None or spec.loader is None:
+              raise SystemExit("Could not load the successful-output cache validation helpers.")
+          snapshot = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(snapshot)
+
+          graph_outputs = snapshot.read_graph_outputs(build_dir, workspace)
+          successful_outputs = snapshot.read_successful_outputs(build_dir)
+          dirty_outputs = snapshot.read_dirty_outputs(build_dir, workspace)
+          clean_cached_objects = {
+              path for path in graph_outputs
+              if path.suffix in (".obj", ".o")
+              and path.is_file()
+              and path in successful_outputs
+              and path not in dirty_outputs
+          }
+
+          manifest_paths = {
+              (build_dir / pathlib.Path(path)).resolve()
+              for path in cached_objects
+          }
+          cached_wkc_objects = clean_cached_objects & manifest_paths
+          if len(cached_wkc_objects) != len(manifest_paths):
+              missing_or_dirty = sorted(manifest_paths - cached_wkc_objects)
+              print(f"::error::{len(missing_or_dirty)} manifest-listed WKC object(s) are not successful, clean Ninja outputs.")
+              for path in missing_or_dirty[:30]:
+                  print(f"  {path.relative_to(build_dir)}")
+              raise SystemExit(1)
+
+          cached_full_objects = clean_cached_objects - cached_wkc_objects
+          archive = build_dir / "libWebKitWKC.a"
+          archive_slots = int(
+              archive in graph_outputs
+              and archive.is_file()
+              and archive in successful_outputs
+              and archive not in dirty_outputs
+          )
+          full_progress_slots = len(clean_cached_objects) + archive_slots
+
+          print(f"Verified cached WKC objects: {len(cached_wkc_objects)}")
+          print(f"Verified cached full-WebKit objects: {len(cached_full_objects)}")
+          print(f"Verified cached WebKit archive/link actions: {archive_slots}")
+          print(f"Clean cached build progress slots already completed: {full_progress_slots}")
+          print("The full-build progress offset includes WKC and prior full-WebKit objects.")
           with open("build/.wkc-full-progress-offset", "w", encoding="utf-8") as file:
-              file.write(f"{bootstrap_progress_slots}\n")
+              file.write(f"{full_progress_slots}\n")
           PY
 
           # Verify that the compiler's actual include search resolves the generated
