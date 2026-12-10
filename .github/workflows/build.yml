@@ -1669,6 +1669,7 @@ jobs:
           # newly compiled full-engine outputs against build-full.log and Ninja.
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
             --build-dir build --destination .cmake-build-cache-next --log build-full.log \
+            --previous-cache .cmake-build-cache \
             --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       - name: Save full-engine CMake cache

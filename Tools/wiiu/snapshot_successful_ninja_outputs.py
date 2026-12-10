@@ -11,7 +11,10 @@ The optional WKC manifest is written outside that tree.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -30,6 +33,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", default="build", help="Active Ninja build directory (source)")
     parser.add_argument("--destination", help="New cache snapshot directory")
+    parser.add_argument(
+        "--previous-cache",
+        help="Previously restored successful-output cache; unchanged successful objects are carried forward from it",
+    )
     parser.add_argument(
         "--manifest-only",
         action="store_true",
@@ -228,6 +235,7 @@ def copy_snapshot(
     failed_outputs: set[Path],
     dirty_outputs: set[Path],
     trusted_outputs: set[Path],
+    preserved_previous_outputs: set[Path],
 ) -> tuple[int, int, int, int, int]:
     copied_files = 0
     skipped_unbuilt = 0
@@ -257,10 +265,23 @@ def copy_snapshot(
             source_item = current / name
             destination_item = destination / source_item.relative_to(source)
 
-            # The restored manifest in build/ belongs to the previous run.
-            # The current manifest is supplied separately from outside build/.
-            if source_item == source / ".wkc-bootstrap-objects":
+            # Manifests are written into the new snapshot from external state;
+            # never copy stale in-build copies into the collector output.
+            if source_item in {
+                source / ".wkc-bootstrap-objects",
+                source / ".wkc-cache-manifest.json",
+            }:
                 continue
+
+            # If an unchanged successful object must be carried forward, use
+            # its verified bytes from the prior cache, not a possibly dirtied
+            # or partially rewritten file in the active build directory.
+            if source_item in preserved_previous_outputs:
+                continue
+            if source_item.name.endswith((".obj.d", ".o.d")):
+                paired_object = source_item.with_name(source_item.name[:-2])
+                if paired_object in preserved_previous_outputs:
+                    continue
 
             # These WKC outputs came from the separately saved and validated
             # bootstrap cache. Carry them into the cumulative full-engine cache
@@ -307,6 +328,311 @@ def copy_snapshot(
     return copied_files, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs
 
 
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def read_object_inventory(build_dir: Path, workspace: Path) -> dict[Path, dict]:
+    """Map compiler object outputs to their source and in-workspace dependency hashes."""
+    compile_commands = build_dir / "compile_commands.json"
+    if not compile_commands.is_file():
+        return {}
+
+    try:
+        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+    inventory: dict[Path, dict] = {}
+    hash_cache: dict[Path, str] = {}
+
+    def digest_if_present(path: Path) -> str | None:
+        try:
+            if not path.is_relative_to(workspace) or not path.is_file():
+                return None
+            if path not in hash_cache:
+                hash_cache[path] = sha256_file(path)
+            return hash_cache[path]
+        except OSError:
+            return None
+
+    for entry in entries:
+        arguments = entry.get("arguments")
+        if arguments is None:
+            try:
+                arguments = shlex.split(entry["command"])
+            except (KeyError, ValueError):
+                continue
+
+        directory = Path(entry.get("directory", workspace)).resolve()
+        source = Path(entry["file"])
+        if not source.is_absolute():
+            source = directory / source
+        source = source.resolve()
+
+        output = None
+        depfile = None
+        for index, argument in enumerate(arguments):
+            if argument in ("-o", "-MF") and index + 1 < len(arguments):
+                value = Path(arguments[index + 1])
+                if not value.is_absolute():
+                    value = directory / value
+                if argument == "-o":
+                    output = value.resolve()
+                else:
+                    depfile = value.resolve()
+
+        if output is None or output.suffix not in (".obj", ".o"):
+            continue
+
+        dependencies = {source}
+        depfile_complete = False
+        if depfile is not None and depfile.is_file():
+            try:
+                contents = depfile.read_text(encoding="utf-8", errors="replace")
+                contents = re.sub(r"\\\r?\n", " ", contents)
+                _, separator, prerequisites = contents.partition(":")
+                if separator:
+                    for dependency in shlex.split(prerequisites):
+                        path = Path(dependency)
+                        if not path.is_absolute():
+                            path = directory / path
+                        dependencies.add(path.resolve())
+                    depfile_complete = True
+            except (OSError, ValueError):
+                pass
+
+        input_hashes = {}
+        for dependency in sorted(dependencies):
+            digest = digest_if_present(dependency)
+            if digest is not None:
+                input_hashes[dependency.relative_to(workspace).as_posix()] = digest
+
+        source_relative = (
+            source.relative_to(workspace).as_posix()
+            if source.is_relative_to(workspace) else str(source)
+        )
+        inventory[output] = {
+            "source": source_relative,
+            "input_hashes": input_hashes,
+            "dependency_complete": depfile_complete,
+            "source_sha256": input_hashes.get(source_relative),
+        }
+
+    return inventory
+
+
+def read_git_renames(workspace: Path, previous_revision: str | None, current_revision: str) -> dict[str, str]:
+    """Return old-source -> new-source paths for tracked renames since the last saved cache."""
+    if not previous_revision or previous_revision == current_revision:
+        return {}
+    result = subprocess.run(
+        [
+            "git", "diff", "--name-status", "-z", "--find-renames=20%",
+            previous_revision, current_revision,
+        ],
+        cwd=workspace, text=True, capture_output=True, check=False,
+    )
+    if result.returncode:
+        print(
+            "::warning::Could not inspect Git rename history for the previous cache; "
+            "unchanged cached outputs will be preserved rather than guessed as renamed."
+        )
+        return {}
+
+    fields = result.stdout.split("\0")
+    renames = {}
+    index = 0
+    while index < len(fields):
+        status = fields[index]
+        index += 1
+        if not status:
+            continue
+        if status.startswith(("R", "C")) and index + 1 < len(fields):
+            old_path, new_path = fields[index], fields[index + 1]
+            index += 2
+            if old_path and new_path and status.startswith("R"):
+                renames[old_path] = new_path
+        else:
+            index += 1
+    return renames
+
+
+def previous_object_policy(
+    build_dir: Path,
+    workspace: Path,
+    previous_cache: Path | None,
+    current_saved_objects: set[Path],
+    inventory: dict[Path, dict],
+) -> tuple[dict[Path, dict], dict, list[dict], list[str]]:
+    """Preserve old successful objects unless their code changed or source was renamed."""
+    empty = ({}, {}, [], [])
+    if previous_cache is None:
+        return empty
+
+    manifest_path = previous_cache / ".wkc-cache-manifest.json"
+    if not manifest_path.is_file():
+        print("No prior content manifest found; starting the first content-tracked cache snapshot.")
+        return empty
+
+    try:
+        previous_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Could not read previous cache content manifest: {error}") from error
+
+    previous_objects = previous_manifest.get("objects", {})
+    if not isinstance(previous_objects, dict):
+        raise ValueError("Previous cache content manifest has an invalid objects map.")
+
+    current_revision_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=workspace,
+        text=True, capture_output=True, check=False,
+    )
+    current_revision = current_revision_result.stdout.strip() if current_revision_result.returncode == 0 else ""
+    previous_revision = previous_manifest.get("source_revision")
+    renames = read_git_renames(workspace, previous_revision, current_revision)
+
+    source_to_output = {}
+    for output, metadata in inventory.items():
+        source_to_output.setdefault(metadata.get("source"), output)
+
+    preserved: dict[Path, dict] = {}
+    changes = {"code_changed": [], "renamed": [], "replaced_content": []}
+    rename_events: list[dict] = []
+    code_changed_paths: list[str] = []
+
+    for relative_output, record in previous_objects.items():
+        old_output = (build_dir / relative_output).resolve()
+        old_source = record.get("source")
+        new_source = renames.get(old_source) if old_source else None
+
+        if new_source:
+            new_output = source_to_output.get(new_source)
+            event = {
+                "old_source": old_source,
+                "new_source": new_source,
+                "old_output": relative_output,
+                "new_output": (
+                    new_output.relative_to(build_dir).as_posix()
+                    if new_output is not None and new_output.is_relative_to(build_dir)
+                    else None
+                ),
+            }
+            rename_events.append(event)
+            changes["renamed"].append(relative_output)
+            print(
+                f"Cache rename detected: {old_source} -> {new_source}; "
+                f"old object {relative_output} will not be carried into the new snapshot."
+            )
+            continue
+
+        old_inputs = record.get("input_hashes") or {}
+        current_metadata = inventory.get(old_output)
+        code_changed = False
+
+        if current_metadata is not None and old_inputs:
+            # Compare the actual bytes of every compiler input saved in the previous manifest.
+            # Additional or removed dependency paths also count as a code-input change.
+            code_changed = current_metadata.get("input_hashes", {}) != old_inputs
+        elif old_inputs:
+            # The object is no longer in the current compile database. Test the old
+            # dependencies directly; missing/changed source or header bytes permit retirement.
+            for relative_input, previous_hash in old_inputs.items():
+                current_input = workspace / relative_input
+                try:
+                    if not current_input.is_file() or sha256_file(current_input) != previous_hash:
+                        code_changed = True
+                        break
+                except OSError:
+                    code_changed = True
+                    break
+
+        old_cache_file = previous_cache / relative_output
+        previous_artifact_hash = record.get("artifact_sha256")
+        if not code_changed and not old_inputs and old_cache_file.is_file() and previous_artifact_hash:
+            # Old manifests without dependency inventories are handled conservatively.
+            # Only a direct saved-file content change authorizes replacement.
+            try:
+                current_hash = sha256_file(old_cache_file)
+                code_changed = current_hash != previous_artifact_hash
+            except OSError:
+                code_changed = False
+
+        if code_changed:
+            changes["code_changed"].append(relative_output)
+            code_changed_paths.append(relative_output)
+            print(
+                f"Cached object content/code inputs changed: {relative_output}; "
+                "the prior object will be replaced only by a newly successful output."
+            )
+            continue
+
+        if old_output in current_saved_objects:
+            continue
+
+        if not old_cache_file.is_file() or not previous_artifact_hash:
+            # No verified previous bytes to carry forward. Do not invent a cache entry.
+            continue
+        try:
+            if sha256_file(old_cache_file) != previous_artifact_hash:
+                # The restored snapshot itself no longer matches its manifest.
+                # Preserve safety by refusing to carry forward an unverified object.
+                print(f"::warning::Prior cached object hash mismatch; not carrying forward {relative_output}.")
+                continue
+        except OSError:
+            continue
+
+        preserved[old_output] = record
+
+    changes["replaced_content"] = [
+        relative for relative in changes["code_changed"] if relative in {
+            path.relative_to(build_dir).as_posix() for path in current_saved_objects
+            if path.is_relative_to(build_dir)
+        }
+    ]
+    return preserved, changes, rename_events, code_changed_paths
+
+
+def copy_preserved_previous_objects(
+    previous_cache: Path | None,
+    destination: Path,
+    build_dir: Path,
+    preserved: dict[Path, dict],
+) -> dict[str, dict]:
+    """Copy byte-verified previous successful objects that were not invalidated."""
+    records = {}
+    if previous_cache is None:
+        return records
+
+    for output, record in sorted(preserved.items()):
+        relative = output.relative_to(build_dir)
+        source = previous_cache / relative
+        target = destination / relative
+        if not source.is_file():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"Refusing to overwrite newly collected output while carrying prior object: {relative}")
+        shutil.copy2(source, target)
+
+        sidecar_source = Path(str(source) + ".d")
+        sidecar_target = Path(str(target) + ".d")
+        if sidecar_source.is_file() and not sidecar_target.exists():
+            sidecar_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sidecar_source, sidecar_target)
+
+        updated = dict(record)
+        updated["carried_forward"] = True
+        records[relative.as_posix()] = updated
+
+    return records
+
+
 def main() -> int:
     args = parse_args()
     workspace = Path.cwd().resolve()
@@ -335,6 +661,27 @@ def main() -> int:
     if not build_dir.is_dir():
         print(f"Ninja build directory does not exist: {build_dir}", file=sys.stderr)
         return 2
+
+    previous_cache = workspace_path(args.previous_cache, workspace) if args.previous_cache else None
+    if previous_cache is not None:
+        try:
+            previous_cache.relative_to(workspace)
+        except ValueError:
+            print(f"Refusing previous cache outside the workspace: {previous_cache}", file=sys.stderr)
+            return 2
+        if previous_cache == build_dir or previous_cache.is_relative_to(build_dir) or build_dir.is_relative_to(previous_cache):
+            print("The previous cache must be separate from the active build directory.", file=sys.stderr)
+            return 2
+        if previous_cache.is_symlink():
+            print(f"Refusing a symlink previous cache directory: {previous_cache}", file=sys.stderr)
+            return 2
+        if destination is not None and (
+            previous_cache == destination
+            or previous_cache.is_relative_to(destination)
+            or destination.is_relative_to(previous_cache)
+        ):
+            print("The previous cache and new snapshot destination must be separate directories.", file=sys.stderr)
+            return 2
 
     if destination is not None and (
         destination == build_dir or destination.is_relative_to(build_dir) or build_dir.is_relative_to(destination)
@@ -478,8 +825,22 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 2
+            current_saved_objects = {
+                path for path in (eligible_successes | trusted_outputs)
+                if path.suffix in (".obj", ".o") and path.is_file()
+            }
+            object_inventory = read_object_inventory(build_dir, workspace)
+            preserved_previous, change_summary, rename_events, code_changed_paths = previous_object_policy(
+                build_dir, workspace, previous_cache, current_saved_objects, object_inventory
+            )
+            preserved_paths = set(preserved_previous)
+
             copied, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs = copy_snapshot(
-                build_dir, destination, graph_files, successful, failed, dirty, trusted_outputs
+                build_dir, destination, graph_files, successful, failed, dirty,
+                trusted_outputs, preserved_paths
+            )
+            carried_records = copy_preserved_previous_objects(
+                previous_cache, destination, build_dir, preserved_previous
             )
 
             # These sidecars are control metadata, not Ninja target outputs.
@@ -492,7 +853,40 @@ def main() -> int:
             if trusted_manifest_path is not None:
                 shutil.copy2(trusted_manifest_path, destination / ".wkc-bootstrap-objects")
                 preserved_control_metadata.append(".wkc-bootstrap-objects")
-        except OSError as error:
+
+            current_records = {}
+            for output in sorted(current_saved_objects):
+                if not output.is_relative_to(build_dir):
+                    continue
+                relative = output.relative_to(build_dir).as_posix()
+                staged_output = destination / relative
+                if not staged_output.is_file():
+                    continue
+                metadata = object_inventory.get(output, {})
+                current_records[relative] = {
+                    "source": metadata.get("source"),
+                    "input_hashes": metadata.get("input_hashes", {}),
+                    "dependency_complete": bool(metadata.get("dependency_complete", False)),
+                    "source_sha256": metadata.get("source_sha256"),
+                    "artifact_sha256": sha256_file(staged_output),
+                    "carried_forward": False,
+                }
+
+            cache_manifest = {
+                "schema_version": 1,
+                "source_revision": os.environ.get("GITHUB_SHA") or subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
+                ).strip(),
+                "objects": {**carried_records, **current_records},
+                "changes": change_summary,
+                "renames": rename_events,
+            }
+            manifest_output = destination / ".wkc-cache-manifest.json"
+            with manifest_output.open("x", encoding="utf-8") as manifest_file:
+                json.dump(cache_manifest, manifest_file, indent=2, sort_keys=True)
+                manifest_file.write("\n")
+            preserved_control_metadata.append(".wkc-cache-manifest.json")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(
                 f"Could not finish successful-output cache snapshot: {error}. "
                 f"Any partial staging files were left in place; the active build remains untouched.",
@@ -511,6 +905,15 @@ def main() -> int:
     print(f"Dirty or not-yet-built outputs excluded by Ninja dry run: {skipped_dirty}")
     print(f"Stale compiler object/depfile outputs outside the current Ninja graph excluded: {skipped_stale_compiler_outputs}")
     print(f"Other build metadata and successful outputs copied: {copied}")
+    if not args.manifest_only:
+        print(f"Unchanged prior successful objects carried forward: {len(carried_records)}")
+        print(f"Prior objects retired because code inputs/content changed: {len(change_summary.get('code_changed', []))}")
+        print(f"Prior object paths retired because source filenames were renamed: {len(rename_events)}")
+        for event in rename_events[:30]:
+            print(
+                f"  rename: {event['old_output']} "
+                f"({event['old_source']}) -> {event['new_output']} ({event['new_source']})"
+            )
     print(f"Control metadata preserved in cache: {', '.join(preserved_control_metadata) if preserved_control_metadata else 'none'}")
     print(f"Active build directory left untouched: {build_dir}")
     return 0
