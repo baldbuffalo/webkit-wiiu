@@ -609,9 +609,12 @@ jobs:
       - name: Use successful-only CMake cache snapshot
         shell: bash
         run: |
-          rm -rf build
+          if [ -e build ] || [ -L build ]; then
+            echo "::error::Refusing to overwrite or delete an existing build directory before cache restore."
+            exit 1
+          fi
           if [ -d .cmake-build-cache ]; then
-            mkdir -p build
+            mkdir build
             cp -a .cmake-build-cache/. build/
             if [ -s build/build.ninja ]; then
               echo "Restored the successful-output CMake cache snapshot with its Ninja build graph."
@@ -1184,8 +1187,8 @@ jobs:
         run: |
           echo "wkc_cache_reused=false" >> "$GITHUB_OUTPUT"
           CACHE_STATE=""
-          if [ -s build/.wkc-preflight-objects-safe ]; then
-            CACHE_STATE="$(cat build/.wkc-preflight-objects-safe)"
+          if [ -s .cache-manifests/wkc-preflight-objects-safe ]; then
+            CACHE_STATE="$(cat .cache-manifests/wkc-preflight-objects-safe)"
           fi
 
           # Skip the bootstrap target on a verified unchanged cache. The full
@@ -1226,21 +1229,32 @@ jobs:
 
       - name: Validate WKC outputs and create bootstrap manifest
         id: prepare-wkc-manifest
-        # The Full WebKit cache is the only restore/save cache. This step validates
-        # the bootstrap outputs and records their trusted object list for the
-        # cumulative full-engine snapshot; it does not create a separate WKC cache.
-        if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outcome != 'cancelled' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
+        # The Full WebKit cache is the only restore/save cache. Keep the trusted
+        # object manifest outside build/ so cache collection never writes into
+        # the active CMake/Ninja build tree.
+        if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outcome != 'cancelled'
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build-wkc.outcome }}
+          WKC_CACHE_REUSED: ${{ steps.build-wkc.outputs.wkc_cache_reused }}
         run: |
-          SNAPSHOT_ARGS=()
-          if [ "$BUILD_OUTCOME" = "failure" ]; then
-            SNAPSHOT_ARGS+=(--require-failures)
+          mkdir -p .cache-manifests
+          if [ "$WKC_CACHE_REUSED" = "true" ]; then
+            if [ ! -s build/.wkc-bootstrap-objects ]; then
+              echo "::error::The restored successful WKC cache is missing its bootstrap object manifest."
+              exit 1
+            fi
+            cp build/.wkc-bootstrap-objects .cache-manifests/wkc-bootstrap-objects
+            echo "Carried the previously validated WKC object manifest outside the active build tree."
+          else
+            SNAPSHOT_ARGS=()
+            if [ "$BUILD_OUTCOME" = "failure" ]; then
+              SNAPSHOT_ARGS+=(--require-failures)
+            fi
+            python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
+              --build-dir build --log build.log --manifest-only \
+              --object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
           fi
-          python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-            --build-dir build --log build.log --manifest-only \
-            --object-manifest build/.wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       # The object manifest was generated from successful, clean Ninja outputs
       # by the snapshot step. Preserve only the verified bootstrap archive here.
@@ -1248,8 +1262,8 @@ jobs:
         if: steps.build-wkc.outcome == 'success'
         shell: bash
         run: |
-          test -s build/.wkc-bootstrap-objects
-          echo "Saved $(wc -l < build/.wkc-bootstrap-objects) successful clean bootstrap WKC object paths for full-engine reuse."
+          test -s .cache-manifests/wkc-bootstrap-objects
+          echo "Saved $(wc -l < .cache-manifests/wkc-bootstrap-objects) successful clean bootstrap WKC object paths for full-engine reuse."
           mkdir -p dist-bootstrap/lib
           cp build/libWebKitWKC.a dist-bootstrap/lib/libWebKitWKC.a
           test -s dist-bootstrap/lib/libWebKitWKC.a
@@ -1379,7 +1393,7 @@ jobs:
           import subprocess
           import sys
 
-          manifest = pathlib.Path("build/.wkc-bootstrap-objects")
+          manifest = pathlib.Path(".cache-manifests/wkc-bootstrap-objects")
           if not manifest.is_file():
               raise SystemExit("Bootstrap WKC object manifest is missing; refusing to start the full build.")
           cached_objects = set(manifest.read_text(encoding="utf-8").splitlines())
@@ -1654,15 +1668,15 @@ jobs:
           # Carry its manifest-listed objects forward as trusted files; only check
           # newly compiled full-engine outputs against build-full.log and Ninja.
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-            --build-dir build --destination .cmake-build-cache --log build-full.log \
-            --trusted-object-manifest build/.wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
+            --build-dir build --destination .cmake-build-cache-next --log build-full.log \
+            --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       - name: Save full-engine CMake cache
         # Save the filtered staging snapshot, never the active build directory.
         if: always() && steps.prepare-full-cache-snapshot.outcome == 'success'
         uses: actions/cache/save@v5.0.4
         with:
-          path: .cmake-build-cache
+          path: .cmake-build-cache-next
           key: cmake-build-success-full-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Publish the successfully built page engine as a public release asset.

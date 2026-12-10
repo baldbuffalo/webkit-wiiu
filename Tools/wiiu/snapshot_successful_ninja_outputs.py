@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Create a cache snapshot containing only completed Ninja target outputs.
+"""Collect successful Ninja outputs into a new cache snapshot.
 
-The active build directory is read-only. Ninja's build graph is compared with
-.ninja_log and a dry-run dirty-target scan: outputs never successfully built,
-currently dirty, or failed are not copied, even if stale files exist. CMake/Ninja
-metadata and non-target configure files are preserved for incremental reuse.
+The active build directory is strictly read-only. This collector inspects the
+Ninja graph, success log, failed edges, and dry-run dirty state, then copies only
+eligible outputs and required build metadata into a NEW staging directory. It
+never deletes, renames, touches, or rewrites anything in the active build tree.
+The optional WKC manifest is written outside that tree.
 """
 
 from __future__ import annotations
@@ -233,7 +234,7 @@ def copy_snapshot(
     skipped_failed = 0
     skipped_dirty = 0
     skipped_stale_compiler_outputs = 0
-    destination.mkdir(parents=True, exist_ok=True)
+    destination.mkdir(parents=False, exist_ok=False)
 
     for current_root, directory_names, file_names in os.walk(source, topdown=True, followlinks=False):
         current = Path(current_root)
@@ -256,13 +257,16 @@ def copy_snapshot(
             source_item = current / name
             destination_item = destination / source_item.relative_to(source)
 
+            # The restored manifest in build/ belongs to the previous run.
+            # The current manifest is supplied separately from outside build/.
+            if source_item == source / ".wkc-bootstrap-objects":
+                continue
+
             # These WKC outputs came from the separately saved and validated
             # bootstrap cache. Carry them into the cumulative full-engine cache
             # verbatim; do not recheck their Ninja success/dirty/failure state.
             if source_item in trusted_outputs:
                 if source_item.is_symlink():
-                    if destination_item.exists() or destination_item.is_symlink():
-                        destination_item.unlink()
                     os.symlink(os.readlink(source_item), destination_item)
                 else:
                     shutil.copy2(source_item, destination_item)
@@ -340,9 +344,12 @@ def main() -> int:
 
     if manifest_path is not None:
         try:
-            manifest_path.relative_to(build_dir)
+            manifest_path.relative_to(workspace)
         except ValueError:
-            print(f"Refusing object manifest outside the build directory: {manifest_path}", file=sys.stderr)
+            print(f"Refusing object manifest outside the workspace: {manifest_path}", file=sys.stderr)
+            return 2
+        if manifest_path.is_relative_to(build_dir):
+            print(f"Object manifest must be outside the active build directory: {manifest_path}", file=sys.stderr)
             return 2
         if manifest_path.is_symlink():
             print(f"Refusing to replace a symlink object manifest: {manifest_path}", file=sys.stderr)
@@ -350,9 +357,12 @@ def main() -> int:
 
     if trusted_manifest_path is not None:
         try:
-            trusted_manifest_path.relative_to(build_dir)
+            trusted_manifest_path.relative_to(workspace)
         except ValueError:
-            print(f"Refusing trusted WKC object manifest outside the build directory: {trusted_manifest_path}", file=sys.stderr)
+            print(f"Refusing trusted WKC object manifest outside the workspace: {trusted_manifest_path}", file=sys.stderr)
+            return 2
+        if trusted_manifest_path.is_relative_to(build_dir):
+            print(f"Trusted WKC object manifest must be outside the active build directory: {trusted_manifest_path}", file=sys.stderr)
             return 2
         if trusted_manifest_path.is_symlink() or not trusted_manifest_path.is_file():
             print(f"Trusted WKC object manifest is missing or is a symlink: {trusted_manifest_path}", file=sys.stderr)
@@ -460,23 +470,34 @@ def main() -> int:
             return 2
 
         try:
-            if destination.exists():
-                shutil.rmtree(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists() or destination.is_symlink():
+                print(
+                    f"Refusing to overwrite existing cache staging directory: {destination}. "
+                    "Use a fresh destination; the collector never deletes an existing snapshot.",
+                    file=sys.stderr,
+                )
+                return 2
             copied, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs = copy_snapshot(
                 build_dir, destination, graph_files, successful, failed, dirty, trusted_outputs
             )
 
             # These sidecars are control metadata, not Ninja target outputs.
             # Preserve them explicitly in each cumulative full-engine snapshot.
-            for name in (".wkc-cache-base-sha", ".wkc-bootstrap-objects"):
+            for name in (".wkc-cache-base-sha",):
                 source_item = build_dir / name
                 if source_item.is_file():
                     shutil.copy2(source_item, destination / name)
                     preserved_control_metadata.append(name)
+            if trusted_manifest_path is not None:
+                shutil.copy2(trusted_manifest_path, destination / ".wkc-bootstrap-objects")
+                preserved_control_metadata.append(".wkc-bootstrap-objects")
         except OSError as error:
-            print(f"Could not create successful-output cache snapshot: {error}", file=sys.stderr)
-            if destination.exists() and not destination.is_symlink():
-                shutil.rmtree(destination, ignore_errors=True)
+            print(
+                f"Could not finish successful-output cache snapshot: {error}. "
+                f"Any partial staging files were left in place; the active build remains untouched.",
+                file=sys.stderr,
+            )
             return 2
 
     print(f"Ninja build-graph output files checked: {len(graph_files - trusted_outputs)}")

@@ -12,8 +12,10 @@ import sys
 root = pathlib.Path.cwd().resolve()
 build_dir = root / "build"
 baseline_file = build_dir / ".wkc-cache-base-sha"
-safe_marker = build_dir / ".wkc-preflight-objects-safe"
-safe_marker.unlink(missing_ok=True)
+safe_marker = root / ".cache-manifests" / "wkc-preflight-objects-safe"
+safe_marker.parent.mkdir(parents=True, exist_ok=True)
+# Invalidate any previous approval by overwriting the status, never deleting files.
+safe_marker.write_text("not-approved\n", encoding="utf-8")
 baseline = baseline_file.read_text(encoding="utf-8").strip() if baseline_file.is_file() else ""
 
 CXX_SUFFIXES = {".cpp", ".cc", ".cxx", ".c"}
@@ -437,7 +439,7 @@ if safe_to_reuse:
                         if re.search(r"\] Building (?:C|CXX) object ", line)
                     ]
                     print(f"Restored WKC object outputs present: {len(outputs)}")
-                    print(f"Restored full-only WebKit object outputs retained: {len(full_only_objects) - invalidated_full_objects}")
+                    print(f"Restored full-only WebKit object outputs retained: {len(full_only_objects)}")
                     print(f"Workspace compiler-input timestamps normalized: {normalized_inputs}")
                     print(f"Ninja dry-run WKC object compilations pending: {len(pending_objects)}")
                     if pending_objects:
