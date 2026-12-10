@@ -28,8 +28,11 @@ if (WKC_ENABLE_FULL_WEBCORE)
     if (NOT WEBCORE_CRYPTO_SOURCES)
         message(FATAL_ERROR "Full WebCore requires WebCore crypto translation units.")
     endif ()
+    # Override the target-wide USE_OPENSSL=0 only for crypto source files.
+    # Source COMPILE_OPTIONS are appended after global definitions, so the
+    # final -U/-D pair selects OpenSSL without changing any other TU's command.
     set_source_files_properties(${WEBCORE_CRYPTO_SOURCES} PROPERTIES
-        COMPILE_DEFINITIONS "USE_OPENSSL=1;OPENSSL_API_COMPAT=0x10100000L"
+        COMPILE_OPTIONS "-UUSE_OPENSSL;-DUSE_OPENSSL=1"
     )
 
     # Compile the OpenSSL backend implementation files into WebKitWKC. The Wii U
@@ -243,6 +246,8 @@ include_directories(
 add_definitions(
     -DENABLE_WKC=1
     -DWTF_PLATFORM_WKC=1
+    -DUSE_OPENSSL=${_WKC_OPENSSL_DEFINE}
+    -DOPENSSL_API_COMPAT=0x10100000L
     -DUSE_CURL=1
     -DUSE_FREETYPE=1
     -DWTF_USE_BMALLOC=0
@@ -763,6 +768,7 @@ add_library(WebKitWKC STATIC
 # third-party targets (notably BoringSSL in libwebrtc), where <openssl/...>
 # must resolve to the vendored BoringSSL headers instead.
 target_include_directories(WebKitWKC PRIVATE
+    "${WEBCORE_DIR}/crypto/openssl"
     /tmp/icu-headers
     /tmp/ssl-headers
     /tmp/curl-headers
