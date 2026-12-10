@@ -33,11 +33,23 @@ if (WKC_ENABLE_FULL_WEBCORE)
     if (NOT WEBCORE_CRYPTO_SOURCES)
         message(FATAL_ERROR "Full WebCore requires WebCore crypto translation units.")
     endif ()
-    # Override the target-wide USE_OPENSSL=0 only for crypto source files.
+
+    # SerializedScriptValue.cpp includes CryptoKeyEC.h and CryptoKeyRSA.h to
+    # structured-clone CryptoKeys. Those headers expose their backend-specific
+    # platform key-container aliases, so this consumer also needs USE_OPENSSL=1
+    # even though it is outside the crypto/ source tree.
+    set(WEBCORE_CRYPTO_OPENSSL_CONSUMER_SOURCES
+        "${WEBCORE_DIR}/bindings/js/SerializedScriptValue.cpp"
+    )
+
+    # Override the target-wide USE_OPENSSL=0 only for crypto source files and
+    # translation units that include the OpenSSL-backed CryptoKey headers.
     # Source COMPILE_OPTIONS are appended after global definitions, so the
-    # final -U/-D pair selects OpenSSL without changing any other TU's command.
-    set_source_files_properties(${WEBCORE_CRYPTO_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "-UUSE_OPENSSL;-DUSE_OPENSSL=1"
+    # final -U/-D pair selects OpenSSL without changing unrelated TU commands.
+    set_source_files_properties(
+        ${WEBCORE_CRYPTO_SOURCES}
+        ${WEBCORE_CRYPTO_OPENSSL_CONSUMER_SOURCES}
+        PROPERTIES COMPILE_OPTIONS "-UUSE_OPENSSL;-DUSE_OPENSSL=1"
     )
 
     # Compile the OpenSSL backend implementation files into WebKitWKC. The Wii U
