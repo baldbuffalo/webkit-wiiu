@@ -1220,7 +1220,7 @@ jobs:
         id: prepare-wkc-cache-snapshot
         # An unchanged, verified cache was already saved under an immutable key.
         # Do not create another snapshot or save an identical run-specific copy.
-        if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
+        if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outcome != 'cancelled' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build-wkc.outcome }}
@@ -1605,7 +1605,7 @@ jobs:
 
       - name: Create full-engine cache snapshot from successful outputs
         id: prepare-full-cache-snapshot
-        if: always() && steps.full-engine-probe.outcome != 'skipped'
+        if: always() && steps.full-engine-probe.outcome != 'skipped' && steps.full-engine-probe.outcome != 'cancelled'
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.full-engine-probe.outcome }}
