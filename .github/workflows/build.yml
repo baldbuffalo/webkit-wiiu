@@ -597,6 +597,7 @@ jobs:
           # The full snapshot is a verified superset: it includes successful clean WKC
           # outputs plus the full-engine objects. Prefer it so later runs do not rebuild
           # the non-WKC WebCore objects already completed by an earlier full-build attempt.
+          # actions/cache uses the first restore prefix with a match, so keep full before WKC.
           restore-keys: |
             cmake-build-success-full-
             cmake-build-success-wkc-
