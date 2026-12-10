@@ -14,6 +14,11 @@ get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 # display real webpages. Keep OFF available only for explicit bootstrap/diagnostic
 # builds while the full port is being brought up.
 option(WKC_ENABLE_FULL_WEBCORE "Compile the common WebCore sources required to render webpages on Wii U" ON)
+
+# Preserve the historical bootstrap compiler flags for every non-crypto
+# translation unit so successful cached WKC objects remain valid.
+set(_WKC_OPENSSL_DEFINE 0)
+
 if (WKC_ENABLE_FULL_WEBCORE)
     set(_WKC_WEB_AUDIO_DEFAULT ON)
     set(_WKC_INDEXED_DATABASE_DEFAULT ON)
