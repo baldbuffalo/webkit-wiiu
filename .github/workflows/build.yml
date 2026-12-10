@@ -437,7 +437,7 @@ jobs:
               if perl "$JSC/create_hash_table" "$cpp" > "$OUT/$b.lut.h" 2>/dev/null && [ -s "$OUT/$b.lut.h" ]; then
                 n=$((n+1))
               else
-                rm -f "$OUT/$b.lut.h"
+                echo "No lookup table emitted for $b; no existing cache file is deleted."
               fi
             done
           done
@@ -913,99 +913,7 @@ jobs:
           path: .cafeglsl-cache
           key: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
 
-      # Keep only the cache for the CafeGLSL image currently selected by :latest.
-      # Save/verify the replacement first, then remove older digest-keyed entries.
-      - name: Delete outdated CafeGLSL runtime compiler caches
-        if: success()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_API_URL: ${{ github.api_url }}
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_REF: ${{ github.ref }}
-          GH_BRANCH: ${{ github.head_ref || github.ref_name }}
-          GH_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
-          GH_RUN_NUMBER: ${{ github.run_number }}
-          GH_WORKFLOW_PATH: .github/workflows/build.yml
-          CURRENT_CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          api = os.environ['GH_API_URL'].rstrip('/')
-          repo = os.environ['GH_REPOSITORY']
-          token = os.environ['GH_TOKEN']
-          ref = os.environ['GH_REF']
-          branch = os.environ['GH_BRANCH']
-          pr_number = os.environ['GH_PR_NUMBER'].strip()
-          current_number = int(os.environ['GH_RUN_NUMBER'])
-          workflow_path = os.environ['GH_WORKFLOW_PATH']
-          current_key = os.environ['CURRENT_CACHE_KEY']
-          headers = {
-              'Accept': 'application/vnd.github+json',
-              'Authorization': f'Bearer {token}',
-              'X-GitHub-Api-Version': '2022-11-28',
-          }
-
-          def request(method, path):
-              req = urllib.request.Request(api + path, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=30) as response:
-                  body = response.read()
-                  return json.loads(body) if body else {}
-
-          # An older run may still be finishing its cancellation. Never let it
-          # delete the cache just created for a newer run.
-          query = urllib.parse.urlencode({'branch': branch, 'per_page': 100})
-          runs = request('GET', f'/repos/{repo}/actions/runs?{query}').get('workflow_runs', [])
-          newer = []
-          for run in runs:
-              if run.get('path') != workflow_path or int(run.get('run_number', 0)) <= current_number:
-                  continue
-              if pr_number:
-                  same_ref = any(str(item.get('number', '')) == pr_number for item in run.get('pull_requests', []))
-              else:
-                  same_ref = run.get('head_branch') == branch
-              if same_ref:
-                  newer.append(run)
-          if newer:
-              newest = max(newer, key=lambda item: int(item.get('run_number', 0)))
-              print(f"Skipping cache cleanup; newer run #{newest.get('run_number')} owns this ref.")
-              raise SystemExit(0)
-
-          caches = []
-          for page in range(1, 101):
-              query = urllib.parse.urlencode({'ref': ref, 'per_page': 100, 'page': page})
-              payload = request('GET', f'/repos/{repo}/actions/caches?{query}')
-              batch = payload.get('actions_caches', [])
-              caches.extend(batch)
-              if len(batch) < 100:
-                  break
-
-          current_exists = any(item.get('key') == current_key for item in caches)
-          if not current_exists:
-              print(f'::warning::Current CafeGLSL cache {current_key} was not found for {ref}; leaving older caches untouched.')
-              raise SystemExit(0)
-
-          obsolete = [item for item in caches if str(item.get('key', '')).startswith('cafeglsl-wiiu-') and item.get('key') != current_key]
-          removed = 0
-          for item in obsolete:
-              cache_id = int(item['id'])
-              try:
-                  request('DELETE', f'/repos/{repo}/actions/caches/{cache_id}')
-                  removed += 1
-                  print(f"Deleted obsolete CafeGLSL cache {item.get('key')} (id {cache_id}).")
-              except urllib.error.HTTPError as error:
-                  if error.code == 404:
-                      removed += 1
-                      continue
-                  print(f'::warning::Could not delete CafeGLSL cache {cache_id}: HTTP {error.code}')
-          print(f'Removed {removed} obsolete CafeGLSL cache(s); retained {current_key}.')
-          PY
+      # Keep prior digest-keyed CafeGLSL cache entries; do not delete saved caches.
 
       - name: Configure (CMake)
         shell: bash
