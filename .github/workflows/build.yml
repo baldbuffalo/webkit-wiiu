@@ -10,13 +10,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Use GitHub Actions' native concurrency handling; no custom run-cancellation job.
-concurrency:
-  group: webkit-wiiu-build-${{ github.ref }}
-  cancel-in-progress: true
-
+# Keep cancellation scoped to the build job so GitHub reports the
+# native concurrency cancellation on the job, not additionally on the workflow run.
 jobs:
   build:
+    concurrency:
+      group: webkit-wiiu-build-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitppc:latest
