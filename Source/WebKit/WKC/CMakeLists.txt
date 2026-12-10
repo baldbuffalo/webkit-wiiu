@@ -18,10 +18,25 @@ if (WKC_ENABLE_FULL_WEBCORE)
     set(_WKC_WEB_AUDIO_DEFAULT ON)
     set(_WKC_INDEXED_DATABASE_DEFAULT ON)
     set(_WKC_GAMEPAD_DEFAULT ON)
+    set(_WKC_OPENSSL_DEFINE 1)
+
+    # WebCore's RSA/EC CryptoKey classes require a platform key container.
+    # Use the same OpenSSL implementation selected by WebCore's WPE profile.
+    # The Wii U SDK consumer supplies its OpenSSL port at final link time; this
+    # target only cross-compiles the WebCrypto implementation into WebKitWKC.
+    file(GLOB WEBCORE_OPENSSL_CRYPTO_SOURCES CONFIGURE_DEPENDS
+        "${WEBCORE_DIR}/crypto/openssl/*.cpp")
+    list(LENGTH WEBCORE_OPENSSL_CRYPTO_SOURCES _WKC_OPENSSL_CRYPTO_SOURCE_COUNT)
+    if (_WKC_OPENSSL_CRYPTO_SOURCE_COUNT EQUAL 0)
+        message(FATAL_ERROR "Full WebCore requires WebCore's OpenSSL crypto implementation sources.")
+    endif ()
+    message(STATUS "WKC WebCrypto: ${_WKC_OPENSSL_CRYPTO_SOURCE_COUNT} OpenSSL backend sources selected")
 else ()
     set(_WKC_WEB_AUDIO_DEFAULT OFF)
     set(_WKC_INDEXED_DATABASE_DEFAULT OFF)
     set(_WKC_GAMEPAD_DEFAULT OFF)
+    set(_WKC_OPENSSL_DEFINE 0)
+    set(WEBCORE_OPENSSL_CRYPTO_SOURCES)
 endif ()
 
 # The WKCWebView port bridges Wii U GamePad/Remote events to the standards-based
@@ -219,6 +234,8 @@ include_directories(
 add_definitions(
     -DENABLE_WKC=1
     -DWTF_PLATFORM_WKC=1
+    -DUSE_OPENSSL=${_WKC_OPENSSL_DEFINE}
+    -DOPENSSL_API_COMPAT=0x10100000L
     -DUSE_CURL=1
     -DUSE_FREETYPE=1
     -DWTF_USE_BMALLOC=0
@@ -730,6 +747,7 @@ add_library(WebKitWKC STATIC
     ${WEBCORE_PLATFORM_SOURCES}
     ${WKC_WEBKIT_SOURCES}
     ${WEBCORE_CORE_SOURCES}
+    ${WEBCORE_OPENSSL_CRYPTO_SOURCES}
     ${JSC_BUILTINS_SOURCES}
     ${WEBCORE_BUILTINS_SOURCES}
 )
@@ -738,6 +756,7 @@ add_library(WebKitWKC STATIC
 # third-party targets (notably BoringSSL in libwebrtc), where <openssl/...>
 # must resolve to the vendored BoringSSL headers instead.
 target_include_directories(WebKitWKC PRIVATE
+    "${WEBCORE_DIR}/crypto/openssl"
     /tmp/icu-headers
     /tmp/ssl-headers
     /tmp/curl-headers
