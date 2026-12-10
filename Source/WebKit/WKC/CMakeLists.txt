@@ -18,12 +18,22 @@ if (WKC_ENABLE_FULL_WEBCORE)
     set(_WKC_WEB_AUDIO_DEFAULT ON)
     set(_WKC_INDEXED_DATABASE_DEFAULT ON)
     set(_WKC_GAMEPAD_DEFAULT ON)
-    set(_WKC_OPENSSL_DEFINE 1)
+    # WebCore's RSA/EC CryptoKey classes require an OpenSSL platform key
+    # container. Keep the OpenSSL feature defines local to WebCore's crypto
+    # translation units: setting them on the whole WebKitWKC target changes
+    # every compiler command and needlessly invalidates the reusable bootstrap
+    # WKC object cache when the full-WebCore profile is enabled.
+    file(GLOB_RECURSE WEBCORE_CRYPTO_SOURCES CONFIGURE_DEPENDS
+        "${WEBCORE_DIR}/crypto/*.cpp")
+    if (NOT WEBCORE_CRYPTO_SOURCES)
+        message(FATAL_ERROR "Full WebCore requires WebCore crypto translation units.")
+    endif ()
+    set_source_files_properties(${WEBCORE_CRYPTO_SOURCES} PROPERTIES
+        COMPILE_DEFINITIONS "USE_OPENSSL=1;OPENSSL_API_COMPAT=0x10100000L"
+    )
 
-    # WebCore's RSA/EC CryptoKey classes require a platform key container.
-    # Use the same OpenSSL implementation selected by WebCore's WPE profile.
-    # The Wii U SDK consumer supplies its OpenSSL port at final link time; this
-    # target only cross-compiles the WebCrypto implementation into WebKitWKC.
+    # Compile the OpenSSL backend implementation files into WebKitWKC. The Wii U
+    # SDK consumer supplies the OpenSSL port at final link time.
     file(GLOB WEBCORE_OPENSSL_CRYPTO_SOURCES CONFIGURE_DEPENDS
         "${WEBCORE_DIR}/crypto/openssl/*.cpp")
     list(LENGTH WEBCORE_OPENSSL_CRYPTO_SOURCES _WKC_OPENSSL_CRYPTO_SOURCE_COUNT)
@@ -35,7 +45,6 @@ else ()
     set(_WKC_WEB_AUDIO_DEFAULT OFF)
     set(_WKC_INDEXED_DATABASE_DEFAULT OFF)
     set(_WKC_GAMEPAD_DEFAULT OFF)
-    set(_WKC_OPENSSL_DEFINE 0)
     set(WEBCORE_OPENSSL_CRYPTO_SOURCES)
 endif ()
 
@@ -234,8 +243,6 @@ include_directories(
 add_definitions(
     -DENABLE_WKC=1
     -DWTF_PLATFORM_WKC=1
-    -DUSE_OPENSSL=${_WKC_OPENSSL_DEFINE}
-    -DOPENSSL_API_COMPAT=0x10100000L
     -DUSE_CURL=1
     -DUSE_FREETYPE=1
     -DWTF_USE_BMALLOC=0
@@ -756,7 +763,6 @@ add_library(WebKitWKC STATIC
 # third-party targets (notably BoringSSL in libwebrtc), where <openssl/...>
 # must resolve to the vendored BoringSSL headers instead.
 target_include_directories(WebKitWKC PRIVATE
-    "${WEBCORE_DIR}/crypto/openssl"
     /tmp/icu-headers
     /tmp/ssl-headers
     /tmp/curl-headers
