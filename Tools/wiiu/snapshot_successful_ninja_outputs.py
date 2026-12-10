@@ -586,9 +586,23 @@ def previous_object_policy(
             if record.get("dependency_complete") and current_metadata.get("dependency_complete"):
                 code_changed = current_metadata.get("input_hashes", {}) != old_inputs
             else:
+                # When either dependency scan is incomplete, compare every input
+                # recorded previously against its current on-disk bytes. This
+                # still catches modified headers; a source hash check catches
+                # newly added include dependencies.
+                for relative_input, previous_hash in old_inputs.items():
+                    current_input = workspace / relative_input
+                    try:
+                        if not current_input.is_file() or sha256_file(current_input) != previous_hash:
+                            code_changed = True
+                            break
+                    except OSError:
+                        code_changed = True
+                        break
                 old_source_hash = record.get("source_sha256")
                 new_source_hash = current_metadata.get("source_sha256")
-                code_changed = bool(old_source_hash and new_source_hash and old_source_hash != new_source_hash)
+                if old_source_hash and new_source_hash and old_source_hash != new_source_hash:
+                    code_changed = True
         elif old_inputs:
             # The object is no longer in the current compile database. Test the old
             # dependencies directly; missing/changed source or header bytes permit retirement.
