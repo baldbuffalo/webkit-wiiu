@@ -39,6 +39,10 @@ def parse_args() -> argparse.Namespace:
         "--object-manifest",
         help="write successful, clean WebKitWKC object paths relative to the build directory",
     )
+    parser.add_argument(
+        "--trusted-object-manifest",
+        help="WKC object paths already validated before the full build; carry them forward without rechecking",
+    )
     return parser.parse_args()
 
 
@@ -101,10 +105,25 @@ def read_graph_outputs(build_dir: Path, workspace: Path) -> set[Path]:
     return outputs
 
 
-def read_dirty_outputs(build_dir: Path, workspace: Path) -> set[Path]:
+def read_dirty_outputs(
+    build_dir: Path,
+    workspace: Path,
+    targets: set[Path] | None = None,
+) -> set[Path]:
     # Ninja's dry run identifies targets that are missing, out of date, or have
     # changed commands. It does not execute compiler or generator commands.
+    # The full-engine snapshot supplies only non-WKC object targets here, because
+    # the WKC cache was already validated before the full build started.
     command = ["ninja", "-C", str(build_dir), "-n", "-d", "explain"]
+    if targets is not None:
+        if not targets:
+            return set()
+        for target in sorted(targets):
+            try:
+                relative_target = target.relative_to(build_dir)
+            except ValueError as error:
+                raise ValueError(f"Dirty-check target is outside the build directory: {target}") from error
+            command.append(relative_target.as_posix())
     result = subprocess.run(command, cwd=workspace, text=True, capture_output=True)
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
@@ -197,6 +216,7 @@ def copy_snapshot(
     successful_outputs: set[Path],
     failed_outputs: set[Path],
     dirty_outputs: set[Path],
+    trusted_outputs: set[Path],
 ) -> tuple[int, int, int, int, int]:
     copied_files = 0
     skipped_unbuilt = 0
@@ -225,6 +245,19 @@ def copy_snapshot(
         for name in file_names:
             source_item = current / name
             destination_item = destination / source_item.relative_to(source)
+
+            # These WKC outputs came from the separately saved and validated
+            # bootstrap cache. Carry them into the cumulative full-engine cache
+            # verbatim; do not recheck their Ninja success/dirty/failure state.
+            if source_item in trusted_outputs:
+                if source_item.is_symlink():
+                    if destination_item.exists() or destination_item.is_symlink():
+                        destination_item.unlink()
+                    os.symlink(os.readlink(source_item), destination_item)
+                else:
+                    shutil.copy2(source_item, destination_item)
+                copied_files += 1
+                continue
 
             in_cmake_target_directory = (
                 "CMakeFiles" in source_item.parts
@@ -267,6 +300,10 @@ def main() -> int:
     destination = workspace_path(args.destination, workspace)
     log_path = workspace_path(args.log, workspace)
     manifest_path = workspace_path(args.object_manifest, workspace) if args.object_manifest else None
+    trusted_manifest_path = (
+        workspace_path(args.trusted_object_manifest, workspace)
+        if args.trusted_object_manifest else None
+    )
 
     for label, path in (("Build directory", build_dir), ("Cache destination", destination)):
         try:
@@ -293,10 +330,45 @@ def main() -> int:
             print(f"Refusing to replace a symlink object manifest: {manifest_path}", file=sys.stderr)
             return 2
 
+    if trusted_manifest_path is not None:
+        try:
+            trusted_manifest_path.relative_to(build_dir)
+        except ValueError:
+            print(f"Refusing trusted WKC object manifest outside the build directory: {trusted_manifest_path}", file=sys.stderr)
+            return 2
+        if trusted_manifest_path.is_symlink() or not trusted_manifest_path.is_file():
+            print(f"Trusted WKC object manifest is missing or is a symlink: {trusted_manifest_path}", file=sys.stderr)
+            return 2
+
+    trusted_outputs: set[Path] = set()
+    trusted_wkc_objects: set[Path] = set()
+    if trusted_manifest_path is not None:
+        try:
+            with trusted_manifest_path.open("r", encoding="utf-8", errors="replace") as manifest:
+                for line_number, raw_line in enumerate(manifest, 1):
+                    value = raw_line.strip()
+                    if not value:
+                        continue
+                    output = target_path(value, build_dir)
+                    try:
+                        output.relative_to(build_dir)
+                    except ValueError as error:
+                        raise ValueError(
+                            f"Trusted WKC object path escapes the build directory at line {line_number}: {value}"
+                        ) from error
+                    trusted_wkc_objects.add(output)
+                    trusted_outputs.add(output)
+                    # Ninja compiler depfiles are stored alongside each .obj.
+                    trusted_outputs.add(output.with_name(output.name + ".d"))
+            # The bootstrap archive is also produced and verified before full expansion.
+            trusted_outputs.add(build_dir / "libWebKitWKC.a")
+        except (OSError, ValueError) as error:
+            print(f"Could not read trusted WKC object manifest: {error}", file=sys.stderr)
+            return 2
+
     try:
         successful = read_successful_outputs(build_dir)
         graph_outputs = read_graph_outputs(build_dir, workspace)
-        dirty = read_dirty_outputs(build_dir, workspace)
         failed, failed_edges = read_failed_outputs(log_path, workspace, build_dir)
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
@@ -314,7 +386,27 @@ def main() -> int:
         if path.is_file() or path.is_symlink()
     }
 
-    eligible_successes = graph_files & successful - dirty - failed
+    if trusted_manifest_path is not None:
+        # Only ask Ninja to revalidate additional full-engine compiler outputs.
+        # WKC objects and their depfiles are trusted from the earlier WKC cache
+        # validation and are carried forward without a second pass.
+        full_object_targets = {
+            path for path in graph_outputs
+            if path not in trusted_outputs and path.suffix in (".obj", ".o")
+        }
+        try:
+            dirty = read_dirty_outputs(build_dir, workspace, full_object_targets)
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+    else:
+        try:
+            dirty = read_dirty_outputs(build_dir, workspace)
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+
+    eligible_successes = (graph_files - trusted_outputs) & successful - dirty - failed
     manifest_objects: list[Path] = []
     if manifest_path is not None:
         object_root = build_dir / "CMakeFiles" / "WebKitWKC.dir"
@@ -340,7 +432,7 @@ def main() -> int:
         if destination.exists():
             shutil.rmtree(destination)
         copied, skipped_unbuilt, skipped_failed, skipped_dirty, skipped_stale_compiler_outputs = copy_snapshot(
-            build_dir, destination, graph_files, successful, failed, dirty
+            build_dir, destination, graph_files, successful, failed, dirty, trusted_outputs
         )
 
         # These sidecars are control metadata, not Ninja target outputs. Preserve
@@ -358,8 +450,10 @@ def main() -> int:
             shutil.rmtree(destination, ignore_errors=True)
         return 2
 
-    print(f"Ninja build-graph output files checked: {len(graph_files)}")
-    print(f"Successful and currently clean outputs eligible for cache: {len(eligible_successes)}")
+    print(f"Ninja build-graph output files checked: {len(graph_files - trusted_outputs)}")
+    if trusted_manifest_path is not None:
+        print(f"Trusted WKC object files carried forward without rechecking: {len(trusted_wkc_objects)}")
+    print(f"Successful and currently clean new full-build outputs eligible for cache: {len(eligible_successes)}")
     if manifest_path is not None:
         print(f"Successful clean WKC object files written to manifest: {len(manifest_objects)}")
     print(f"Outputs with no successful build record excluded: {skipped_unbuilt}")

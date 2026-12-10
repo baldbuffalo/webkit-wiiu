@@ -1618,8 +1618,12 @@ jobs:
           if [ "$BUILD_OUTCOME" = "failure" ]; then
             SNAPSHOT_ARGS+=(--require-failures)
           fi
+          # The WKC cache was built and validated before full-engine expansion.
+          # Carry its manifest-listed objects forward as trusted files; only check
+          # newly compiled full-engine outputs against build-full.log and Ninja.
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-            --build-dir build --destination .cmake-build-cache --log build-full.log "${SNAPSHOT_ARGS[@]}"
+            --build-dir build --destination .cmake-build-cache --log build-full.log \
+            --trusted-object-manifest build/.wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       - name: Save full-engine CMake cache
         # Save the filtered staging snapshot, never the active build directory.
