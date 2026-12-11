@@ -1274,12 +1274,9 @@ jobs:
           # Count only existing, previously successful objects for this target
           # that its own dry-run confirms will be skipped. No unrelated graph
           # outputs, archive slots, or guessed progress counts are included.
-          reusable_objects = {
-              path for path in target_objects
-              if path.is_file()
-              and path in successful_outputs
-              and path not in pending_objects
-          }
+          reusable_objects = snapshot.verified_target_objects(
+              target_objects, successful_outputs, pending_objects, set()
+          )
           cached_wkc_objects = reusable_objects & manifest_paths
           cached_full_objects = reusable_objects - cached_wkc_objects
           full_progress_slots = len(reusable_objects)
