@@ -10,8 +10,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Keep cancellation scoped to the build job so GitHub reports the
-# native concurrency cancellation on the job, not additionally on the workflow run.
+# Keep image publication and WebKit compilation in separate concurrency groups.
+# A newer run can replace an older run without the two jobs cancelling each other.
 jobs:
   # Build the host toolchain image first. BuildKit reuses the cached Docker
   # layers, so apt installs run only when the base image or package definition
@@ -20,6 +20,9 @@ jobs:
     # Pull requests reuse the already-published toolchain image. Only trusted
     # runs rebuild/publish it, avoiding redundant Docker builds on every PR.
     if: github.event_name != 'pull_request'
+    concurrency:
+      group: webkit-wiiu-build-env-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       actions: write
