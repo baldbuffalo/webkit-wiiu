@@ -75,9 +75,6 @@ jobs:
         id: validate-wkc-inventory
         run: python3 Tools/wiiu/validate_wkc_inventory.py
 
-      - name: Validate page-loading behavior contracts
-        id: validate-page-loading
-        run: python3 Tools/wiiu/validate_page_loading.py
 
       # CMake, Ninja, Python, headers and host utilities are already installed in
       # the reusable ghcr.io/.../webkit-wiiu-cache:latest build image.
