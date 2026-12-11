@@ -1247,6 +1247,13 @@ def main() -> int:
             retired_outputs = set(change_summary.get("code_changed", []))
             retired_outputs.update(change_summary.get("renamed", []))
             retired_outputs.update(change_summary.get("target_pending", []))
+            # Also retire pending outputs that were untracked in an older cache
+            # manifest; their stale object and matching depfile must not leak
+            # back into the next cumulative snapshot.
+            retired_outputs.update(
+                path.relative_to(build_dir).as_posix()
+                for path in pending_target_objects
+            )
             legacy_carried_records = copy_untracked_previous_cache_files(
                 previous_cache, destination, retired_outputs, preserved_previous
             )
