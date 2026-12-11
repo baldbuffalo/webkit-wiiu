@@ -47,12 +47,10 @@ jobs:
         with:
           context: .
           file: .github/docker/Dockerfile.build-env
-          # Fork pull requests can read the shared cache but cannot publish
-          # packages or write Actions caches. Trusted runs publish the image.
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
           cache-from: type=gha,scope=webkit-wiiu-build-env
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=webkit-wiiu-build-env,mode=max' || '' }}
+          cache-to: type=gha,scope=webkit-wiiu-build-env,mode=max
 
   build:
     needs: build-environment
