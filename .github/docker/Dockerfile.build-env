@@ -25,3 +25,12 @@ RUN apt-get update -q \
       skopeo \
       gh \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# Fail the image build immediately if a required host utility or PPC toolchain
+# binary is missing. The WebKit job should never need to install tools itself.
+RUN set -eu; \
+    for tool in cmake ninja python3 pip3 ruby perl gperf ccache skopeo gh git curl tar make patch; do \
+      command -v "$tool" >/dev/null 2>&1 || { echo "Missing build tool: $tool" >&2; exit 1; }; \
+    done; \
+    test -x "$DEVKITPPC/bin/powerpc-eabi-g++"; \
+    test -x "$DEVKITPPC/bin/powerpc-eabi-ar"
