@@ -97,6 +97,26 @@ class TargetObjectCacheTests(unittest.TestCase):
         relative = {path.relative_to(self.build).as_posix() for path in pending}
         self.assertEqual(relative, {"CMakeFiles/WebKitWKC.dir/two.obj"})
 
+    def test_only_successful_existing_non_pending_objects_are_reusable(self) -> None:
+        relative = [
+            "CMakeFiles/WebKitWKC.dir/success.obj",
+            "CMakeFiles/WebKitWKC.dir/pending.obj",
+            "CMakeFiles/WebKitWKC.dir/failed.obj",
+            "CMakeFiles/WebKitWKC.dir/missing.obj",
+        ]
+        paths = [self.build / item for item in relative]
+        for path in paths[:3]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"object")
+        successful = set(paths)
+        reusable = cache.verified_target_objects(
+            set(paths),
+            successful,
+            {paths[1]},
+            {paths[2]},
+        )
+        self.assertEqual(reusable, {paths[0]})
+
     def test_missing_compile_database_fails_closed(self) -> None:
         (self.build / "compile_commands.json").unlink()
         with self.assertRaisesRegex(ValueError, "Compile commands database is missing"):
