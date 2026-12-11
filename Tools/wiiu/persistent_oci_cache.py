@@ -182,6 +182,232 @@ def add_path_to_tar(archive: tarfile.TarFile, path: Path, archive_name: str) -> 
         raise ValueError(f"Unsupported file type in cache directory: {path}")
 
 
+def write_blob(layout: Path, data: bytes) -> dict:
+    checksum = digest(data)
+    blob = layout / "blobs" / "sha256" / checksum
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(data)
+    return {"digest": f"sha256:{checksum}", "size": len(data)}
+
+
+def safe_skopeo_command(command: list[str]) -> list[str]:
+    safe = command.copy()
+    for flag in ("--creds", "--src-creds", "--dest-creds"):
+        if flag in safe:
+            index = safe.index(flag)
+            if index + 1 < len(safe):
+                safe[index + 1] = "<redacted>"
+    return safe
+
+
+def copy_image_to_layout(
+    source: str,
+    layout: Path,
+    reference: str,
+    *,
+    credentials: str | None = None,
+    optional: bool = False,
+) -> bool:
+    if layout.exists():
+        shutil.rmtree(layout)
+    layout.parent.mkdir(parents=True, exist_ok=True)
+    command = ["skopeo", "copy"]
+    if credentials and source.startswith("docker://"):
+        command.extend(["--src-creds", credentials])
+    command.extend([source, f"oci:{layout}:{reference}"])
+    result = run(command, check=False)
+    if result.returncode:
+        detail = result.stdout.lower()
+        missing = any(
+            token in detail
+            for token in ("manifest unknown", "name unknown", "404", "not found", "does not exist")
+        )
+        if optional and missing:
+            print(f"Optional image is not present: {source}")
+            return False
+        raise RuntimeError(
+            f"Could not copy OCI image ({result.returncode}): {' '.join(safe_skopeo_command(command))}"
+        )
+    return True
+
+
+def read_oci_image(layout: Path, reference: str) -> tuple[dict, dict, dict, dict]:
+    index_path = layout / "index.json"
+    if not index_path.is_file():
+        raise ValueError(f"OCI image layout has no index.json: {layout}")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    descriptors = index.get("manifests", [])
+    if not descriptors:
+        raise ValueError(f"OCI image has no manifest descriptors: {layout}")
+
+    descriptor = next(
+        (
+            item for item in descriptors
+            if item.get("annotations", {}).get("org.opencontainers.image.ref.name") == reference
+        ),
+        None,
+    )
+    if descriptor is None:
+        descriptor = next(
+            (
+                item for item in descriptors
+                if item.get("platform", {}).get("os") == "linux"
+                and item.get("platform", {}).get("architecture") == "amd64"
+            ),
+            descriptors[0],
+        )
+
+    manifest_digest = descriptor["digest"].split(":", 1)[1]
+    manifest_path = layout / "blobs" / "sha256" / manifest_digest
+    if not manifest_path.is_file():
+        raise ValueError(f"OCI image manifest blob is missing: {manifest_digest}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    config_digest = manifest["config"]["digest"].split(":", 1)[1]
+    config_path = layout / "blobs" / "sha256" / config_digest
+    if not config_path.is_file():
+        raise ValueError(f"OCI image config blob is missing: {config_digest}")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+
+    layers = manifest.get("layers", [])
+    diff_ids = config.get("rootfs", {}).get("diff_ids", [])
+    if len(layers) != len(diff_ids):
+        raise ValueError(
+            f"OCI image layer/config mismatch: {len(layers)} manifest layers, {len(diff_ids)} rootfs diff IDs."
+        )
+    return index, descriptor, manifest, config
+
+
+def write_oci_image(
+    layout: Path,
+    reference: str,
+    index: dict,
+    original_descriptor: dict,
+    manifest: dict,
+    config: dict,
+) -> None:
+    config_bytes = (json.dumps(config, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    config_descriptor = write_blob(layout, config_bytes)
+    config_descriptor["mediaType"] = manifest.get("config", {}).get(
+        "mediaType", OCI_CONFIG_MEDIA_TYPE
+    )
+    manifest["config"] = config_descriptor
+
+    manifest_bytes = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    manifest_descriptor = write_blob(layout, manifest_bytes)
+    manifest_descriptor["mediaType"] = manifest.get("mediaType", OCI_MANIFEST_MEDIA_TYPE)
+
+    index_descriptor = dict(original_descriptor)
+    index_descriptor.update(manifest_descriptor)
+    annotations = dict(original_descriptor.get("annotations", {}))
+    annotations["org.opencontainers.image.ref.name"] = reference
+    index_descriptor["annotations"] = annotations
+
+    new_index = {"schemaVersion": index.get("schemaVersion", 2), "manifests": [index_descriptor]}
+    if "mediaType" in index:
+        new_index["mediaType"] = index["mediaType"]
+    write_json(layout / "index.json", new_index)
+
+
+def extract_cache_layers(layout: Path, root: Path, *, only_missing: bool = False) -> int:
+    _, _, manifest, _ = read_oci_image(layout, "image")
+    restored = 0
+    for layer_descriptor in manifest.get("layers", []):
+        name = layer_descriptor.get("annotations", {}).get(CACHE_LAYER_ANNOTATION)
+        if name not in CACHE_NAMES:
+            continue
+        destination = root / "cache" / name
+        metadata_destination = root / "metadata" / f"{name}.json"
+        if only_missing and destination.is_dir() and metadata_destination.is_file():
+            continue
+
+        layer_digest = layer_descriptor["digest"].split(":", 1)[1]
+        layer_path = layout / "blobs" / "sha256" / layer_digest
+        if not layer_path.is_file():
+            raise ValueError(f"OCI cache layer is missing: {layer_digest}")
+
+        with tempfile.TemporaryDirectory(prefix=f"webkit-cache-layer-{name}-") as temporary:
+            extracted = Path(temporary)
+            with layer_path.open("rb") as stream:
+                with tarfile.open(fileobj=stream, mode="r:*") as layer:
+                    safe_extract(layer, extracted)
+
+            new_prefix = extracted / CACHE_IMAGE_PREFIX
+            cache_source = new_prefix / "cache" / name
+            metadata_source = new_prefix / "metadata" / f"{name}.json"
+            if not cache_source.is_dir():
+                # Read the previous cache-only snapshot format during migration.
+                cache_source = extracted / "cache" / name
+                metadata_source = extracted / "metadata" / f"{name}.json"
+            if not cache_source.is_dir() or not metadata_source.is_file():
+                raise ValueError(f"Cache layer {name} is missing its data or metadata.")
+
+            if destination.exists() or destination.is_symlink():
+                if destination.is_dir() and not destination.is_symlink():
+                    shutil.rmtree(destination)
+                else:
+                    destination.unlink()
+            if metadata_destination.exists() or metadata_destination.is_symlink():
+                metadata_destination.unlink()
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            metadata_destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(cache_source, destination, symlinks=True)
+            shutil.copy2(metadata_source, metadata_destination)
+            restored += 1
+    return restored
+
+
+def append_cache_layers(layout: Path, reference: str, cache_root: Path) -> None:
+    index, descriptor, manifest, config = read_oci_image(layout, reference)
+    original_layers = manifest.get("layers", [])
+    original_diff_ids = config["rootfs"]["diff_ids"]
+    kept_layers = []
+    kept_diff_ids = []
+
+    for layer_descriptor, diff_id in zip(original_layers, original_diff_ids):
+        name = layer_descriptor.get("annotations", {}).get(CACHE_LAYER_ANNOTATION)
+        if name in CACHE_NAMES:
+            continue
+        kept_layers.append(layer_descriptor)
+        kept_diff_ids.append(diff_id)
+
+    history = [
+        entry for entry in config.get("history", [])
+        if not str(entry.get("created_by", "")).startswith(CACHE_HISTORY_PREFIX)
+    ]
+
+    for name in CACHE_NAMES:
+        cache_dir = cache_root / "cache" / name
+        metadata_path = cache_root / "metadata" / f"{name}.json"
+        if not cache_dir.is_dir() or not metadata_path.is_file():
+            continue
+
+        raw, compressed = make_layer(cache_root, name)
+        layer_descriptor = write_blob(layout, compressed)
+        layer_descriptor["mediaType"] = OCI_LAYER_MEDIA_TYPE
+        layer_descriptor["annotations"] = {CACHE_LAYER_ANNOTATION: name}
+        kept_layers.append(layer_descriptor)
+        kept_diff_ids.append(f"sha256:{digest(raw)}")
+        history.append({
+            "created": OCI_CREATED,
+            "created_by": f"{CACHE_HISTORY_PREFIX}{name}",
+        })
+
+    config["rootfs"]["type"] = "layers"
+    config["rootfs"]["diff_ids"] = kept_diff_ids
+    config["history"] = history
+    manifest["layers"] = kept_layers
+    write_oci_image(layout, reference, index, descriptor, manifest, config)
+
+
+def publish_oci_layout(layout: Path, reference: str, image: str, credentials: str) -> None:
+    run([
+        "skopeo", "copy", "--dest-creds", credentials,
+        f"oci:{layout}:{reference}", f"docker://{image}",
+    ])
+
+
 def make_layer(root: Path, name: str) -> tuple[bytes, bytes]:
     raw_stream = io.BytesIO()
     cache_dir = root / "cache" / name
