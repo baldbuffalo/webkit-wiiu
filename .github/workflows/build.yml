@@ -345,10 +345,15 @@ jobs:
             "$JSC"/inspector/protocol/*.json "" > "$GEN/CombinedDomains.json"
           python3 "$JSC/inspector/scripts/generate-inspector-protocol-bindings.py" \
             --outputDir "$GEN/inspector" --framework JavaScriptCore "$GEN/CombinedDomains.json"
-          cp "$GEN"/inspector/*.h "$FWD/"
-          for source in "$GEN"/inspector/*.cpp; do
+          for source in "$GEN"/inspector/*.h "$GEN"/inspector/*.cpp; do
             [ -f "$source" ] || continue
-            cp "$source" "$FWD/"
+            destination="$FWD/$(basename "$source")"
+            # FWD is a symlink-based forwarding directory. Unlink a matching
+            # symlink before copying so generated files never overwrite upstream.
+            if [ -L "$destination" ]; then
+              rm -f "$destination"
+            fi
+            cp -f "$source" "$destination"
           done
           # WKC's static archive now includes the local Inspector backend and
           # agents, so these protocol-generated implementation files are
