@@ -799,6 +799,7 @@ target_include_directories(WebKitWKC PRIVATE
 set_property(SOURCE
     "${WEBCORE_DIR}/dom/Document.cpp"
     "${WEBCORE_DIR}/dom/DocumentFragment.cpp"
+    "${WEBCORE_DIR}/dom/ProcessingInstruction.cpp"
     APPEND PROPERTY INCLUDE_DIRECTORIES
     "/tmp/libxml-headers"
 )
