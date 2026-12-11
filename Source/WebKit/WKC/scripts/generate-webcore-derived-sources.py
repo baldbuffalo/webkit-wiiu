@@ -112,6 +112,7 @@ def validate_and_copy_generated_outputs() -> int:
         "CSSSelectorEnums.h",
         "CSSSelectorInlines.h",
         "HTTPHeaderNames.h",
+        "HTTPHeaderNames.cpp",
         "CSSValueKeywords.h",
         "NodeName.h",
         "TagName.h",
@@ -143,14 +144,14 @@ def validate_and_copy_generated_outputs() -> int:
     # would otherwise fail much later during the large PPC compile.
     node_header = GEN / "JSNode.h"
     node_header_text = node_header.read_text(encoding="utf-8")
-    if not re.search(r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNode\\b", node_header_text):
-        preview = "\\n".join(
+    if not re.search(r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNode\\b", node_header_text):
+        preview = "\n".join(
             f"{index + 1}: {line}"
             for index, line in enumerate(node_header_text.splitlines()[:160])
         )
         raise RuntimeError(
             "Generated JSNode.h does not declare JSNode, which NodeList.cpp requires. "
-            f"Header preview:\\n{preview}"
+            f"Header preview:\n{preview}"
         )
 
     # JSNodeListCustom.cpp depends on the generated JSNodeList/JSNodeListOwner
@@ -158,12 +159,12 @@ def validate_and_copy_generated_outputs() -> int:
     node_list_header = GEN / "JSNodeList.h"
     node_list_header_text = node_list_header.read_text(encoding="utf-8")
     required_node_list_declarations = (
-        r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeList\\b",
-        r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeListOwner\\b",
+        r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeList\\b",
+        r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeListOwner\\b",
     )
     for declaration in required_node_list_declarations:
         if not re.search(declaration, node_list_header_text):
-            preview = "\\n".join(
+            preview = "\n".join(
                 f"{index + 1}: {line}"
                 for index, line in enumerate(node_list_header_text.splitlines()[:160])
             )
@@ -435,6 +436,9 @@ def main() -> int:
         + parse_cmake_list(cmake_source, "WebCore_IDL_FILES")
     )
     main_idls = [WEBCORE / item for item in dict.fromkeys(main_idl_relatives)]
+    node_idl = WEBCORE / "dom" / "Node.idl"
+    if node_idl not in main_idls:
+        raise RuntimeError("Node.idl is missing from the generated WebCore main IDL set")
     node_list_idl = WEBCORE / "dom" / "NodeList.idl"
     if node_list_idl not in main_idls:
         raise RuntimeError("NodeList.idl is missing from the generated WebCore main IDL set")
