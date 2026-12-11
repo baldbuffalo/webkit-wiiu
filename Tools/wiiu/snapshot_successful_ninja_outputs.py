@@ -1140,15 +1140,18 @@ def main() -> int:
         if path.is_file() or path.is_symlink()
     }
 
-    try:
-        # Retain the general dirty-output check for generated files and other
-        # build metadata, then use the exact WebKitWKC target dry-run for every
-        # compiler object (including outputs missing from Ninja's global list).
-        dirty = read_dirty_outputs(build_dir, workspace)
-        dirty.update(pending_target_objects)
-    except (OSError, ValueError) as error:
-        print(str(error), file=sys.stderr)
-        return 2
+    if trusted_manifest_path is not None:
+        # In a full-profile cache, the exact WebKitWKC target dry-run is the
+        # authoritative dirty check for compiler objects. Bootstrap objects
+        # are already validated by the earlier manifest check.
+        dirty = set(pending_target_objects)
+    else:
+        try:
+            dirty = read_dirty_outputs(build_dir, workspace)
+            dirty.update(pending_target_objects)
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
 
     eligible_successes = (graph_files - trusted_outputs) & successful - dirty - failed
     manifest_objects: list[Path] = []
@@ -1287,6 +1290,12 @@ def main() -> int:
             )
             return 2
 
+    print(f"WebKitWKC compiler object outputs in compile database: {len(target_object_outputs)}")
+    print(f"WebKitWKC compiler object outputs still pending: {len(pending_target_objects)}")
+    print(
+        "Successful reusable WebKitWKC objects in this snapshot: "
+        f"{len((eligible_successes | trusted_outputs) & target_object_outputs)}"
+    )
     print(f"Ninja build-graph output files checked: {len(graph_files - trusted_outputs)}")
     if trusted_manifest_path is not None:
         print(f"Trusted WKC object files carried forward without rechecking: {len(trusted_wkc_objects)}")
