@@ -1,7 +1,6 @@
 name: Build WebKit WiiU (WKC)
 
 permissions:
-  actions: write
   contents: write
 
 on:
@@ -25,7 +24,6 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: read
       packages: write
     steps:
@@ -61,7 +59,6 @@ jobs:
     # published image. On trusted runs require a successful environment publish.
     if: ${{ always() && (needs.build-environment.result == 'success' || github.event_name == 'pull_request') }}
     permissions:
-      actions: write
       contents: write
       packages: write
     concurrency:
@@ -1166,9 +1163,8 @@ jobs:
 
       - name: Validate WKC outputs and create bootstrap manifest
         id: prepare-wkc-manifest
-        # The Full WebKit cache is the only restore/save cache. Keep the trusted
-        # object manifest outside build/ so cache collection never writes into
-        # the active CMake/Ninja build tree.
+        # Keep the trusted object manifest outside build/ so cache collection
+        # never writes into the active CMake/Ninja build tree.
         if: always() && steps.build-wkc.outcome != 'skipped' && steps.build-wkc.outcome != 'cancelled'
         shell: bash
         env:
@@ -1237,8 +1233,8 @@ jobs:
             --key "$CACHE_KEY" --allow-key-mismatch --github-output "$GITHUB_OUTPUT"
 
       # A miss is normal on the first run that introduces this cache, or whenever
-      # the cache key's source/toolchain inputs change. The post-job cache action saves
-      # build-webrtc after the diagnostic step has populated it.
+      # the cache key's source/toolchain inputs change. The consolidated GHCR image
+      # is updated after this build tree has been populated.
       - name: Report libwebrtc build cache status
         shell: bash
         run: |
@@ -1247,7 +1243,7 @@ jobs:
           elif [ -f build-webrtc/build.ninja ]; then
             echo "::notice::No exact libwebrtc cache hit; a compatible build directory was restored and Ninja/ccache will validate or rebuild stale outputs."
           else
-            echo "::notice::No prior libwebrtc build cache exists yet. This run will seed it; the cache is saved at job completion."
+            echo "::notice::No prior libwebrtc build cache exists yet. This run will seed it for the next workflow run."
           fi
 
       # On an exact cache hit the inputs/config are identical. Checkout restores
