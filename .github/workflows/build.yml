@@ -3,7 +3,6 @@ name: Build WebKit WiiU (WKC)
 permissions:
   actions: write
   contents: write
-  packages: write
 
 on:
   push:
@@ -18,8 +17,12 @@ jobs:
   # layers, so apt installs run only when the base image or package definition
   # changes. The WebKit build job then starts inside this prepared image.
   build-environment:
+    # Pull requests reuse the already-published toolchain image. Only trusted
+    # runs rebuild/publish it, avoiding redundant Docker builds on every PR.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: read
       packages: write
     steps:
@@ -53,6 +56,13 @@ jobs:
 
   build:
     needs: build-environment
+    # On PRs the environment job is intentionally skipped; use the latest
+    # published image. On trusted runs require a successful environment publish.
+    if: ${{ always() && (needs.build-environment.result == 'success' || github.event_name == 'pull_request') }}
+    permissions:
+      actions: write
+      contents: write
+      packages: read
     concurrency:
       group: webkit-wiiu-build-${{ github.ref }}
       cancel-in-progress: true
