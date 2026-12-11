@@ -658,8 +658,8 @@ jobs:
           set -euo pipefail
           CACHE_OUTPUT="$(mktemp)"
           trap 'rm -f "$CACHE_OUTPUT"' EXIT
-          python3 Tools/wiiu/persistent_oci_cache.py restore \\
-            --root .ghcr-cache --name cafeglsl --destination .cafeglsl-cache \\
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name cafeglsl --destination .cafeglsl-cache \
             --key "$CACHE_KEY" --github-output "$CACHE_OUTPUT"
 
           CACHE_HIT="$(sed -n 's/^cache-hit=//p' "$CACHE_OUTPUT" | tail -n 1)"
