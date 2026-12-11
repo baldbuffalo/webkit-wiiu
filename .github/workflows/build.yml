@@ -59,7 +59,7 @@ jobs:
       - name: Validate cache collector Python syntax
         shell: bash
         run: |
-          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py"
+          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py""
 
 
       # Pull the single runnable image. Its toolchain is used directly by this
@@ -151,7 +151,7 @@ jobs:
         id: cache-jsc-generated
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-${{ hashFiles('Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/wasm/wasm.json', 'Source/JavaScriptCore/generator/main.rb') }}
+          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
@@ -400,7 +400,7 @@ jobs:
               rm -f "$destination"
             fi
             cp -f "$source" "$destination"
-          done < <(find "$GITHUB_WORKSPACE/.generated-jsc-cache" -type f \\( -name '*.h' -o -name '*.cpp' \\) -print0)
+          done < <(find "$GITHUB_WORKSPACE/.generated-jsc-cache" -type f \( -name '*.h' -o -name '*.cpp' \) -print0)
 
       # The normal WebCore CMake graph generates thousands of bindings and derived
       # headers. The standalone Wii U CMake target doesn't load that graph, so invoke
@@ -437,7 +437,7 @@ jobs:
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-${{ hashFiles('Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/wasm/wasm.json', 'Source/JavaScriptCore/generator/main.rb') }}
+          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-jsc --source .generated-jsc-cache \
