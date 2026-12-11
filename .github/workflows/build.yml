@@ -232,10 +232,8 @@ jobs:
           # copies *.h out of .generated-jsc-cache).
           cp $GITHUB_WORKSPACE/.generated-jsc-combined/JSCBuiltins.h \
              $GITHUB_WORKSPACE/.generated-jsc-cache/JSCBuiltins.h
-          cp $GITHUB_WORKSPACE/.generated-jsc-combined/JSCBuiltins.h \
-             $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/JSCBuiltins.h
           echo "=== JSCBuiltins.h (combined, generated) — first 100 lines ==="
-          head -100 $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/JSCBuiltins.h
+          head -100 $GITHUB_WORKSPACE/.generated-jsc-combined/JSCBuiltins.h
 
       - name: Generate JSC derived sources (LUT tables + unicode/regex)
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
@@ -1440,7 +1438,7 @@ jobs:
 
       - name: Create full-engine cache snapshot from successful outputs
         id: prepare-full-cache-snapshot
-        if: always() && steps.build-full-engine.outcome != 'skipped' && steps.build-full-engine.outcome != 'cancelled'
+        if: always() && steps.build-full-engine.outcome != 'skipped' && steps.build-full-engine.outcome != 'cancelled' && hashFiles('build-full.log') != ''
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build-full-engine.outcome }}
