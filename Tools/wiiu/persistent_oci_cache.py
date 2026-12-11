@@ -501,24 +501,33 @@ def assemble_image(args: argparse.Namespace) -> int:
         cache_root = temporary_root / "cache-data"
         cache_root.mkdir(parents=True, exist_ok=True)
 
-        # Migrate the old cache-only snapshot first. Cache families already
-        # present in a newer combined image take precedence when both exist.
-        sources = []
-        if args.legacy_cache_image:
-            sources.append(("legacy-snapshot", args.legacy_cache_image))
+        # Prefer cache layers already present in the previous combined image.
         if args.previous_image:
-            sources.append(("previous-combined-image", args.previous_image))
-
-        for label, image_source in sources:
-            source_layout = temporary_root / label
-            if not copy_image_to_layout(
-                image_source, source_layout, "image",
-                credentials=credentials if image_source.startswith("docker://") else None,
+            previous_layout = temporary_root / "previous-combined-image"
+            if copy_image_to_layout(
+                args.previous_image, previous_layout, "image",
+                credentials=credentials if args.previous_image.startswith("docker://") else None,
                 optional=True,
             ):
-                continue
-            count = extract_cache_layers(source_layout, cache_root)
-            print(f"Recovered {count} cache families from {image_source}.")
+                count = extract_cache_layers(previous_layout, cache_root)
+                print(f"Recovered {count} cache families from the previous combined image.")
+
+        # The old cache-only tag is a one-time migration source. Read it only
+        # when the combined image is still missing one or more cache families.
+        missing_families = [
+            name for name in CACHE_NAMES
+            if not (cache_root / "cache" / name).is_dir()
+            or not (cache_root / "metadata" / f"{name}.json").is_file()
+        ]
+        if args.legacy_cache_image and missing_families:
+            legacy_layout = temporary_root / "legacy-cache-image"
+            if copy_image_to_layout(
+                args.legacy_cache_image, legacy_layout, "image",
+                credentials=credentials if args.legacy_cache_image.startswith("docker://") else None,
+                optional=True,
+            ):
+                count = extract_cache_layers(legacy_layout, cache_root, only_missing=True)
+                print(f"Migrated {count} missing cache families from the old snapshot.")
 
         append_cache_layers(base_layout, "base", cache_root)
         publish_oci_layout(base_layout, "base", args.image, credentials)
