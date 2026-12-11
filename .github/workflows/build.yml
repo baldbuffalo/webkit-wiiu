@@ -52,8 +52,8 @@ jobs:
           file: .github/docker/Dockerfile.build-env
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
-          cache-from: type=gha,scope=webkit-wiiu-build-env
-          cache-to: type=gha,scope=webkit-wiiu-build-env,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit,mode=max
 
   build:
     needs: build-environment
@@ -63,7 +63,7 @@ jobs:
     permissions:
       actions: write
       contents: write
-      packages: read
+      packages: write
     concurrency:
       group: webkit-wiiu-build-${{ github.ref }}
       cancel-in-progress: true
@@ -78,8 +78,8 @@ jobs:
       DEVKITPRO: /opt/devkitpro
       DEVKITPPC: /opt/devkitpro/devkitPPC
       WUT_ROOT:  /opt/devkitpro/wut
-      # Container workspace is deterministic for this repo; keep CCACHE_DIR in
-      # sync with the actions/cache path (.ccache, resolved against workspace).
+      # Keep ccache in the mounted workspace so the consolidated GHCR cache
+      # can restore it and collect it again after compilation.
       CCACHE_DIR: /__w/webkit-wiiu/webkit-wiiu/.ccache
       CCACHE_MAXSIZE: "3G"
 
@@ -105,7 +105,22 @@ jobs:
       - name: Validate cache collector Python syntax
         shell: bash
         run: |
-          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py"
+          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py"
+
+
+      # Pull one persistent cache image. Individual caches are restored into the
+      # workspace only when the workflow reaches their original restore point.
+      - name: Pull consolidated GHCR build cache
+        id: pull-ghcr-cache
+        shell: bash
+        env:
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:snapshot
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py pull \
+            --image "$GHCR_CACHE_IMAGE" --root .ghcr-cache \
+            --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
       - name: Inventory and audit every WKC source tree
         id: validate-wkc-inventory
@@ -127,14 +142,11 @@ jobs:
       # served from the cache.
       - name: Restore ccache
         id: cache-ccache
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: .ccache
-          key: ccache-restore-${{ github.run_id }}-${{ github.run_attempt }}
-          # Prefer per-translation-unit results from the latest full-engine build.
-          restore-keys: |
-            ccache-full-
-            ccache-
+        shell: bash
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name ccache --destination .ccache \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Install ICU headers
         run: |
@@ -177,19 +189,25 @@ jobs:
             --output /tmp/ssl-headers/WKCCACertBundle.h
           grep -q -- "BEGIN CERTIFICATE" /tmp/ssl-headers/WKCCACertBundle.h
 
-      - name: Cache generated WebCore files
+      - name: Restore generated WebCore cache
         id: cache-generated
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: .generated-cache
-          key: generated-headers-e5-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/HTTPHeaderNames.in', 'Source/WebCore/css/CSSValueKeywords.in', 'Source/WebCore/css/SVGCSSValueKeywords.in', 'Source/WebCore/page/FrameTreeSyncData.in', 'Source/WebCore/html/HTMLAttributeNames.in', 'Source/WebCore/html/HTMLTagNames.in', 'Source/WebCore/svg/svgattrs.in', 'Source/WebCore/svg/svgtags.in', 'Source/WebCore/mathml/mathattrs.in', 'Source/WebCore/mathml/mathtags.in', 'Source/WebCore/css/WebKitFontFamilyNames.in', 'Source/WebCore/css/CSSProperties.json', 'Source/WebCore/page/Settings.yaml', 'Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml', 'Source/WebCore/dom/EventInterfaces.in', 'Source/WebCore/dom/EventTargetFactory.in', 'Source/WebCore/dom/EventNames.json', 'Source/WebCore/page/QuirkBehaviors.yaml', 'Source/WebCore/page/QuirkBuildConditions.yaml', 'Source/WebCore/Scripts/GenerateQuirkBehaviors.rb', 'Source/WebCore/Scripts/QuirkBehaviorsTemplates/*.erb') }}
+        shell: bash
+        env:
+          CACHE_KEY: generated-headers-e5-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/HTTPHeaderNames.in', 'Source/WebCore/css/CSSValueKeywords.in', 'Source/WebCore/css/SVGCSSValueKeywords.in', 'Source/WebCore/page/FrameTreeSyncData.in', 'Source/WebCore/html/HTMLAttributeNames.in', 'Source/WebCore/html/HTMLTagNames.in', 'Source/WebCore/svg/svgattrs.in', 'Source/WebCore/svg/svgtags.in', 'Source/WebCore/mathml/mathattrs.in', 'Source/WebCore/mathml/mathtags.in', 'Source/WebCore/css/WebKitFontFamilyNames.in', 'Source/WebCore/css/CSSProperties.json', 'Source/WebCore/page/Settings.yaml', 'Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml', 'Source/WebCore/dom/EventInterfaces.in', 'Source/WebCore/dom/EventTargetFactory.in', 'Source/WebCore/dom/EventNames.json', 'Source/WebCore/page/QuirkBehaviors.yaml', 'Source/WebCore/page/QuirkBuildConditions.yaml', 'Source/WebCore/Scripts/GenerateQuirkBehaviors.rb', 'Source/WebCore/Scripts/QuirkBehaviorsTemplates/*.erb') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name generated-webcore --destination .generated-cache \
+            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
 
-      - name: Cache generated JSC files
+      - name: Restore generated JSC cache
         id: cache-jsc-generated
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: .generated-jsc-cache
-          key: generated-jsc-headers-${{ hashFiles('Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/wasm/wasm.json', 'Source/JavaScriptCore/generator/main.rb') }}
+        shell: bash
+        env:
+          CACHE_KEY: generated-jsc-headers-${{ hashFiles('Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/wasm/wasm.json', 'Source/JavaScriptCore/generator/main.rb') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
+            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
 
       - name: Generate HTTPHeaderNames
         if: steps.cache-generated.outputs.cache-hit != 'true'
@@ -582,35 +600,36 @@ jobs:
           grep -nE 'class[[:space:]]+(WEBCORE_EXPORT[[:space:]]+)?JSNodeList(Owner)?([[:space:]:{]|$)' \
             .generated-cache/JSNodeList.h Source/WebCore/WebCore/JSNodeList.h
 
-      # Save generator outputs before compiling. A failed compiler iteration
-      # must not force the next push to regenerate the same headers and sources.
+      # Save generated outputs before compiling so a later compiler failure
+      # does not discard successful source generation.
       - name: Save generated WebCore cache
         if: steps.cache-generated.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .generated-cache
-          key: ${{ steps.cache-generated.outputs.cache-primary-key }}
+        shell: bash
+        env:
+          CACHE_KEY: generated-headers-e5-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/HTTPHeaderNames.in', 'Source/WebCore/css/CSSValueKeywords.in', 'Source/WebCore/css/SVGCSSValueKeywords.in', 'Source/WebCore/page/FrameTreeSyncData.in', 'Source/WebCore/html/HTMLAttributeNames.in', 'Source/WebCore/html/HTMLTagNames.in', 'Source/WebCore/svg/svgattrs.in', 'Source/WebCore/svg/svgtags.in', 'Source/WebCore/mathml/mathattrs.in', 'Source/WebCore/mathml/mathtags.in', 'Source/WebCore/css/WebKitFontFamilyNames.in', 'Source/WebCore/css/CSSProperties.json', 'Source/WebCore/page/Settings.yaml', 'Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml', 'Source/WebCore/dom/EventInterfaces.in', 'Source/WebCore/dom/EventTargetFactory.in', 'Source/WebCore/dom/EventNames.json', 'Source/WebCore/page/QuirkBehaviors.yaml', 'Source/WebCore/page/QuirkBuildConditions.yaml', 'Source/WebCore/Scripts/GenerateQuirkBehaviors.rb', 'Source/WebCore/Scripts/QuirkBehaviorsTemplates/*.erb') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name generated-webcore --source .generated-cache \
+            --key "$CACHE_KEY"
 
       - name: Save generated JSC cache
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .generated-jsc-cache
-          key: ${{ steps.cache-jsc-generated.outputs.cache-primary-key }}
+        shell: bash
+        env:
+          CACHE_KEY: generated-jsc-headers-${{ hashFiles('Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/wasm/wasm.json', 'Source/JavaScriptCore/generator/main.rb') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name generated-jsc --source .generated-jsc-cache \
+            --key "$CACHE_KEY"
 
-      # Restore only cache snapshots created by the successful-output copier.
-      # Do not fall back to older raw build-tree caches, which may contain failed outputs.
+      # Restore only the successful-output snapshot created by the Ninja collector.
+      # The active build directory is still created later by its dedicated restore step.
       - name: Restore successful-only CMake cache
         id: cache-cmake-build-success
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: .cmake-build-cache
-          key: cmake-build-success-restore-${{ github.run_id }}-${{ github.run_attempt }}
-          # The full snapshot contains the successful WKC base and all successful
-          # full-engine outputs. The WKC-only snapshot cannot resume the page-engine
-          # build, so it must never be used as a fallback restore.
-          restore-keys: |
-            cmake-build-success-full-
+        shell: bash
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name cmake-build --destination .cmake-build-cache
 
       - name: Use successful-only CMake cache snapshot
         shell: bash
@@ -811,10 +830,13 @@ jobs:
 
       - name: Restore CafeGLSL Wii U runtime compiler cache
         id: cache-cafeglsl
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: .cafeglsl-cache
-          key: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
+        shell: bash
+        env:
+          CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name cafeglsl --destination .cafeglsl-cache \
+            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
 
       - name: Install CafeGLSL Wii U runtime compiler
         shell: bash
@@ -909,107 +931,13 @@ jobs:
 
       - name: Save CafeGLSL Wii U runtime compiler cache
         if: success() && steps.cache-cafeglsl.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .cafeglsl-cache
-          key: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
-
-      # Keep prior digest-keyed CafeGLSL cache entries; do not delete saved caches.
-
-      # Keep only the cache for the CafeGLSL image currently selected by :latest.
-      # Save/verify the replacement first, then remove older digest-keyed entries.
-      - name: Delete outdated CafeGLSL runtime compiler caches
-        if: success()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_API_URL: ${{ github.api_url }}
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_REF: ${{ github.ref }}
-          GH_BRANCH: ${{ github.head_ref || github.ref_name }}
-          GH_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
-          GH_RUN_NUMBER: ${{ github.run_number }}
-          GH_WORKFLOW_PATH: .github/workflows/build.yml
-          CURRENT_CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
         shell: bash
+        env:
+          CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          api = os.environ['GH_API_URL'].rstrip('/')
-          repo = os.environ['GH_REPOSITORY']
-          token = os.environ['GH_TOKEN']
-          ref = os.environ['GH_REF']
-          branch = os.environ['GH_BRANCH']
-          pr_number = os.environ['GH_PR_NUMBER'].strip()
-          current_number = int(os.environ['GH_RUN_NUMBER'])
-          workflow_path = os.environ['GH_WORKFLOW_PATH']
-          current_key = os.environ['CURRENT_CACHE_KEY']
-          headers = {
-              'Accept': 'application/vnd.github+json',
-              'Authorization': f'Bearer {token}',
-              'X-GitHub-Api-Version': '2022-11-28',
-          }
-
-          def request(method, path):
-              req = urllib.request.Request(api + path, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=30) as response:
-                  body = response.read()
-                  return json.loads(body) if body else {}
-
-          # An older run may still be finishing its cancellation. Never let it
-          # delete the cache just created for a newer run.
-          query = urllib.parse.urlencode({'branch': branch, 'per_page': 100})
-          runs = request('GET', f'/repos/{repo}/actions/runs?{query}').get('workflow_runs', [])
-          newer = []
-          for run in runs:
-              if run.get('path') != workflow_path or int(run.get('run_number', 0)) <= current_number:
-                  continue
-              if pr_number:
-                  same_ref = any(str(item.get('number', '')) == pr_number for item in run.get('pull_requests', []))
-              else:
-                  same_ref = run.get('head_branch') == branch
-              if same_ref:
-                  newer.append(run)
-          if newer:
-              newest = max(newer, key=lambda item: int(item.get('run_number', 0)))
-              print(f"Skipping cache cleanup; newer run #{newest.get('run_number')} owns this ref.")
-              raise SystemExit(0)
-
-          caches = []
-          for page in range(1, 101):
-              query = urllib.parse.urlencode({'ref': ref, 'per_page': 100, 'page': page})
-              payload = request('GET', f'/repos/{repo}/actions/caches?{query}')
-              batch = payload.get('actions_caches', [])
-              caches.extend(batch)
-              if len(batch) < 100:
-                  break
-
-          current_exists = any(item.get('key') == current_key for item in caches)
-          if not current_exists:
-              print(f'::warning::Current CafeGLSL cache {current_key} was not found for {ref}; leaving older caches untouched.')
-              raise SystemExit(0)
-
-          obsolete = [item for item in caches if str(item.get('key', '')).startswith('cafeglsl-wiiu-') and item.get('key') != current_key]
-          removed = 0
-          for item in obsolete:
-              cache_id = int(item['id'])
-              try:
-                  request('DELETE', f'/repos/{repo}/actions/caches/{cache_id}')
-                  removed += 1
-                  print(f"Deleted obsolete CafeGLSL cache {item.get('key')} (id {cache_id}).")
-              except urllib.error.HTTPError as error:
-                  if error.code == 404:
-                      removed += 1
-                      continue
-                  print(f'::warning::Could not delete CafeGLSL cache {cache_id}: HTTP {error.code}')
-          print(f'Removed {removed} obsolete CafeGLSL cache(s); retained {current_key}.')
-          PY
-
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name cafeglsl --source .cafeglsl-cache \
+            --key "$CACHE_KEY"
 
       - name: Configure (CMake)
         shell: bash
@@ -1300,12 +1228,13 @@ jobs:
 
       - name: Restore libwebrtc build
         id: cache-webrtc
-        uses: actions/cache/restore@v5.0.4
-        with:
-          path: build-webrtc
-          key: libwebrtc-wiiu-${{ hashFiles('Source/ThirdParty/libwebrtc/Source/**/*', 'Tools/wiiu/libwebrtc/**/*', 'Source/WebKit/WKC/cmake/WebRTCPlatform.cmake', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py') }}
-          restore-keys: |
-            libwebrtc-wiiu-
+        shell: bash
+        env:
+          CACHE_KEY: libwebrtc-wiiu-${{ hashFiles('Source/ThirdParty/libwebrtc/Source/**/*', 'Tools/wiiu/libwebrtc/**/*', 'Source/WebKit/WKC/cmake/WebRTCPlatform.cmake', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name libwebrtc --destination build-webrtc \
+            --key "$CACHE_KEY" --allow-key-mismatch --github-output "$GITHUB_OUTPUT"
 
       # A miss is normal on the first run that introduces this cache, or whenever
       # the cache key's source/toolchain inputs change. The post-job cache action saves
@@ -1682,12 +1611,12 @@ jobs:
             --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
 
       - name: Save full-engine CMake cache
-        # Save the filtered staging snapshot, never the active build directory.
+        # Merge the filtered staging snapshot, never the active build directory.
         if: always() && steps.prepare-full-cache-snapshot.outcome == 'success'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .cmake-build-cache-next
-          key: cmake-build-success-full-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name cmake-build --source .cmake-build-cache-next
 
       # Publish the successfully built page engine as a public release asset.
       # GitHub Actions artifacts are not a reliable cross-repository download
@@ -1821,21 +1750,36 @@ jobs:
 
       - name: Save libwebrtc build cache before failure gate
         if: steps.cache-webrtc.outputs.cache-hit != 'true' && steps.build-webrtc.outcome != 'skipped'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: build-webrtc
-          key: libwebrtc-wiiu-${{ hashFiles('Source/ThirdParty/libwebrtc/Source/**/*', 'Tools/wiiu/libwebrtc/**/*', 'Source/WebKit/WKC/cmake/WebRTCPlatform.cmake', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py') }}
+        shell: bash
+        env:
+          CACHE_KEY: libwebrtc-wiiu-${{ hashFiles('Source/ThirdParty/libwebrtc/Source/**/*', 'Tools/wiiu/libwebrtc/**/*', 'Source/WebKit/WKC/cmake/WebRTCPlatform.cmake', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py') }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name libwebrtc --source build-webrtc \
+            --key "$CACHE_KEY" --optional
 
-      # ccache stores successful compiler results as each translation unit finishes;
-      # failed compilations are not added to ccache. GitHub cache entries are immutable,
-      # so publish an attempt-specific snapshot after the build stages exit (including
-      # on failure), then restore the newest full snapshot at the start of the next run.
+      # ccache records only successful compiler results. Merge it even after a
+      # failed build so the next run can reuse every translation unit that passed.
       - name: Save compiler cache after full build
         if: always() && steps.build-wkc.outcome != 'skipped'
-        uses: actions/cache/save@v5.0.4
-        with:
-          path: .ccache
-          key: ccache-full-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name ccache --source .ccache --optional
+
+      # Publish the merged image once. The BuildKit cache for the environment image
+      # uses a separate tag in this same GHCR package.
+      - name: Publish consolidated GHCR build cache
+        if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
+        shell: bash
+        env:
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:snapshot
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py publish \
+            --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
+            --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
       - name: Collect output
         run: |
