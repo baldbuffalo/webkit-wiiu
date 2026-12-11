@@ -1137,6 +1137,7 @@ def main() -> int:
                         raise ValueError(
                             f"Trusted WKC object path escapes the build directory at line {line_number}: {value}"
                         ) from error
+                    trusted_wkc_objects.add(output)
                     # This is an inventory of bootstrap target paths, not an
                     # unconditional trust list. The expanded full-profile Ninja
                     # graph may change commands or dependencies; its success log
