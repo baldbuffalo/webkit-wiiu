@@ -144,7 +144,7 @@ def validate_and_copy_generated_outputs() -> int:
     # would otherwise fail much later during the large PPC compile.
     node_header = GEN / "JSNode.h"
     node_header_text = node_header.read_text(encoding="utf-8")
-    if not re.search(r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNode\\b", node_header_text):
+    if not re.search(r"\bclass\s+(?:WEBCORE_EXPORT\s+)?JSNode\b", node_header_text):
         preview = "\n".join(
             f"{index + 1}: {line}"
             for index, line in enumerate(node_header_text.splitlines()[:160])
@@ -170,7 +170,7 @@ def validate_and_copy_generated_outputs() -> int:
             )
             raise RuntimeError(
                 "Generated JSNodeList.h is missing required declaration "
-                f"{declaration}. Generated header preview:\\n{preview}"
+                f"{declaration}. Generated header preview:\n{preview}"
             )
 
     copied = copy_generated_headers_and_sources()
