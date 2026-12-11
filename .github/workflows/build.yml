@@ -50,26 +50,27 @@ jobs:
           context: .
           file: .github/docker/Dockerfile.build-env
           load: true
-          tags: localhost/webkit-wiiu-build-env:toolchain-base
+          tags: localhost/webkit-wiiu-cache:toolchain-base
           # BuildKit's registry cache is a special cache manifest rather than a
           # runnable image layer. The actual toolchain and WebKit caches are
           # consolidated into :latest by the following OCI merge step.
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit,mode=max
 
       - name: Export the freshly built toolchain image for OCI assembly
         shell: bash
         run: |
           set -euo pipefail
-          docker save localhost/webkit-wiiu-build-env:toolchain-base \
+          docker save localhost/webkit-wiiu-cache:toolchain-base \
             -o "$GITHUB_WORKSPACE/toolchain-base.docker.tar"
           test -s "$GITHUB_WORKSPACE/toolchain-base.docker.tar"
 
       - name: Merge the toolchain and existing caches into one GHCR image
         shell: bash
         env:
-          GHCR_RUNTIME_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
-          GHCR_LEGACY_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
+          GHCR_RUNTIME_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
+          GHCR_PREVIOUS_RUNTIME_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
+          GHCR_LEGACY_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:snapshot
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -78,14 +79,26 @@ jobs:
             -v "$GITHUB_WORKSPACE:/workspace" \
             -w /workspace \
             --entrypoint python3 \
-            localhost/webkit-wiiu-build-env:toolchain-base \
+            localhost/webkit-wiiu-cache:toolchain-base \
             Tools/wiiu/persistent_oci_cache.py assemble \
               --base-image docker-archive:/workspace/toolchain-base.docker.tar \
-              --previous-image "docker://$GHCR_RUNTIME_IMAGE" \
+              --previous-image "docker://$GHCR_PREVIOUS_RUNTIME_IMAGE" \
               --legacy-cache-image "docker://$GHCR_LEGACY_CACHE_IMAGE" \
               --image "$GHCR_RUNTIME_IMAGE" \
               --username "$GHCR_USERNAME" \
               --password "$GHCR_TOKEN"
+
+      - name: Remove the obsolete separate build environment package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh api --method DELETE "/user/packages/container/webkit-wiiu-build-env" >/dev/null 2>&1; then
+            echo "Removed obsolete webkit-wiiu-build-env package."
+          else
+            echo "::warning::The consolidated image is published in webkit-wiiu-cache, but GitHub did not allow automatic deletion of webkit-wiiu-build-env. Delete that obsolete package manually."
+          fi
 
   build:
     needs: build-environment
@@ -100,7 +113,7 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
+      image: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1799,7 +1812,7 @@ jobs:
         if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
         shell: bash
         env:
-          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
