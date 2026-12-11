@@ -104,15 +104,28 @@ def pull_cache(args: argparse.Namespace) -> int:
     if any(root.iterdir()):
         raise ValueError(f"Cache staging directory is not empty: {root}")
 
-    with tempfile.TemporaryDirectory(prefix="webkit-cache-pull-") as temporary:
-        layout = Path(temporary) / "oci"
-        source = f"docker://{args.image}"
-        credentials = f"{args.username}:{args.password}"
-        if not copy_image_to_layout(source, layout, "image", credentials=credentials, optional=True):
-            print(f"No consolidated toolchain/cache image exists yet at {args.image}; starting with empty cache storage.")
-            return 0
-        layer_count = extract_cache_layers(layout, root)
-        print(f"Pulled the combined GHCR image and restored {layer_count} cache families into staged storage.")
+    # The job is already running inside the combined image. Its cache layers
+    # are mounted at this path by the container runtime, so do not download
+    # the same image a second time just to extract its cache directories.
+    embedded_root = Path("/") / CACHE_IMAGE_PREFIX
+    embedded_cache = embedded_root / "cache"
+    embedded_metadata = embedded_root / "metadata"
+    restored = 0
+
+    for name in CACHE_NAMES:
+        cache_source = embedded_cache / name
+        metadata_source = embedded_metadata / f"{name}.json"
+        if not cache_source.is_dir() or not metadata_source.is_file():
+            continue
+        destination = root / "cache" / name
+        metadata_destination = root / "metadata" / f"{name}.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        metadata_destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(cache_source, destination, symlinks=True)
+        shutil.copy2(metadata_source, metadata_destination)
+        restored += 1
+
+    print(f"Copied {restored} cache families from the pulled runnable image into workflow staging.")
     return 0
 
 
@@ -297,10 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     pull = subparsers.add_parser("pull", help="pull the consolidated GHCR image into local cache staging")
-    pull.add_argument("--image", required=True)
     pull.add_argument("--root", required=True)
-    pull.add_argument("--username", required=True)
-    pull.add_argument("--password", required=True)
     pull.set_defaults(function=pull_cache)
 
     restore = subparsers.add_parser("restore", help="restore one cache at its workflow restore point")
