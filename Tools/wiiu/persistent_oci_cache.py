@@ -90,7 +90,13 @@ def safe_extract(layer: tarfile.TarFile, destination: Path) -> None:
         if member.issym() or member.islnk():
             link = PurePosixPath(member.linkname)
             if link.is_absolute():
-                raise ValueError(f"Absolute link in cache image: {member.name}")
+                # Absolute symbolic links are valid cache contents (for example,
+                # a venv's python3 link to /usr/bin/python3). Preserve the link;
+                # it is not dereferenced while copying cache files. Absolute hard
+                # links are not needed and are rejected.
+                if member.islnk():
+                    raise ValueError(f"Absolute hard link in cache image: {member.name}")
+                continue
             link_base = target.parent if member.issym() else root
             linked = (link_base / Path(*link.parts)).resolve()
             if linked != root and root not in linked.parents:
