@@ -159,8 +159,8 @@ def validate_and_copy_generated_outputs() -> int:
     node_list_header = GEN / "JSNodeList.h"
     node_list_header_text = node_list_header.read_text(encoding="utf-8")
     required_node_list_declarations = (
-        r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeList\\b",
-        r"\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeListOwner\\b",
+        r"\bclass\s+(?:WEBCORE_EXPORT\s+)?JSNodeList\b",
+        r"\bclass\s+(?:WEBCORE_EXPORT\s+)?JSNodeListOwner\b",
     )
     for declaration in required_node_list_declarations:
         if not re.search(declaration, node_list_header_text):
