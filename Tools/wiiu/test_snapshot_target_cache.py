@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -96,6 +97,19 @@ class TargetObjectCacheTests(unittest.TestCase):
             )
         relative = {path.relative_to(self.build).as_posix() for path in pending}
         self.assertEqual(relative, {"CMakeFiles/WebKitWKC.dir/two.obj"})
+
+    def test_cmake_regeneration_blocks_cache_audit(self) -> None:
+        outputs = cache.read_target_object_outputs(self.build, self.workspace)
+        result = SimpleNamespace(
+            returncode=0,
+            stdout="[0/1] Re-running CMake...\\n",
+            stderr="",
+        )
+        with patch.object(cache.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, "CMake regeneration is still scheduled"):
+                cache.read_target_pending_objects(
+                    self.build, self.workspace, outputs, "WebKitWKC"
+                )
 
     def test_only_successful_existing_non_pending_objects_are_reusable(self) -> None:
         relative = [

@@ -189,9 +189,20 @@ def read_target_pending_objects(
         detail = result.stderr.strip() or result.stdout.strip()
         raise ValueError(f"Could not inspect pending outputs for Ninja target {target}: {detail}")
 
+    combined_output = result.stdout + "\n" + result.stderr
+    if re.search(
+        r"(?:Re-running CMake|RERUN_CMAKE|cmake_check_build_system)",
+        combined_output,
+        re.IGNORECASE,
+    ):
+        raise ValueError(
+            "CMake regeneration is still scheduled after the explicit configure; "
+            "the target dry-run cannot be used as a cache audit."
+        )
+
     pending: set[Path] = set()
     object_pattern = re.compile(r"Building (?:C|CXX) object (.+?\.(?:obj|o))(?:\s|$)")
-    for line in (result.stdout + "\n" + result.stderr).splitlines():
+    for line in combined_output.splitlines():
         match = object_pattern.search(line)
         if not match:
             continue

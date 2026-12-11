@@ -1196,6 +1196,7 @@ jobs:
             -DWKC_ENABLE_WEBGL=ON \
             -DWKC_ENABLE_WEBGPU=OFF \
             -DWKC_ENABLE_WEBRTC_API=OFF \
+            -DCMAKE_SUPPRESS_REGENERATION:BOOL=ON \
           > build-full-configure.log 2>&1
           CONFIG_STATUS=$?
           set -e
@@ -1211,6 +1212,14 @@ jobs:
             grep -A5 -iE 'CMake Error|FATAL|Error' build-full-configure.log | head -100 || true
             tail -n 60 build-full-configure.log || true
             echo "::error::Full WebKit page-engine configuration failed; refusing to publish the bootstrap archive as the engine."
+            exit 1
+          fi
+
+          # This workflow has just configured the complete CMake graph explicitly.
+          # Do not let Ninja silently regenerate it after the cache audit: that would
+          # invalidate the dry-run result and could compile already-counted objects.
+          if ! grep -qx 'CMAKE_SUPPRESS_REGENERATION:BOOL=ON' build/CMakeCache.txt; then
+            echo "::error::CMake regeneration suppression is not enabled for the audited full-build graph."
             exit 1
           fi
 
@@ -1377,7 +1386,7 @@ jobs:
                   match = progress.match(line)
                   if match:
                       description = match.group(4)
-                      if "Re-checking globbed directories" in description or "Re-running CMake" in description:
+                      if "Re-checking globbed directories" in description:
                           continue
                       current = int(match.group(2)) + offset
                       total = int(match.group(3)) + offset
