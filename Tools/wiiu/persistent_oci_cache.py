@@ -43,7 +43,13 @@ def run(command: list[str], *, check: bool = True) -> subprocess.CompletedProces
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if check and result.returncode:
-        raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}")
+        safe_command = command.copy()
+        for flag in ("--creds", "--src-creds", "--dest-creds"):
+            if flag in safe_command:
+                index = safe_command.index(flag)
+                if index + 1 < len(safe_command):
+                    safe_command[index + 1] = "<redacted>"
+        raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(safe_command)}")
     return result
 
 
@@ -100,7 +106,7 @@ def pull_cache(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="webkit-cache-pull-") as temporary:
         layout = Path(temporary) / "oci"
         inspect = run(
-            ["skopeo", "inspect", "--creds", credentials, source],
+            ["skopeo", "inspect", "--creds", credentials, "--format", "{{.Digest}}", source],
             check=False,
         )
         if inspect.returncode:
