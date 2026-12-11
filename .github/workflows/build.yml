@@ -797,23 +797,31 @@ jobs:
           else
             echo "::warning::ccache is unavailable in this runner container; configuring a direct compiler build."
           fi
-          # libwebrtc is validated by the standalone feature build below; keep it out of this bootstrap archive.
-          cmake -S $GITHUB_WORKSPACE/Source/WebKit/WKC -B build \
-            -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake \
-            -DCMAKE_BUILD_TYPE=Release \
-            "${CMAKE_LAUNCHER_FLAGS[@]}" \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DWKC_ENABLE_FULL_WEBCORE=OFF \
-            -DWKC_ENABLE_WEB_AUDIO=OFF \
-            -DWKC_ENABLE_INDEXED_DATABASE=ON \
-            -DWKC_ENABLE_GAMEPAD=ON \
-            -DWKC_ENABLE_NOTIFICATIONS=ON \
-            -DWKC_ENABLE_WEBRTC_API=OFF \
-            -DWKC_ENABLE_WEB_INSPECTOR=ON \
-            -DWKC_ENABLE_WEBGL=ON \
-            -DWKC_ENABLE_WEBGPU=OFF \
-            -DWKC_ENABLE_WEBASSEMBLY=OFF
+          # The saved CMake cache is already expanded to the full WebCore profile
+          # after a full-engine attempt. Do not downgrade that cache to the bootstrap
+          # source set: switching OFF and then back ON changes the Ninja graph and
+          # makes previously cached full-WebKit objects rebuild on every run.
+          if [ -s build/CMakeCache.txt ] && grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt; then
+            echo "Restored full-WebCore CMake configuration; preserving it for incremental resume."
+          else
+            # libwebrtc is validated by the standalone feature build below; keep it out of this bootstrap archive.
+            cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B build \
+              -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
+              -DCMAKE_BUILD_TYPE=Release \
+              "${CMAKE_LAUNCHER_FLAGS[@]}" \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              -DWKC_ENABLE_FULL_WEBCORE=OFF \
+              -DWKC_ENABLE_WEB_AUDIO=OFF \
+              -DWKC_ENABLE_INDEXED_DATABASE=ON \
+              -DWKC_ENABLE_GAMEPAD=ON \
+              -DWKC_ENABLE_NOTIFICATIONS=ON \
+              -DWKC_ENABLE_WEBRTC_API=OFF \
+              -DWKC_ENABLE_WEB_INSPECTOR=ON \
+              -DWKC_ENABLE_WEBGL=ON \
+              -DWKC_ENABLE_WEBGPU=OFF \
+              -DWKC_ENABLE_WEBASSEMBLY=OFF
+          fi
           ccache --zero-stats || true
 
       # Keep WebGL explicitly enabled in the bootstrap configure as well as the
@@ -977,9 +985,42 @@ jobs:
             CACHE_STATE="$(cat .cache-manifests/wkc-preflight-objects-safe)"
           fi
 
-          # Skip the bootstrap target on a verified unchanged cache. The full
-          # build will reuse these objects and add the missing WebCore sources.
-          if [ "$CACHE_STATE" = "unchanged" ] && [ -s build/libWebKitWKC.a ]; then
+          FULL_PROFILE_CACHE=false
+          if [ -s build/CMakeCache.txt ] && grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt; then
+            FULL_PROFILE_CACHE=true
+          fi
+
+          if [ "$FULL_PROFILE_CACHE" = "true" ]; then
+            # Keep the restored full-profile graph intact. Validate/build only the
+            # manifest-listed bootstrap objects here; the full-engine step below
+            # owns all remaining WebCore objects and applies the cumulative offset.
+            if [ ! -s build/.wkc-bootstrap-objects ] || [ ! -s build/libWebKitWKC.a ]; then
+              echo "::error::The restored full-profile cache is missing its bootstrap object manifest or archive."
+              exit 1
+            fi
+            mapfile -t BOOTSTRAP_TARGETS < build/.wkc-bootstrap-objects
+            if [ "${#BOOTSTRAP_TARGETS[@]}" -eq 0 ]; then
+              echo "::error::The restored full-profile bootstrap object manifest is empty."
+              exit 1
+            fi
+            echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
+            echo "wkc_cache_mode=full-profile" >> "$GITHUB_OUTPUT"
+            if [ "$CACHE_STATE" = "unchanged" ]; then
+              echo "Bootstrap WKC objects are unchanged; leaving the restored full-profile cache intact."
+              : > build.log
+              BUILD_STATUS=0
+            else
+              echo "Validating only the ${#BOOTSTRAP_TARGETS[@]} bootstrap object targets; full-only objects are deferred to the full-engine step."
+              set +e
+              set -o pipefail
+              BUILD_JOBS="$(nproc)"
+              if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
+              ninja -C build -j "$BUILD_JOBS" -k 1 "${BOOTSTRAP_TARGETS[@]}" 2>&1 | tee build.log
+              BUILD_STATUS=${PIPESTATUS[0]}
+              set -e
+            fi
+          elif [ "$CACHE_STATE" = "unchanged" ] && [ -s build/libWebKitWKC.a ]; then
+            # Bootstrap-only cache: retain the existing fast path.
             echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
             echo "WKC files unchanged: skipping WKC file build and reusing the files saved in cache"
             : > build.log
@@ -1000,7 +1041,7 @@ jobs:
             set -e
           fi
           if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "::error::WebKit WKC compilation failed (exit $BUILD_STATUS); refusing to package an incomplete libWebKitWKC.a."
+            echo "::error::WebKit WKC/bootstrap object compilation failed (exit $BUILD_STATUS)."
             exit "$BUILD_STATUS"
           fi
 
@@ -1044,7 +1085,7 @@ jobs:
       # The object manifest was generated from successful, clean Ninja outputs
       # by the snapshot step. Preserve only the verified bootstrap archive here.
       - name: Preserve successful WKC bootstrap archive
-        if: steps.build-wkc.outcome == 'success'
+        if: steps.build-wkc.outcome == 'success' && steps.build-wkc.outputs.wkc_cache_mode != 'full-profile'
         shell: bash
         run: |
           test -s .cache-manifests/wkc-bootstrap-objects
