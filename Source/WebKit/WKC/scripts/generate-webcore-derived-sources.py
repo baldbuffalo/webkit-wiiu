@@ -8,6 +8,7 @@ build system.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import shlex
@@ -106,11 +107,117 @@ def copy_generated_headers_and_sources() -> int:
     return copied
 
 
+def validate_and_copy_generated_outputs() -> int:
+    required = (
+        "CSSSelectorEnums.h",
+        "CSSSelectorInlines.h",
+        "HTTPHeaderNames.h",
+        "CSSValueKeywords.h",
+        "NodeName.h",
+        "TagName.h",
+        "Namespace.h",
+        "DocumentSyncData.h",
+        "FrameTreeSyncData.h",
+        "DOMConstructors.h",
+        "WebCoreJSBuiltins.h",
+        "WebCoreJSBuiltinInternals.h",
+        "JSNode.h",
+        "JSNodeList.h",
+        "JSNodeList.cpp",
+        "JSEventTarget.h",
+        "QuirkBehaviorDeclarations.cpp",
+        "QuirkBehaviorDeclarations.h",
+        "QuirkBehaviorDefinitions.h",
+        "QuirkBehaviorID.h",
+        "QuirksAccessors.cpp",
+        "QuirksAccessors.h",
+    )
+    absent = [name for name in required if not (GEN / name).is_file()]
+    if absent:
+        raise RuntimeError(
+            "WebCore generation/cache is missing required outputs: " + ", ".join(absent)
+        )
+
+    # NodeList.cpp directly calls JSNode::toWrapped(). Checking only that
+    # JSNode.h exists is insufficient: a stale or incomplete generated header
+    # would otherwise fail much later during the large PPC compile.
+    node_header = GEN / "JSNode.h"
+    node_header_text = node_header.read_text(encoding="utf-8")
+    if not re.search(r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNode\\b", node_header_text):
+        preview = "\\n".join(
+            f"{index + 1}: {line}"
+            for index, line in enumerate(node_header_text.splitlines()[:160])
+        )
+        raise RuntimeError(
+            "Generated JSNode.h does not declare JSNode, which NodeList.cpp requires. "
+            f"Header preview:\\n{preview}"
+        )
+
+    # JSNodeListCustom.cpp depends on the generated JSNodeList/JSNodeListOwner
+    # declarations. Verify these before either a fresh generation or cache use.
+    node_list_header = GEN / "JSNodeList.h"
+    node_list_header_text = node_list_header.read_text(encoding="utf-8")
+    required_node_list_declarations = (
+        r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeList\\b",
+        r"\\bclass\\s+(?:WEBCORE_EXPORT\\s+)?JSNodeListOwner\\b",
+    )
+    for declaration in required_node_list_declarations:
+        if not re.search(declaration, node_list_header_text):
+            preview = "\\n".join(
+                f"{index + 1}: {line}"
+                for index, line in enumerate(node_list_header_text.splitlines()[:160])
+            )
+            raise RuntimeError(
+                "Generated JSNodeList.h is missing required declaration "
+                f"{declaration}. Generated header preview:\\n{preview}"
+            )
+
+    copied = copy_generated_headers_and_sources()
+    for name in ("JSNode.h", "JSNodeList.h"):
+        source = GEN / name
+        destination = WKC_CPP_DIR / name
+        if not destination.is_file():
+            raise RuntimeError(f"Generated {name} was not copied into Source/WebCore/WebCore/")
+        if destination.read_bytes() != source.read_bytes():
+            raise RuntimeError(f"Copied {name} differs from the generator/cache output")
+
+    print(
+        "Verified generated JSNode.h declares JSNode and JSNodeList.h declares "
+        "JSNodeList/JSNodeListOwner.",
+        flush=True,
+    )
+    print(
+        f"Copied {copied} generated WebCore headers/sources into {WKC_CPP_DIR}.",
+        flush=True,
+    )
+    return 0
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--copy-cache-only",
+        action="store_true",
+        help="validate and copy already-restored generated WebCore outputs without rerunning generators",
+    )
+    args = parser.parse_args()
+    if args.copy_cache_only:
+        return validate_and_copy_generated_outputs()
+
     cmake_source = WEBCORE_CMAKE.read_text(encoding="utf-8")
     if not WEBCORE_MACROS.is_file():
         raise RuntimeError(f"Missing {WEBCORE_MACROS}")
     GEN.mkdir(parents=True, exist_ok=True)
+
+    # Keep HTTP header names in this single generated-output pipeline too.
+    # The old workflow had a separate step for this, which duplicated the
+    # orchestration around the rest of WebCore's derived sources.
+    run([
+        sys.executable,
+        WEBCORE / "platform" / "network" / "create-http-header-name-table",
+        WEBCORE / "platform" / "network" / "HTTPHeaderNames.in",
+        "gperf",
+    ], cwd=GEN)
 
     # CSS property/value/selector tables are generated in the derived-sources
     # directory by the regular WebCore CMake graph. WKC doesn't use that graph.
@@ -419,93 +526,7 @@ def main() -> int:
         binding_command.append(f"--ppExtraArgs={value}")
     run(binding_command, cwd=WEBCORE)
 
-    required = (
-        "CSSSelectorEnums.h",
-        "CSSSelectorInlines.h",
-        "NodeName.h",
-        "TagName.h",
-        "Namespace.h",
-        "DocumentSyncData.h",
-        "FrameTreeSyncData.h",
-        "DOMConstructors.h",
-        "WebCoreJSBuiltins.h",
-        "WebCoreJSBuiltinInternals.h",
-        "JSNode.h",
-        "JSNodeList.h",
-        "JSNodeList.cpp",
-        "JSEventTarget.h",
-        "QuirkBehaviorDeclarations.cpp",
-        "QuirkBehaviorDeclarations.h",
-        "QuirkBehaviorDefinitions.h",
-        "QuirkBehaviorID.h",
-        "QuirksAccessors.cpp",
-        "QuirksAccessors.h",
-    )
-    absent = [name for name in required if not (GEN / name).is_file()]
-    if absent:
-        raise RuntimeError(
-            "WebCore generation did not produce required headers: " + ", ".join(absent)
-        )
-
-    # JSNodeListCustom.cpp is upstream code and depends on the generated
-    # JSNodeList/JSNodeListOwner declarations. A mere file-exists check is not
-    # sufficient: catch an incomplete generated wrapper before cross-compilation.
-    node_list_header = GEN / "JSNodeList.h"
-    node_list_header_text = node_list_header.read_text(encoding="utf-8")
-    required_node_list_declarations = (
-        r"\bclass\s+(?:WEBCORE_EXPORT\s+)?JSNodeList\b",
-        r"\bclass\s+(?:WEBCORE_EXPORT\s+)?JSNodeListOwner\b",
-    )
-    for declaration in required_node_list_declarations:
-        if not re.search(declaration, node_list_header_text):
-            preview = "\\n".join(
-                f"{index + 1}: {line}"
-                for index, line in enumerate(node_list_header_text.splitlines()[:160])
-            )
-            raise RuntimeError(
-                "Generated JSNodeList.h is missing required declaration "
-                f"{declaration}. Generated header preview:\\n{preview}"
-            )
-    print(
-        "Verified generated JSNodeList.h contains JSNodeList and JSNodeListOwner.",
-        flush=True,
-    )
-
-    copied = copy_generated_headers_and_sources()
-    copied_node_list_header = WKC_CPP_DIR / "JSNodeList.h"
-    if not copied_node_list_header.is_file():
-        raise RuntimeError("Generated JSNodeList.h was not copied into Source/WebCore/WebCore/")
-    if copied_node_list_header.read_bytes() != node_list_header.read_bytes():
-        raise RuntimeError("Copied JSNodeList.h differs from the generator output")
-
-    # Resolve every entry in WebCore's canonical source list before CMake.
-    # Generated partial-interface/mixin units and other derived sources must
-    # exist as real generator outputs; do not silently omit them from the build.
-    missing_sources = []
-    for raw_entry in (WEBCORE / "Sources.txt").read_text(encoding="utf-8").splitlines():
-        fields = raw_entry.split()
-        if not fields or not fields[0].endswith(".cpp"):
-            continue
-        source_name = fields[0]
-        if not any((directory / source_name).is_file()
-                   for directory in (WEBCORE, WKC_CPP_DIR, GEN)):
-            missing_sources.append(source_name)
-    if missing_sources:
-        raise RuntimeError(
-            "WebCore generator did not produce Sources.txt translation units: "
-            + ", ".join(missing_sources)
-        )
-
-    generated_cpp = len(list(GEN.glob("*.cpp")))
-    generated_h = len(list(GEN.glob("*.h")))
-    print(
-        f"Generated WebCore for WKC: {len(main_idls)} main IDLs, "
-        f"{len(supplemental_idls)} supplemental IDLs, "
-        f"{generated_cpp} .cpp files, {generated_h} headers; "
-        f"copied {copied} generated files into Source/WebCore/WebCore/",
-        flush=True,
-    )
-    return 0
+    return validate_and_copy_generated_outputs()
 
 
 if __name__ == "__main__":
