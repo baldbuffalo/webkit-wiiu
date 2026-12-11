@@ -1345,10 +1345,10 @@ jobs:
       # full engine does not build.
       - name: Build full WebKit page engine (Wii U PPC)
         id: full-engine-probe
-        # This expands the already-built bootstrap target with the full WebCore
-        # source set. It must not run before the bootstrap build and validation gates
-        # failed. Otherwise diagnostics attempt a cross-build with missing tools.
-        if: ${{ success() && steps.build-wkc.outcome == 'success' && steps.validate-page-loading.outcome == 'success' && steps.install-build-tools.outcome == 'success' }}
+        # Expand the bootstrap target only after the WKC build and both source
+        # inventory/page-loading validations succeed. The build tools are supplied
+        # by the prepared job container, not installed in a workflow step.
+        if: ${{ success() && steps.build-wkc.outcome == 'success' && steps.validate-wkc-inventory.outcome == 'success' && steps.validate-page-loading.outcome == 'success' }}
         shell: bash
         run: |
           echo "engine_ready=false" >> "$GITHUB_OUTPUT"
@@ -1712,6 +1712,22 @@ jobs:
               --title "WebKit Wii U Engine $GITHUB_SHA" \
               --notes "Full WebKit page-engine bundle built from commit $GITHUB_SHA. See BUILD_PROFILE.txt for enabled and disabled features."
           fi
+
+      # A green workflow must never silently skip the full page engine and
+      # publish only the WKC bootstrap archive. Treat a skipped or incomplete
+      # full-engine build as a workflow failure.
+      - name: Require successful full WebKit page-engine build
+        if: always()
+        shell: bash
+        env:
+          FULL_ENGINE_OUTCOME: ${{ steps.full-engine-probe.outcome }}
+          FULL_ENGINE_READY: ${{ steps.full-engine-probe.outputs.engine_ready }}
+        run: |
+          if [ "$FULL_ENGINE_OUTCOME" != "success" ] || [ "$FULL_ENGINE_READY" != "true" ]; then
+            echo "::error::The full WebKit page-engine build did not complete successfully. Refusing to report a successful workflow."
+            exit 1
+          fi
+          echo "Confirmed the complete WebKit page-engine build finished successfully."
 
       # This is a required feature build, not a diagnostic-only probe. Fail before
       # Collect output/upload steps if WebRTC cannot produce its real static archive.
