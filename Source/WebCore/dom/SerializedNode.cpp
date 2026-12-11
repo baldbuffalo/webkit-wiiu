@@ -38,7 +38,7 @@
 #include "HTMLTemplateElement.h"
 #include "NodeDocument.h"
 #include <WebCore/JSDOMBindingFacade.h>
-#include <WebCore/JSNode.h>
+#include <WebCore/JSNodeCustom.h>
 #include "ProcessingInstruction.h"
 #include "QualifiedName.h"
 #include "SVGScriptElement.h"
@@ -153,7 +153,8 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
 
 JSC::JSValue SerializedNode::deserialize(SerializedNode&& serializedNode, JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* domGlobalObject, WebCore::Document& document)
 {
-    return toJSNewlyCreated(lexicalGlobalObject, domGlobalObject, deserialize(WTF::move(serializedNode), document));
+    auto node = deserialize(WTF::move(serializedNode), document);
+    return toJS(lexicalGlobalObject, domGlobalObject, node.get());
 }
 
 SerializedNode::QualifiedName::QualifiedName(const WebCore::QualifiedName& name)
