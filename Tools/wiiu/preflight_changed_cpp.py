@@ -132,6 +132,73 @@ def source_path(entry):
     return source.resolve()
 
 
+# A restored successful-only cache may already be configured for the full
+# WebCore profile. In that case compile_commands.json contains thousands of
+# full-engine TUs, but this preflight is responsible only for the previously
+# validated bootstrap object set. Keep the full-only objects in the cache and
+# let the separate full-engine build resume them after this preflight.
+full_profile_cache = False
+cmake_cache = build_dir / "CMakeCache.txt"
+if cmake_cache.is_file():
+    full_profile_cache = bool(re.search(
+        r"^WKC_ENABLE_FULL_WEBCORE:BOOL=ON$",
+        cmake_cache.read_text(encoding="utf-8", errors="replace"),
+        re.MULTILINE,
+    ))
+
+bootstrap_targets = set()
+if full_profile_cache:
+    bootstrap_manifest = build_dir / ".wkc-bootstrap-objects"
+    if not bootstrap_manifest.is_file():
+        print("::error::The restored full-profile CMake cache is missing .wkc-bootstrap-objects.")
+        raise SystemExit(1)
+
+    for line_number, raw_line in enumerate(
+        bootstrap_manifest.read_text(encoding="utf-8").splitlines(), 1
+    ):
+        value = raw_line.strip()
+        if not value:
+            continue
+        relative = pathlib.Path(value)
+        if relative.is_absolute() or ".." in relative.parts:
+            print(f"::error::Invalid bootstrap object path at manifest line {line_number}: {value}")
+            raise SystemExit(1)
+        output = (build_dir / relative).resolve()
+        if not output.is_relative_to(build_dir):
+            print(f"::error::Bootstrap object path escapes the build directory: {value}")
+            raise SystemExit(1)
+        bootstrap_targets.add(output)
+
+    if not bootstrap_targets:
+        print("::error::The restored full-profile cache has an empty bootstrap object manifest.")
+        raise SystemExit(1)
+
+    entries_by_output = {
+        output: entry
+        for entry in commands
+        if (output := object_path(entry)) is not None
+    }
+    missing_commands = sorted(bootstrap_targets - entries_by_output.keys())
+    if missing_commands:
+        print(
+            f"::error::{len(missing_commands)} cached bootstrap object(s) have no "
+            "compile command in the restored full-profile build."
+        )
+        for output in missing_commands[:20]:
+            print(f"  - {output.relative_to(build_dir)}")
+        raise SystemExit(1)
+
+    commands = [
+        entries_by_output[output]
+        for output in sorted(bootstrap_targets)
+    ]
+    print(
+        f"Restored full-profile CMake cache detected; restricting WKC preflight "
+        f"to its {len(commands)} manifest-listed bootstrap object(s). "
+        "Full-only WebKit objects remain available for the full-engine resume."
+    )
+
+
 # Some OpenGL-to-GX2 translation units are compiled by the dedicated,
 # parallel validation step before this preflight. That step writes their
 # successful source paths here; those objects are fresh for this checkout
@@ -426,8 +493,19 @@ if safe_to_reuse:
             if safe_to_reuse:
                 # Prove the bootstrap graph is genuinely clean before allowing
                 # the workflow to skip its WKC compilation step.
+                if full_profile_cache:
+                    preview_targets = [
+                        output.relative_to(build_dir).as_posix()
+                        for output in outputs
+                    ]
+                    preview_command = [
+                        "ninja", "-C", str(build_dir), "-n", *preview_targets
+                    ]
+                else:
+                    preview_command = ["ninja", "-C", str(build_dir), "-n", "WebKitWKC"]
+
                 preview = subprocess.run(
-                    ["ninja", "-C", str(build_dir), "-n", "WebKitWKC"],
+                    preview_command,
                     text=True, capture_output=True, check=False,
                 )
                 if preview.returncode:
