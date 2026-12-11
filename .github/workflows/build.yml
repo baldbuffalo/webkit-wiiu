@@ -1785,8 +1785,9 @@ jobs:
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name ccache --source .ccache --optional
 
-      # Publish the updated cache layers back into the same runnable image. Its
-      # toolchain layers and inline BuildKit metadata remain intact.
+      # Publish the updated cache layers back into the same runnable image.
+      # Its original toolchain layers remain intact; BuildKit's registry cache
+      # is maintained separately because it uses BuildKit's cache-manifest format.
       - name: Publish combined GHCR toolchain and build caches
         if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
         shell: bash
