@@ -99,6 +99,108 @@ def read_successful_outputs(build_dir: Path) -> set[Path]:
     return successful
 
 
+def read_target_object_outputs(
+    build_dir: Path,
+    workspace: Path,
+    target: str = "WebKitWKC",
+) -> set[Path]:
+    """Read the compiler object outputs belonging to one CMake/Ninja target.
+
+    compile_commands.json is the authoritative source inventory for C++ object
+    outputs. Do not infer this inventory from "ninja -t targets all": that
+    listing can omit object outputs created through CMake's target graph.
+    """
+    compile_commands = build_dir / "compile_commands.json"
+    if not compile_commands.is_file():
+        raise ValueError(f"Compile commands database is missing: {compile_commands}")
+
+    try:
+        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Could not read compile commands database: {error}") from error
+    if not isinstance(entries, list):
+        raise ValueError("Compile commands database must contain a JSON array.")
+
+    target_marker = f"CMakeFiles/{target}.dir"
+    outputs: set[Path] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        raw_arguments = entry.get("arguments")
+        if isinstance(raw_arguments, list):
+            arguments = [str(value) for value in raw_arguments]
+        else:
+            command = entry.get("command")
+            if not isinstance(command, str):
+                continue
+            try:
+                arguments = shlex.split(command)
+            except ValueError as error:
+                raise ValueError(f"Could not parse a compile command: {error}") from error
+
+        output_value = None
+        for index, argument in enumerate(arguments):
+            if argument == "-o" and index + 1 < len(arguments):
+                output_value = arguments[index + 1]
+                break
+            if argument.startswith("-o") and argument != "-o":
+                output_value = argument[2:]
+                break
+        if not output_value:
+            continue
+
+        directory_value = entry.get("directory") or str(workspace)
+        directory = Path(directory_value)
+        if not directory.is_absolute():
+            directory = workspace / directory
+        output = Path(output_value)
+        if not output.is_absolute():
+            output = directory / output
+        output = Path(os.path.abspath(output))
+
+        try:
+            relative = output.relative_to(build_dir)
+        except ValueError:
+            continue
+        if output.suffix not in (".obj", ".o"):
+            continue
+        if target_marker not in relative.as_posix():
+            continue
+        outputs.add(output)
+
+    if not outputs:
+        raise ValueError(
+            f"No compiler object outputs for target {target!r} were found in {compile_commands}."
+        )
+    return outputs
+
+
+def read_target_pending_objects(
+    build_dir: Path,
+    workspace: Path,
+    target_objects: set[Path],
+    target: str = "WebKitWKC",
+) -> set[Path]:
+    """Return object outputs the actual target dry-run says it will rebuild."""
+    command = ["ninja", "-C", str(build_dir), "-n", "-d", "explain", target]
+    result = subprocess.run(command, cwd=workspace, text=True, capture_output=True)
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise ValueError(f"Could not inspect pending outputs for Ninja target {target}: {detail}")
+
+    pending: set[Path] = set()
+    object_pattern = re.compile(r"Building (?:C|CXX) object (.+?\.(?:obj|o))(?:\s|$)")
+    for line in (result.stdout + "\n" + result.stderr).splitlines():
+        match = object_pattern.search(line)
+        if not match:
+            continue
+        output = target_path(match.group(1), build_dir)
+        if output in target_objects:
+            pending.add(output)
+    return pending
+
+
 def read_graph_outputs(build_dir: Path, workspace: Path) -> set[Path]:
     command = ["ninja", "-C", str(build_dir), "-t", "targets", "all"]
     result = subprocess.run(command, cwd=workspace, text=True, capture_output=True)
