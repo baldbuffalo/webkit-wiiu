@@ -27,11 +27,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Checkout build environment definition
+      - name: Checkout build environment definition and OCI cache helper
         uses: actions/checkout@v6.0.2
         with:
           sparse-checkout: |
             .github/docker
+            Tools/wiiu/persistent_oci_cache.py
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -43,15 +44,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish cached build environment
+      - name: Build the toolchain image locally with inline BuildKit cache
         uses: docker/build-push-action@v7
         with:
           context: .
           file: .github/docker/Dockerfile.build-env
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit,mode=max
+          load: true
+          tags: localhost/webkit-wiiu-build-env:toolchain-base
+          # The final runnable image carries BuildKit's inline cache metadata,
+          # so the next toolchain build can reuse its layers without a second tag.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
+          cache-to: type=inline
+
+      - name: Merge the toolchain and existing caches into one GHCR image
+        shell: bash
+        env:
+          GHCR_RUNTIME_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
+          GHCR_LEGACY_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            --entrypoint python3 \
+            localhost/webkit-wiiu-build-env:toolchain-base \
+            Tools/wiiu/persistent_oci_cache.py assemble \
+              --base-image docker-daemon:localhost/webkit-wiiu-build-env:toolchain-base \
+              --previous-image "docker://$GHCR_RUNTIME_IMAGE" \
+              --legacy-cache-image "docker://$GHCR_LEGACY_CACHE_IMAGE" \
+              --image "$GHCR_RUNTIME_IMAGE" \
+              --username "$GHCR_USERNAME" \
+              --password "$GHCR_TOKEN"
 
   build:
     needs: build-environment
@@ -105,13 +131,14 @@ jobs:
           python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py"
 
 
-      # Pull one persistent cache image. Individual caches are restored into the
-      # workspace only when the workflow reaches their original restore point.
-      - name: Pull consolidated GHCR build cache
+      # Pull the single runnable image. Its toolchain is used directly by this
+      # job and its cache-annotated layers are restored only at their original
+      # workflow restore points.
+      - name: Pull combined GHCR toolchain and build caches
         id: pull-ghcr-cache
         shell: bash
         env:
-          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1763,13 +1790,13 @@ jobs:
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name ccache --source .ccache --optional
 
-      # Publish the merged image once. The BuildKit cache for the environment image
-      # uses a separate tag in this same GHCR package.
-      - name: Publish consolidated GHCR build cache
+      # Publish the updated cache layers back into the same runnable image. Its
+      # toolchain layers and inline BuildKit metadata remain intact.
+      - name: Publish combined GHCR toolchain and build caches
         if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
         shell: bash
         env:
-          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
