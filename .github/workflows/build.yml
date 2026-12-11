@@ -151,7 +151,7 @@ jobs:
         id: cache-jsc-generated
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
+          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
@@ -228,7 +228,7 @@ jobs:
             --output-directory $GITHUB_WORKSPACE/.generated-jsc-combined \
             $JSC_FILES
           # Place the real combined header where both this step and the later
-          # "Copy generated files into build tree" step will pick it up (the latter
+          # "Copy generated JavaScriptCore files into build tree" step will pick it up (the latter
           # copies *.h out of .generated-jsc-cache).
           cp $GITHUB_WORKSPACE/.generated-jsc-combined/JSCBuiltins.h \
              $GITHUB_WORKSPACE/.generated-jsc-cache/JSCBuiltins.h
@@ -440,7 +440,7 @@ jobs:
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
+          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-jsc --source .generated-jsc-cache \
