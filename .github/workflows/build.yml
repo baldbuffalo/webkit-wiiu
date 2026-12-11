@@ -50,8 +50,8 @@ jobs:
           file: .github/docker/Dockerfile.build-env
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:build-env-buildkit,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit,mode=max
 
   build:
     needs: build-environment
@@ -111,7 +111,7 @@ jobs:
         id: pull-ghcr-cache
         shell: bash
         env:
-          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:snapshot
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1769,7 +1769,7 @@ jobs:
         if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
         shell: bash
         env:
-          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:snapshot
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:snapshot
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
