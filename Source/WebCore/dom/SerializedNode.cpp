@@ -37,8 +37,8 @@
 #include "HTMLScriptElement.h"
 #include "HTMLTemplateElement.h"
 #include "NodeDocument.h"
-#include <WebCore/JSDOMBindingFacade.h>
-#include <WebCore/JSNodeCustom.h>
+#include "JSDOMBindingFacade.h"
+#include "JSNodeCustom.h"
 #include "ProcessingInstruction.h"
 #include "QualifiedName.h"
 #include "SVGScriptElement.h"
