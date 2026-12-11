@@ -36,6 +36,9 @@ OCI_CONFIG_MEDIA_TYPE = "application/vnd.oci.image.config.v1+json"
 OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 OCI_LAYER_MEDIA_TYPE = "application/vnd.oci.image.layer.v1.tar+gzip"
 OCI_CREATED = "1970-01-01T00:00:00Z"
+CACHE_LAYER_ANNOTATION = "io.github.webkit-wiiu.cache.name"
+CACHE_IMAGE_PREFIX = "opt/webkit-wiiu-cache"
+CACHE_HISTORY_PREFIX = "Persistent WebKit Wii U cache layer: "
 
 
 def run(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -101,49 +104,15 @@ def pull_cache(args: argparse.Namespace) -> int:
     if any(root.iterdir()):
         raise ValueError(f"Cache staging directory is not empty: {root}")
 
-    source = f"docker://{args.image}"
-    credentials = f"{args.username}:{args.password}"
     with tempfile.TemporaryDirectory(prefix="webkit-cache-pull-") as temporary:
         layout = Path(temporary) / "oci"
-        inspect = run(
-            ["skopeo", "inspect", "--creds", credentials, "--format", "{{.Digest}}", source],
-            check=False,
-        )
-        if inspect.returncode:
-            detail = inspect.stdout.lower()
-            if any(token in detail for token in ("manifest unknown", "name unknown", "404", "not found")):
-                print(f"No consolidated GHCR cache exists yet at {args.image}; starting with empty cache storage.")
-                return 0
-            raise RuntimeError("Could not inspect the consolidated GHCR cache image; refusing to treat an access error as a cache miss.")
-        run([
-            "skopeo", "copy", "--src-creds", credentials,
-            source, f"oci:{layout}:snapshot",
-        ])
-
-        index_path = layout / "index.json"
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-        descriptors = index.get("manifests", [])
-        if not descriptors:
-            raise ValueError("The GHCR cache image has no OCI manifest.")
-        descriptor = next(
-            (item for item in descriptors
-             if item.get("annotations", {}).get("org.opencontainers.image.ref.name") == "snapshot"),
-            descriptors[0],
-        )
-        manifest_digest = descriptor["digest"].split(":", 1)[1]
-        manifest_path = layout / "blobs" / "sha256" / manifest_digest
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        layer_count = 0
-        for layer_descriptor in manifest.get("layers", []):
-            layer_digest = layer_descriptor["digest"].split(":", 1)[1]
-            layer_path = layout / "blobs" / "sha256" / layer_digest
-            if not layer_path.is_file():
-                raise ValueError(f"OCI cache layer is missing: {layer_digest}")
-            with layer_path.open("rb") as stream:
-                with tarfile.open(fileobj=stream, mode="r:*") as layer:
-                    safe_extract(layer, root)
-            layer_count += 1
-        print(f"Restored consolidated GHCR cache image: {layer_count} independent cache layers available for staged restore.")
+        source = f"docker://{args.image}"
+        credentials = f"{args.username}:{args.password}"
+        if not copy_image_to_layout(source, layout, "image", credentials=credentials, optional=True):
+            print(f"No consolidated toolchain/cache image exists yet at {args.image}; starting with empty cache storage.")
+            return 0
+        layer_count = extract_cache_layers(layout, root)
+        print(f"Pulled the combined GHCR image and restored {layer_count} cache families into staged storage.")
     return 0
 
 
@@ -208,9 +177,9 @@ def make_layer(root: Path, name: str) -> tuple[bytes, bytes]:
         paths = [cache_dir, *sorted(cache_dir.rglob("*"))]
         for path in paths:
             relative = path.relative_to(root).as_posix()
-            add_path_to_tar(archive, path, relative)
+            add_path_to_tar(archive, path, f"{CACHE_IMAGE_PREFIX}/{relative}")
         metadata_bytes = metadata_path.read_bytes()
-        metadata_info = tarfile.TarInfo(f"metadata/{name}.json")
+        metadata_info = tarfile.TarInfo(f"{CACHE_IMAGE_PREFIX}/metadata/{name}.json")
         metadata_info.size = len(metadata_bytes)
         metadata_info.mode = 0o644
         normalize_tar_info(metadata_info)
@@ -218,14 +187,6 @@ def make_layer(root: Path, name: str) -> tuple[bytes, bytes]:
     raw = raw_stream.getvalue()
     compressed = gzip.compress(raw, compresslevel=6, mtime=0)
     return raw, compressed
-
-
-def write_blob(layout: Path, data: bytes) -> dict:
-    checksum = digest(data)
-    blob = layout / "blobs" / "sha256" / checksum
-    blob.parent.mkdir(parents=True, exist_ok=True)
-    blob.write_bytes(data)
-    return {"digest": f"sha256:{checksum}", "size": len(data)}
 
 
 def update_cache(args: argparse.Namespace) -> int:
@@ -271,78 +232,63 @@ def update_cache(args: argparse.Namespace) -> int:
 def publish_cache(args: argparse.Namespace) -> int:
     root = Path(args.root)
     if not (root / ".changed").is_file():
-        print("No cache layers changed; GHCR publication is unnecessary.")
+        print("No cache layers changed; the combined GHCR image does not need republishing.")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="webkit-cache-publish-") as temporary:
         layout = Path(temporary) / "oci"
-        (layout / "blobs" / "sha256").mkdir(parents=True)
-        (layout / "oci-layout").write_text(
-            json.dumps(OCI_LAYOUT_VERSION, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        layer_descriptors = []
-        diff_ids = []
-        history = []
-        for name in CACHE_NAMES:
-            cache_dir = root / "cache" / name
-            metadata_path = root / "metadata" / f"{name}.json"
-            if not cache_dir.is_dir() or not metadata_path.is_file():
-                continue
-            raw, compressed = make_layer(root, name)
-            layer_descriptor = write_blob(layout, compressed)
-            layer_descriptor["mediaType"] = OCI_LAYER_MEDIA_TYPE
-            layer_descriptor["annotations"] = {
-                "io.github.webkit-wiiu.cache.name": name,
-            }
-            layer_descriptors.append(layer_descriptor)
-            diff_ids.append(f"sha256:{digest(raw)}")
-            history.append({
-                "created": OCI_CREATED,
-                "created_by": f"Persistent WebKit Wii U cache layer: {name}",
-            })
-
-        config = {
-            "architecture": "amd64",
-            "created": OCI_CREATED,
-            "history": history,
-            "os": "linux",
-            "rootfs": {"type": "layers", "diff_ids": diff_ids},
-            "config": {
-                "Labels": {
-                    "org.opencontainers.image.title": "WebKit Wii U consolidated build cache",
-                },
-            },
-        }
-        config_descriptor = write_blob(
-            layout, (json.dumps(config, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        )
-        config_descriptor["mediaType"] = OCI_CONFIG_MEDIA_TYPE
-        manifest = {
-            "schemaVersion": 2,
-            "mediaType": OCI_MANIFEST_MEDIA_TYPE,
-            "config": config_descriptor,
-            "layers": layer_descriptors,
-        }
-        manifest_descriptor = write_blob(
-            layout, (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        )
-        manifest_descriptor["mediaType"] = OCI_MANIFEST_MEDIA_TYPE
-        manifest_descriptor["annotations"] = {
-            "org.opencontainers.image.ref.name": "snapshot",
-        }
-        (layout / "index.json").write_text(
-            json.dumps({"schemaVersion": 2, "manifests": [manifest_descriptor]}, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
         credentials = f"{args.username}:{args.password}"
-        destination = f"docker://{args.image}"
-        run([
-            "skopeo", "copy", "--dest-creds", credentials,
-            f"oci:{layout}:snapshot", destination,
-        ])
-        print(f"Published consolidated cache image {args.image} with {len(layer_descriptors)} cache layers.")
+        image = f"docker://{args.image}"
+        if not copy_image_to_layout(image, layout, "image", credentials=credentials):
+            raise RuntimeError("The combined GHCR toolchain/cache image is missing; refusing to publish cache-only data.")
+        # The current workspace snapshot already contains every cache family
+        # restored at job start plus updates collected during this run. Preserve
+        # the current image's toolchain/config/BuildKit metadata and replace only
+        # the cache-annotated OCI layers.
+        append_cache_layers(layout, "image", root)
+        publish_oci_layout(layout, "image", args.image, credentials)
+        print(f"Published updated WebKit caches inside the runnable image {args.image}.")
+    return 0
+
+
+def assemble_image(args: argparse.Namespace) -> int:
+    credentials = f"{args.username}:{args.password}"
+    with tempfile.TemporaryDirectory(prefix="webkit-image-assemble-") as temporary:
+        temporary_root = Path(temporary)
+        base_layout = temporary_root / "base-oci"
+        if not copy_image_to_layout(args.base_image, base_layout, "base"):
+            raise RuntimeError("Could not load the freshly built toolchain image.")
+
+        cache_root = temporary_root / "cache-data"
+        cache_root.mkdir(parents=True, exist_ok=True)
+
+        # Migrate the old cache-only snapshot first. Cache families already
+        # present in a newer combined image take precedence when both exist.
+        sources = []
+        if args.legacy_cache_image:
+            sources.append(("legacy-snapshot", args.legacy_cache_image))
+        if args.previous_image:
+            sources.append(("previous-combined-image", args.previous_image))
+
+        for label, image_source in sources:
+            source_layout = temporary_root / label
+            if not copy_image_to_layout(
+                image_source, source_layout, "image",
+                credentials=credentials if image_source.startswith("docker://") else None,
+                optional=True,
+            ):
+                continue
+            count = extract_cache_layers(source_layout, cache_root)
+            print(f"Recovered {count} cache families from {image_source}.")
+
+        append_cache_layers(base_layout, "base", cache_root)
+        publish_oci_layout(base_layout, "base", args.image, credentials)
+        count = sum(
+            1 for name in CACHE_NAMES
+            if (cache_root / "cache" / name).is_dir()
+            and (cache_root / "metadata" / f"{name}.json").is_file()
+        )
+        print(f"Published one runnable image with the toolchain and {count} persistent cache families: {args.image}")
     return 0
 
 
@@ -380,6 +326,18 @@ def build_parser() -> argparse.ArgumentParser:
     publish.add_argument("--username", required=True)
     publish.add_argument("--password", required=True)
     publish.set_defaults(function=publish_cache)
+    assemble = subparsers.add_parser(
+        "assemble",
+        help="merge the toolchain image and existing cache layers into one runnable GHCR image",
+    )
+    assemble.add_argument("--base-image", required=True, help="fresh toolchain image source, such as docker-daemon:...")
+    assemble.add_argument("--previous-image", help="previous combined image source, such as docker://...")
+    assemble.add_argument("--legacy-cache-image", help="old cache-only image source to migrate once")
+    assemble.add_argument("--image", required=True, help="destination GHCR image without docker://")
+    assemble.add_argument("--username", required=True)
+    assemble.add_argument("--password", required=True)
+    assemble.set_defaults(function=assemble_image)
+
     return parser
 
 
