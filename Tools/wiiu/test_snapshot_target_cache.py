@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import snapshot_successful_ninja_outputs as cache
+import cache_input_fingerprints as fingerprints
 
 
 class TargetObjectCacheTests(unittest.TestCase):
@@ -158,6 +159,75 @@ class TargetObjectCacheTests(unittest.TestCase):
         (self.build / "compile_commands.json").unlink()
         with self.assertRaisesRegex(ValueError, "Compile commands database is missing"):
             cache.read_target_object_outputs(self.build, self.workspace)
+
+
+class ExternalInputFingerprintTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.build = self.root / "build"
+        self.build.mkdir()
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def test_legacy_cache_migration_allows_one_time_normalization(self) -> None:
+        current = {
+            "/opt/devkitpro/include/sched.h": "a" * 64,
+            "/opt/devkitpro/include/pthread.h": "b" * 64,
+        }
+        normalize, leave_newer = fingerprints.plan_timestamp_normalization(
+            current, None, allow_legacy_migration=True
+        )
+        self.assertEqual(normalize, set(current))
+        self.assertEqual(leave_newer, set())
+
+    def test_identical_external_inputs_can_be_normalized(self) -> None:
+        current = {
+            "/opt/devkitpro/include/sched.h": "a" * 64,
+            "/opt/devkitpro/include/pthread.h": "b" * 64,
+        }
+        normalize, leave_newer = fingerprints.plan_timestamp_normalization(
+            current, dict(current)
+        )
+        self.assertEqual(normalize, set(current))
+        self.assertEqual(leave_newer, set())
+
+    def test_changed_and_new_external_inputs_remain_newer(self) -> None:
+        current = {
+            "/opt/devkitpro/include/sched.h": "c" * 64,
+            "/opt/devkitpro/include/pthread.h": "b" * 64,
+            "/opt/devkitpro/include/new-header.h": "d" * 64,
+        }
+        previous = {
+            "/opt/devkitpro/include/sched.h": "a" * 64,
+            "/opt/devkitpro/include/pthread.h": "b" * 64,
+            "/opt/devkitpro/include/removed-header.h": "e" * 64,
+        }
+        normalize, leave_newer = fingerprints.plan_timestamp_normalization(current, previous)
+        self.assertEqual(normalize, {"/opt/devkitpro/include/pthread.h"})
+        self.assertEqual(
+            leave_newer,
+            {
+                "/opt/devkitpro/include/sched.h",
+                "/opt/devkitpro/include/new-header.h",
+            },
+        )
+
+    def test_fingerprint_file_round_trip_and_content_hash(self) -> None:
+        source = self.root / "external-header.h"
+        source.write_text("#define EXTERNAL_VALUE 1\n", encoding="utf-8")
+        current = fingerprints.fingerprint_paths({source})
+        destination = self.build / fingerprints.FINGERPRINT_FILENAME
+        fingerprints.write_fingerprints(destination, current)
+        self.assertEqual(fingerprints.load_fingerprints(destination), current)
+        source.write_text("#define EXTERNAL_VALUE 2\n", encoding="utf-8")
+        updated = fingerprints.fingerprint_paths({source})
+        normalize, leave_newer = fingerprints.plan_timestamp_normalization(
+            updated, fingerprints.load_fingerprints(destination)
+        )
+        self.assertEqual(normalize, set())
+        self.assertEqual(leave_newer, set(current))
 
 
 if __name__ == "__main__":

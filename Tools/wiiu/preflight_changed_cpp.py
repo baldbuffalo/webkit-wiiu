@@ -9,6 +9,14 @@ import shlex
 import subprocess
 import sys
 
+from cache_input_fingerprints import (
+    FINGERPRINT_FILENAME,
+    fingerprint_paths,
+    load_fingerprints,
+    plan_timestamp_normalization,
+    write_fingerprints,
+)
+
 root = pathlib.Path.cwd().resolve()
 build_dir = root / "build"
 baseline_file = build_dir / ".wkc-cache-base-sha"
@@ -333,6 +341,7 @@ for relative in changed:
         "Tools/wiiu/preflight_changed_cpp.py",
         "Tools/wiiu/snapshot_successful_ninja_outputs.py",
         "Tools/wiiu/test_snapshot_target_cache.py",
+        "Tools/wiiu/cache_input_fingerprints.py",
         "Source/WebKit/WKC/CMakeLists.txt",
         "Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py",
     }:
@@ -490,6 +499,64 @@ if safe_to_reuse:
                     safe_to_reuse = False
                     print(f"::warning::Could not normalize cached compiler input {dependency}: {error}")
                     break
+
+            # OCI cache layers deliberately use deterministic zero mtimes. External
+            # SDK/system headers therefore look newer than every restored object,
+            # even when their contents are unchanged. Fingerprint them so identical
+            # dependencies can be normalized while changed/new headers stay newer
+            # and Ninja rebuilds only the objects that depend on them.
+            if safe_to_reuse:
+                external_dependencies = {
+                    dependency.resolve()
+                    for output, dependencies in object_dependencies.items()
+                    if output.is_file()
+                    for dependency in dependencies
+                    if not dependency.resolve().is_relative_to(root)
+                }
+                external_hashes = fingerprint_paths(external_dependencies)
+                fingerprint_file = build_dir / FINGERPRINT_FILENAME
+                try:
+                    previous_external_hashes = load_fingerprints(fingerprint_file)
+                    legacy_migration = (
+                        previous_external_hashes is None
+                        and (build_dir / ".wkc-cache-manifest.json").is_file()
+                        and bool(all_cached_objects)
+                    )
+                    normalize_paths, leave_newer_paths = plan_timestamp_normalization(
+                        external_hashes,
+                        previous_external_hashes,
+                        allow_legacy_migration=legacy_migration,
+                    )
+                    normalized_external_inputs = 0
+                    for dependency_name in sorted(normalize_paths):
+                        dependency = pathlib.Path(dependency_name)
+                        if not dependency.is_file():
+                            continue
+                        try:
+                            stat = dependency.stat()
+                            if stat.st_mtime_ns > input_mtime_ns:
+                                os.utime(dependency, ns=(stat.st_atime_ns, input_mtime_ns))
+                                normalized_external_inputs += 1
+                        except OSError as error:
+                            safe_to_reuse = False
+                            print(f"::warning::Could not normalize unchanged external compiler input {dependency}: {error}")
+                            break
+
+                    if safe_to_reuse:
+                        write_fingerprints(fingerprint_file, external_hashes)
+                        print(
+                            f"External compiler dependencies fingerprinted: {len(external_hashes)}; "
+                            f"unchanged dependency timestamps normalized: {normalized_external_inputs}; "
+                            f"changed/new dependencies left newer: {len(leave_newer_paths)}."
+                        )
+                        if legacy_migration:
+                            print(
+                                "Migrated the legacy cache once using current external dependency content "
+                                "fingerprints; subsequent runs require exact hash matches."
+                            )
+                except (OSError, ValueError, json.JSONDecodeError) as error:
+                    safe_to_reuse = False
+                    print(f"::warning::Could not validate external compiler-input fingerprints: {error}")
 
             if safe_to_reuse:
                 # Prove the bootstrap graph is genuinely clean before allowing
