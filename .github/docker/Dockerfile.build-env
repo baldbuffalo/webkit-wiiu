@@ -23,4 +23,5 @@ RUN apt-get update -q \
       perl \
       ccache \
       skopeo \
+      gh \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
