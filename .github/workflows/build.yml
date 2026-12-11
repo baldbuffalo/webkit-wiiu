@@ -1170,6 +1170,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "compile_started=false" >> "$GITHUB_OUTPUT"
           CMAKE_LAUNCHER_FLAGS=()
           if command -v ccache >/dev/null 2>&1; then
             CMAKE_LAUNCHER_FLAGS+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
@@ -1279,10 +1280,35 @@ jobs:
 
           pending_cached = sorted(manifest_paths & pending_objects)
           if pending_cached:
-              print(f"::error::Ninja still schedules {len(pending_cached)} cached bootstrap objects; refusing to rebuild them in the full pass.")
+              print(
+                  f"::notice::Ninja schedules {len(pending_cached)} previously cached "
+                  "bootstrap objects for rebuild under the expanded full-profile graph. "
+                  "They will be rebuilt normally and excluded from the reusable-object count."
+              )
               for path in pending_cached[:30]:
                   print(f"  {path.relative_to(build_dir)}")
-              raise SystemExit(1)
+
+              # Preserve the actual Ninja explanation in the job log. This makes
+              # command-line, dependency, and timestamp invalidations diagnosable
+              # without treating a legitimate rebuild as a workflow failure.
+              import subprocess
+              explanation = subprocess.run(
+                  ["ninja", "-C", str(build_dir), "-n", "-d", "explain", "WebKitWKC"],
+                  cwd=workspace,
+                  text=True,
+                  capture_output=True,
+                  check=False,
+              )
+              if explanation.returncode:
+                  print("Could not collect additional Ninja dirty-output explanations.")
+              else:
+                  reasons = [
+                      line for line in explanation.stderr.splitlines()
+                      if line.startswith("ninja explain:")
+                  ]
+                  print(f"Ninja dirty-output explanations: {len(reasons)}")
+                  for line in reasons[:60]:
+                      print(f"  {line}")
 
           # Count only existing, previously successful objects for this target
           # that its own dry-run confirms will be skipped. No unrelated graph
@@ -1398,6 +1424,10 @@ jobs:
                   sys.stdout.write(line + "\n")
                   sys.stdout.flush()
           PY
+          # From this point onward Ninja compilation has actually started.
+          # Cache publication is gated on this marker so pre-build validation
+          # failures cannot publish unrelated or incomplete cache updates.
+          echo "compile_started=true" >> "$GITHUB_OUTPUT"
           set +e
           set -o pipefail
           cmake --build build --target WebKitWKC --parallel "$(nproc)" -- -k 1 2>&1 \
@@ -1474,7 +1504,7 @@ jobs:
 
       - name: Create full-engine cache snapshot from successful outputs
         id: prepare-full-cache-snapshot
-        if: always() && steps.build-full-engine.outcome != 'skipped' && steps.build-full-engine.outcome != 'cancelled' && hashFiles('build-full.log') != ''
+        if: always() && steps.build-full-engine.outputs.compile_started == 'true' && hashFiles('build-full.log') != ''
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build-full-engine.outcome }}
@@ -1628,8 +1658,8 @@ jobs:
 
       # ccache records only successful compiler results. Merge it even after a
       # failed build so the next run can reuse every translation unit that passed.
-      - name: Save compiler cache after full build
-        if: always() && steps.build-wkc.outcome != 'skipped'
+      - name: Save compiler cache after full-engine compilation starts
+        if: always() && steps.build-full-engine.outputs.compile_started == 'true'
         shell: bash
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
@@ -1639,7 +1669,7 @@ jobs:
       # Its original toolchain layers remain intact; BuildKit's registry cache
       # is maintained separately because it uses BuildKit's cache-manifest format.
       - name: Publish combined GHCR toolchain and build caches
-        if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
+        if: always() && github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success' && steps.build-full-engine.outputs.compile_started == 'true'
         shell: bash
         env:
           GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest

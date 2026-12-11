@@ -54,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--trusted-object-manifest",
-        help="WKC object paths already validated before the full build; carry them forward without rechecking",
+        help="bootstrap WKC object inventory; full-profile Ninja success and dirtiness still decide which outputs are reusable",
     )
     parser.add_argument(
         "--require-no-cmake-regeneration",
@@ -1137,12 +1137,10 @@ def main() -> int:
                         raise ValueError(
                             f"Trusted WKC object path escapes the build directory at line {line_number}: {value}"
                         ) from error
-                    trusted_wkc_objects.add(output)
-                    trusted_outputs.add(output)
-                    # Ninja compiler depfiles are stored alongside each .obj.
-                    trusted_outputs.add(output.with_name(output.name + ".d"))
-            # The bootstrap archive is also produced and verified before full expansion.
-            trusted_outputs.add(build_dir / "libWebKitWKC.a")
+                    # This is an inventory of bootstrap target paths, not an
+                    # unconditional trust list. The expanded full-profile Ninja
+                    # graph may change commands or dependencies; its success log
+                    # and dirty checks must validate every object and the archive.
         except (OSError, ValueError) as error:
             print(f"Could not read trusted WKC object manifest: {error}", file=sys.stderr)
             return 2
@@ -1177,18 +1175,15 @@ def main() -> int:
         if path.is_file() or path.is_symlink()
     }
 
-    if trusted_manifest_path is not None:
-        # In a full-profile cache, the exact WebKitWKC target dry-run is the
-        # authoritative dirty check for compiler objects. Bootstrap objects
-        # are already validated by the earlier manifest check.
-        dirty = set(pending_target_objects)
-    else:
-        try:
-            dirty = read_dirty_outputs(build_dir, workspace)
-            dirty.update(pending_target_objects)
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 2
+    try:
+        # The bootstrap manifest describes which objects belong to the
+        # bootstrap source set. It does not override the expanded full-profile
+        # graph: every cached output must still be successful and clean there.
+        dirty = read_dirty_outputs(build_dir, workspace)
+        dirty.update(pending_target_objects)
+    except (OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
 
     eligible_successes = (
         (graph_files - target_object_outputs - trusted_outputs)
@@ -1350,7 +1345,10 @@ def main() -> int:
     )
     print(f"Ninja build-graph output files checked: {len(graph_files - trusted_outputs)}")
     if trusted_manifest_path is not None:
-        print(f"Trusted WKC object files carried forward without rechecking: {len(trusted_wkc_objects)}")
+        print(
+            "Bootstrap WKC object paths revalidated against full-profile Ninja: "
+            f"{len(trusted_wkc_objects)}"
+        )
     print(f"Successful and currently clean new full-build outputs eligible for cache: {len(eligible_successes)}")
     if manifest_path is not None:
         print(f"Successful clean WKC object files written to manifest: {len(manifest_objects)}")
