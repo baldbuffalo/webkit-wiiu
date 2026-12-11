@@ -332,6 +332,7 @@ for relative in changed:
     if relative in {
         "Tools/wiiu/preflight_changed_cpp.py",
         "Tools/wiiu/snapshot_successful_ninja_outputs.py",
+        "Tools/wiiu/test_snapshot_target_cache.py",
         "Source/WebKit/WKC/CMakeLists.txt",
         "Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py",
     }:

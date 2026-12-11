@@ -98,7 +98,26 @@ class TargetObjectCacheTests(unittest.TestCase):
         relative = {path.relative_to(self.build).as_posix() for path in pending}
         self.assertEqual(relative, {"CMakeFiles/WebKitWKC.dir/two.obj"})
 
-    def test_cmake_regeneration_blocks_cache_audit(self) -> None:
+    def test_bootstrap_dry_run_allows_cmake_regeneration(self) -> None:
+        outputs = cache.read_target_object_outputs(self.build, self.workspace)
+        result = SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "[0/1] Re-running CMake...\\n"
+                "[1/1] Building CXX object CMakeFiles/WebKitWKC.dir/two.obj\\n"
+            ),
+            stderr="",
+        )
+        with patch.object(cache.subprocess, "run", return_value=result):
+            pending = cache.read_target_pending_objects(
+                self.build, self.workspace, outputs, "WebKitWKC"
+            )
+        self.assertEqual(
+            {path.relative_to(self.build).as_posix() for path in pending},
+            {"CMakeFiles/WebKitWKC.dir/two.obj"},
+        )
+
+    def test_full_profile_audit_rejects_cmake_regeneration(self) -> None:
         outputs = cache.read_target_object_outputs(self.build, self.workspace)
         result = SimpleNamespace(
             returncode=0,
@@ -108,7 +127,11 @@ class TargetObjectCacheTests(unittest.TestCase):
         with patch.object(cache.subprocess, "run", return_value=result):
             with self.assertRaisesRegex(ValueError, "CMake regeneration is still scheduled"):
                 cache.read_target_pending_objects(
-                    self.build, self.workspace, outputs, "WebKitWKC"
+                    self.build,
+                    self.workspace,
+                    outputs,
+                    "WebKitWKC",
+                    require_no_cmake_regeneration=True,
                 )
 
     def test_only_successful_existing_non_pending_objects_are_reusable(self) -> None:

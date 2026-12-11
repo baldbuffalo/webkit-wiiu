@@ -1248,7 +1248,11 @@ jobs:
 
           target_objects = snapshot.read_target_object_outputs(build_dir, workspace, "WebKitWKC")
           pending_objects = snapshot.read_target_pending_objects(
-              build_dir, workspace, target_objects, "WebKitWKC"
+              build_dir,
+              workspace,
+              target_objects,
+              "WebKitWKC",
+              require_no_cmake_regeneration=True,
           )
           successful_outputs = snapshot.read_successful_outputs(build_dir)
           manifest_paths = {
@@ -1485,7 +1489,8 @@ jobs:
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
             --build-dir build --destination .cmake-build-cache-next --log build-full.log \
             --previous-cache .cmake-build-cache \
-            --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
+            --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects \
+            --require-no-cmake-regeneration "${SNAPSHOT_ARGS[@]}"
 
       - name: Save full-engine CMake cache
         # Merge the filtered staging snapshot, never the active build directory.

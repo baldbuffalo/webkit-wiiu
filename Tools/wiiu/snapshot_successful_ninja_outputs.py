@@ -56,6 +56,11 @@ def parse_args() -> argparse.Namespace:
         "--trusted-object-manifest",
         help="WKC object paths already validated before the full build; carry them forward without rechecking",
     )
+    parser.add_argument(
+        "--require-no-cmake-regeneration",
+        action="store_true",
+        help="fail the cache snapshot if Ninja still schedules CMake regeneration after explicit full-profile configure",
+    )
     args = parser.parse_args()
     if not args.manifest_only and not args.destination:
         parser.error("--destination is required unless --manifest-only is used")
@@ -181,6 +186,7 @@ def read_target_pending_objects(
     workspace: Path,
     target_objects: set[Path],
     target: str = "WebKitWKC",
+    require_no_cmake_regeneration: bool = False,
 ) -> set[Path]:
     """Return object outputs the actual target dry-run says it will rebuild."""
     command = ["ninja", "-C", str(build_dir), "-n", "-d", "explain", target]
@@ -190,7 +196,7 @@ def read_target_pending_objects(
         raise ValueError(f"Could not inspect pending outputs for Ninja target {target}: {detail}")
 
     combined_output = result.stdout + "\n" + result.stderr
-    if re.search(
+    if require_no_cmake_regeneration and re.search(
         r"(?:Re-running CMake|RERUN_CMAKE|cmake_check_build_system)",
         combined_output,
         re.IGNORECASE,
@@ -1145,7 +1151,10 @@ def main() -> int:
         successful = read_successful_outputs(build_dir)
         target_object_outputs = read_target_object_outputs(build_dir, workspace)
         pending_target_objects = read_target_pending_objects(
-            build_dir, workspace, target_object_outputs
+            build_dir,
+            workspace,
+            target_object_outputs,
+            require_no_cmake_regeneration=args.require_no_cmake_regeneration,
         )
         graph_outputs = read_graph_outputs(build_dir, workspace)
         # The CMake compile database is the authoritative inventory for
