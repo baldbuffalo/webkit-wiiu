@@ -141,7 +141,7 @@ jobs:
         id: cache-generated
         shell: bash
         env:
-          CACHE_KEY: generated-headers-e5-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/HTTPHeaderNames.in', 'Source/WebCore/css/CSSValueKeywords.in', 'Source/WebCore/css/SVGCSSValueKeywords.in', 'Source/WebCore/page/FrameTreeSyncData.in', 'Source/WebCore/html/HTMLAttributeNames.in', 'Source/WebCore/html/HTMLTagNames.in', 'Source/WebCore/svg/svgattrs.in', 'Source/WebCore/svg/svgtags.in', 'Source/WebCore/mathml/mathattrs.in', 'Source/WebCore/mathml/mathtags.in', 'Source/WebCore/css/WebKitFontFamilyNames.in', 'Source/WebCore/css/CSSProperties.json', 'Source/WebCore/page/Settings.yaml', 'Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml', 'Source/WebCore/dom/EventInterfaces.in', 'Source/WebCore/dom/EventTargetFactory.in', 'Source/WebCore/dom/EventNames.json', 'Source/WebCore/page/QuirkBehaviors.yaml', 'Source/WebCore/page/QuirkBuildConditions.yaml', 'Source/WebCore/Scripts/GenerateQuirkBehaviors.rb', 'Source/WebCore/Scripts/QuirkBehaviorsTemplates/*.erb') }}
+          CACHE_KEY: generated-headers-e6-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/**/*.py', 'Source/WebCore/**/*.pl', 'Source/WebCore/**/*.pm', 'Source/WebCore/**/*.rb', 'Source/WebCore/**/*.erb', 'Source/WebCore/**/*.json', 'Source/WebCore/**/*.yaml', 'Source/WebCore/**/*.in', 'Source/WebCore/css/scripts/**', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/create-http-header-name-table') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-webcore --destination .generated-cache \
@@ -157,141 +157,6 @@ jobs:
             --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
             --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
 
-      - name: Generate HTTPHeaderNames
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          cd $GITHUB_WORKSPACE/.generated-cache
-          python3 $GITHUB_WORKSPACE/Source/WebCore/platform/network/create-http-header-name-table \
-            $GITHUB_WORKSPACE/Source/WebCore/platform/network/HTTPHeaderNames.in \
-            gperf
-
-      - name: Generate CSSValueKeywords
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          cd $GITHUB_WORKSPACE/.generated-cache
-          cat $GITHUB_WORKSPACE/Source/WebCore/css/CSSValueKeywords.in \
-              $GITHUB_WORKSPACE/Source/WebCore/css/SVGCSSValueKeywords.in > CSSValueKeywords.in
-          python3 $GITHUB_WORKSPACE/Source/WebCore/css/scripts/process-css-values.py \
-            --gperf-executable gperf
-
-      - name: Generate FrameTreeSyncData
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          python3 $GITHUB_WORKSPACE/Source/WebCore/Scripts/generate-process-sync-data.py \
-            "FrameTree" \
-            $GITHUB_WORKSPACE/Source/WebCore/page/FrameTreeSyncData.in \
-            $GITHUB_WORKSPACE/.generated-cache
-
-      - name: Generate HTML Names
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_names.pl \
-            --outputDir $GITHUB_WORKSPACE/.generated-cache \
-            --attrs $GITHUB_WORKSPACE/Source/WebCore/html/HTMLAttributeNames.in \
-            --elements $GITHUB_WORKSPACE/Source/WebCore/html/HTMLTagNames.in \
-            --factory --wrapperFactory
-
-      - name: Generate SVG Names
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_names.pl \
-            --outputDir $GITHUB_WORKSPACE/.generated-cache \
-            --attrs $GITHUB_WORKSPACE/Source/WebCore/svg/svgattrs.in \
-            --elements $GITHUB_WORKSPACE/Source/WebCore/svg/svgtags.in \
-            --factory --wrapperFactory
-
-      - name: Generate MathML Names
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_names.pl \
-            --outputDir $GITHUB_WORKSPACE/.generated-cache \
-            --attrs $GITHUB_WORKSPACE/Source/WebCore/mathml/mathattrs.in \
-            --elements $GITHUB_WORKSPACE/Source/WebCore/mathml/mathtags.in \
-            --factory --wrapperFactory
-
-      - name: Generate Font Family Names
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_names.pl \
-            --outputDir $GITHUB_WORKSPACE/.generated-cache \
-            --fonts $GITHUB_WORKSPACE/Source/WebCore/css/WebKitFontFamilyNames.in
-
-      - name: Generate CSS Properties
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          cd $GITHUB_WORKSPACE/.generated-cache
-          perl -ne "print" $GITHUB_WORKSPACE/Source/WebCore/css/CSSProperties.json > CSSProperties.json
-          python3 $GITHUB_WORKSPACE/Source/WebCore/css/scripts/process-css-properties.py \
-            --defines "" \
-            --gperf-executable gperf
-
-      - name: Generate Settings
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          ruby $GITHUB_WORKSPACE/Source/WebCore/Scripts/GenerateSettings.rb \
-            --outputDir $GITHUB_WORKSPACE/.generated-cache \
-            --template $GITHUB_WORKSPACE/Source/WebCore/Scripts/SettingsTemplates/Settings.h.erb \
-            --template $GITHUB_WORKSPACE/Source/WebCore/Scripts/SettingsTemplates/Settings.cpp.erb \
-            $GITHUB_WORKSPACE/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml \
-            $GITHUB_WORKSPACE/Source/WebCore/page/Settings.yaml
-
-      - name: Generate Event factories
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          # make_event_factory.pl emits its outputs into the current working
-          # directory: EventInterfaces.h + EventHeaders.h + EventFactory.cpp from
-          # EventInterfaces.in, and EventTargetInterfaces.h + EventTargetHeaders.h
-          # + EventTargetFactory.cpp from EventTargetFactory.in. The WKC glue layer
-          # (device controllers, WKCEvent, FrameLoader/DocumentLoader clients, ...)
-          # includes EventInterfaces.h / EventTargetInterfaces.h transitively, so
-          # these headers must be on the WebCore include path. The later "Copy
-          # generated files into build tree" step copies .generated-cache/*.h into
-          # Source/WebCore/WebCore/, so drop them there.
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          cd $GITHUB_WORKSPACE/.generated-cache
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_event_factory.pl \
-            --input $GITHUB_WORKSPACE/Source/WebCore/dom/EventInterfaces.in \
-            || { echo "::error::Generation failed: EventInterfaces.h"; exit 1; }
-          perl $GITHUB_WORKSPACE/Source/WebCore/dom/make_event_factory.pl \
-            --input $GITHUB_WORKSPACE/Source/WebCore/dom/EventTargetFactory.in \
-            || { echo "::error::Generation failed: EventTargetInterfaces.h"; exit 1; }
-          echo "=== Event factory headers ==="
-          for f in EventInterfaces.h EventHeaders.h EventTargetInterfaces.h EventTargetHeaders.h; do
-            if [ -s "$f" ]; then
-              echo "  OK  $f ($(wc -l < "$f") lines)"
-            else
-              echo "::error::Required generated Event factory output is missing or empty: $f"
-              exit 1
-            fi
-          done
-
-      - name: Generate Event names
-        if: steps.cache-generated.outputs.cache-hit != 'true'
-        run: |
-          # make-event-names.py emits EventNames.h (+ EventNames.cpp) from
-          # EventNames.json into the current working directory. WebCore::eventNames()
-          # is declared in EventNames.h, which the WKC glue (WKCNode, ...) includes.
-          mkdir -p $GITHUB_WORKSPACE/.generated-cache
-          cd $GITHUB_WORKSPACE/.generated-cache
-          python3 $GITHUB_WORKSPACE/Source/WebCore/dom/make-event-names.py \
-            --event-names $GITHUB_WORKSPACE/Source/WebCore/dom/EventNames.json \
-            || { echo "::error::Generation failed: EventNames.h"; exit 1; }
-          if [ -s EventNames.h ]; then
-            echo "  OK  EventNames.h ($(wc -l < EventNames.h) lines)"
-          else
-            echo "::error::Required generated EventNames.h is missing or empty"
-            exit 1
-          fi
-
       - name: Generate JSC Bytecodes
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         run: |
@@ -306,6 +171,7 @@ jobs:
             --bytecode_dumper $GITHUB_WORKSPACE/.generated-jsc-cache/BytecodeDumperGenerated.cpp
 
       - name: Generate JSC Builtins
+        if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         run: |
           mkdir -p $GITHUB_WORKSPACE/.generated-jsc-cache
           mkdir -p $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore
@@ -338,6 +204,7 @@ jobs:
           head -20 $GITHUB_WORKSPACE/.generated-jsc-cache/ArrayPrototypeBuiltins.cpp 2>/dev/null || true
 
       - name: Create JSCBuiltins.h combined header
+        if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         run: |
           mkdir -p $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore
           mkdir -p $GITHUB_WORKSPACE/.generated-jsc-combined
@@ -371,6 +238,7 @@ jobs:
           head -100 $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/JSCBuiltins.h
 
       - name: Generate JSC derived sources (LUT tables + unicode/regex)
+        if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         run: |
           JSC=$GITHUB_WORKSPACE/Source/JavaScriptCore
           OUT=$GITHUB_WORKSPACE/.generated-jsc-cache
@@ -498,6 +366,7 @@ jobs:
           echo "Generated inspector sources:"; ls "$FWD"/Inspector*.cpp
 
       - name: Generate JSC WebPreference options for WKC
+        if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -517,36 +386,40 @@ jobs:
           }
           echo "Generated JSCWebPreferenceOptions.h ($(wc -l < "$OUT/JSCWebPreferenceOptions.h") lines)"
 
-      - name: Copy generated files into build tree
+      - name: Copy generated JavaScriptCore files into build tree
+        shell: bash
         run: |
-          cp $GITHUB_WORKSPACE/.generated-cache/*.h $GITHUB_WORKSPACE/Source/WebCore/WebCore/ 2>/dev/null || true
-          cp $GITHUB_WORKSPACE/.generated-cache/*.cpp $GITHUB_WORKSPACE/Source/WebCore/WebCore/ 2>/dev/null || true
-          cp $GITHUB_WORKSPACE/.generated-jsc-cache/Bytecodes.h $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/ 2>/dev/null || true
-          cp $GITHUB_WORKSPACE/.generated-jsc-cache/BytecodeStructs.h $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/ 2>/dev/null || true
-          cp $GITHUB_WORKSPACE/.generated-jsc-cache/BytecodeIndices.h $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/ 2>/dev/null || true
-          find $GITHUB_WORKSPACE/.generated-jsc-cache -name "*.h" \
-            -exec cp {} $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/ \; 2>/dev/null || true
-          find $GITHUB_WORKSPACE/.generated-jsc-cache -name "*.cpp" \
-            -exec cp {} $GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore/ \; 2>/dev/null || true
-          CSS_KEYWORDS_HEADER="$GITHUB_WORKSPACE/Source/WebCore/WebCore/CSSValueKeywords.h"
-          if [ ! -s "$CSS_KEYWORDS_HEADER" ]; then
-            echo "::error::CSS value generator did not produce the required header: $CSS_KEYWORDS_HEADER"
-            exit 1
-          fi
-          echo "Verified generated CSS value header: $CSS_KEYWORDS_HEADER"
+          set -euo pipefail
+          DEST="$GITHUB_WORKSPACE/Source/JavaScriptCore/JavaScriptCore"
+          mkdir -p "$DEST"
+          while IFS= read -r -d '' source; do
+            destination="$DEST/$(basename "$source")"
+            # The forwarding-header directory contains symlinks. Remove any
+            # matching symlink before cp so it cannot overwrite an upstream file.
+            if [ -L "$destination" ]; then
+              rm -f "$destination"
+            fi
+            cp -f "$source" "$destination"
+          done < <(find "$GITHUB_WORKSPACE/.generated-jsc-cache" -type f \\( -name '*.h' -o -name '*.cpp' \\) -print0)
 
       # The normal WebCore CMake graph generates thousands of bindings and derived
       # headers. The standalone Wii U CMake target doesn't load that graph, so invoke
       # the same upstream generators here and put only their outputs in the ignored
       # generated directory / working checkout.
       - name: Generate WebCore derived sources and DOM bindings for WKC
+        id: generate-webcore-derived
+        if: steps.cache-generated.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py"
-          echo "=== Generated JSNodeList.h declaration check ==="
-          grep -nE 'class[[:space:]]+(WEBCORE_EXPORT[[:space:]]+)?JSNodeList(Owner)?([[:space:]:{]|$)' \
-            .generated-cache/JSNodeList.h Source/WebCore/WebCore/JSNodeList.h
+
+      - name: Restore cached WebCore derived sources into build tree
+        if: steps.cache-generated.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py" --copy-cache-only
 
       # Save generated outputs before compiling so a later compiler failure
       # does not discard successful source generation.
@@ -554,7 +427,7 @@ jobs:
         if: steps.cache-generated.outputs.cache-hit != 'true'
         shell: bash
         env:
-          CACHE_KEY: generated-headers-e5-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/HTTPHeaderNames.in', 'Source/WebCore/css/CSSValueKeywords.in', 'Source/WebCore/css/SVGCSSValueKeywords.in', 'Source/WebCore/page/FrameTreeSyncData.in', 'Source/WebCore/html/HTMLAttributeNames.in', 'Source/WebCore/html/HTMLTagNames.in', 'Source/WebCore/svg/svgattrs.in', 'Source/WebCore/svg/svgtags.in', 'Source/WebCore/mathml/mathattrs.in', 'Source/WebCore/mathml/mathtags.in', 'Source/WebCore/css/WebKitFontFamilyNames.in', 'Source/WebCore/css/CSSProperties.json', 'Source/WebCore/page/Settings.yaml', 'Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml', 'Source/WebCore/dom/EventInterfaces.in', 'Source/WebCore/dom/EventTargetFactory.in', 'Source/WebCore/dom/EventNames.json', 'Source/WebCore/page/QuirkBehaviors.yaml', 'Source/WebCore/page/QuirkBuildConditions.yaml', 'Source/WebCore/Scripts/GenerateQuirkBehaviors.rb', 'Source/WebCore/Scripts/QuirkBehaviorsTemplates/*.erb') }}
+          CACHE_KEY: generated-headers-e6-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/**/*.py', 'Source/WebCore/**/*.pl', 'Source/WebCore/**/*.pm', 'Source/WebCore/**/*.rb', 'Source/WebCore/**/*.erb', 'Source/WebCore/**/*.json', 'Source/WebCore/**/*.yaml', 'Source/WebCore/**/*.in', 'Source/WebCore/css/scripts/**', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WebCore/platform/network/create-http-header-name-table') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-webcore --source .generated-cache \
@@ -782,11 +655,39 @@ jobs:
         env:
           CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
         run: |
-          python3 Tools/wiiu/persistent_oci_cache.py restore \
-            --root .ghcr-cache --name cafeglsl --destination .cafeglsl-cache \
-            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
+          set -euo pipefail
+          CACHE_OUTPUT="$(mktemp)"
+          trap 'rm -f "$CACHE_OUTPUT"' EXIT
+          python3 Tools/wiiu/persistent_oci_cache.py restore \\
+            --root .ghcr-cache --name cafeglsl --destination .cafeglsl-cache \\
+            --key "$CACHE_KEY" --github-output "$CACHE_OUTPUT"
+
+          CACHE_HIT="$(sed -n 's/^cache-hit=//p' "$CACHE_OUTPUT" | tail -n 1)"
+          if [ "$CACHE_HIT" = "true" ]; then
+            ARTIFACTS_ARCHIVE="$GITHUB_WORKSPACE/.cafeglsl-cache/artifacts.tar"
+            test -s "$ARTIFACTS_ARCHIVE" || {
+              echo "::error::CafeGLSL cache matched, but artifacts.tar is missing or empty."
+              exit 1
+            }
+            # Every job starts with a fresh DEVKITPRO directory. Activate the
+            # cached portlib here so the install step is unnecessary on a hit.
+            tar -xf "$ARTIFACTS_ARCHIVE" -C "$DEVKITPRO"
+            HEADER="$(find "$DEVKITPRO" -path '*/include/cafeglsl/CafeGLSLCompiler.h' -print -quit)"
+            LIBRARY="$(find "$DEVKITPRO" -path '*/lib/libcafeglsl.a' -print -quit)"
+            test -n "$HEADER" && test -n "$LIBRARY" || {
+              echo "::error::Restored CafeGLSL cache is missing its header/library."
+              find "$DEVKITPRO" -name '*cafeglsl*' -o -name 'CafeGLSLCompiler.h' | head -100
+              exit 1
+            }
+            echo "Restored CafeGLSL header: $HEADER"
+            echo "Restored CafeGLSL library: $LIBRARY"
+          else
+            echo "No exact CafeGLSL cache hit; the install step will fetch the pinned image."
+          fi
+          cat "$CACHE_OUTPUT" >> "$GITHUB_OUTPUT"
 
       - name: Install CafeGLSL Wii U runtime compiler
+        if: steps.cache-cafeglsl.outputs.cache-hit != 'true'
         shell: bash
         env:
           CAFEGLSL_IMAGE_DIGEST: ${{ steps.cafeglsl-image.outputs.digest }}
@@ -1220,14 +1121,12 @@ jobs:
       # This job must fail rather than publish a bootstrap-only archive when the
       # full engine does not build.
       - name: Build full WebKit page engine (Wii U PPC)
-        id: full-engine-probe
+        id: build-full-engine
         # Expand the bootstrap target only after the WKC build and both source
         # inventory/page-loading validations succeed. The build tools are supplied
         # by the prepared job container, not installed in a workflow step.
-        if: ${{ success() && steps.build-wkc.outcome == 'success' && steps.validate-wkc-inventory.outcome == 'success' && steps.validate-page-loading.outcome == 'success' }}
         shell: bash
         run: |
-          echo "engine_ready=false" >> "$GITHUB_OUTPUT"
           set -euo pipefail
           CMAKE_LAUNCHER_FLAGS=()
           if command -v ccache >/dev/null 2>&1; then
@@ -1238,6 +1137,7 @@ jobs:
           # Expand the bootstrap CMake/Ninja tree in place. This preserves the
           # compiled WKC/WTF/JSC objects and their Ninja dependency database; only
           # newly added full-WebCore objects (or genuinely changed commands) rebuild.
+          set +e
           cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B build \
             -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
@@ -1256,6 +1156,7 @@ jobs:
             -DWKC_ENABLE_WEBRTC_API=OFF \
           > build-full-configure.log 2>&1
           CONFIG_STATUS=$?
+          set -e
 
           # Keep the source-list report available as a diagnostic artifact without
           # dumping the omitted-source list into the Actions log.
@@ -1527,7 +1428,6 @@ jobs:
                 echo "Static archives included:"
                 find "$GITHUB_WORKSPACE/dist-full/lib" -maxdepth 1 -type f -name '*.a' -printf '%f\n' | sort
               } > "$GITHUB_WORKSPACE/dist-full/BUILD_PROFILE.txt"
-              echo "engine_ready=true" >> "$GITHUB_OUTPUT"
               echo "Full WebKit page-engine bundle ready at dist-full/."
             else
               echo "::error::Full WebKit page engine compiled but CMake install failed."
@@ -1540,10 +1440,10 @@ jobs:
 
       - name: Create full-engine cache snapshot from successful outputs
         id: prepare-full-cache-snapshot
-        if: always() && steps.full-engine-probe.outcome != 'skipped' && steps.full-engine-probe.outcome != 'cancelled'
+        if: always() && steps.build-full-engine.outcome != 'skipped' && steps.build-full-engine.outcome != 'cancelled'
         shell: bash
         env:
-          BUILD_OUTCOME: ${{ steps.full-engine-probe.outcome }}
+          BUILD_OUTCOME: ${{ steps.build-full-engine.outcome }}
         run: |
           SNAPSHOT_ARGS=()
           if [ "$BUILD_OUTCOME" = "failure" ]; then
@@ -1570,7 +1470,7 @@ jobs:
       # mechanism for Wave Browser's repository-scoped GITHUB_TOKEN. A release
       # asset is public, versioned to this exact source SHA, and needs no user token.
       - name: Publish full page-engine release asset
-        if: ${{ success() && github.event_name != 'pull_request' && steps.full-engine-probe.outputs.engine_ready == 'true' }}
+        if: ${{ success() && github.event_name != 'pull_request' && steps.build-full-engine.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -1589,22 +1489,6 @@ jobs:
               --notes "Full WebKit page-engine bundle built from commit $GITHUB_SHA. See BUILD_PROFILE.txt for enabled and disabled features."
           fi
 
-      # A green workflow must never silently skip the full page engine and
-      # publish only the WKC bootstrap archive. Treat a skipped or incomplete
-      # full-engine build as a workflow failure.
-      - name: Require successful full WebKit page-engine build
-        if: always()
-        shell: bash
-        env:
-          FULL_ENGINE_OUTCOME: ${{ steps.full-engine-probe.outcome }}
-          FULL_ENGINE_READY: ${{ steps.full-engine-probe.outputs.engine_ready }}
-        run: |
-          if [ "$FULL_ENGINE_OUTCOME" != "success" ] || [ "$FULL_ENGINE_READY" != "true" ]; then
-            echo "::error::The full WebKit page-engine build did not complete successfully. Refusing to report a successful workflow."
-            exit 1
-          fi
-          echo "Confirmed the complete WebKit page-engine build finished successfully."
-
       # This is a required feature build, not a diagnostic-only probe. Fail before
       # Collect output/upload steps if WebRTC cannot produce its real static archive.
       - name: Build libwebrtc static archive for Wii U (PPC)
@@ -1612,6 +1496,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set +e
           cmake -S "$GITHUB_WORKSPACE/Tools/wiiu/libwebrtc" -B build-webrtc -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
             -DLIBWEBRTC_DIR="$GITHUB_WORKSPACE/Source/ThirdParty/libwebrtc" \
@@ -1621,6 +1506,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             > webrtc-configure.log 2>&1
           CONFIG_STATUS=$?
+          set -e
           echo "configure_status=$CONFIG_STATUS" >> "$GITHUB_OUTPUT"
           if [ "$CONFIG_STATUS" -ne 0 ] || [ ! -f build-webrtc/build.ninja ]; then
             echo "===== libwebrtc configure: FAILED (exit $CONFIG_STATUS) ====="
@@ -1695,8 +1581,8 @@ jobs:
           } > dist-webrtc/BUILD_PROFILE.txt
           echo "===== libwebrtc archive verified: $WEBRTC_ARCHIVE ($MEMBER_COUNT members) ====="
 
-      - name: Save libwebrtc build cache before failure gate
-        if: steps.cache-webrtc.outputs.cache-hit != 'true' && steps.build-webrtc.outcome != 'skipped'
+      - name: Save libwebrtc build cache after build attempt
+        if: always() && steps.cache-webrtc.outputs.cache-hit != 'true' && steps.build-webrtc.outcome != 'skipped'
         shell: bash
         env:
           CACHE_KEY: libwebrtc-wiiu-${{ hashFiles('Source/ThirdParty/libwebrtc/Source/**/*', 'Tools/wiiu/libwebrtc/**/*', 'Source/WebKit/WKC/cmake/WebRTCPlatform.cmake', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py') }}
@@ -1774,7 +1660,7 @@ jobs:
           retention-days: 30
 
       - name: Upload full WebKit page-engine bundle
-        if: ${{ success() && steps.full-engine-probe.outputs.engine_ready == 'true' }}
+        if: ${{ success() && steps.build-full-engine.outcome == 'success' }}
         uses: actions/upload-artifact@v7.0.0
         with:
           name: webkit-wiiu-full-engine
@@ -1801,6 +1687,8 @@ jobs:
             build-full-configure.log
             build-full.log
             build/wkc-missing-webcore-sources.txt
+            .generated-cache/JSNode.h
+            Source/WebCore/WebCore/JSNode.h
             .generated-cache/JSNodeList.h
             Source/WebCore/WebCore/JSNodeList.h
             webrtc-configure.log
