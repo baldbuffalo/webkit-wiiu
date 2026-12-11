@@ -1,0 +1,26 @@
+# Reusable host environment for the WebKit Wii U GitHub Actions build.
+# Keep this list aligned with the former "Install CMake + build tools" step.
+FROM devkitpro/devkitppc:latest
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -q \
+    && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      cmake \
+      ninja-build \
+      python3 \
+      python3-pip \
+      python3-venv \
+      libicu-dev \
+      libssl-dev \
+      libcurl4-openssl-dev \
+      libsqlite3-dev \
+      libpsl-dev \
+      libxml2-dev \
+      gperf \
+      ruby \
+      perl \
+      ccache \
+      skopeo \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
