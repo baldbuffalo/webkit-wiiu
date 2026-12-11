@@ -240,7 +240,7 @@ def update_cache(args: argparse.Namespace) -> int:
     shutil.copytree(source, new_temp, symlinks=True)
 
     old_digest = None
-    if destination.is_dir():
+    if destination.is_dir() and metadata_path.is_file():
         old_digest = make_layer(root, args.name)[1]
     old_metadata = (
         json.loads(metadata_path.read_text(encoding="utf-8"))
