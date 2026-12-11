@@ -103,8 +103,8 @@ class TargetObjectCacheTests(unittest.TestCase):
         result = SimpleNamespace(
             returncode=0,
             stdout=(
-                "[0/1] Re-running CMake...\\n"
-                "[1/1] Building CXX object CMakeFiles/WebKitWKC.dir/two.obj\\n"
+                "[0/1] Re-running CMake...\n"
+                "[1/1] Building CXX object CMakeFiles/WebKitWKC.dir/two.obj\n"
             ),
             stderr="",
         )
