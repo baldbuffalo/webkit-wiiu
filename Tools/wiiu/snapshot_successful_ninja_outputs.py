@@ -496,8 +496,10 @@ def previous_object_policy(
     previous_cache: Path | None,
     current_saved_outputs: set[Path],
     inventory: dict[Path, dict],
+    pending_target_objects: set[Path] | None = None,
 ) -> tuple[dict[Path, dict], dict, list[dict], list[str]]:
-    """Preserve old successful objects unless their code changed or source was renamed."""
+    """Preserve old successful objects unless the target says they need rebuilding."""
+    pending_target_objects = pending_target_objects or set()
     empty = ({}, {}, [], [])
     if previous_cache is None:
         return empty
@@ -552,13 +554,20 @@ def previous_object_policy(
                 renames[old_source] = candidates[0]
 
     preserved: dict[Path, dict] = {}
-    changes = {"code_changed": [], "renamed": [], "replaced_content": []}
+    changes = {"code_changed": [], "renamed": [], "replaced_content": [], "target_pending": []}
     rename_events: list[dict] = []
     code_changed_paths: list[str] = []
 
     for relative_output, record in previous_files.items():
         old_output = (build_dir / relative_output).resolve()
         is_object = record.get("kind") == "object" or Path(relative_output).suffix in (".obj", ".o")
+        if is_object and old_output in pending_target_objects:
+            changes["target_pending"].append(relative_output)
+            print(
+                f"Cached object is still pending in the WebKitWKC target: {relative_output}; "
+                "the stale cached copy will not be carried forward."
+            )
+            continue
         old_source = record.get("source")
         new_source = renames.get(old_source) if is_object and old_source else None
 
@@ -1004,7 +1013,14 @@ def main() -> int:
 
     try:
         successful = read_successful_outputs(build_dir)
+        target_object_outputs = read_target_object_outputs(build_dir, workspace)
+        pending_target_objects = read_target_pending_objects(
+            build_dir, workspace, target_object_outputs
+        )
         graph_outputs = read_graph_outputs(build_dir, workspace)
+        # The CMake compile database is the authoritative inventory for
+        # WebKitWKC objects; the general Ninja target listing can omit them.
+        graph_outputs.update(target_object_outputs)
         failed, failed_edges = read_failed_outputs(log_path, workspace, build_dir)
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
@@ -1022,25 +1038,15 @@ def main() -> int:
         if path.is_file() or path.is_symlink()
     }
 
-    if trusted_manifest_path is not None:
-        # Only ask Ninja to revalidate additional full-engine compiler outputs.
-        # WKC objects and their depfiles are trusted from the earlier WKC cache
-        # validation and are carried forward without a second pass.
-        full_object_targets = {
-            path for path in graph_outputs
-            if path not in trusted_outputs and path.suffix in (".obj", ".o")
-        }
-        try:
-            dirty = read_dirty_outputs(build_dir, workspace, full_object_targets)
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 2
-    else:
-        try:
-            dirty = read_dirty_outputs(build_dir, workspace)
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 2
+    try:
+        # Retain the general dirty-output check for generated files and other
+        # build metadata, then use the exact WebKitWKC target dry-run for every
+        # compiler object (including outputs missing from Ninja's global list).
+        dirty = read_dirty_outputs(build_dir, workspace)
+        dirty.update(pending_target_objects)
+    except (OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
 
     eligible_successes = (graph_files - trusted_outputs) & successful - dirty - failed
     manifest_objects: list[Path] = []
@@ -1096,7 +1102,8 @@ def main() -> int:
             }
             object_inventory = read_object_inventory(build_dir, workspace)
             preserved_previous, change_summary, rename_events, code_changed_paths = previous_object_policy(
-                build_dir, workspace, previous_cache, current_saved_outputs, object_inventory
+                build_dir, workspace, previous_cache, current_saved_outputs, object_inventory,
+                pending_target_objects,
             )
             preserved_paths = set(preserved_previous)
 
@@ -1109,6 +1116,7 @@ def main() -> int:
             )
             retired_outputs = set(change_summary.get("code_changed", []))
             retired_outputs.update(change_summary.get("renamed", []))
+            retired_outputs.update(change_summary.get("target_pending", []))
             legacy_carried_records = copy_untracked_previous_cache_files(
                 previous_cache, destination, retired_outputs, preserved_previous
             )
@@ -1191,6 +1199,7 @@ def main() -> int:
     if not args.manifest_only:
         print(f"Unchanged prior successful outputs carried forward: {len(carried_records)}")
         print(f"Prior outputs retired because saved content/code inputs changed: {len(change_summary.get('code_changed', []))}")
+        print(f"Prior objects retired because the target still schedules them: {len(change_summary.get('target_pending', []))}")
         print(f"Prior object paths retired because source filenames were renamed: {len(rename_events)}")
         for event in rename_events[:30]:
             print(
