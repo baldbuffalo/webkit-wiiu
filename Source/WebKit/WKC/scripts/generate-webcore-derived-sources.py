@@ -153,6 +153,8 @@ def validate_and_copy_generated_outputs() -> int:
             "Generated JSNode.h does not declare JSNode, which NodeList.cpp requires. "
             f"Header preview:\n{preview}"
         )
+    if not re.search(r"\btoWrapped\s*\(", node_header_text):
+        raise RuntimeError("Generated JSNode.h declares JSNode but is missing the toWrapped method required by NodeList.cpp")
 
     # JSNodeListCustom.cpp depends on the generated JSNodeList/JSNodeListOwner
     # declarations. Verify these before either a fresh generation or cache use.
