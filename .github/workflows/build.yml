@@ -1213,12 +1213,12 @@ jobs:
             exit 1
           fi
 
-          # Validate cache reuse quietly; only the concise totals below are logged.
+          # Validate cached objects against the exact Ninja target that the
+          # build step will execute. The compile database supplies the complete
+          # object inventory; the target dry-run identifies objects still pending.
           python3 - <<'PY'
+          import importlib.util
           import pathlib
-          import re
-          import subprocess
-          import sys
 
           manifest = pathlib.Path(".cache-manifests/wkc-bootstrap-objects")
           if not manifest.is_file():
@@ -1226,36 +1226,6 @@ jobs:
           cached_objects = set(manifest.read_text(encoding="utf-8").splitlines())
           if not cached_objects:
               raise SystemExit("Bootstrap WKC object manifest is empty; refusing to start the full build.")
-
-          missing = sorted(path for path in cached_objects if not (pathlib.Path("build") / path).is_file())
-          if missing:
-              print(f"::error::{len(missing)} manifest objects are missing from the restored bootstrap cache.")
-              for path in missing[:30]:
-                  print(f"  {path}")
-              raise SystemExit(1)
-
-          # Preview the exact target the real build command will execute.
-          preview = subprocess.run(
-              ["ninja", "-C", "build", "-n", "WebKitWKC"],
-              text=True, capture_output=True, check=False,
-          )
-          if preview.returncode:
-              sys.stderr.write(preview.stdout + preview.stderr)
-              raise SystemExit(preview.returncode)
-
-          pending_cached = []
-          for line in preview.stdout.splitlines():
-              match = re.search(r"Building (?:C|CXX) object (.+\.obj)", line)
-              if match and match.group(1) in cached_objects:
-                  pending_cached.append(match.group(1))
-
-          if pending_cached:
-              print(f"::error::Ninja still schedules {len(pending_cached)} cached bootstrap objects; refusing to rebuild them in the full pass.")
-              for path in pending_cached[:30]:
-                  print(f"  {path}")
-              raise SystemExit(1)
-
-          import importlib.util
 
           workspace = pathlib.Path.cwd().resolve()
           build_dir = (workspace / "build").resolve()
@@ -1266,44 +1236,56 @@ jobs:
           snapshot = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(snapshot)
 
-          graph_outputs = snapshot.read_graph_outputs(build_dir, workspace)
+          target_objects = snapshot.read_target_object_outputs(build_dir, workspace, "WebKitWKC")
+          pending_objects = snapshot.read_target_pending_objects(
+              build_dir, workspace, target_objects, "WebKitWKC"
+          )
           successful_outputs = snapshot.read_successful_outputs(build_dir)
-          dirty_outputs = snapshot.read_dirty_outputs(build_dir, workspace)
-          clean_cached_objects = {
-              path for path in graph_outputs
-              if path.suffix in (".obj", ".o")
-              and path.is_file()
-              and path in successful_outputs
-              and path not in dirty_outputs
-          }
-
           manifest_paths = {
-              (build_dir / pathlib.Path(path)).resolve()
+              snapshot.target_path(path, build_dir)
               for path in cached_objects
           }
-          cached_wkc_objects = clean_cached_objects & manifest_paths
-          if len(cached_wkc_objects) != len(manifest_paths):
-              missing_or_dirty = sorted(manifest_paths - cached_wkc_objects)
-              print(f"::error::{len(missing_or_dirty)} manifest-listed WKC object(s) are not successful, clean Ninja outputs.")
-              for path in missing_or_dirty[:30]:
+
+          unknown_manifest_objects = sorted(manifest_paths - target_objects)
+          if unknown_manifest_objects:
+              print(f"::error::{len(unknown_manifest_objects)} bootstrap manifest entries are not object outputs of WebKitWKC.")
+              for path in unknown_manifest_objects[:30]:
+                  print(f"  {path}")
+              raise SystemExit(1)
+
+          missing_or_unbuilt = sorted(
+              path for path in manifest_paths
+              if not path.is_file() or path not in successful_outputs
+          )
+          if missing_or_unbuilt:
+              print(f"::error::{len(missing_or_unbuilt)} bootstrap cache objects are missing or have no successful Ninja record.")
+              for path in missing_or_unbuilt[:30]:
                   print(f"  {path.relative_to(build_dir)}")
               raise SystemExit(1)
 
-          cached_full_objects = clean_cached_objects - cached_wkc_objects
-          archive = build_dir / "libWebKitWKC.a"
-          archive_slots = int(
-              archive in graph_outputs
-              and archive.is_file()
-              and archive in successful_outputs
-              and archive not in dirty_outputs
-          )
-          full_progress_slots = len(clean_cached_objects) + archive_slots
+          pending_cached = sorted(manifest_paths & pending_objects)
+          if pending_cached:
+              print(f"::error::Ninja still schedules {len(pending_cached)} cached bootstrap objects; refusing to rebuild them in the full pass.")
+              for path in pending_cached[:30]:
+                  print(f"  {path.relative_to(build_dir)}")
+              raise SystemExit(1)
 
-          print(f"Verified cached WKC objects: {len(cached_wkc_objects)}")
-          print(f"Verified cached full-WebKit objects: {len(cached_full_objects)}")
-          print(f"Verified cached WebKit archive/link actions: {archive_slots}")
-          print(f"Clean cached build progress slots already completed: {full_progress_slots}")
-          print("The full-build progress offset includes WKC and prior full-WebKit objects.")
+          # Count only existing, previously successful objects for this target
+          # that its own dry-run confirms will be skipped. No unrelated graph
+          # outputs, archive slots, or guessed progress counts are included.
+          reusable_objects = {
+              path for path in target_objects
+              if path.is_file()
+              and path in successful_outputs
+              and path not in pending_objects
+          }
+          cached_wkc_objects = reusable_objects & manifest_paths
+          cached_full_objects = reusable_objects - cached_wkc_objects
+          full_progress_slots = len(reusable_objects)
+
+          print(f"Verified cached WKC objects skipped by WebKitWKC: {len(cached_wkc_objects)}")
+          print(f"Verified cached full-WebKit objects skipped by WebKitWKC: {len(cached_full_objects)}")
+          print(f"Verified cached WebKitWKC object outputs reused: {full_progress_slots}")
           with open("build/.wkc-full-progress-offset", "w", encoding="utf-8") as file:
               file.write(f"{full_progress_slots}\n")
           PY
