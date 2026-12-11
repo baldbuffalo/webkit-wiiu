@@ -44,17 +44,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build the toolchain image locally with inline BuildKit cache
+      - name: Build the toolchain image locally and update its BuildKit cache
         uses: docker/build-push-action@v7
         with:
           context: .
           file: .github/docker/Dockerfile.build-env
           load: true
           tags: localhost/webkit-wiiu-build-env:toolchain-base
-          # The final runnable image carries BuildKit's inline cache metadata,
-          # so the next toolchain build can reuse its layers without a second tag.
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:latest
-          cache-to: type=inline
+          # BuildKit's registry cache is a special cache manifest rather than a
+          # runnable image layer. The actual toolchain and WebKit caches are
+          # consolidated into :latest by the following OCI merge step.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/webkit-wiiu-build-env:build-env-buildkit,mode=max
 
       - name: Merge the toolchain and existing caches into one GHCR image
         shell: bash
