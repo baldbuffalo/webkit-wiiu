@@ -201,6 +201,23 @@ def read_target_pending_objects(
     return pending
 
 
+def verified_target_objects(
+    target_objects: set[Path],
+    successful_outputs: set[Path],
+    pending_outputs: set[Path],
+    failed_outputs: set[Path] | None = None,
+) -> set[Path]:
+    """Return only existing target objects Ninja has successfully built and will skip."""
+    failed_outputs = failed_outputs or set()
+    return {
+        path for path in target_objects
+        if path.is_file()
+        and path in successful_outputs
+        and path not in pending_outputs
+        and path not in failed_outputs
+    }
+
+
 def read_graph_outputs(build_dir: Path, workspace: Path) -> set[Path]:
     command = ["ninja", "-C", str(build_dir), "-t", "targets", "all"]
     result = subprocess.run(command, cwd=workspace, text=True, capture_output=True)
@@ -1153,7 +1170,15 @@ def main() -> int:
             print(str(error), file=sys.stderr)
             return 2
 
-    eligible_successes = (graph_files - trusted_outputs) & successful - dirty - failed
+    eligible_successes = (
+        (graph_files - target_object_outputs - trusted_outputs)
+        & successful - dirty - failed
+    )
+    eligible_successes.update(
+        verified_target_objects(
+            target_object_outputs, successful, pending_target_objects, failed
+        ) - trusted_outputs
+    )
     manifest_objects: list[Path] = []
     if manifest_path is not None:
         object_root = build_dir / "CMakeFiles" / "WebKitWKC.dir"
