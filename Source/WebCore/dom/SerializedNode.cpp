@@ -36,8 +36,9 @@
 #include "HTMLAttachmentElement.h"
 #include "HTMLScriptElement.h"
 #include "HTMLTemplateElement.h"
-#include "JSNode.h"
 #include "NodeDocument.h"
+#include <WebCore/JSDOMBindingFacade.h>
+#include <WebCore/JSNode.h>
 #include "ProcessingInstruction.h"
 #include "QualifiedName.h"
 #include "SVGScriptElement.h"
