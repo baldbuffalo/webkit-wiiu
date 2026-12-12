@@ -14,9 +14,10 @@ class WebKitSourceProgressTests(unittest.TestCase):
     def test_starts_at_cached_file_count_and_counts_only_unique_target_objects(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             build_dir = Path(temporary) / "build"
+            cached_object = build_dir / "CMakeFiles/WebKitWKC.dir/__w/webkit-wiiu/webkit-wiiu/Source/WebCore/html/Cached.cpp.obj"
             object_one = build_dir / "CMakeFiles/WebKitWKC.dir/__w/webkit-wiiu/webkit-wiiu/Source/WebCore/html/HTMLBodyElement.cpp.obj"
             object_two = build_dir / "CMakeFiles/WebKitWKC.dir/__w/webkit-wiiu/webkit-wiiu/Source/WebCore/html/HTMLBRElement.cpp.obj"
-            inventory = {str(object_one), str(object_two)}
+            inventory = {str(cached_object), str(object_one), str(object_two)}
             lines = [
                 "[100/6557] Building CXX object CMakeFiles/WebKitWKC.dir/__w/webkit-wiiu/webkit-wiiu/Source/WebCore/html/HTMLBodyElement.cpp.obj",
                 "[101/6557] Linking CXX static library libWebKitWKC.a",
@@ -30,14 +31,14 @@ class WebKitSourceProgressTests(unittest.TestCase):
                     lines,
                     build_dir=build_dir,
                     inventory=inventory,
-                    total_count=2,
+                    total_count=3,
                     initial_count=1,
                 )
             )
 
             self.assertEqual(
                 output[0],
-                "WebKit source files processed: 2/2 — Building Source/WebCore/html/HTMLBodyElement.cpp",
+                "WebKit source files processed: 2/3 — Building Source/WebCore/html/HTMLBodyElement.cpp",
             )
             self.assertEqual(output[1], "Linking CXX static library libWebKitWKC.a")
             self.assertEqual(
@@ -46,11 +47,11 @@ class WebKitSourceProgressTests(unittest.TestCase):
             )
             self.assertEqual(
                 output[3],
-                "WebKit source files processed: 2/2 — Building Source/WebCore/html/HTMLBodyElement.cpp",
+                "WebKit source files processed: 2/3 — Building Source/WebCore/html/HTMLBodyElement.cpp",
             )
             self.assertEqual(
                 output[4],
-                "WebKit source files processed: 3/2 — Building Source/WebCore/html/HTMLBRElement.cpp",
+                "WebKit source files processed: 3/3 — Building Source/WebCore/html/HTMLBRElement.cpp",
             )
             self.assertFalse(any("[100/6557]" in line for line in output))
             self.assertFalse(any("[101/6557]" in line for line in output))

@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 from typing import Iterable, Iterator
 
-_PROGRESS = re.compile(r"^\\s*\\[\\d+/\\d+\\]\\s*(.*)$")
-_BUILD_OBJECT = re.compile(r"^Building (?:C|CXX) object\\s+(.+?\\.(?:obj|o))(?:\\s|$)")
+_PROGRESS = re.compile(r"^\s*\[\d+/\d+\]\s*(.*)$")
+_BUILD_OBJECT = re.compile(r"^Building (?:C|CXX) object\s+(.+?\.(?:obj|o))(?:\s|$)")
 
 
 def normalize_output(value: str, build_dir: Path) -> str:
@@ -47,7 +47,7 @@ def rewrite_ninja_lines(
     seen: set[str] = set()
 
     for raw_line in lines:
-        for line in re.split(r"[\\r\\n]+", raw_line):
+        for line in re.split(r"[\r\n]+", raw_line):
             if not line:
                 continue
 
