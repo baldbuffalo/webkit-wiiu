@@ -1037,8 +1037,14 @@ jobs:
             BUILD_JOBS="$(nproc)"
             if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
             echo "Building WKC with $BUILD_JOBS parallel compiler jobs."
-            cmake --build build --target WebKitWKC --parallel "$BUILD_JOBS" -- -k 1 2>&1 | tee build.log
-            BUILD_STATUS=${PIPESTATUS[0]}
+            cmake --build build --target WebKitWKC --parallel "$BUILD_JOBS" -- -k 1 2>&1 \
+              | sed -u -E 's/^[[:space:]]*\[[0-9]+\/[0-9]+\][[:space:]]*//' \
+              | tee build.log
+            PIPELINE_STATUS=("${PIPESTATUS[@]}")
+            BUILD_STATUS="${PIPELINE_STATUS[0]}"
+            if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
+              BUILD_STATUS=1
+            fi
             set -e
           fi
           if [ "$BUILD_STATUS" -ne 0 ]; then
