@@ -149,7 +149,7 @@ jobs:
         id: cache-jsc-generated
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
+          CACHE_KEY: generated-jsc-headers-v3-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/create_hash_table', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
@@ -268,7 +268,7 @@ jobs:
               if perl "$JSC/create_hash_table" "$cpp" > "$OUT/$b.lut.h" 2>/dev/null && [ -s "$OUT/$b.lut.h" ]; then
                 n=$((n+1))
               else
-                echo "No lookup table emitted for $b; no existing cache file is deleted."
+                rm -f "$OUT/$b.lut.h"
               fi
             done
           done
@@ -423,11 +423,23 @@ jobs:
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-v2-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
+          CACHE_KEY: generated-jsc-headers-v3-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/create_hash_table', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-jsc --source .generated-jsc-cache \
             --key "$CACHE_KEY"
+
+      - name: Publish generated-source caches before compilation
+        if: github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
+        shell: bash
+        env:
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py publish \
+            --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
+            --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
       # Restore only the successful-output snapshot created by the Ninja collector.
       # The active build directory is still created later by its dedicated restore step.
@@ -916,37 +928,108 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # Generate the C_LOOP interpreter body required by LowLevelInterpreter.cpp.
-      # This is a required build input: any generator or offset-extractor failure
-      # must stop the job instead of allowing later compilation to continue.
+      # LLInt's generated assembly and offset-extractor objects depend on the
+      # current JSC sources, compile flags and PPC compiler. Restore them before
+      # running the expensive extractors.
+      - name: Restore generated LLInt cache
+        id: cache-llint
+        shell: bash
+        env:
+          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
+        run: |
+          set -euo pipefail
+          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
+          GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
+          TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
+          CACHE_KEY="${SOURCE_CACHE_KEY}-${TOOLCHAIN_FINGERPRINT}"
+          python3 Tools/wiiu/persistent_oci_cache.py restore \
+            --root .ghcr-cache --name generated-llint --destination .llint \
+            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
+
       - name: Generate LLIntAssembly.h
+        if: steps.cache-llint.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
+        run: |
+          set -euo pipefail
+          JSC="$GITHUB_WORKSPACE/Source/JavaScriptCore"
+          GEN="$GITHUB_WORKSPACE/.llint"
+          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
+          mkdir -p "$GEN"
+
+          # Bytecode files are already part of generated-jsc. Reuse them here
+          # rather than running generator/main.rb a second time on every cache miss.
+          for generated in Bytecodes.h InitBytecodes.asm BytecodeStructs.h BytecodeIndices.h BytecodeDumperGenerated.cpp; do
+            source="$GITHUB_WORKSPACE/.generated-jsc-cache/$generated"
+            if [ ! -s "$source" ]; then
+              echo "::error::Required generated JSC input is missing: $source"
+              exit 1
+            fi
+            cp -f "$source" "$GEN/$generated"
+          done
+
+          echo "=== LLInt 1/5: LLIntDesiredSettings.h ==="
+          ruby "$JSC/offlineasm/generate_settings_extractor.rb" -I"$GEN/" "$JSC/llint/LowLevelInterpreter.asm" "$GEN/LLIntDesiredSettings.h" C_LOOP
+
+          # Reuse CMake's exact flags for a JSC TU (minus per-file -c/-o/-M* and the compiler).
+          FLAGS="$(python3 -c "import json,shlex; cc=json.load(open('build/compile_commands.json')); e=next(x for x in cc if '/JavaScriptCore/' in x['file'] and x['file'].endswith('.cpp')); a=shlex.split(e['command']); skip=('-c','-o','-MT','-MF','-MD'); print(' '.join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith(('.cpp','.obj','.d'))))")"
+
+          echo "=== LLInt 2/5: compile LLIntSettingsExtractor.o ==="
+          "$GXX" $FLAGS -I"$GEN" -c "$JSC/llint/LLIntSettingsExtractor.cpp" -o "$GEN/LLIntSettingsExtractor.o"
+
+          echo "=== LLInt 3/5: LLIntDesiredOffsets.h ==="
+          ruby "$JSC/offlineasm/generate_offset_extractor.rb" -I"$GEN/" "$JSC/llint/LowLevelInterpreter.asm" "$GEN/LLIntSettingsExtractor.o" "$GEN/LLIntDesiredOffsets.h" C_LOOP normal
+
+          echo "=== LLInt 4/5: compile LLIntOffsetsExtractor.o ==="
+          "$GXX" $FLAGS -I"$GEN" -c "$JSC/llint/LLIntOffsetsExtractor.cpp" -o "$GEN/LLIntOffsetsExtractor.o"
+
+          echo "=== LLInt 5/5: LLIntAssembly.h ==="
+          ruby "$JSC/offlineasm/asm.rb" -I"$GEN/" "$JSC/llint/LowLevelInterpreter.asm" "$GEN/LLIntOffsetsExtractor.o" "$GEN/LLIntAssembly.h" normal --binary-format=ELF
+          test -s "$GEN/LLIntAssembly.h" || {
+            echo "::error::LLIntAssembly.h is missing or empty; LowLevelInterpreter cannot be built correctly"
+            exit 1
+          }
+          echo "LLIntAssembly.h generated ($(wc -l < "$GEN/LLIntAssembly.h") lines)."
+
+      - name: Install LLIntAssembly.h
         shell: bash
         run: |
           set -euo pipefail
-          JSC=$GITHUB_WORKSPACE/Source/JavaScriptCore
-          GEN=$GITHUB_WORKSPACE/.llint
-          GXX=$DEVKITPPC/bin/powerpc-eabi-g++
-          mkdir -p "$GEN"
-          echo "=== LLInt 1/6: InitBytecodes.asm ==="
-          ruby $JSC/generator/main.rb --bytecodes_h $GEN/Bytecodes.h --init_bytecodes_asm $GEN/InitBytecodes.asm --bytecode_structs_h $GEN/BytecodeStructs.h --bytecode_indices_h $GEN/BytecodeIndices.h $JSC/bytecode/BytecodeList.rb --wasm_json $JSC/wasm/wasm.json --bytecode_dumper $GEN/BytecodeDumperGenerated.cpp
-          echo "=== LLInt 2/6: LLIntDesiredSettings.h ==="
-          ruby $JSC/offlineasm/generate_settings_extractor.rb -I$GEN/ $JSC/llint/LowLevelInterpreter.asm $GEN/LLIntDesiredSettings.h C_LOOP
-          # Reuse CMake's exact flags for a JSC TU (minus per-file -c/-o/-M* and the compiler).
-          FLAGS=$(python3 -c "import json,shlex; cc=json.load(open('build/compile_commands.json')); e=next(x for x in cc if '/JavaScriptCore/' in x['file'] and x['file'].endswith('.cpp')); a=shlex.split(e['command']); skip=('-c','-o','-MT','-MF','-MD'); print(' '.join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith(('.cpp','.obj','.d'))))")
-          echo "=== LLInt 3/6: compile LLIntSettingsExtractor.o ==="
-          $GXX $FLAGS -I$GEN -c $JSC/llint/LLIntSettingsExtractor.cpp -o $GEN/LLIntSettingsExtractor.o
-          echo "=== LLInt 4/6: LLIntDesiredOffsets.h ==="
-          ruby $JSC/offlineasm/generate_offset_extractor.rb -I$GEN/ $JSC/llint/LowLevelInterpreter.asm $GEN/LLIntSettingsExtractor.o $GEN/LLIntDesiredOffsets.h C_LOOP normal
-          echo "=== LLInt 5/6: compile LLIntOffsetsExtractor.o ==="
-          $GXX $FLAGS -I$GEN -c $JSC/llint/LLIntOffsetsExtractor.cpp -o $GEN/LLIntOffsetsExtractor.o
-          echo "=== LLInt 6/6: LLIntAssembly.h ==="
-          ruby $JSC/offlineasm/asm.rb -I$GEN/ $JSC/llint/LowLevelInterpreter.asm $GEN/LLIntOffsetsExtractor.o $JSC/llint/LLIntAssembly.h normal --binary-format=ELF
-          if [ -s "$JSC/llint/LLIntAssembly.h" ]; then
-            echo "LLIntAssembly.h GENERATED ($(wc -l < "$JSC/llint/LLIntAssembly.h") lines)"
-          else
-            echo "::error::LLIntAssembly.h is missing or empty; LowLevelInterpreter cannot be built correctly"
+          GENERATED="$GITHUB_WORKSPACE/.llint/LLIntAssembly.h"
+          DEST="$GITHUB_WORKSPACE/Source/JavaScriptCore/llint/LLIntAssembly.h"
+          test -s "$GENERATED" || {
+            echo "::error::Cached/generated LLIntAssembly.h is missing: $GENERATED"
             exit 1
-          fi
+          }
+          cp -f "$GENERATED" "$DEST"
+
+      - name: Save generated LLInt cache
+        if: steps.cache-llint.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
+        run: |
+          set -euo pipefail
+          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
+          GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
+          TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
+          CACHE_KEY="${SOURCE_CACHE_KEY}-${TOOLCHAIN_FINGERPRINT}"
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name generated-llint --source .llint \
+            --key "$CACHE_KEY"
+
+      - name: Publish generated LLInt cache before preflight
+        if: github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success'
+        shell: bash
+        env:
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py publish \
+            --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
+            --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
       # Compile the latest commit's changed C++ files before starting the full
       # target. This catches a local syntax/API regression in seconds instead of
@@ -960,6 +1043,28 @@ jobs:
           # a standalone script so YAML/shell heredoc indentation cannot corrupt it.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py"
+
+      - name: Save compiler cache after preflight
+        id: save-ccache-preflight
+        if: steps.preflight-changed-cpp.outcome == 'success'
+        shell: bash
+        run: |
+          ccache --show-stats || true
+          python3 Tools/wiiu/persistent_oci_cache.py update \
+            --root .ghcr-cache --name ccache --source .ccache --optional
+
+      - name: Publish preflight compiler cache
+        if: github.event_name != 'pull_request' && steps.save-ccache-preflight.outcome == 'success' && steps.pull-ghcr-cache.outcome == 'success'
+        id: publish-preflight-cache
+        shell: bash
+        env:
+          GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 Tools/wiiu/persistent_oci_cache.py publish \
+            --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
+            --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
       - name: Build WKC library
         id: build-wkc

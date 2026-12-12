@@ -27,6 +27,7 @@ CACHE_NAMES = (
     "ccache",
     "generated-webcore",
     "generated-jsc",
+    "generated-llint",
     "cmake-build",
     "cafeglsl",
     "libwebrtc",
@@ -492,6 +493,7 @@ def publish_cache(args: argparse.Namespace) -> int:
         # the cache-annotated OCI layers.
         append_cache_layers(layout, "image", root)
         publish_oci_layout(layout, "image", args.image, credentials)
+        (root / ".changed").unlink(missing_ok=True)
         print(f"Published updated WebKit caches inside the runnable image {args.image}.")
     return 0
 
