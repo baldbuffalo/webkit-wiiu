@@ -267,6 +267,7 @@ jobs:
               b=$(basename "$cpp" .cpp)
               if perl "$JSC/create_hash_table" "$cpp" > "$OUT/$b.lut.h" 2>/dev/null && [ -s "$OUT/$b.lut.h" ]; then
                 n=$((n+1))
+                echo "Generate $b.lut.h"
               else
                 rm -f "$OUT/$b.lut.h"
               fi
