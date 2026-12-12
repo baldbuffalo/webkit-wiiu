@@ -59,8 +59,8 @@ jobs:
       - name: Validate cache collector and target-aware cache tests
         shell: bash
         run: |
-          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/cache_input_fingerprints.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_snapshot_target_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py" "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py"
-          python3 -m unittest discover -s "$GITHUB_WORKSPACE/Tools/wiiu" -p 'test_snapshot_target_cache.py' -v
+          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/cache_input_fingerprints.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_snapshot_target_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_webkit_source_progress.py" "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py"
+          python3 -m unittest discover -s "$GITHUB_WORKSPACE/Tools/wiiu" -p 'test_*.py' -v
 
 
       # Pull the single runnable image. Its toolchain is used directly by this
@@ -1318,13 +1318,21 @@ jobs:
           )
           cached_wkc_objects = reusable_objects & manifest_paths
           cached_full_objects = reusable_objects - cached_wkc_objects
-          full_progress_slots = len(reusable_objects)
+          cached_source_file_count = len(reusable_objects)
+          source_file_inventory = sorted(str(path) for path in target_objects)
 
-          print(f"Verified cached WKC objects skipped by WebKitWKC: {len(cached_wkc_objects)}")
-          print(f"Verified cached full-WebKit objects skipped by WebKitWKC: {len(cached_full_objects)}")
-          print(f"Verified cached WebKitWKC object outputs reused: {full_progress_slots}")
-          with open("build/.wkc-full-progress-offset", "w", encoding="utf-8") as file:
-              file.write(f"{full_progress_slots}\n")
+          print(f"Verified cached WKC source files reused: {len(cached_wkc_objects)}")
+          print(f"Verified cached full-WebKit source files reused: {len(cached_full_objects)}")
+          print(
+              "WebKit source files already processed from cache: "
+              f"{cached_source_file_count}/{len(source_file_inventory)}"
+          )
+          with open("build/.wkc-full-progress-cache-count", "w", encoding="utf-8") as file:
+              file.write(f"{cached_source_file_count}\n")
+          with open("build/.wkc-full-progress-objects.json", "w", encoding="utf-8") as file:
+              import json
+              json.dump(source_file_inventory, file)
+              file.write("\n")
           PY
 
           # Verify that the compiler's actual include search resolves the generated
@@ -1391,39 +1399,7 @@ jobs:
           print("Verified the compiled translation unit sees JSNodeList and JSNodeListOwner.")
           PY
 
-          CACHED_OBJECT_COUNT="$(cat build/.wkc-full-progress-offset)"
-          # Keep the progress filter in a separate script file instead of a
-          # shell-quoted Python one-liner. This prevents comments or strings in
-          # the Python source from terminating the surrounding Bash quote.
-          cat > "$RUNNER_TEMP/filter-wkc-progress.py" <<'PY'
-          import re
-          import sys
-
-          if len(sys.argv) != 2:
-              raise SystemExit("Expected the completed bootstrap progress offset.")
-          try:
-              offset = int(sys.argv[1])
-          except ValueError:
-              raise SystemExit("Bootstrap progress offset must be an integer.")
-
-          progress = re.compile(r"^(\s*)\[(\d+)/(\d+)\](.*)$")
-          for raw_line in sys.stdin:
-              # Ninja may emit multiple progress updates separated by carriage
-              # returns. Split them before adjusting the displayed counters.
-              for line in re.split(r"[\r\n]+", raw_line):
-                  if not line:
-                      continue
-                  match = progress.match(line)
-                  if match:
-                      description = match.group(4)
-                      if "Re-checking globbed directories" in description:
-                          continue
-                      current = int(match.group(2)) + offset
-                      total = int(match.group(3)) + offset
-                      line = f"{match.group(1)}[{current}/{total}]{description}"
-                  sys.stdout.write(line + "\n")
-                  sys.stdout.flush()
-          PY
+          CACHED_SOURCE_FILE_COUNT="$(cat build/.wkc-full-progress-cache-count)"
           # From this point onward Ninja compilation has actually started.
           # Cache publication is gated on this marker so pre-build validation
           # failures cannot publish unrelated or incomplete cache updates.
@@ -1431,7 +1407,10 @@ jobs:
           set +e
           set -o pipefail
           cmake --build build --target WebKitWKC --parallel "$(nproc)" -- -k 1 2>&1 \
-            | python3 "$RUNNER_TEMP/filter-wkc-progress.py" "$CACHED_OBJECT_COUNT" \
+            | python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
+                --build-dir build \
+                --inventory build/.wkc-full-progress-objects.json \
+                --initial-count "$CACHED_SOURCE_FILE_COUNT" \
             | tee build-full.log
           PIPELINE_STATUS=("${PIPESTATUS[@]}")
           BUILD_STATUS="${PIPELINE_STATUS[0]}"
