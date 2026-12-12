@@ -154,6 +154,16 @@ jobs:
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-jsc --destination .generated-jsc-cache \
             --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
+          echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Fingerprint LLInt source inputs
+        id: llint-source-fingerprint
+        shell: bash
+        env:
+          SOURCE_CACHE_KEY: llint-c-loop-v2-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake') }}
+        run: |
+          set -euo pipefail
+          echo "key=$SOURCE_CACHE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Generate JSC Bytecodes
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
@@ -424,7 +434,7 @@ jobs:
         if: steps.cache-jsc-generated.outputs.cache-hit != 'true'
         shell: bash
         env:
-          CACHE_KEY: generated-jsc-headers-v3-${{ hashFiles('Source/JavaScriptCore/**/*.js', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.json', 'Source/JavaScriptCore/**/*.table', 'Source/JavaScriptCore/**/*.txt', 'Source/JavaScriptCore/**/*.yaml', 'Source/JavaScriptCore/**/*.in', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/create_hash_table', 'Source/JavaScriptCore/CMakeLists.txt', 'Source/JavaScriptCore/Scripts/**', 'Source/WTF/Scripts/Preferences/**') }}
+          CACHE_KEY: ${{ steps.cache-jsc-generated.outputs.cache-key }}
         run: |
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-jsc --source .generated-jsc-cache \
@@ -936,22 +946,22 @@ jobs:
         id: cache-llint
         shell: bash
         env:
-          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
+          SOURCE_CACHE_KEY: ${{ steps.llint-source-fingerprint.outputs.key }}
         run: |
           set -euo pipefail
           GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
           GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
           TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
-          CACHE_KEY="${SOURCE_CACHE_KEY}-${TOOLCHAIN_FINGERPRINT}"
+          COMMANDS_HASH="$(sha256sum build/compile_commands.json | awk '{print $1}')"
+          CACHE_KEY="${SOURCE_CACHE_KEY}-${COMMANDS_HASH}-${TOOLCHAIN_FINGERPRINT}"
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-llint --destination .llint \
             --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
+          echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Generate LLIntAssembly.h
         if: steps.cache-llint.outputs.cache-hit != 'true'
         shell: bash
-        env:
-          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
         run: |
           set -euo pipefail
           JSC="$GITHUB_WORKSPACE/Source/JavaScriptCore"
@@ -1009,13 +1019,10 @@ jobs:
         if: steps.cache-llint.outputs.cache-hit != 'true'
         shell: bash
         env:
-          SOURCE_CACHE_KEY: llint-c-loop-v1-${{ hashFiles('Source/JavaScriptCore/llint/LowLevelInterpreter.asm', 'Source/JavaScriptCore/llint/LLIntSettingsExtractor.cpp', 'Source/JavaScriptCore/llint/LLIntOffsetsExtractor.cpp', 'Source/JavaScriptCore/bytecode/BytecodeList.rb', 'Source/JavaScriptCore/generator/**', 'Source/JavaScriptCore/offlineasm/**', 'Source/JavaScriptCore/**/*.cpp', 'Source/JavaScriptCore/**/*.h', 'Source/JavaScriptCore/**/*.rb', 'Source/JavaScriptCore/**/*.py', 'Source/JavaScriptCore/**/*.json', 'Source/WTF/**/*.cpp', 'Source/WTF/**/*.h', 'Source/bmalloc/**/*.cpp', 'Source/bmalloc/**/*.h', 'Source/WebKit/WKC/cmake/WiiUToolchain.cmake', 'build/compile_commands.json') }}
+          CACHE_KEY: ${{ steps.cache-llint.outputs.cache-key }}
         run: |
           set -euo pipefail
-          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
-          GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
-          TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
-          CACHE_KEY="${SOURCE_CACHE_KEY}-${TOOLCHAIN_FINGERPRINT}"
+
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name generated-llint --source .llint \
             --key "$CACHE_KEY"
