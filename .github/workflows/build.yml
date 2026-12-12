@@ -59,7 +59,7 @@ jobs:
       - name: Validate cache collector and target-aware cache tests
         shell: bash
         run: |
-          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/cache_input_fingerprints.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_snapshot_target_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_webkit_source_progress.py" "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py"
+          python3 -m py_compile "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" "$GITHUB_WORKSPACE/Tools/wiiu/cache_input_fingerprints.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_snapshot_target_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py" "$GITHUB_WORKSPACE/Tools/wiiu/persistent_oci_cache.py" "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_webkit_source_progress.py" "$GITHUB_WORKSPACE/Tools/wiiu/webcore_forwarding_headers.py" "$GITHUB_WORKSPACE/Tools/wiiu/test_webcore_forwarding_headers.py" "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py"
           python3 -m unittest discover -s "$GITHUB_WORKSPACE/Tools/wiiu" -p 'test_*.py' -v
 
 
@@ -283,44 +283,26 @@ jobs:
             fi
           done
 
-      - name: Create WebCore forwarding headers
+      - name: Restore WebCore forwarding headers from generated cache
+        id: cache-webcore-forwarders
+        shell: bash
         run: |
-          mkdir -p $GITHUB_WORKSPACE/Source/WebCore/WebCore
-          find $GITHUB_WORKSPACE/Source/WebCore -name "*.h" \
-            -not -path "*/WebCore/WebCore/*" \
-            -not -path "*/network/soup/*" \
-            -not -path "*/platform/soup/*" \
-            -not -path "*/soup/*" \
-            -not -path "*/cf/*" \
-            -not -path "*/cocoa/*" \
-            -not -path "*/cg/*" \
-            -not -path "*/coretext/*" \
-            -not -path "*/ca/*" \
-            -not -path "*/avfoundation/*" \
-            -not -name "PlatformPattern.h" \
-            -not -name "PlatformImage.h" \
-            -not -name "PlatformPath.h" \
-            -not -name "FontCustomPlatformData.h" \
-            -exec bash -c 'ln -sf "$1" "$GITHUB_WORKSPACE/Source/WebCore/WebCore/$(basename $1)"' _ {} \;
-          # Several basenames exist in both WebCore/platform and WebCore/PAL/pal
-          # (Logging.h, ThreadGlobalData.h, ...). The loop above symlinks by
-          # basename, so PAL's copy can clobber WebCore's. Force the WebCore-owned
-          # headers to win for `#include "Foo.h"` from WebCore TUs (PAL code reaches
-          # PAL's copies via the pal/ include path). Without this, LOG(Network,...)
-          # in the curl port fails with 'LogNetwork not declared'.
-          ln -sf $GITHUB_WORKSPACE/Source/WebCore/platform/Logging.h $GITHUB_WORKSPACE/Source/WebCore/WebCore/Logging.h
-          ln -sf $GITHUB_WORKSPACE/Source/WebCore/platform/ThreadGlobalData.h $GITHUB_WORKSPACE/Source/WebCore/WebCore/ThreadGlobalData.h
-          # PAL also contains a macOS-only PopupMenu.h. WebCore TUs must resolve
-          # the ref-counted WebCore::PopupMenu base used by FallbackPopupMenu.
-          ln -sf $GITHUB_WORKSPACE/Source/WebCore/platform/PopupMenu.h $GITHUB_WORKSPACE/Source/WebCore/WebCore/PopupMenu.h
-          # PAL also has a SleepDisabler.h with only the PAL type declaration.
-          # WebCore TUs need the complete WebCore::SleepDisabler definition.
-          ln -sf $GITHUB_WORKSPACE/Source/WebCore/platform/SleepDisabler.h $GITHUB_WORKSPACE/Source/WebCore/WebCore/SleepDisabler.h
-          # WebCore/platform/Logging.h #includes <WebCore/WebCoreLogDefinitions.h>,
-          # normally generated from LogMessages. Its contents are only used under
-          # ENABLE(LOGD_BLOCKING_IN_WEBCONTENT) (off for WKC), so an empty stub is
-          # enough to satisfy the include.
-          printf '#pragma once\n' > $GITHUB_WORKSPACE/Source/WebCore/WebCore/WebCoreLogDefinitions.h
+          set -euo pipefail
+          python3 Tools/wiiu/webcore_forwarding_headers.py restore \
+            --webcore-root Source/WebCore \
+            --cache-dir .generated-cache/forwarding-headers \
+            --destination Source/WebCore/WebCore \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Create WebCore forwarding headers
+        if: steps.cache-webcore-forwarders.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 Tools/wiiu/webcore_forwarding_headers.py create \
+            --webcore-root Source/WebCore \
+            --cache-dir .generated-cache/forwarding-headers \
+            --destination Source/WebCore/WebCore
 
       - name: Create JavaScriptCore forwarding headers
         run: |
@@ -428,7 +410,7 @@ jobs:
       # Save generated outputs before compiling so a later compiler failure
       # does not discard successful source generation.
       - name: Save generated WebCore cache
-        if: steps.cache-generated.outputs.cache-hit != 'true'
+        if: steps.cache-generated.outputs.cache-hit != 'true' || steps.cache-webcore-forwarders.outputs.cache-hit != 'true'
         shell: bash
         env:
           CACHE_KEY: generated-headers-e6-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/**/*.py', 'Source/WebCore/**/*.pl', 'Source/WebCore/**/*.pm', 'Source/WebCore/**/*.rb', 'Source/WebCore/**/*.erb', 'Source/WebCore/**/*.json', 'Source/WebCore/**/*.yaml', 'Source/WebCore/**/*.in', 'Source/WebCore/css/scripts/**', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WTF/Scripts/Preferences/**', 'Source/WebCore/platform/network/create-http-header-name-table') }}
