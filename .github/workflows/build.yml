@@ -1038,8 +1038,9 @@ jobs:
 
           if [ "$FULL_PROFILE_CACHE" = "true" ]; then
             # Keep the restored full-profile graph intact. Validate/build only the
-            # manifest-listed bootstrap objects here; the full-engine step below
-            # owns all remaining WebCore objects and applies the cumulative offset.
+            # manifest-listed bootstrap objects here. Both this step and the
+            # full-engine step report the same source-file counter against their
+            # current compile-database inventory; no Ninja task-count offset is used.
             if [ ! -s build/.wkc-bootstrap-objects ] || [ ! -s build/libWebKitWKC.a ]; then
               echo "::error::The restored full-profile cache is missing its bootstrap object manifest or archive."
               exit 1
