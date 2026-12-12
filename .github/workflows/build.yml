@@ -986,6 +986,45 @@ jobs:
             CACHE_STATE="$(cat .cache-manifests/wkc-preflight-objects-safe)"
           fi
 
+          # Build a source-object inventory from CMake and count only restored
+          # objects that Ninja confirms are successful and will be skipped.
+          # This is our WebKit progress count, not Ninja's task counter.
+          python3 - <<'PY'
+          import importlib.util
+          import json
+          import pathlib
+
+          workspace = pathlib.Path.cwd().resolve()
+          build_dir = workspace / "build"
+          helper_path = workspace / "Tools/wiiu/snapshot_successful_ninja_outputs.py"
+          spec = importlib.util.spec_from_file_location("webkit_cache_helpers", helper_path)
+          if spec is None or spec.loader is None:
+              raise SystemExit("Could not load WebKit cache validation helpers.")
+          cache = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(cache)
+
+          target_objects = cache.read_target_object_outputs(build_dir, workspace, "WebKitWKC")
+          pending_objects = cache.read_target_pending_objects(
+              build_dir, workspace, target_objects, "WebKitWKC"
+          )
+          successful_outputs = cache.read_successful_outputs(build_dir)
+          reusable_objects = cache.verified_target_objects(
+              target_objects, successful_outputs, pending_objects, set()
+          )
+          inventory = sorted(str(path) for path in target_objects)
+          (build_dir / ".wkc-build-progress-objects.json").write_text(
+              json.dumps(inventory) + "\n", encoding="utf-8"
+          )
+          (build_dir / ".wkc-build-progress-cache-count").write_text(
+              f"{len(reusable_objects)}\n", encoding="utf-8"
+          )
+          print(
+              "Verified WebKit source files already processed from cache: "
+              f"{len(reusable_objects)}/{len(inventory)}"
+          )
+          PY
+          CACHED_SOURCE_FILE_COUNT="$(cat build/.wkc-build-progress-cache-count)"
+
           FULL_PROFILE_CACHE=false
           if [ -s build/CMakeCache.txt ] && grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt; then
             FULL_PROFILE_CACHE=true
@@ -1007,6 +1046,7 @@ jobs:
             echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
             echo "wkc_cache_mode=full-profile" >> "$GITHUB_OUTPUT"
             if [ "$CACHE_STATE" = "unchanged" ]; then
+              python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" --build-dir build --inventory build/.wkc-build-progress-objects.json --initial-count "$CACHED_SOURCE_FILE_COUNT" </dev/null
               echo "Bootstrap WKC objects are unchanged; leaving the restored full-profile cache intact."
               : > build.log
               BUILD_STATUS=0
@@ -1016,13 +1056,20 @@ jobs:
               set -o pipefail
               BUILD_JOBS="$(nproc)"
               if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
-              ninja -C build -j "$BUILD_JOBS" -k 1 "${BOOTSTRAP_TARGETS[@]}" 2>&1 | tee build.log
-              BUILD_STATUS=${PIPESTATUS[0]}
+              ninja -C build -j "$BUILD_JOBS" -k 1 "${BOOTSTRAP_TARGETS[@]}" 2>&1 |
+                python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" --build-dir build --inventory build/.wkc-build-progress-objects.json --initial-count "$CACHED_SOURCE_FILE_COUNT" |
+                tee build.log
+              PIPELINE_STATUS=("${PIPESTATUS[@]}")
+              BUILD_STATUS="${PIPELINE_STATUS[0]}"
+              if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
+                BUILD_STATUS=1
+              fi
               set -e
             fi
           elif [ "$CACHE_STATE" = "unchanged" ] && [ -s build/libWebKitWKC.a ]; then
             # Bootstrap-only cache: retain the existing fast path.
             echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
+            python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" --build-dir build --inventory build/.wkc-build-progress-objects.json --initial-count "$CACHED_SOURCE_FILE_COUNT" </dev/null
             echo "WKC files unchanged: skipping WKC file build and reusing the files saved in cache"
             : > build.log
             BUILD_STATUS=0
@@ -1037,9 +1084,9 @@ jobs:
             BUILD_JOBS="$(nproc)"
             if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
             echo "Building WKC with $BUILD_JOBS parallel compiler jobs."
-            cmake --build build --target WebKitWKC --parallel "$BUILD_JOBS" -- -k 1 2>&1 \
-              | sed -u -E 's/^[[:space:]]*\[[0-9]+\/[0-9]+\][[:space:]]*//' \
-              | tee build.log
+            cmake --build build --target WebKitWKC --parallel "$BUILD_JOBS" -- -k 1 2>&1 |
+              python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" --build-dir build --inventory build/.wkc-build-progress-objects.json --initial-count "$CACHED_SOURCE_FILE_COUNT" |
+              tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
             if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
@@ -1571,8 +1618,14 @@ jobs:
           # Stop scheduling new WebRTC compile edges after the first failed command.
           # Capture the exit status, print diagnostics, then fail this required step.
           set +e
-          cmake --build build-webrtc --parallel "$(nproc)" -- -k 1 2>&1 | tee webrtc-build.log
-          BUILD_STATUS=${PIPESTATUS[0]}
+          cmake --build build-webrtc --parallel "$(nproc)" -- -k 1 2>&1 |
+            sed -u -E 's/^[[:space:]]*\[[0-9]+\/[0-9]+\][[:space:]]*//' |
+            tee webrtc-build.log
+          PIPELINE_STATUS=("${PIPESTATUS[@]}")
+          BUILD_STATUS="${PIPELINE_STATUS[0]}"
+          if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
+            BUILD_STATUS=1
+          fi
           set -e
           FAILED_COUNT=$(grep -c '^FAILED:' webrtc-build.log || true)
           echo "===== libwebrtc build exit status: $BUILD_STATUS ====="
