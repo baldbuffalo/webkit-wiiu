@@ -1007,7 +1007,13 @@ jobs:
           pending_objects = cache.read_target_pending_objects(
               build_dir, workspace, target_objects, "WebKitWKC"
           )
-          successful_outputs = cache.read_successful_outputs(build_dir)
+          # A brand-new configure has no Ninja success log yet. In that
+          # case there are no restored successful objects to count; start at 0.
+          ninja_log = build_dir / ".ninja_log"
+          successful_outputs = (
+              cache.read_successful_outputs(build_dir)
+              if ninja_log.is_file() else set()
+          )
           reusable_objects = cache.verified_target_objects(
               target_objects, successful_outputs, pending_objects, set()
           )
