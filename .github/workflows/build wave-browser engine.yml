@@ -218,6 +218,16 @@ jobs:
               print("No current upstream-owned files were changed. Persistent cache writes are allowed.")
           PY
 
+      # Do not spend time compiling when the upstream-owned-file check fails.
+      # Failing here makes subsequent ordinary build steps skip via success(),
+      # while their cache/release gates remain closed as a second safeguard.
+      - name: Stop the build when upstream-owned files are detected
+        if: steps.upstream-file-precheck.outputs.cache_allowed != 'true'
+        shell: bash
+        run: |
+          echo "::error::Upstream-owned WebKit files were changed or the protection check could not be completed. Skipping all build work to avoid an uncached run."
+          exit 1
+
       # Pull the single runnable image. Its toolchain is used directly by this
       # job and its cache-annotated layers are restored only at their original
       # workflow restore points.
