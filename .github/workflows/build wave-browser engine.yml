@@ -1752,7 +1752,7 @@ jobs:
       # asset is public, versioned to this exact source SHA, and needs no user token.
       - name: Publish full page-engine release asset
         # gh release queries the checkout; allow this workspace in Git's safe-directory list.
-        if: ${{ success() && github.event_name != 'pull_request' && steps.build-full-engine.outcome == 'success' }}
+        if: ${{ success() && github.event_name != 'pull_request' && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.build-full-engine.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
