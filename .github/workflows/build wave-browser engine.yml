@@ -56,69 +56,63 @@ jobs:
             .github/workflows
           fetch-depth: 6
 
-      # This workflow is allowed to write only to this fork. Upstream is a
-      # fetch-only remote: its configured push URL and direct Git push aliases
-      # are deliberately disabled. The path/content of fork changes is irrelevant
-      # to this boundary; WKC changes in shared upstream filenames stay in this fork.
-      - name: Enforce fork-only writes and read-only upstream
+      # Never modify files that already exist in WebKit/WebKit upstream,
+      # even when the edits are WKC-related. WKC-specific work must live in
+      # fork-only files/paths that do not exist in the current upstream tree.
+      # This check blocks persistent cache writes when any upstream-owned path
+      # differs; it does not classify changes by filename or WKC guards.
+      - name: Block cache writes when upstream-owned files are modified
         id: upstream-file-precheck
         shell: bash
         env:
           EXPECTED_FORK_REPOSITORY: baldbuffalo/webkit-wiiu
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-          fail_safety_check() {
-            echo "::error::$1"
+          block_cache_writes() {
+            echo "cache_allowed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::$1 Persistent cache saving and publishing will be skipped for this run."
             {
-              echo "## Repository write-boundary check"
+              echo "## Upstream-owned file protection"
               echo
-              echo "**Result:** Build stopped before cache or release writes."
+              echo "**Result:** Persistent cache writes disabled."
               echo
               echo "$1"
             } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
           }
 
           if [[ "$GITHUB_REPOSITORY" != "$EXPECTED_FORK_REPOSITORY" ]]; then
-            fail_safety_check "This workflow may write only from $EXPECTED_FORK_REPOSITORY; current repository is $GITHUB_REPOSITORY."
+            block_cache_writes "This workflow may run only in $EXPECTED_FORK_REPOSITORY; current repository is $GITHUB_REPOSITORY."
+            exit 0
+          fi
+          if [[ "$SOURCE_REPOSITORY" != "$EXPECTED_FORK_REPOSITORY" ]]; then
+            block_cache_writes "The source branch is not in $EXPECTED_FORK_REPOSITORY ($SOURCE_REPOSITORY)."
+            exit 0
           fi
 
-          normalize_github_repository_url() {
-            local url="$1"
-            url="${url%.git}"
-            url="${url%/}"
-            url="${url#https://github.com/}"
-            url="${url#http://github.com/}"
-            url="${url#git@github.com:}"
-            url="${url#ssh://git@github.com/}"
-            url="${url#git://github.com/}"
-            printf '%s' "$url"
-          }
-
+          # Keep WebKit upstream fetch-only. No authenticated upstream write
+          # credentials are used anywhere in this workflow.
           mapfile -t REMOTES < <(git remote)
           if [[ "${#REMOTES[@]}" -ne 1 || "${REMOTES[0]}" != "origin" ]]; then
-            fail_safety_check "Expected exactly one initial Git remote named origin; refusing to build with an unexpected remote configuration."
+            block_cache_writes "Unexpected Git remotes were present before the upstream protection check."
+            exit 0
           fi
+          ORIGIN_URL="$(git remote get-url origin)"
+          case "$ORIGIN_URL" in
+            "https://github.com/$EXPECTED_FORK_REPOSITORY"|"https://github.com/$EXPECTED_FORK_REPOSITORY.git"|"git@github.com:$EXPECTED_FORK_REPOSITORY"|"git@github.com:$EXPECTED_FORK_REPOSITORY.git") ;;
+            *)
+              block_cache_writes "The checkout origin does not point to $EXPECTED_FORK_REPOSITORY."
+              exit 0
+              ;;
+          esac
 
-          ORIGIN_FETCH_URL="$(git remote get-url origin)"
-          ORIGIN_PUSH_URL="$(git remote get-url --push origin)"
-          if [[ "$(normalize_github_repository_url "$ORIGIN_FETCH_URL")" != "$EXPECTED_FORK_REPOSITORY" ]]; then
-            fail_safety_check "The origin fetch URL does not point to $EXPECTED_FORK_REPOSITORY."
-          fi
-          if [[ "$(normalize_github_repository_url "$ORIGIN_PUSH_URL")" != "$EXPECTED_FORK_REPOSITORY" ]]; then
-            fail_safety_check "The origin push URL does not point to $EXPECTED_FORK_REPOSITORY."
-          fi
-
-          # Keep the real upstream URL for read-only fetch/comparison operations.
-          # Git pushes to this remote are redirected to a disabled protocol.
           git remote add upstream-readonly https://github.com/WebKit/WebKit.git
           git config remote.upstream-readonly.pushurl "disabled://upstream-is-read-only/"
           git config --global protocol.disabled.allow never
-
-          # Also block direct Git push URLs for the upstream repository, not just
-          # pushes made through the named remote. These rules do not affect fetches.
           for upstream_push_prefix in \
             "https://github.com/WebKit/WebKit" \
             "http://github.com/WebKit/WebKit" \
@@ -130,31 +124,99 @@ jobs:
               "$upstream_push_prefix"
           done
 
-          UPSTREAM_FETCH_URL="$(git remote get-url upstream-readonly)"
-          UPSTREAM_PUSH_URL="$(git remote get-url --push upstream-readonly)"
-          if [[ "$UPSTREAM_FETCH_URL" != "https://github.com/WebKit/WebKit.git" ]]; then
-            fail_safety_check "The upstream fetch URL is not the expected WebKit/WebKit repository."
-          fi
-          if [[ "$UPSTREAM_PUSH_URL" != "disabled://upstream-is-read-only/" ]]; then
-            fail_safety_check "The upstream Git push URL is not disabled."
+          if ! COMPARE_JSON="$(curl -fsSL --retry 3 \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/WebKit/WebKit/compare/main...baldbuffalo:$SOURCE_REF")"; then
+            block_cache_writes "Could not retrieve the upstream comparison and merge-base metadata."
+            exit 0
           fi
 
-          # github.token / secrets.GITHUB_TOKEN are repository-scoped to
-          # $GITHUB_REPOSITORY. No personal access token or authenticated API
-          # request is used against WebKit/WebKit.
-          echo "cache_allowed=true" >> "$GITHUB_OUTPUT"
-          {
-            echo "## Repository write-boundary check"
-            echo
-            echo "**Result:** Passed."
-            echo
-            echo "- Git/API write destination: `$EXPECTED_FORK_REPOSITORY` only."
-            echo "- Upstream: `WebKit/WebKit` is fetch-only; Git push is disabled."
-            echo "- Fork source changes, including WKC edits in shared upstream files, do not block cache saving."
-            echo "- Release and package writes use the repository-scoped GitHub Actions token."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "Write boundary verified: origin is $EXPECTED_FORK_REPOSITORY; WebKit/WebKit is read-only."
-          echo "cache_allowed=true; fork changes will not be misclassified by filename."
+          readarray -t COMPARE_SHAS < <(python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          base = (data.get("base_commit") or {}).get("sha", "")
+          merge = (data.get("merge_base_commit") or {}).get("sha", "")
+          if not base or not merge:
+              raise SystemExit(1)
+          print(base)
+          print(merge)
+          ' <<< "$COMPARE_JSON") || {
+            block_cache_writes "GitHub did not return the current upstream main SHA and common merge base."
+            exit 0
+          }
+          UPSTREAM_MAIN_SHA="${COMPARE_SHAS[0]}"
+          MERGE_BASE_SHA="${COMPARE_SHAS[1]}"
+
+          if ! git cat-file -e "${SOURCE_SHA}^{commit}" 2>/dev/null; then
+            if ! git fetch --no-tags --depth=1 \
+                "https://github.com/$EXPECTED_FORK_REPOSITORY.git" "$SOURCE_SHA"; then
+              block_cache_writes "Could not fetch the exact fork source commit for comparison."
+              exit 0
+            fi
+          fi
+
+          if ! git fetch --no-tags --filter=blob:none --depth=1 upstream-readonly "$UPSTREAM_MAIN_SHA"; then
+            block_cache_writes "Could not fetch the current upstream WebKit tree."
+            exit 0
+          fi
+          if ! git fetch --no-tags --filter=blob:none --depth=1 upstream-readonly "$MERGE_BASE_SHA"; then
+            block_cache_writes "Could not fetch the upstream merge-base tree."
+            exit 0
+          fi
+
+          CHANGED_PATHS="$RUNNER_TEMP/upstream-webkit-changed-paths"
+          if ! git diff --name-status -z --no-renames \
+              "$MERGE_BASE_SHA" "$SOURCE_SHA" > "$CHANGED_PATHS"; then
+            block_cache_writes "Could not compare the fork tree against the upstream merge base."
+            exit 0
+          fi
+
+          python3 - "$UPSTREAM_MAIN_SHA" "$CHANGED_PATHS" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import subprocess
+          import sys
+
+          upstream_sha, paths_file, output_file, summary_file = sys.argv[1:]
+          fields = open(paths_file, "rb").read().decode("utf-8", "surrogateescape").split("\0")
+          upstream_edits = []
+          index = 0
+
+          while index < len(fields) and fields[index]:
+              status = fields[index]
+              index += 1
+              path = fields[index]
+              index += 1
+
+              # A path present in current WebKit/WebKit main is upstream-owned.
+              # No exception for WKC guards, filenames, directories, or intent.
+              exists_upstream = subprocess.run(
+                  ["git", "cat-file", "-e", f"{upstream_sha}:{path}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+              if exists_upstream:
+                  upstream_edits.append(f"{status}\t{path}")
+
+          if upstream_edits:
+              with open(output_file, "a", encoding="utf-8") as output:
+                  output.write("cache_allowed=false\n")
+              print("::warning::Changes to files that exist in WebKit/WebKit upstream were found. Persistent cache writes are disabled.")
+              with open(summary_file, "a", encoding="utf-8") as summary:
+                  summary.write("## Upstream-owned file protection\n\n")
+                  summary.write("Result: Existing upstream files were changed. Persistent cache writes are disabled.\n\n")
+                  summary.write("Changed upstream-owned paths (these must remain unmodified):\n\n")
+                  summary.write("\n".join(upstream_edits))
+                  summary.write("\n")
+              print("Changed upstream-owned paths:")
+              print("\n".join(upstream_edits))
+          else:
+              with open(output_file, "a", encoding="utf-8") as output:
+                  output.write("cache_allowed=true\n")
+              with open(summary_file, "a", encoding="utf-8") as summary:
+                  summary.write("## Upstream-owned file protection\n\n")
+                  summary.write("Result: No files existing in current WebKit/WebKit main were changed. Persistent cache writes are allowed.\n")
+              print("No current upstream-owned files were changed. Persistent cache writes are allowed.")
+          PY
 
       # Pull the single runnable image. Its toolchain is used directly by this
       # job and its cache-annotated layers are restored only at their original
@@ -1641,7 +1703,7 @@ jobs:
       # Some cache snapshots are prepared before the full-engine stage. The
       # precheck above gates those writes; this post-build gate applies the same
       # result to every cache snapshot/save/publish step that follows.
-      - name: Apply fork-only write-boundary result before full-engine cache saving
+      - name: Apply upstream-owned file protection before full-engine cache saving
         id: upstream-cache-final-gate
         if: always() && !cancelled()
         shell: bash
@@ -1650,10 +1712,10 @@ jobs:
         run: |
           if [ "$PRECHECK_CACHE_ALLOWED" = "true" ]; then
             echo "cache_writes_allowed=true" >> "$GITHUB_OUTPUT"
-            echo "Fork-only write boundary passed; post-build cache saving remains enabled."
+            echo "No upstream-owned files were modified; post-build cache saving remains enabled."
           else
             echo "cache_writes_allowed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::The fork-only write-boundary check did not pass; all remaining cache writes and publishing are disabled."
+            echo "::warning::Upstream-owned file protection did not pass; all remaining cache writes and publishing are disabled."
           fi
 
       - name: Create full-engine cache snapshot from successful outputs
