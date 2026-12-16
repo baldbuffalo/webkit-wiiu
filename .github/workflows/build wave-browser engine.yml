@@ -64,10 +64,10 @@ jobs:
         id: upstream-conflict-precheck
         shell: bash
         env:
-          GH_TOKEN: \${{ github.token }}
-          SOURCE_REPOSITORY: \${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          SOURCE_REF: \${{ github.event.pull_request.head.ref || github.ref_name }}
-          SOURCE_SHA: \${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -1661,7 +1661,7 @@ jobs:
         if: always() && !cancelled()
         shell: bash
         env:
-          PRECHECK_CACHE_SAFE: \${{ steps.upstream-conflict-precheck.outputs.cache_safe }}
+          PRECHECK_CACHE_SAFE: ${{ steps.upstream-conflict-precheck.outputs.cache_safe }}
         run: |
           if [ "$PRECHECK_CACHE_SAFE" = "true" ]; then
             echo "cache_writes_allowed=true" >> "$GITHUB_OUTPUT"
