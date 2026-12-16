@@ -744,7 +744,17 @@ if (WKC_ENABLE_WEBRTC_API)
     # patches. This adds the real libwebrtc target to the same CMake graph.
     set(CMAKE_PROJECT_libwebrtc_wiiu_INCLUDE
         "${WKC_DIR}/cmake/WebRTCPlatform.cmake")
-    set(LIBWEBRTC_DIR "${SOURCE_DIR}/ThirdParty/libwebrtc" CACHE PATH "" FORCE)
+    # WKC compatibility edits are applied only to this fork-only overlay.
+    # Never configure WebRTC against the upstream-owned vendored source tree.
+    set(_WKC_LIBWEBRTC_OVERLAY "${SOURCE_DIR}/../.wkc-build/libwebrtc")
+    if (NOT EXISTS "${_WKC_LIBWEBRTC_OVERLAY}/CMakeLists.txt")
+        message(FATAL_ERROR "WKC WebRTC requires the fork-only patched source overlay. Run Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py first: ${_WKC_LIBWEBRTC_OVERLAY}")
+    endif ()
+    set(LIBWEBRTC_DIR "${_WKC_LIBWEBRTC_OVERLAY}" CACHE PATH "" FORCE)
+    # Supply no-op legacy include shims to only the current WebKit provider
+    # translation unit; no shared WebCore source is rewritten.
+    set_property(SOURCE "${WEBCORE_DIR}/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp"
+        APPEND PROPERTY INCLUDE_DIRECTORIES "${WKC_DIR}/stubs")
     add_subdirectory(
         "${WKC_DIR}/../../../Tools/wiiu/libwebrtc"
         "${CMAKE_BINARY_DIR}/wiiu-libwebrtc")

@@ -17,7 +17,10 @@ include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/compat")
 
 # Path to the vendored libwebrtc (overridable from the CI invocation).
 if (NOT DEFINED LIBWEBRTC_DIR)
-    set(LIBWEBRTC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../Source/ThirdParty/libwebrtc")
+    set(LIBWEBRTC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.wkc-build/libwebrtc")
+endif ()
+if (NOT EXISTS "${LIBWEBRTC_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "The fork-only Wii U WebRTC overlay is missing. Run Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py first: ${LIBWEBRTC_DIR}")
 endif ()
 
 # Wii U has no AV1 codec path; keep it off (also avoids the dav1d PAL include

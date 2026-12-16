@@ -24,6 +24,7 @@
 #include <pal/text/TextEncoding.h>
 #include "helpers/WKCURL.h"
 #include "helpers/WKCString.h"
+#include <wkc/WKCInterop.h>
 
 #define PARENT() ((WTF::URL *)m_parent)
 
@@ -81,19 +82,19 @@ URL::operator String() const
 const String
 URL::string() const
 {
-    return PARENT()->string();
+    return WKCInterop::toWKCString(PARENT()->string());
 }
 
 const String
 WKC::URL::protocol() const
 {
-    return PARENT()->protocol().toString();
+    return WKCInterop::toWKCString(PARENT()->protocol().toString());
 }
 
 const String
 WKC::URL::host() const
 {
-    return PARENT()->host().toString();
+    return WKCInterop::toWKCString(PARENT()->host().toString());
 }
 
 unsigned short
@@ -105,25 +106,25 @@ WKC::URL::port() const
 const String
 WKC::URL::path() const
 {
-    return PARENT()->path().toString();
+    return WKCInterop::toWKCString(PARENT()->path().toString());
 }
 
 const String
 WKC::URL::lastPathComponent() const
 {
-    return PARENT()->lastPathComponent().toString();
+    return WKCInterop::toWKCString(PARENT()->lastPathComponent().toString());
 }
 
 String
 decodeURLEscapeSequences(const String& str)
 {
-    return PAL::decodeURLEscapeSequences(WTF::String(str));
+    return WKCInterop::toWKCString(PAL::decodeURLEscapeSequences(WKCInterop::toWTFString(str)));
 }
 
 String
 encodeWithURLEscapeSequences(const String& str)
 {
-    return WTF::encodeWithURLEscapeSequences(WTF::String(str));
+    return WKCInterop::toWKCString(WTF::encodeWithURLEscapeSequences(WKCInterop::toWTFString(str)));
 }
 
 bool
@@ -131,23 +132,9 @@ protocolIs(const String& url, const char* protocol)
 {
     // Extra parens around the first argument avoid the most-vexing-parse
     // (otherwise 'u' is read as a function declaration).
-    WTF::URL u((WTF::URL()), WTF::String(url));
+    WTF::URL u((WTF::URL()), WKCInterop::toWTFString(url));
     return equalIgnoringASCIICase(u.protocol(), WTF::String::fromLatin1(protocol));
 }
 
 } // namespace WKC
 
-// Interop between WTF::URL and the WKC::URL wrapper. These are declared on
-// WTF::URL by the CI header-injection step (see .github/workflows/build.yml).
-namespace WTF {
-URL::URL(const WKC::URL& url)
-{
-    if (WTF::URL* parent = (WTF::URL *)url.parent())
-        *this = *parent;
-}
-
-URL::operator ::WKC::URL() const
-{
-    return ::WKC::URL((::WKC::URLPrivate *)this);
-}
-} // namespace WTF

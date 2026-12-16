@@ -23,6 +23,7 @@
 #include "helpers/privates/WKCResourceResponsePrivate.h"
 
 #include "ResourceResponse.h"
+#include <wkc/WKCInterop.h>
 #include "CertificateInfo.h"
 
 #include <wtf/URL.h>
@@ -72,13 +73,13 @@ ResourceResponsePrivateToCore::~ResourceResponsePrivateToCore()
 const URL
 ResourceResponsePrivateBase::url() const
 {
-    return webcore().url();
+    return WKCInterop::toWKCURL(webcore().url());
 }
 
 const String
 ResourceResponsePrivateBase::mimeType() const
 {
-    return webcore().mimeType();
+    return WKCInterop::toWKCString(webcore().mimeType());
 }
 
 bool
@@ -108,7 +109,7 @@ ResourceResponsePrivateBase::expectedContentLength() const
 const String&
 ResourceResponsePrivateBase::httpStatusText()
 {
-    m_httpStatusText = webcore().httpStatusText();
+    m_httpStatusText = WKCInterop::toWKCString(webcore().httpStatusText());
     return m_httpStatusText;
 }
 
@@ -118,7 +119,7 @@ ResourceResponsePrivateBase::httpHeaderField(const char* name) const
     if (!name)
         return String();
     // httpHeaderField now takes StringView (String converts to it).
-    return webcore().httpHeaderField(WTF::String::fromLatin1(name));
+    return WKCInterop::toWKCString(webcore().httpHeaderField(WTF::String::fromLatin1(name)));
 }
 
 bool

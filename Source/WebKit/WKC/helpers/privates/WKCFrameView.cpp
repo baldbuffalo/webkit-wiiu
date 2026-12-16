@@ -24,6 +24,7 @@
 
 #include "FrameView.h"
 #include "LocalFrameView.h"
+#include <wkc/WKCInterop.h>
 #include "helpers/privates/WKCScrollbarPrivate.h"
 
 namespace WKC {
@@ -54,13 +55,13 @@ FrameViewPrivate::scrollPositionChanged()
 WKCPoint
 FrameViewPrivate::contentsToWindow(const WKCPoint& pos)
 {
-    return m_webcore->contentsToWindow(pos);
+    return WKCInterop::toWKCPoint(m_webcore->contentsToWindow(WKCInterop::toIntPoint(pos)));
 }
 
 WKCRect
 FrameViewPrivate::contentsToWindow(const WKCRect& rect)
 {
-    return m_webcore->contentsToWindow(rect);
+    return WKCInterop::toWKCRect(m_webcore->contentsToWindow(WKCInterop::toIntRect(rect)));
 }
 
 void
@@ -90,13 +91,13 @@ FrameViewPrivate::forceLayout()
 WKCPoint
 FrameViewPrivate::windowToContents(const WKCPoint& pos)
 {
-    return m_webcore->windowToContents(pos);
+    return WKCInterop::toWKCPoint(m_webcore->windowToContents(WKCInterop::toIntPoint(pos)));
 }
 
 WKCRect
 FrameViewPrivate::convertToContainingWindow(const WKCRect& rect) const
 {
-    return m_webcore->convertToContainingWindow(rect);
+    return WKCInterop::toWKCRect(m_webcore->convertToContainingWindow(WKCInterop::toIntRect(rect)));
 }
 
 Scrollbar*

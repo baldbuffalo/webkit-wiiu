@@ -29,6 +29,7 @@
 
 #include "helpers/WKCString.h"
 #include "helpers/WKCURL.h"
+#include <wkc/WKCInterop.h>
 #include "helpers/WKCFormData.h"
 #include "helpers/privates/WKCFormDataPrivate.h"
 
@@ -52,7 +53,7 @@ ResourceRequestPrivate::~ResourceRequestPrivate()
 const URL&
 ResourceRequestPrivate::url()
 {
-    m_url = m_webcore.url();
+    m_url = WKCInterop::toWKCURL(m_webcore.url());
     return m_url;
 }
 
@@ -60,7 +61,7 @@ void
 ResourceRequestPrivate::setURL(const URL& url)
 {
     // setURL now takes URL&&; bridge WKC::URL -> WTF::URL as a temporary.
-    ((WebCore::ResourceRequest&)m_webcore).setURL(WTF::URL(url));
+    ((WebCore::ResourceRequest&)m_webcore).setURL(WKCInterop::toWTFURL(url));
 }
 
 void
@@ -89,20 +90,20 @@ ResourceRequestPrivate::setHTTPBody(FormData* httpBody)
 void
 ResourceRequestPrivate::setHTTPMethod(const String& httpMethod)
 {
-    ((WebCore::ResourceRequest&)m_webcore).setHTTPMethod(httpMethod);
+    ((WebCore::ResourceRequest&)m_webcore).setHTTPMethod(WKCInterop::toWTFString(httpMethod));
 }
 
 String
 ResourceRequestPrivate::httpHeaderField(const char* name) const
 {
     // httpHeaderField now takes StringView (String converts to it).
-    return ((WebCore::ResourceRequest&)m_webcore).httpHeaderField(WTF::String::fromLatin1(name));
+    return WKCInterop::toWKCString(((WebCore::ResourceRequest&)m_webcore).httpHeaderField(WTF::String::fromLatin1(name)));
 }
 
 const String&
 ResourceRequestPrivate::httpMethod()
 {
-    m_httpMethod = ((WebCore::ResourceRequest&)m_webcore).httpMethod();
+    m_httpMethod = WKCInterop::toWKCString(((WebCore::ResourceRequest&)m_webcore).httpMethod());
     return m_httpMethod;
 }
 

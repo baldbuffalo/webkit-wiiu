@@ -39,6 +39,7 @@
 #include "WKCPrefs.h"
 #include "WKCMemoryInfo.h"
 #include "WKCOverlayPrivate.h"
+#include <wkc/WKCInterop.h>
 
 #include "ChromeClientWKC.h"
 #if ENABLE(JAVASCRIPT_DEBUGGER)
@@ -2550,7 +2551,7 @@ bool WKCWebView::notifyGamepadEvent(int index, const WKC::String& id, long long 
 {
     if (index < 0 || !axes || !buttons) return false;
     WebCore::WKCGamepadProvider::singleton().updateGamepad(
-        index, WTF::String(id), timestamp, naxes, axes, nbuttons, buttons);
+        index, WKCInterop::toWTFString(id), timestamp, naxes, axes, nbuttons, buttons);
     return true;
 }
 #else

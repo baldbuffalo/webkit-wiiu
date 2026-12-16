@@ -27,6 +27,7 @@
 #include "LocalFrame.h"
 #include <wtf/URL.h>
 #include "WTFString.h"
+#include <wkc/WKCInterop.h>
 
 #include "helpers/privates/WKCElementPrivate.h"
 #include "helpers/privates/WKCFramePrivate.h"
@@ -87,7 +88,7 @@ HitTestResultPrivate::operator =(const HitTestResultPrivate& other)
 HitTestResultPrivateToCore::HitTestResultPrivateToCore(const HitTestResult& parent, const WKCPoint& pos)
     : HitTestResultPrivateBase()
     , m_wkc(parent)
-    , m_webcore(new WebCore::HitTestResult(pos))
+    , m_webcore(new WebCore::HitTestResult(WKCInterop::toIntPoint(pos)))
 {
 }
 
@@ -125,13 +126,13 @@ HitTestResultPrivateBase::point() const
 {
     // HitTestResult::point() is now pointInMainFrame(), and both point accessors
     // return LayoutPoint; round to an IntPoint (which converts to WKCPoint).
-    return WebCore::roundedIntPoint(webcore().pointInMainFrame());
+    return WKCInterop::toWKCPoint(WebCore::roundedIntPoint(webcore().pointInMainFrame()));
 }
 
 WKCPoint
 HitTestResultPrivateBase::localPoint() const
 {
-    return WebCore::roundedIntPoint(webcore().localPoint());
+    return WKCInterop::toWKCPoint(WebCore::roundedIntPoint(webcore().localPoint()));
 }
 
 Element*
@@ -188,7 +189,7 @@ String
 HitTestResultPrivateBase::spellingToolTip(TextDirection& dir) const
 {
     WebCore::TextDirection wd;
-    WTF::String s = webcore().spellingToolTip(wd);
+    WKC::String s = WKCInterop::toWKCString(webcore().spellingToolTip(wd));
     dir = (wd==WebCore::TextDirection::RTL) ? RTL : LTR;
     return s;
 }
@@ -196,14 +197,14 @@ HitTestResultPrivateBase::spellingToolTip(TextDirection& dir) const
 String
 HitTestResultPrivateBase::replacedString() const
 {
-    return webcore().replacedString();
+    return WKCInterop::toWKCString(webcore().replacedString());
 }
 
 String
 HitTestResultPrivateBase::title(TextDirection& dir) const
 {
     WebCore::TextDirection wd;
-    String s = webcore().title(wd);
+    String s = WKCInterop::toWKCString(webcore().title(wd));
     dir = (wd==WebCore::TextDirection::RTL) ? RTL : LTR;
     return s;
 }
@@ -211,13 +212,13 @@ HitTestResultPrivateBase::title(TextDirection& dir) const
 String
 HitTestResultPrivateBase::altDisplayString() const
 {
-    return webcore().altDisplayString();
+    return WKCInterop::toWKCString(webcore().altDisplayString());
 }
 
 String
 HitTestResultPrivateBase::titleDisplayString() const
 {
-    return webcore().titleDisplayString();
+    return WKCInterop::toWKCString(webcore().titleDisplayString());
 }
 
 Image*
@@ -235,31 +236,31 @@ HitTestResultPrivateBase::image()
 WKCRect
 HitTestResultPrivateBase::imageRect() const
 {
-    return webcore().imageRect();
+    return WKCInterop::toWKCRect(webcore().imageRect());
 }
 
 URL
 HitTestResultPrivateBase::absoluteImageURL() const
 {
-    return webcore().absoluteImageURL();
+    return WKCInterop::toWKCURL(webcore().absoluteImageURL());
 }
 
 URL
 HitTestResultPrivateBase::absoluteMediaURL() const
 {
-    return webcore().absoluteMediaURL();
+    return WKCInterop::toWKCURL(webcore().absoluteMediaURL());
 }
 
 URL
 HitTestResultPrivateBase::absoluteLinkURL() const
 {
-    return webcore().absoluteLinkURL();
+    return WKCInterop::toWKCURL(webcore().absoluteLinkURL());
 }
 
 String
 HitTestResultPrivateBase::textContent() const
 {
-    return webcore().textContent();
+    return WKCInterop::toWKCString(webcore().textContent());
 }
 
 bool
@@ -375,7 +376,7 @@ HitTestResult::operator=(const HitTestResult& other)
 {
     if (this!=&other) {
         delete m_private;
-        m_private = reinterpret_cast<HitTestResultPrivate*>(new HitTestResultPrivateToCore(*this, WebCore::roundedIntPoint(other.m_private->webcore().pointInMainFrame())));
+        m_private = reinterpret_cast<HitTestResultPrivate*>(new HitTestResultPrivateToCore(*this, WKCInterop::toWKCPoint(WebCore::roundedIntPoint(other.m_private->webcore().pointInMainFrame()))));
     }
     return *this;
 }

@@ -61,7 +61,7 @@ jobs:
       # fork-only files/paths that do not exist in the current upstream tree.
       # This check blocks persistent cache writes when any upstream-owned path
       # differs; it does not classify changes by filename or WKC guards.
-      - name: Block cache writes when upstream-owned files are modified
+      - name: Verify no upstream-owned WebKit files were modified
         id: upstream-file-precheck
         shell: bash
         env:
@@ -75,11 +75,11 @@ jobs:
 
           block_cache_writes() {
             echo "cache_allowed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::$1 Persistent cache saving and publishing will be skipped for this run."
+            echo "::error::$1 The build, persistent cache saving, and release publishing will be skipped for this run."
             {
               echo "## Upstream-owned file protection"
               echo
-              echo "**Result:** Persistent cache writes disabled."
+              echo "**Result:** Build and persistent cache/release publishing blocked."
               echo
               echo "$1"
             } >> "$GITHUB_STEP_SUMMARY"
@@ -172,38 +172,43 @@ jobs:
             exit 0
           fi
 
-          python3 - "$UPSTREAM_MAIN_SHA" "$CHANGED_PATHS" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          python3 - "$UPSTREAM_MAIN_SHA" "$MERGE_BASE_SHA" "$CHANGED_PATHS" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
           import subprocess
           import sys
 
-          upstream_sha, paths_file, output_file, summary_file = sys.argv[1:]
+          upstream_sha, merge_base_sha, paths_file, output_file, summary_file = sys.argv[1:]
           fields = open(paths_file, "rb").read().decode("utf-8", "surrogateescape").split("\0")
+
+          def tree_paths(tree_sha):
+              raw = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--name-only", tree_sha])
+              return {
+                  item.decode("utf-8", "surrogateescape")
+                  for item in raw.split(b"\0")
+                  if item
+              }
+
+          # Treat a path as upstream-owned if it exists in either the common
+          # ancestor or current upstream main. This also catches files later
+          # deleted or renamed upstream.
+          upstream_owned_paths = tree_paths(upstream_sha) | tree_paths(merge_base_sha)
           upstream_edits = []
           index = 0
 
           while index < len(fields) and fields[index]:
               status = fields[index]
               index += 1
-              path = fields[index]
+              changed_path = fields[index]
               index += 1
-
-              # A path present in current WebKit/WebKit main is upstream-owned.
-              # No exception for WKC guards, filenames, directories, or intent.
-              exists_upstream = subprocess.run(
-                  ["git", "cat-file", "-e", f"{upstream_sha}:{path}"],
-                  stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL,
-              ).returncode == 0
-              if exists_upstream:
-                  upstream_edits.append(f"{status}\t{path}")
+              if changed_path in upstream_owned_paths:
+                  upstream_edits.append(f"{status}\t{changed_path}")
 
           if upstream_edits:
               with open(output_file, "a", encoding="utf-8") as output:
                   output.write("cache_allowed=false\n")
-              print("::warning::Changes to files that exist in WebKit/WebKit upstream were found. Persistent cache writes are disabled.")
+              print("::error::Changes to existing upstream-owned WebKit files were found. The early build guard will stop this run.")
               with open(summary_file, "a", encoding="utf-8") as summary:
                   summary.write("## Upstream-owned file protection\n\n")
-                  summary.write("Result: Existing upstream files were changed. Persistent cache writes are disabled.\n\n")
+                  summary.write("Result: Build, cache saving, and release publishing blocked.\n\n")
                   summary.write("Changed upstream-owned paths (these must remain unmodified):\n\n")
                   summary.write("\n".join(upstream_edits))
                   summary.write("\n")
@@ -214,8 +219,8 @@ jobs:
                   output.write("cache_allowed=true\n")
               with open(summary_file, "a", encoding="utf-8") as summary:
                   summary.write("## Upstream-owned file protection\n\n")
-                  summary.write("Result: No files existing in current WebKit/WebKit main were changed. Persistent cache writes are allowed.\n")
-              print("No current upstream-owned files were changed. Persistent cache writes are allowed.")
+                  summary.write("Result: No existing upstream-owned files were changed. Build and cache publishing are allowed.\n")
+              print("No existing upstream-owned files were changed. Build and cache publishing are allowed.")
           PY
 
       # Do not spend time compiling when the upstream-owned-file check fails.
@@ -225,7 +230,7 @@ jobs:
         if: steps.upstream-file-precheck.outputs.cache_allowed != 'true'
         shell: bash
         run: |
-          echo "::error::Upstream-owned WebKit files were changed or the protection check could not be completed. Skipping all build work to avoid an uncached run."
+          echo "::error::Upstream-owned WebKit files were changed or the protection check could not be completed. Stopping before cache restoration and compilation."
           exit 1
 
       # Pull the single runnable image. Its toolchain is used directly by this
@@ -774,72 +779,9 @@ jobs:
             echo "  thread priority: OK  (pthread scheduling API provided; applied via peer -> OSSetThreadPriority)"
           } | tee "$GITHUB_WORKSPACE/pthread_probe.txt"
 
-      # The WKC port bridges upstream WebKit value types (WebCore geometry, WTF
-      # String, WTF URL) to its own peer/wrapper types via converting constructors
-      # and conversion operators. ACCESS declared those as members inside the
-      # upstream headers; pristine upstream WebKit does not have them. We must NOT
-      # edit the upstream headers in-repo (they'd be lost/conflict on the next
-      # WebKit merge), so we inject the interop member declarations into the
-      # checked-out copies here, at build time. The out-of-line definitions live in
-      # the WKC glue (WKCWrappers.cpp, WKCString.cpp, WKCKURL.cpp).
-      - name: Inject WKC interop into upstream WebKit headers
-        run: |
-          python3 - <<'PY'
-          import os, re
-          ws = os.environ['GITHUB_WORKSPACE']
-          gfx = os.path.join(ws, 'Source/WebCore/platform/graphics')
-          wtf = os.path.join(ws, 'Source/WTF/wtf')
-          # (header, class, namespace-anchor, preamble-inserted-before-anchor, [member decls])
-          specs = [
-            (gfx+'/IntPoint.h',   'IntPoint',   'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['IntPoint(const WKCPoint&);', 'operator WKCPoint() const;']),
-            (gfx+'/IntSize.h',    'IntSize',    'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['IntSize(const WKCSize&);', 'operator WKCSize() const;']),
-            (gfx+'/IntRect.h',    'IntRect',    'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['IntRect(const WKCRect&);', 'operator WKCRect() const;']),
-            (gfx+'/FloatPoint.h', 'FloatPoint', 'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['FloatPoint(const WKCFloatPoint&);', 'operator WKCFloatPoint() const;', 'operator WKCPoint() const;']),
-            (gfx+'/FloatSize.h',  'FloatSize',  'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['FloatSize(const WKCFloatSize&);', 'operator WKCFloatSize() const;']),
-            (gfx+'/FloatRect.h',  'FloatRect',  'namespace WebCore {', '#include <wkc/wkcbase.h>\n\n',
-                ['FloatRect(const WKCFloatRect&);', 'operator WKCFloatRect() const;']),
-            # WTF String <-> WKC::String (bridge used by nearly every WKC helper)
-            (wtf+'/text/WTFString.h', 'String', 'namespace WTF {', 'namespace WKC { class String; }\n',
-                ['String(const WKC::String&);', 'operator WKC::String() const;']),
-            # WTF URL <-> WKC::URL
-            (wtf+'/URL.h', 'URL', 'namespace WTF {', 'namespace WKC { class URL; }\n',
-                ['URL(const WKC::URL&);', 'operator WKC::URL() const;']),
-            # ResourceHandle: the WKC curl backend accesses the internal via the
-            # historical public getInternal(); modern upstream made the 'd' member
-            # protected and dropped the accessor. Re-expose it (inline; get() only
-            # needs the forward-declared ResourceHandleInternal).
-            (ws+'/Source/WebCore/platform/network/ResourceHandle.h', 'ResourceHandle', 'namespace WebCore {', '',
-                ['ResourceHandleInternal* getInternal() { return d.get(); }']),
-          ]
-          MARK = '// --- WKC interop (injected by CI) ---'
-          for path, name, anchor, preamble, decls in specs:
-              src = open(path).read()
-              if MARK in src:
-                  print('already patched:', name); continue
-              if preamble.strip() not in src:
-                  src = src.replace(anchor, preamble + anchor, 1)
-              m = re.search(r'class\s+(?:WTF_EXPORT_PRIVATE\s+|WEBCORE_EXPORT\s+)?' + name + r'\b[^{;]*\{', src)
-              if not m:
-                  print('WARN class not found:', name); continue
-              i, depth = m.end(), 1
-              while i < len(src) and depth:
-                  if src[i] == '{': depth += 1
-                  elif src[i] == '}': depth -= 1
-                  i += 1
-              line_start = src.rfind('\n', 0, i - 1) + 1
-              # A trailing "public:" section guarantees the interop members are
-              # usable by callers regardless of the access specifier they follow.
-              block = 'public:\n    ' + MARK + '\n' + ''.join('    ' + d + '\n' for d in decls)
-              src = src[:line_start] + block + src[line_start:]
-              open(path, 'w').write(src)
-              print('patched:', name)
-          PY
-
+      # WebCore geometry, WTF::String and WTF::URL conversions live in explicit
+      # free functions under fork-only WKCInterop.h/.cpp. No upstream header
+      # is rewritten or patched during the build.
       - name: Resolve CafeGLSL image digest
         id: cafeglsl-image
         shell: bash
@@ -1514,10 +1456,9 @@ jobs:
           test -s dist-bootstrap/lib/libWebKitWKC.a
           echo "Preserved the bootstrap archive separately before the full-engine expansion."
 
-      # Apply port-only patches before either full WebCore+WebRTC or the standalone
-      # WebRTC diagnostic build. The script only edits the ephemeral CI checkout; the
-      # tracked vendored upstream source is left unchanged.
-      - name: Apply Wii U-only WebRTC compatibility patches (temporary checkout)
+      # Prepare port-only compatibility edits in a fork-only overlay before the
+      # standalone WebRTC build. The upstream vendored checkout remains read-only.
+      - name: Prepare fork-only WebRTC compatibility source overlay
         shell: bash
         run: |
           set -euo pipefail
@@ -1792,7 +1733,7 @@ jobs:
           set +e
           cmake -S "$GITHUB_WORKSPACE/Tools/wiiu/libwebrtc" -B build-webrtc -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
-            -DLIBWEBRTC_DIR="$GITHUB_WORKSPACE/Source/ThirdParty/libwebrtc" \
+            -DLIBWEBRTC_DIR="$GITHUB_WORKSPACE/.wkc-build/libwebrtc" \
             -DCMAKE_PROJECT_libwebrtc_wiiu_INCLUDE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WebRTCPlatform.cmake" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \

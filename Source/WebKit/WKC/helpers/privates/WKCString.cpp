@@ -28,6 +28,7 @@
 #include "StringImpl.h"
 
 #include "helpers/WKCString.h"
+#include <wkc/WKCInterop.h>
 
 #include <cstring>
 #include <string>
@@ -283,7 +284,7 @@ void
 String::append(const String& str)
 {
     WTF::String a(IMPL());
-    WTF::String b(str);
+    WTF::String b = WKCInterop::toWTFString(str);
     m_private->setImpl(WTF::makeString(a, b).impl());
 }
 
@@ -313,7 +314,7 @@ size_t
 String::find(const String& str)
 {
     const WTF::String a(IMPL());
-    WTF::String b(str);
+    WTF::String b = WKCInterop::toWTFString(str);
     return a.find(WTF::StringView(b));
 }
 
@@ -348,7 +349,7 @@ String::replace(const unsigned short* a, const String& b)
 {
     WTF::String s(IMPL());
     WTF::String target = stringFrom16(a, length16(a));
-    WTF::String replacement(b);
+    WTF::String replacement = WKCInterop::toWTFString(b);
     s = WTF::makeStringByReplacingAll(s, WTF::StringView(target), WTF::StringView(replacement));
     m_private->setImpl(s.impl());
     return *this;
@@ -358,8 +359,8 @@ String&
 String::replace(const String& a, const String& b)
 {
     WTF::String s(IMPL());
-    WTF::String target(a);
-    WTF::String replacement(b);
+    WTF::String target = WKCInterop::toWTFString(a);
+    WTF::String replacement = WKCInterop::toWTFString(b);
     s = WTF::makeStringByReplacingAll(s, WTF::StringView(target), WTF::StringView(replacement));
     m_private->setImpl(s.impl());
     return *this;
@@ -369,7 +370,7 @@ String&
 String::replace(unsigned index, unsigned len, const String& b)
 {
     WTF::String s(IMPL());
-    WTF::String replacement(b);
+    WTF::String replacement = WKCInterop::toWTFString(b);
     s = WTF::makeString(s.substring(0, index), replacement, s.substring(index + len));
     m_private->setImpl(s.impl());
     return *this;
@@ -386,33 +387,33 @@ WKC::String
 String::substring(unsigned int pos, unsigned int len) const
 {
     WTF::String a(IMPL());
-    return a.substring(pos, len);
+    return WKCInterop::toWKCString(a.substring(pos, len));
 }
 
 WKC::String
 String::lower() const
 {
     WTF::String a(IMPL());
-    return a.convertToLowercaseWithoutLocale();
+    return WKCInterop::toWKCString(a.convertToLowercaseWithoutLocale());
 }
 
 WKC::String
 String::upper() const
 {
     WTF::String a(IMPL());
-    return a.convertToUppercaseWithoutLocale();
+    return WKCInterop::toWKCString(a.convertToUppercaseWithoutLocale());
 }
 
 WKC::String
 String::fromUTF8(const char* utf8)
 {
-    return WTF::String::fromUTF8(std::span<const char8_t> { reinterpret_cast<const char8_t*>(utf8), utf8 ? std::strlen(utf8) : 0 });
+    return WKCInterop::toWKCString(WTF::String::fromUTF8(std::span<const char8_t> { reinterpret_cast<const char8_t*>(utf8), utf8 ? std::strlen(utf8) : 0 }));
 }
 
 WKC::String
 String::fromUTF8(const char* utf8, size_t len)
 {
-    return WTF::String::fromUTF8(std::span<const char8_t> { reinterpret_cast<const char8_t*>(utf8), len });
+    return WKCInterop::toWKCString(WTF::String::fromUTF8(std::span<const char8_t> { reinterpret_cast<const char8_t*>(utf8), len }));
 }
 
 void
@@ -532,22 +533,3 @@ String::setDirection(TextDirection dir)
 
 } // namespace
 
-namespace WTF {
-String::String(const WKC::String& str)
-    : m_impl(nullptr)
-{
-    if (str.impl()) {
-        m_impl = str.impl()->impl();
-    }
-}
-
-String::operator ::WKC::String() const
-{
-    ::WKC::StringPrivate* obj = new ::WKC::StringPrivate();
-
-    obj->setImpl(impl());
-
-    return ::WKC::String(obj);
-}
-
-} // namespace

@@ -4,8 +4,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
+import shutil
 import sys
+
+
+
+def write_text_atomically(path: Path, content: str) -> None:
+    """Replace one overlay file without ever writing through a source hardlink."""
+    temporary = path.with_name(path.name + ".wkc-tmp")
+    temporary.write_text(content, encoding="utf-8", newline="\\n")
+    os.replace(temporary, path)
 
 
 def patch_file(root: Path, relative_path: str, replacements: list[tuple[str, str]]) -> bool:
@@ -25,7 +35,7 @@ def patch_file(root: Path, relative_path: str, replacements: list[tuple[str, str
     if updated == original:
         print(f"ALREADY PATCHED {relative_path}")
         return False
-    path.write_text(updated, encoding="utf-8", newline="\n")
+    write_text_atomically(path, updated)
     print(f"PATCHED {relative_path}")
     return True
 
@@ -227,7 +237,7 @@ uint32_t LittleEndianToHost(uint32_t value) {
         print(f"ALREADY PATCHED {relative_path}")
         return False
 
-    path.write_text(updated, encoding="utf-8", newline="\n")
+    write_text_atomically(path, updated)
     print(f"PATCHED {relative_path} for big-endian RIFF/WAV fields")
     return True
 
@@ -236,7 +246,19 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, required=True)
     root = parser.parse_args().repo_root.resolve()
-    vendor = Path("Source/ThirdParty/libwebrtc/Source")
+
+    # The upstream vendored source tree is read-only. Build a private overlay
+    # using hardlinks for unchanged files; every patched file is atomically
+    # replaced in the overlay so the original inode is never modified.
+    source_tree = root / "Source/ThirdParty/libwebrtc"
+    overlay_tree = root / ".wkc-build/libwebrtc"
+    if not (source_tree / "CMakeLists.txt").is_file():
+        raise FileNotFoundError(f"Upstream libwebrtc source tree is missing: {source_tree}")
+    if overlay_tree.exists():
+        shutil.rmtree(overlay_tree)
+    overlay_tree.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source_tree, overlay_tree, copy_function=os.link)
+    vendor = Path(".wkc-build/libwebrtc/Source")
 
     patches = [
         (
@@ -409,24 +431,9 @@ inline bool hwaes_capable() { return false; }
         root, str(vendor / "webrtc/common_audio/wav_header.cc")
     )
 
-    # In this WebKit snapshot LibWebRTCUtils.h is not tracked. The only use in
-    # LibWebRTCProvider.cpp was for toRef(), already supplied by the included
-    # LibWebRTCProvider.h -> LibWebRTCRefWrappers.h chain. Remove the stale
-    # include in the temporary build checkout; never modify upstream files.
-    changed += patch_file(
-        root,
-        "Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp",
-        [
-            (
-                '#include "LibWebRTCUtils.h"\n',
-                '// WKC patch: toRef() is provided by LibWebRTCRefWrappers.h.\n',
-            ),
-            (
-                '#include <dlfcn.h>\n',
-                '// WKC patch: dlfcn.h is not needed by this provider on Wii U.\n',
-            ),
-        ],
-    )
+    # Shared WebKit provider sources and all other upstream-owned files remain
+    # untouched. Missing compatibility includes are supplied by fork-only
+    # headers under Source/WebKit/WKC/stubs.
 
     print(f"Wii U WebRTC compatibility patches complete ({changed} files changed).")
     return 0

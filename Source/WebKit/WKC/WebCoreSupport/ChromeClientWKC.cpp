@@ -36,6 +36,7 @@
 #include "WKCWebFrame.h"
 #include "WKCWebFramePrivate.h"
 #include "ChromeClientWKC.h"
+#include <wkc/WKCInterop.h>
 #include "AXObjectCache.h"
 #include "AXNotifications.h"
 #include "AccessibilityObject.h"
@@ -221,7 +222,7 @@ ChromeClientWKC::addMessageToConsole(JSC::MessageSource source, JSC::MessageLeve
                                   unsigned columnNumber, const WTF::String& sourceID)
 {
     (void)columnNumber;
-    m_appClient->addMessageToConsole((WKC::MessageSource)source, (WKC::MessageType)0, (WKC::MessageLevel)level, message, lineNumber, sourceID);
+    m_appClient->addMessageToConsole((WKC::MessageSource)source, (WKC::MessageType)0, (WKC::MessageLevel)level, WKCInterop::toWKCString(message), lineNumber, WKCInterop::toWKCString(sourceID));
 }
 
 bool
@@ -234,7 +235,7 @@ bool
 ChromeClientWKC::runBeforeUnloadConfirmPanel(WTF::String&& message, WebCore::LocalFrame& frame)
 {
     FramePrivate fp(&frame);
-    return m_appClient->runBeforeUnloadConfirmPanel(message, &fp.wkc());
+    return m_appClient->runBeforeUnloadConfirmPanel(WKCInterop::toWKCString(message), &fp.wkc());
 }
 
 void
@@ -248,14 +249,14 @@ void
 ChromeClientWKC::runJavaScriptAlert(WebCore::LocalFrame& frame, const WTF::String& string)
 {
     FramePrivate fp(&frame);
-    m_appClient->runJavaScriptAlert(&fp.wkc(), string);
+    m_appClient->runJavaScriptAlert(&fp.wkc(), WKCInterop::toWKCString(string));
 }
 
 bool
 ChromeClientWKC::runJavaScriptConfirm(WebCore::LocalFrame& frame, const WTF::String& string)
 {
     FramePrivate fp(&frame);
-    return m_appClient->runJavaScriptConfirm(&fp.wkc(), string);
+    return m_appClient->runJavaScriptConfirm(&fp.wkc(), WKCInterop::toWKCString(string));
 }
 
 bool
@@ -263,8 +264,8 @@ ChromeClientWKC::runJavaScriptPrompt(WebCore::LocalFrame& frame, const WTF::Stri
 {
     WKC::String result("");
     FramePrivate fp(&frame);
-    bool ret = m_appClient->runJavaScriptPrompt(&fp.wkc(), message, defaultvalue, result);
-    out_result = result;
+    bool ret = m_appClient->runJavaScriptPrompt(&fp.wkc(), WKCInterop::toWKCString(message), WKCInterop::toWKCString(defaultvalue), result);
+    out_result = WKCInterop::toWTFString(result);
     return ret;
 }
 
@@ -299,32 +300,32 @@ void
 ChromeClientWKC::invalidateRootView(const WebCore::IntRect& rect)
 {
     m_view->updateOverlay(rect, false);
-    m_appClient->repaint(rect, false /*contentChanged*/, false /*immediate*/, false /*repaintContentOnly*/);
+    m_appClient->repaint(WKCInterop::toWKCRect(rect), false /*contentChanged*/, false /*immediate*/, false /*repaintContentOnly*/);
 }
 
 void
 ChromeClientWKC::invalidateContentsAndRootView(const WebCore::IntRect& rect)
 {
     m_view->updateOverlay(rect, false);
-    m_appClient->repaint(rect, true /*contentChanged*/, false /*immediate*/, true /*repaintContentOnly*/);
+    m_appClient->repaint(WKCInterop::toWKCRect(rect), true /*contentChanged*/, false /*immediate*/, true /*repaintContentOnly*/);
 }
 
 void
 ChromeClientWKC::invalidateContentsForSlowScroll(const WebCore::IntRect& rect)
 {
-    m_appClient->invalidateContentsForSlowScroll(rect, false);
+    m_appClient->invalidateContentsForSlowScroll(WKCInterop::toWKCRect(rect), false);
 }
 
 void
 ChromeClientWKC::scroll(const WebCore::IntSize& scrollDelta, const WebCore::IntRect& rectToScroll, const WebCore::IntRect& clipRect)
 {
-    m_appClient->scroll(scrollDelta, rectToScroll, clipRect);
+    m_appClient->scroll(WKCInterop::toWKCSize(scrollDelta), WKCInterop::toWKCRect(rectToScroll), WKCInterop::toWKCRect(clipRect));
 }
 
 void
 ChromeClientWKC::contentsSizeChanged(WebCore::LocalFrame& frame, const WebCore::IntSize& size) const
 {
-    WKCSize s = { size.width(), size.height() };
+    WKCSize s = WKCInterop::toWKCSize(size);
     FramePrivate fp(&frame);
     m_appClient->contentsSizeChanged(&fp.wkc(), s);
 }
@@ -347,7 +348,7 @@ void
 ChromeClientWKC::exceededDatabaseQuota(WebCore::LocalFrame& frame, const WTF::String& string, WebCore::DatabaseDetails)
 {
     FramePrivate f(&frame);
-    m_appClient->exceededDatabaseQuota(&f.wkc(), string);
+    m_appClient->exceededDatabaseQuota(&f.wkc(), WKCInterop::toWKCString(string));
 }
 
 void

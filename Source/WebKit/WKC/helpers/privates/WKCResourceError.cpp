@@ -23,6 +23,7 @@
 #include "helpers/privates/WKCResourceErrorPrivate.h"
 
 #include "ResourceError.h"
+#include <wkc/WKCInterop.h>
 #include <wtf/URL.h>
 #include <wtf/text/WTFString.h>
 #include "helpers/WKCString.h"
@@ -109,21 +110,21 @@ ResourceErrorPrivateBase::isCancellation() const
 const String&
 ResourceErrorPrivateBase::failingURL()
 {
-    m_failingURL = webcore().failingURL().string();
+    m_failingURL = WKCInterop::toWKCString(webcore().failingURL().string());
     return m_failingURL;
 }
 
 const String&
 ResourceErrorPrivateBase::domain()
 {
-    m_domain = webcore().domain();
+    m_domain = WKCInterop::toWKCString(webcore().domain());
     return m_domain;
 }
 
 const String&
 ResourceErrorPrivateBase::localizedDescription()
 {
-    m_localizedDescription = webcore().localizedDescription();
+    m_localizedDescription = WKCInterop::toWKCString(webcore().localizedDescription());
     return m_localizedDescription;
 }
 

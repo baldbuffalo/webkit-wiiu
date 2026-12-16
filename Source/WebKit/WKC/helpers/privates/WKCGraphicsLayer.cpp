@@ -36,6 +36,7 @@
 #include <wtf/HashSet.h>
 
 #include <wkc/wkcgpeer.h>
+#include <wkc/WKCInterop.h>
 
 typedef HashSet<WKC::GraphicsLayerPrivate*> LayerSet;
 WKC_DEFINE_GLOBAL_HASHSETPTR(WKC::GraphicsLayerPrivate*, gLayerSet, 0);
@@ -473,13 +474,13 @@ GraphicsLayerPrivate::children(int index)
 const WKCFloatSize
 GraphicsLayerPrivate::size() const
 {
-    return m_webcore->size();
+    return WKCInterop::toWKCFloatSize(m_webcore->size());
 }
 
 const WKCFloatPoint
 GraphicsLayerPrivate::position() const
 {
-    return m_webcore->position();
+    return WKCInterop::toWKCFloatPoint(m_webcore->position());
 }
 
 const WKCFloatPoint
@@ -487,7 +488,7 @@ GraphicsLayerPrivate::anchorPoint(float& z) const
 {
     const WebCore::FloatPoint3D& p = m_webcore->anchorPoint();
     z = p.z();
-    return WebCore::FloatPoint(p.x(), p.y());
+    return WKCInterop::toWKCFloatPoint(WebCore::FloatPoint(p.x(), p.y()));
 }
 
 float
