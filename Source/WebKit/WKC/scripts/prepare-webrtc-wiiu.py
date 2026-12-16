@@ -14,7 +14,7 @@ import sys
 def write_text_atomically(path: Path, content: str) -> None:
     """Replace one overlay file without ever writing through a source hardlink."""
     temporary = path.with_name(path.name + ".wkc-tmp")
-    temporary.write_text(content, encoding="utf-8", newline="\\n")
+    temporary.write_text(content, encoding="utf-8", newline="\n")
     os.replace(temporary, path)
 
 
@@ -248,8 +248,8 @@ def main() -> int:
     root = parser.parse_args().repo_root.resolve()
 
     # The upstream vendored source tree is read-only. Build a private overlay
-    # using hardlinks for unchanged files; every patched file is atomically
-    # replaced in the overlay so the original inode is never modified.
+    # as independent copies. No file in the upstream-owned tree shares an inode
+    # with the overlay, so later build tools cannot write through to it.
     source_tree = root / "Source/ThirdParty/libwebrtc"
     overlay_tree = root / ".wkc-build/libwebrtc"
     if not (source_tree / "CMakeLists.txt").is_file():
@@ -257,7 +257,7 @@ def main() -> int:
     if overlay_tree.exists():
         shutil.rmtree(overlay_tree)
     overlay_tree.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source_tree, overlay_tree, copy_function=os.link)
+    shutil.copytree(source_tree, overlay_tree, copy_function=shutil.copy2)
     vendor = Path(".wkc-build/libwebrtc/Source")
 
     patches = [
