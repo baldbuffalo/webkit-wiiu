@@ -1681,7 +1681,7 @@ jobs:
       # Some cache snapshots are prepared before the full-engine stage. The
       # precheck above gates those writes; this post-build gate applies the same
       # result to every cache snapshot/save/publish step that follows.
-      - name: Apply upstream conflict result before full-engine cache saving
+      - name: Apply upstream file-check result before full-engine cache saving
         id: upstream-cache-final-gate
         if: always() && !cancelled()
         shell: bash
