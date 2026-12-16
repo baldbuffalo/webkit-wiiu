@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          echo "Checking WebKit/WebKit:main against \${SOURCE_REPOSITORY}:\${SOURCE_REF}."
+          echo "Checking WebKit/WebKit:main against ${SOURCE_REPOSITORY}:${SOURCE_REF}."
 
           disable_cache_writes() {
             echo "cache_safe=false" >> "$GITHUB_OUTPUT"
@@ -85,15 +85,16 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          if ! git merge-tree -h 2>&1 | grep -q -- '--write-tree' ||
-             ! git merge-tree -h 2>&1 | grep -q -- '--name-only'; then
+          MERGE_TREE_HELP="$(git merge-tree -h 2>&1 || true)"
+          if ! grep -q -- '--write-tree' <<< "$MERGE_TREE_HELP" ||
+             ! grep -q -- '--name-only' <<< "$MERGE_TREE_HELP"; then
             disable_cache_writes "The installed Git does not support the required git merge-tree options."
             exit 0
           fi
 
-          SOURCE_OWNER="\${SOURCE_REPOSITORY%%/*}"
-          COMPARE_HEAD="\${SOURCE_OWNER}:\${SOURCE_REF}"
-          COMPARE_URL="https://api.github.com/repos/WebKit/WebKit/compare/main...\${COMPARE_HEAD}"
+          SOURCE_OWNER="${SOURCE_REPOSITORY%%/*}"
+          COMPARE_HEAD="${SOURCE_OWNER}:${SOURCE_REF}"
+          COMPARE_URL="https://api.github.com/repos/WebKit/WebKit/compare/main...${COMPARE_HEAD}"
           if ! COMPARE_JSON="$(curl -fsSL --retry 3 \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GH_TOKEN" \
@@ -117,7 +118,7 @@ jobs:
           fi
           read -r UPSTREAM_SHA MERGE_BASE_SHA <<< "$COMPARE_SHAS"
 
-          if ! git cat-file -e "\${SOURCE_SHA}^{commit}" 2>/dev/null; then
+          if ! git cat-file -e "${SOURCE_SHA}^{commit}" 2>/dev/null; then
             disable_cache_writes "The checked-out source commit is unavailable for the merge check."
             exit 0
           fi
