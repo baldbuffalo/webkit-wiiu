@@ -85,8 +85,9 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          if ! git merge-tree -h 2>&1 | grep -q -- '--merge-base'; then
-            disable_cache_writes "The installed Git does not support git merge-tree --merge-base."
+          if ! git merge-tree -h 2>&1 | grep -q -- '--write-tree' ||
+             ! git merge-tree -h 2>&1 | grep -q -- '--name-only'; then
+            disable_cache_writes "The installed Git does not support the required git merge-tree options."
             exit 0
           fi
 
@@ -132,11 +133,22 @@ jobs:
             exit 0
           fi
 
+          # Build two temporary commits with the API-provided merge base as
+          # their shared parent. This reproduces the PR three-way merge while
+          # avoiding the newer --merge-base flag and does not move any branch ref.
+          UPSTREAM_TREE="$(git rev-parse "$UPSTREAM_SHA^{tree}")"
+          SOURCE_TREE="$(git rev-parse "$SOURCE_SHA^{tree}")"
+          export GIT_AUTHOR_NAME="WebKit upstream merge check"
+          export GIT_AUTHOR_EMAIL="upstream-merge-check@example.invalid"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          TEMP_UPSTREAM_COMMIT="$(printf '%s\n' 'Temporary upstream tree for merge check' | git commit-tree "$UPSTREAM_TREE" -p "$MERGE_BASE_SHA")"
+          TEMP_SOURCE_COMMIT="$(printf '%s\n' 'Temporary fork tree for merge check' | git commit-tree "$SOURCE_TREE" -p "$MERGE_BASE_SHA")"
+
           MERGE_LOG="$RUNNER_TEMP/upstream-webkit-merge-check.log"
           set +e
           git merge-tree --write-tree --name-only \
-            --merge-base="$MERGE_BASE_SHA" \
-            "$UPSTREAM_SHA" "$SOURCE_SHA" > "$MERGE_LOG" 2>&1
+            "$TEMP_UPSTREAM_COMMIT" "$TEMP_SOURCE_COMMIT" > "$MERGE_LOG" 2>&1
           MERGE_STATUS=$?
           set -e
 
