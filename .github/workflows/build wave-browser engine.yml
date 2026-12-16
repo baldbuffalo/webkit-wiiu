@@ -140,8 +140,8 @@ jobs:
           fi
 
           # github.token / secrets.GITHUB_TOKEN are repository-scoped to
-          # $GITHUB_REPOSITORY. This workflow uses no personal access token for
-          # upstream; its API comparison calls are unauthenticated read requests.
+          # $GITHUB_REPOSITORY. No personal access token or authenticated API
+          # request is used against WebKit/WebKit.
           echo "cache_allowed=true" >> "$GITHUB_OUTPUT"
           {
             echo "## Repository write-boundary check"
@@ -1641,7 +1641,7 @@ jobs:
       # Some cache snapshots are prepared before the full-engine stage. The
       # precheck above gates those writes; this post-build gate applies the same
       # result to every cache snapshot/save/publish step that follows.
-      - name: Apply upstream file-check result before full-engine cache saving
+      - name: Apply fork-only write-boundary result before full-engine cache saving
         id: upstream-cache-final-gate
         if: always() && !cancelled()
         shell: bash
@@ -1650,10 +1650,10 @@ jobs:
         run: |
           if [ "$PRECHECK_CACHE_ALLOWED" = "true" ]; then
             echo "cache_writes_allowed=true" >> "$GITHUB_OUTPUT"
-            echo "Upstream file check passed; post-build cache saving remains enabled."
+            echo "Fork-only write boundary passed; post-build cache saving remains enabled."
           else
             echo "cache_writes_allowed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Non-WKC upstream changes were found or the check was inconclusive; all remaining cache writes and publishing are disabled."
+            echo "::warning::The fork-only write-boundary check did not pass; all remaining cache writes and publishing are disabled."
           fi
 
       - name: Create full-engine cache snapshot from successful outputs
