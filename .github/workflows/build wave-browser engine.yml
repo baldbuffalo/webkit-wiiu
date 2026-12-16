@@ -120,6 +120,8 @@ jobs:
 
           git remote remove upstream-file-check >/dev/null 2>&1 || true
           git remote add upstream-file-check https://github.com/WebKit/WebKit.git
+          git config remote.upstream-file-check.promisor true
+          git config remote.upstream-file-check.partialclonefilter blob:none
           if ! git fetch --no-tags --filter=blob:none --depth=1 \
               upstream-file-check "$MERGE_BASE_SHA"; then
             block_cache_writes "Could not fetch the upstream merge-base tree."
@@ -127,7 +129,7 @@ jobs:
           fi
 
           CHANGED_PATHS="$RUNNER_TEMP/upstream-webkit-changed-paths"
-          if ! git diff --name-status -z --find-renames \
+          if ! git diff --name-status -z --no-renames \
               "$MERGE_BASE_SHA" "$SOURCE_SHA" > "$CHANGED_PATHS"; then
             block_cache_writes "Could not compare the fork tree against the upstream merge base."
             exit 0
