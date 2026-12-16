@@ -56,12 +56,13 @@ jobs:
             .github/workflows
           fetch-depth: 6
 
-      # Check the fork against upstream before any cache is saved or published.
-      # This uses the same merge-base comparison as a PR, but does not create a PR
-      # or modify either repository. Cache writes are disabled if conflicts exist
-      # or if the check cannot be completed reliably.
-      - name: Check upstream WebKit merge conflicts before cache writes
-        id: upstream-conflict-precheck
+      # Detect edits to files that already belong to upstream WebKit.
+      # New fork-only files (including WKC additions and this repo's workflows) are
+      # not treated as upstream edits. Existing upstream files are allowed only
+      # when their path clearly identifies the WKC/Wii U port. Any other upstream
+      # file change blocks cache writes, even when it would merge without conflicts.
+      - name: Check upstream-owned non-WKC file changes before cache writes
+        id: upstream-file-precheck
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,26 +72,19 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          echo "Checking WebKit/WebKit:main against ${SOURCE_REPOSITORY}:${SOURCE_REF}."
+          echo "Checking ${SOURCE_REPOSITORY}:${SOURCE_REF} for non-WKC edits to upstream WebKit files."
 
-          disable_cache_writes() {
-            echo "cache_safe=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::$1 Cache saving and publishing will be skipped for this run."
+          block_cache_writes() {
+            echo "cache_allowed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::$1 Persistent cache saving and publishing will be skipped for this run."
             {
-              echo "## Upstream WebKit merge check"
+              echo "## Upstream WebKit file check"
               echo
               echo "**Result:** Cache writes disabled."
               echo
               echo "$1"
             } >> "$GITHUB_STEP_SUMMARY"
           }
-
-          MERGE_TREE_HELP="$(git merge-tree -h 2>&1 || true)"
-          if ! grep -q -- '--write-tree' <<< "$MERGE_TREE_HELP" ||
-             ! grep -q -- '--name-only' <<< "$MERGE_TREE_HELP"; then
-            disable_cache_writes "The installed Git does not support the required git merge-tree options."
-            exit 0
-          fi
 
           SOURCE_OWNER="${SOURCE_REPOSITORY%%/*}"
           COMPARE_HEAD="${SOURCE_OWNER}:${SOURCE_REF}"
@@ -100,89 +94,105 @@ jobs:
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "$COMPARE_URL")"; then
-            disable_cache_writes "Could not retrieve the upstream comparison and merge-base metadata."
+            block_cache_writes "Could not retrieve the upstream comparison and merge-base metadata."
             exit 0
           fi
 
-          if ! COMPARE_SHAS="$(python3 -c '
+          if ! MERGE_BASE_SHA="$(python3 -c '
           import json, sys
           data = json.load(sys.stdin)
-          base = (data.get("base_commit") or {}).get("sha", "")
-          merge_base = (data.get("merge_base_commit") or {}).get("sha", "")
-          if not base or not merge_base:
+          value = (data.get("merge_base_commit") or {}).get("sha", "")
+          if not value:
               raise SystemExit(1)
-          print(base, merge_base)
+          print(value)
           ' <<< "$COMPARE_JSON")"; then
-            disable_cache_writes "GitHub did not return both the upstream tip and a common merge base."
+            block_cache_writes "GitHub did not return a common merge base with WebKit/WebKit:main."
             exit 0
           fi
-          read -r UPSTREAM_SHA MERGE_BASE_SHA <<< "$COMPARE_SHAS"
 
           if ! git cat-file -e "${SOURCE_SHA}^{commit}" 2>/dev/null; then
-            disable_cache_writes "The checked-out source commit is unavailable for the merge check."
+            if ! git fetch --no-tags --depth=1 \
+                "https://github.com/${SOURCE_REPOSITORY}.git" "$SOURCE_SHA"; then
+              block_cache_writes "Could not fetch the exact fork source commit for the upstream file comparison."
+              exit 0
+            fi
+          fi
+
+          git remote remove upstream-file-check >/dev/null 2>&1 || true
+          git remote add upstream-file-check https://github.com/WebKit/WebKit.git
+          if ! git fetch --no-tags --filter=blob:none --depth=1 \
+              upstream-file-check "$MERGE_BASE_SHA"; then
+            block_cache_writes "Could not fetch the upstream merge-base tree."
             exit 0
           fi
 
-          git remote remove upstream-cache-check >/dev/null 2>&1 || true
-          git remote add upstream-cache-check https://github.com/WebKit/WebKit.git
-          git config remote.upstream-cache-check.promisor true
-          git config remote.upstream-cache-check.partialclonefilter blob:none
-
-          if ! git fetch --no-tags --filter=blob:none --depth=1 upstream-cache-check "$UPSTREAM_SHA" ||
-             ! git fetch --no-tags --filter=blob:none --depth=1 upstream-cache-check "$MERGE_BASE_SHA"; then
-            disable_cache_writes "Could not fetch the upstream tip and merge-base objects."
+          CHANGED_PATHS="$RUNNER_TEMP/upstream-webkit-changed-paths"
+          if ! git diff --name-status -z --find-renames \
+              "$MERGE_BASE_SHA" "$SOURCE_SHA" > "$CHANGED_PATHS"; then
+            block_cache_writes "Could not compare the fork tree against the upstream merge base."
             exit 0
           fi
 
-          # Build two temporary commits with the API-provided merge base as
-          # their shared parent. This reproduces the PR three-way merge while
-          # avoiding the newer --merge-base flag and does not move any branch ref.
-          UPSTREAM_TREE="$(git rev-parse "$UPSTREAM_SHA^{tree}")"
-          SOURCE_TREE="$(git rev-parse "$SOURCE_SHA^{tree}")"
-          export GIT_AUTHOR_NAME="WebKit upstream merge check"
-          export GIT_AUTHOR_EMAIL="upstream-merge-check@example.invalid"
-          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
-          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          TEMP_UPSTREAM_COMMIT="$(printf '%s\n' 'Temporary upstream tree for merge check' | git commit-tree "$UPSTREAM_TREE" -p "$MERGE_BASE_SHA")"
-          TEMP_SOURCE_COMMIT="$(printf '%s\n' 'Temporary fork tree for merge check' | git commit-tree "$SOURCE_TREE" -p "$MERGE_BASE_SHA")"
+          python3 - "$MERGE_BASE_SHA" "$CHANGED_PATHS" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import subprocess
+          import sys
 
-          MERGE_LOG="$RUNNER_TEMP/upstream-webkit-merge-check.log"
-          set +e
-          git merge-tree --write-tree --name-only \
-            "$TEMP_UPSTREAM_COMMIT" "$TEMP_SOURCE_COMMIT" > "$MERGE_LOG" 2>&1
-          MERGE_STATUS=$?
-          set -e
+          base_sha, paths_file, output_file, summary_file = sys.argv[1:]
+          fields = open(paths_file, "rb").read().decode("utf-8", "surrogateescape").split("\0")
+          changed = []
+          index = 0
 
-          if [ "$MERGE_STATUS" -eq 0 ]; then
-            echo "cache_safe=true" >> "$GITHUB_OUTPUT"
-            echo "No merge conflicts with WebKit/WebKit:main. Cache writes are allowed."
-            {
-              echo "## Upstream WebKit merge check"
-              echo
-              echo "**Result:** No merge conflicts. Cache writes are allowed."
-              echo
-              echo "- Upstream: $UPSTREAM_SHA"
-              echo "- Merge base: $MERGE_BASE_SHA"
-              echo "- Fork head: $SOURCE_SHA"
-            } >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$MERGE_STATUS" -eq 1 ]; then
-            echo "cache_safe=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Merge conflicts were found against WebKit/WebKit:main. Cache writes are disabled."
-            echo "Conflicting paths reported by Git:"
-            sed -n '2,/^$/p' "$MERGE_LOG" | sed '$d' || true
-            cat "$MERGE_LOG"
-            {
-              echo "## Upstream WebKit merge check"
-              echo
-              echo "**Result:** Merge conflicts found. Cache saving and publishing are disabled."
-              echo
-              echo "Conflict details:"
-              cat "$MERGE_LOG"
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            disable_cache_writes "git merge-tree failed with exit status $MERGE_STATUS."
-            cat "$MERGE_LOG"
-          fi
+          def is_wkc_owned(path):
+              # Match explicit WKC/Wii U path components and port-specific filenames.
+              parts = path.lower().split("/")
+              return any("wkc" in part or "wiiu" in part for part in parts)
+
+          while index < len(fields) and fields[index]:
+              status = fields[index]
+              index += 1
+              if status.startswith(("R", "C")):
+                  old_path = fields[index]
+                  new_path = fields[index + 1]
+                  index += 2
+                  paths_to_check = [old_path, new_path]
+              else:
+                  path = fields[index]
+                  index += 1
+                  paths_to_check = [path]
+
+              for path in paths_to_check:
+                  # A path absent from the merge-base tree is fork-only, not an
+                  # edit to an existing upstream file (e.g. WKC additions or workflows).
+                  exists_upstream = subprocess.run(
+                      ["git", "cat-file", "-e", f"{base_sha}:{path}"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  ).returncode == 0
+                  if exists_upstream and not is_wkc_owned(path):
+                      entry = f"{status}\t{path}"
+                      if entry not in changed:
+                          changed.append(entry)
+
+          if changed:
+              with open(output_file, "a", encoding="utf-8") as output:
+                  output.write("cache_allowed=false\n")
+              print("::warning::Non-WKC upstream files differ from the upstream merge base. Cache saving and publishing are disabled.")
+              with open(summary_file, "a", encoding="utf-8") as summary:
+                  summary.write("## Upstream WebKit file check\n\n")
+                  summary.write("Result: Non-WKC upstream file changes found. Persistent cache writes are disabled.\n\n")
+                  summary.write("Changed upstream-owned files:\n\n")
+                  summary.write("\n".join(changed))
+                  summary.write("\n")
+              print("Non-WKC upstream-owned files:")
+              print("\n".join(changed))
+          else:
+              with open(output_file, "a", encoding="utf-8") as output:
+                  output.write("cache_allowed=true\n")
+              with open(summary_file, "a", encoding="utf-8") as summary:
+                  summary.write("## Upstream WebKit file check\n\n")
+                  summary.write("Result: No non-WKC edits to existing upstream files. Persistent cache writes are allowed.\n")
+              print("No non-WKC edits to existing upstream files. Cache writes are allowed.")
+          PY
 
       # Pull the single runnable image. Its toolchain is used directly by this
       # job and its cache-annotated layers are restored only at their original
@@ -542,7 +552,7 @@ jobs:
       # Save generated outputs before compiling so a later compiler failure
       # does not discard successful source generation.
       - name: Save generated WebCore cache
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (steps.cache-generated.outputs.cache-hit != 'true' || steps.cache-webcore-forwarders.outputs.cache-hit != 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-generated.outputs.cache-hit != 'true' || steps.cache-webcore-forwarders.outputs.cache-hit != 'true')
         shell: bash
         env:
           CACHE_KEY: generated-headers-e6-${{ hashFiles('Source/WebCore/**/*.idl', 'Source/WebCore/**/*.py', 'Source/WebCore/**/*.pl', 'Source/WebCore/**/*.pm', 'Source/WebCore/**/*.rb', 'Source/WebCore/**/*.erb', 'Source/WebCore/**/*.json', 'Source/WebCore/**/*.yaml', 'Source/WebCore/**/*.in', 'Source/WebCore/css/scripts/**', 'Source/WebCore/bindings/scripts/**', 'Source/WebCore/bindings/js/**', 'Source/WebCore/dom/NodeList.h', 'Source/WebCore/CMakeLists.txt', 'Source/WebCore/WebCoreMacros.cmake', 'Source/WebKit/WKC/scripts/generate-webcore-derived-sources.py', 'Source/WTF/Scripts/Preferences/**', 'Source/WebCore/platform/network/create-http-header-name-table') }}
@@ -552,7 +562,7 @@ jobs:
             --key "$CACHE_KEY"
 
       - name: Save generated JSC cache
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (steps.cache-jsc-generated.outputs.cache-hit != 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-jsc-generated.outputs.cache-hit != 'true')
         shell: bash
         env:
           CACHE_KEY: ${{ steps.cache-jsc-generated.outputs.cache-key }}
@@ -562,7 +572,7 @@ jobs:
             --key "$CACHE_KEY"
 
       - name: Publish generated-source caches before compilation
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success')
         shell: bash
         env:
           GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
@@ -936,7 +946,7 @@ jobs:
           echo "CafeGLSL library: $LIBRARY"
 
       - name: Save CafeGLSL Wii U runtime compiler cache
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (success() && steps.cache-cafeglsl.outputs.cache-hit != 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (success() && steps.cache-cafeglsl.outputs.cache-hit != 'true')
         shell: bash
         env:
           CACHE_KEY: cafeglsl-wiiu-${{ steps.cafeglsl-image.outputs.digest }}
@@ -1107,7 +1117,7 @@ jobs:
           cp -f "$GENERATED" "$DEST"
 
       - name: Save generated LLInt cache
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (steps.cache-llint.outputs.cache-hit != 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-llint.outputs.cache-hit != 'true')
         shell: bash
         env:
           CACHE_KEY: ${{ steps.cache-llint.outputs.cache-key }}
@@ -1119,7 +1129,7 @@ jobs:
             --key "$CACHE_KEY"
 
       - name: Publish generated LLInt cache before preflight
-        if: success() && !cancelled() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success')
         shell: bash
         env:
           GHCR_CACHE_IMAGE: ghcr.io/${{ github.repository_owner }}/webkit-wiiu-cache:latest
@@ -1391,7 +1401,7 @@ jobs:
       # exact commands and outputs used by the actual WKC build.
       - name: Save compiler cache after WKC build attempt
         id: save-ccache-wkc
-        if: always() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && steps.pull-ghcr-cache.outcome == 'success'
+        if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success'
         shell: bash
         run: |
           ccache --show-stats || true
@@ -1439,7 +1449,7 @@ jobs:
       # dependency refresh. Only successful clean outputs are carried forward.
       - name: Save successful CMake outputs after WKC attempt
         id: save-wkc-cmake-cache
-        if: always() && steps.upstream-conflict-precheck.outputs.cache_safe == 'true' && steps.pull-ghcr-cache.outcome == 'success' && (steps.build-wkc.outputs.wkc_cache_mode != 'full-profile' || steps.build-wkc.outputs.wkc_deps_migration == 'true') && hashFiles('build/.ninja_log', 'build/compile_commands.json') != ''
+        if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success' && (steps.build-wkc.outputs.wkc_cache_mode != 'full-profile' || steps.build-wkc.outputs.wkc_deps_migration == 'true') && hashFiles('build/.ninja_log', 'build/compile_commands.json') != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1674,14 +1684,14 @@ jobs:
         if: always() && !cancelled()
         shell: bash
         env:
-          PRECHECK_CACHE_SAFE: ${{ steps.upstream-conflict-precheck.outputs.cache_safe }}
+          PRECHECK_CACHE_ALLOWED: ${{ steps.upstream-file-precheck.outputs.cache_allowed }}
         run: |
-          if [ "$PRECHECK_CACHE_SAFE" = "true" ]; then
+          if [ "$PRECHECK_CACHE_ALLOWED" = "true" ]; then
             echo "cache_writes_allowed=true" >> "$GITHUB_OUTPUT"
-            echo "Upstream merge check passed; post-build cache saving remains enabled."
+            echo "Upstream file check passed; post-build cache saving remains enabled."
           else
             echo "cache_writes_allowed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Upstream merge conflicts were found or the check was inconclusive; all remaining cache writes and publishing are disabled."
+            echo "::warning::Non-WKC upstream changes were found or the check was inconclusive; all remaining cache writes and publishing are disabled."
           fi
 
       - name: Create full-engine cache snapshot from successful outputs
