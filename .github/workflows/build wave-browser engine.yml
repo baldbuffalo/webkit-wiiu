@@ -10,11 +10,63 @@ on:
   workflow_dispatch:
 
 # The toolchain and all persistent cache families live together in the
-# webkit-wiiu-cache:latest image. Keep this workflow to one build job: it
-# starts directly in that image, restores the embedded caches, builds WebKit,
-# and republishes the updated caches.
+# webkit-wiiu-cache:latest image. A small host-side bootstrap job recreates
+# its clean toolchain-only base when the GHCR tag is absent. The single heavy
+# build job then restores the embedded caches, builds WebKit, and republishes
+# only successful cache outputs into that same image.
 jobs:
+  bootstrap-cache-image:
+    name: Bootstrap missing runnable cache image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Use the trusted main-branch Dockerfile, not a pull-request checkout.
+      - name: Checkout trusted build-image definition
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: main
+          sparse-checkout: |
+            .github/docker/Dockerfile.build-env
+
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io \
+            --username "$GHCR_USERNAME" --password-stdin
+
+      - name: Recreate the missing image as a clean toolchain-only base
+        shell: bash
+        env:
+          GHCR_IMAGE: ghcr.io/baldbuffalo/webkit-wiiu-cache:latest
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if docker manifest inspect "$GHCR_IMAGE" >/dev/null 2>&1; then
+            echo "Runnable image already exists; leaving its layers untouched."
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            echo "::error::The runnable GHCR image is missing. A pull-request token cannot safely recreate and publish it. Run this workflow on main first."
+            exit 1
+          fi
+
+          echo "The GHCR image is missing. Rebuilding its clean toolchain-only base from the existing Dockerfile."
+          docker build --pull \
+            --file .github/docker/Dockerfile.build-env \
+            --tag "$GHCR_IMAGE" .
+          docker push "$GHCR_IMAGE"
+          echo "Published the clean base as $GHCR_IMAGE. No WebKit build/cache outputs are included yet."
+
   build:
+    needs: bootstrap-cache-image
     permissions:
       contents: write
       packages: write
