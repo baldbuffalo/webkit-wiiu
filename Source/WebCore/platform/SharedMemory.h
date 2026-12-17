@@ -30,7 +30,6 @@
 #include <wtf/ArgumentCoder.h>
 #include <wtf/Forward.h>
 #include <wtf/Platform.h>
-#include <wtf/RefPtr.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
 #if USE(UNIX_DOMAIN_SOCKETS)
@@ -54,7 +53,6 @@ namespace WebCore {
 class FragmentedSharedBuffer;
 class ProcessIdentity;
 class SharedBuffer;
-class SharedMemory;
 
 enum class MemoryLedger : uint8_t { None, Default, Network, Media, Graphics, Neural };
 enum class SharedMemoryProtection : bool { ReadOnly, ReadWrite };
@@ -70,8 +68,6 @@ public:
         MachSendRight;
 #elif OS(WINDOWS)
         Win32Handle;
-#elif defined(WTF_PLATFORM_WKC)
-        RefPtr<SharedMemory>;
 #endif
 
     // Note: this function should not be used to share writable arbitrary malloc memory to
@@ -90,7 +86,7 @@ public:
 #else
     explicit SharedMemoryHandle(const SharedMemoryHandle&) = default;
 #endif
-    WEBCORE_EXPORT SharedMemoryHandle(SharedMemoryHandle::Type&&, uint64_t);
+    NODELETE WEBCORE_EXPORT SharedMemoryHandle(SharedMemoryHandle::Type&&, uint64_t);
 
     SharedMemoryHandle& operator=(SharedMemoryHandle&&) = default;
 
@@ -125,6 +121,12 @@ public:
     WEBCORE_EXPORT static RefPtr<SharedMemory> allocate(size_t);
     WEBCORE_EXPORT static RefPtr<SharedMemory> copyBuffer(const WebCore::FragmentedSharedBuffer&);
     WEBCORE_EXPORT static RefPtr<SharedMemory> map(Handle&&, Protection, CopyOnWrite = CopyOnWrite::No);
+    // Maps read-only and destroys the handle. Ownership of the memory can no longer be taken afterwards.
+    WEBCORE_EXPORT static RefPtr<SharedMemory> mapTransfer(Handle&&);
+    // When the reference is the memory's only one, clears it and returns a read-only handle, so that a receiver mapping
+    // it with mapTransfer() gets exclusive access. The sender takes ownership of the memory with the ledger if given.
+    // Returns { } and leaves the reference untouched otherwise.
+    WEBCORE_EXPORT static std::optional<Handle> tryDonate(RefPtr<SharedMemory>&, std::optional<MemoryLedger>);
 #if USE(UNIX_DOMAIN_SOCKETS)
     WEBCORE_EXPORT static RefPtr<SharedMemory> wrapMap(void*, size_t, int fileDescriptor);
 #elif OS(DARWIN)
@@ -149,7 +151,12 @@ public:
     WEBCORE_EXPORT RetainPtr<NSData> toNSData() const;
 #endif
 
-    WEBCORE_EXPORT Ref<WebCore::SharedBuffer> createSharedBuffer(size_t) const;
+    WEBCORE_EXPORT Ref<WebCore::SharedBuffer> createSharedBuffer(size_t, std::optional<MemoryLedger> = { }) const;
+
+    // True when a mapping from mapTransfer() is the only reference to the memory, so no other process can modify it.
+    WEBCORE_EXPORT bool isExclusive() const;
+    // Wraps the memory when isExclusive(), copies it otherwise.
+    WEBCORE_EXPORT Ref<WebCore::SharedBuffer> createIsolatedSharedBuffer(size_t) const;
 
 private:
 #if OS(DARWIN)
@@ -161,6 +168,7 @@ private:
 #if PLATFORM(COCOA)
     Protection m_protection;
 #endif
+    bool m_isTransferred { false };
 
 #if USE(UNIX_DOMAIN_SOCKETS)
     UnixFileDescriptor m_fileDescriptor;
