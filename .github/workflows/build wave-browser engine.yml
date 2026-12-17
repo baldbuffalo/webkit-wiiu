@@ -199,6 +199,10 @@ jobs:
               index += 1
               changed_path = fields[index]
               index += 1
+              # Workflow and repository automation files are explicitly fork-owned.
+              # They are excluded even if upstream happens to use the same path.
+              if changed_path.startswith(".github/"):
+                  continue
               if changed_path in upstream_owned_paths:
                   upstream_edits.append(f"{status}\t{changed_path}")
 
