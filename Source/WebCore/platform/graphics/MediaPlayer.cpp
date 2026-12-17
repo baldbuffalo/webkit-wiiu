@@ -30,8 +30,6 @@
 
 #if ENABLE(VIDEO)
 
-#include "CommonAtomStrings.h"
-#include "ContentType.h"
 #include "DeprecatedGlobalSettings.h"
 #include "FourCC.h"
 #include "GraphicsContext.h"
@@ -59,6 +57,7 @@
 #include "VideoFrame.h"
 #include "VideoFrameMetadata.h"
 #include <JavaScriptCore/ArrayBuffer.h>
+#include <wtf/CrossThreadCopier.h>
 #include <wtf/Identified.h>
 #include <wtf/Lock.h>
 #include <wtf/NativePromise.h>
@@ -85,10 +84,6 @@
 
 #if USE(MEDIA_FOUNDATION)
 #include "MediaPlayerPrivateMediaFoundation.h"
-#endif
-
-#if PLATFORM(WKC)
-#include "MediaPlayerPrivateWKC.h"
 #endif
 
 #if PLATFORM(COCOA)
@@ -136,7 +131,7 @@ public:
     void ref() const final { ThreadSafeRefCounted::ref(); }
     void deref() const final { ThreadSafeRefCounted::deref(); }
 
-    static Ref<NullMediaPlayerPrivate> LEGACY_NODELETE create(MediaPlayer& player) { return adoptRef(*new NullMediaPlayerPrivate(player)); }
+    static Ref<NullMediaPlayerPrivate> create(MediaPlayer& player) { return adoptRef(*new NullMediaPlayerPrivate(player)); }
 
     constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::Null; }
 
@@ -195,27 +190,27 @@ private:
     explicit NullMediaPlayerPrivate(MediaPlayer&) { }
 };
 
-static const Vector<WebCore::ContentType>& LEGACY_NODELETE nullContentTypeVector()
+NODELETE static const Vector<WebCore::MIMEType>& nullMIMETypeVector()
 {
-    static NeverDestroyed<Vector<WebCore::ContentType>> vector;
+    static NeverDestroyed<Vector<WebCore::MIMEType>> vector;
     return vector;
 }
 
-static const std::optional<Vector<String>>& LEGACY_NODELETE nullOptionalStringVector()
+NODELETE static const std::optional<Vector<String>>& nullOptionalStringVector()
 {
     static NeverDestroyed<std::optional<Vector<String>>> vector;
     return vector;
 }
 
-static const std::optional<Vector<FourCC>>& LEGACY_NODELETE nullOptionalFourCCVector()
+NODELETE static const std::optional<Vector<FourCC>>& nullOptionalFourCCVector()
 {
     static NeverDestroyed<std::optional<Vector<FourCC>>> vector;
     return vector;
 }
 
-const Vector<ContentType>& MediaPlayerClient::mediaContentTypesRequiringHardwareSupport() const
+const Vector<MIMEType>& MediaPlayerClient::mediaContentTypesRequiringHardwareSupport() const
 {
-    return nullContentTypeVector();
+    return nullMIMETypeVector();
 }
 
 const std::optional<Vector<String>>& MediaPlayerClient::allowedMediaContainerTypes() const
@@ -270,7 +265,7 @@ class NullMediaPlayerClient final
     , public RefCounted<NullMediaPlayerClient>
     , public Identified<MediaPlayerClientIdentifier> {
 public:
-    static Ref<NullMediaPlayerClient> LEGACY_NODELETE create()
+    NODELETE static Ref<NullMediaPlayerClient> create()
     {
         return adoptRef(*new NullMediaPlayerClient);
     }
@@ -295,19 +290,19 @@ static void addMediaEngine(std::unique_ptr<MediaPlayerFactory>&&);
 
 static Lock mediaEngineVectorLock;
 
-static bool& LEGACY_NODELETE haveMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
+NODELETE static bool& haveMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
 {
     static bool haveVector;
     return haveVector;
 }
 
-static Vector<std::unique_ptr<MediaPlayerFactory>>& LEGACY_NODELETE mutableInstalledMediaEnginesVector()
+NODELETE static Vector<std::unique_ptr<MediaPlayerFactory>>& mutableInstalledMediaEnginesVector()
 {
     static NeverDestroyed<Vector<std::unique_ptr<MediaPlayerFactory>>> installedEngines;
     return installedEngines;
 }
 
-static RemoteMediaPlayerSupport::RegisterRemotePlayerCallback& LEGACY_NODELETE registerRemotePlayerCallback()
+NODELETE static RemoteMediaPlayerSupport::RegisterRemotePlayerCallback& registerRemotePlayerCallback()
 {
     static NeverDestroyed<RemoteMediaPlayerSupport::RegisterRemotePlayerCallback> callback;
     return callback;
@@ -329,7 +324,7 @@ bool RemoteMediaPlayerSupport::registerRemoteEngineIfAvailable(MediaEngineRegist
 
 static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
 {
-    ASSERT(mediaEngineVectorLock.isLocked());
+    RELEASE_ASSERT(mediaEngineVectorLock.isLocked());
 
 #if USE(AVFOUNDATION)
     if (DeprecatedGlobalSettings::isAVFoundationEnabled()) {
@@ -367,10 +362,6 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
     MediaPlayerPrivateWirelessPlayback::registerMediaEngine(addMediaEngine);
 #endif
 
-#if PLATFORM(WKC) && ENABLE(VIDEO)
-    MediaPlayerPrivateWKC::registerMediaEngine(addMediaEngine);
-#endif
-
     haveMediaEnginesVector() = true;
 }
 
@@ -390,13 +381,6 @@ static void addMediaEngine(std::unique_ptr<MediaPlayerFactory>&& factory)
     mutableInstalledMediaEnginesVector().append(WTF::move(factory));
 }
 
-static String applicationOctetStream()
-{
-    if (isMainThread())
-        return applicationOctetStreamAtom();
-    return String { "application/octet-stream"_s };
-}
-
 const MediaPlayerPrivateInterface* MediaPlayer::playerPrivate() const
 {
     return m_private.get();
@@ -407,12 +391,12 @@ MediaPlayerPrivateInterface* MediaPlayer::playerPrivate()
     return m_private.get();
 }
 
-static MediaPlayerScope LEGACY_NODELETE effectiveSelectedScope(const MediaPlayerEngineSelection& selection)
+NODELETE static MediaPlayerScope effectiveSelectedScope(const MediaPlayerEngineSelection& selection)
 {
     return selection.scope.value_or(hasPlatformStrategies() ? MediaPlayerScope::Playback : MediaPlayerScope::Supports);
 }
 
-static bool LEGACY_NODELETE engineScopeMatchesSelection(MediaPlayerScope engineScope, MediaPlayerScope selectionScope)
+NODELETE static bool engineScopeMatchesSelection(MediaPlayerScope engineScope, MediaPlayerScope selectionScope)
 {
     if (selectionScope == MediaPlayerScope::Playback)
         return engineScope == MediaPlayerScope::Playback;
@@ -442,16 +426,36 @@ const MediaPlayerFactory* MediaPlayer::mediaEngine(const MediaPlayerEngineSelect
     return engines[currentIndex].get();
 }
 
+MediaEngineSupportParameters MediaEngineSupportParameters::isolatedCopy() const
+{
+    return {
+        .platformType = platformType,
+        .type = crossThreadCopy(type),
+        .url = url.isolatedCopy(),
+        .requiresRemotePlayback = requiresRemotePlayback,
+        .supportsLimitedMatroska = supportsLimitedMatroska,
+        .contentTypesRequiringHardwareSupport = crossThreadCopy(contentTypesRequiringHardwareSupport),
+        .allowedMediaContainerTypes = crossThreadCopy(allowedMediaContainerTypes),
+        .allowedMediaCodecTypes = crossThreadCopy(allowedMediaCodecTypes),
+        .allowedMediaVideoCodecIDs = allowedMediaVideoCodecIDs,
+        .allowedMediaAudioCodecIDs = allowedMediaAudioCodecIDs,
+        .allowedMediaCaptionFormatTypes = allowedMediaCaptionFormatTypes,
+#if ENABLE(WIRELESS_PLAYBACK_TARGET)
+        .playbackTargetType = playbackTargetType,
+#endif
+    };
+}
+
 static const MediaPlayerFactory* bestMediaEngineForSupportParameters(const MediaEngineSupportParameters& parameters, const MediaPlayerEngineSelection& selection, const WeakHashSet<const MediaPlayerFactory>& attemptedEngines = { }, const MediaPlayerFactory* current = nullptr)
 {
-    if (parameters.type.isEmpty() && parameters.platformType == PlatformMediaDecodingType::FileOrHLS)
+    if (!parameters.type && parameters.platformType == PlatformMediaDecodingType::FileOrHLS)
         return nullptr;
 
     // 4.8.10.3 MIME types - In the absence of a specification to the contrary, the MIME type "application/octet-stream"
     // when used with parameters, e.g. "application/octet-stream;codecs=theora", is a type that the user agent knows
     // it cannot render.
-    if (parameters.type.containerType() == applicationOctetStream()) {
-        if (!parameters.type.codecs().isEmpty())
+    if (parameters.type && parameters.type->essence() == "application/octet-stream"_s) {
+        if (!parameters.type->codecs().isEmpty())
             return nullptr;
     }
 
@@ -541,7 +545,7 @@ MediaPlayer::MediaPlayer(MediaPlayerClient& client, MediaPlayerEnums::MediaEngin
 
 MediaPlayer::~MediaPlayer()
 {
-    ASSERT(!m_initializingMediaEngine);
+    RELEASE_ASSERT(!m_initializingMediaEngine);
     if (RefPtr privatePtr = m_private)
         privatePtr->mediaPlayerWillBeDestroyed();
 }
@@ -617,7 +621,7 @@ CheckedPtr<const MediaPlayerFactory> MediaPlayer::nextBestMediaEngine(const Medi
 #endif
             return PlatformMediaDecodingType::FileOrHLS;
         }(),
-        .type = m_loadOptions.contentType,
+        .type = m_loadOptions.mimeType,
         .url = m_url,
         .supportsLimitedMatroska = m_loadOptions.supportsLimitedMatroska,
         .allowedMediaContainerTypes = allowedMediaContainerTypes(),
@@ -649,6 +653,17 @@ void MediaPlayer::reloadAndResumePlaybackIfNeeded()
     protect(client())->mediaPlayerReloadAndResumePlaybackIfNeeded();
 }
 
+void MediaPlayer::setPlayerPrivate(RefPtr<MediaPlayerPrivateInterface>&& playerPrivate)
+{
+    // m_private is read on the audio render thread by audioSourceProvider(), and this player owns
+    // the only reference. It may only be replaced between mediaPlayerWillInitializeMediaEngine()
+    // and mediaPlayerDidInitializeMediaEngine(), which hold MediaElementAudioSourceNode's process
+    // lock; m_initializingMediaEngine tracks that window.
+    RELEASE_ASSERT(isMainThread());
+    RELEASE_ASSERT(m_initializingMediaEngine);
+    m_private = WTF::move(playerPrivate);
+}
+
 void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
 {
 
@@ -664,13 +679,13 @@ void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
 #define MEDIASTREAM 0
 #endif
 
-    ASSERT(!m_initializingMediaEngine);
+    RELEASE_ASSERT(!m_initializingMediaEngine);
     m_initializingMediaEngine = true;
     protect(client())->mediaPlayerWillInitializeMediaEngine();
 
     CheckedPtr<const MediaPlayerFactory> engine;
 
-    if (!contentType().isEmpty() || MEDIASTREAM || MEDIASOURCE)
+    if (mimeType() || MEDIASTREAM || MEDIASOURCE)
         engine = nextBestMediaEngine(current);
 
     // Exhaust all remaining engines
@@ -679,14 +694,14 @@ void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
 
     // Don't delete and recreate the player unless it comes from a different engine.
     if (!engine) {
-        LOG_WITH_STREAM(Media, stream << "MediaPlayer::loadWithNextMediaEngine - no media engine found for type \""_s << contentType().raw() << "\""_s);
+        LOG_WITH_STREAM(Media, stream << "MediaPlayer::loadWithNextMediaEngine - no media engine found for type \""_s << (mimeType() ? mimeType()->serialize() : emptyString()) << "\""_s);
         m_currentMediaEngine = engine.get();
-        m_private = nullptr;
+        setPlayerPrivate(nullptr);
     } else if (m_currentMediaEngine.get() != engine.get()) {
         m_currentMediaEngine = engine.get();
         m_attemptedEngines.add(*engine);
         RefPtr playerPrivate = engine->createMediaEnginePlayer(*this);
-        m_private = playerPrivate;
+        setPlayerPrivate(playerPrivate.copyRef());
         if (playerPrivate) {
             protect(client())->mediaPlayerEngineUpdated();
             playerPrivate->setMessageClientForTesting(m_internalMessageClient);
@@ -694,6 +709,7 @@ void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
             if (m_pageIsVisible)
                 playerPrivate->setPageIsVisible(m_pageIsVisible);
             playerPrivate->setViewportVisibility(m_viewportVisibility);
+            playerPrivate->isInFullscreenOrPictureInPictureChanged(m_isInFullscreenOrPictureInPicture);
             if (m_isGatheringVideoFrameMetadata)
                 playerPrivate->startVideoFrameMetadataGathering();
             if (m_processIdentity)
@@ -726,7 +742,7 @@ void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
 #endif
         playerPrivate->load(m_url, m_loadOptions);
     } else {
-        m_private = NullMediaPlayerPrivate::create(*this);
+        setPlayerPrivate(NullMediaPlayerPrivate::create(*this));
         CheckedPtr currentMediaEngine = m_currentMediaEngine.get();
         if (!m_activeEngineIdentifier
             && installedMediaEngines().size() > 1
@@ -744,13 +760,18 @@ void MediaPlayer::loadWithNextMediaEngine(const MediaPlayerFactory* current)
 
 void MediaPlayer::queueTaskOnEventLoop(Function<void()>&& task)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     protect(client())->mediaPlayerQueueTaskOnEventLoop(WTF::move(task));
 }
 
 bool MediaPlayer::hasAvailableVideoFrame() const
 {
     return protect(m_private)->hasAvailableVideoFrame();
+}
+
+bool MediaPlayer::videoFrameHasAlpha() const
+{
+    return protect(m_private)->videoFrameHasAlpha();
 }
 
 void MediaPlayer::prepareForRendering()
@@ -1034,16 +1055,6 @@ NSArray* MediaPlayer::timedMetadata() const
     return protect(m_private)->timedMetadata();
 }
 
-String MediaPlayer::accessLog() const
-{
-    return protect(m_private)->accessLog();
-}
-
-String MediaPlayer::errorLog() const
-{
-    return protect(m_private)->errorLog();
-}
-
 #endif
 
 MediaPlayer::NetworkState MediaPlayer::networkState()
@@ -1274,11 +1285,14 @@ MediaPlayer::SupportsType MediaPlayer::supportsType(const MediaEngineSupportPara
 {
     // 4.8.10.3 MIME types - The canPlayType(type) method must return the empty string if type is a type that the
     // user agent knows it cannot render or is the type "application/octet-stream"
-    AtomString containerType { parameters.type.containerType() };
-    if (containerType == applicationOctetStream())
+    if (!parameters.type)
         return SupportsType::IsNotSupported;
 
-    if (!startsWithLettersIgnoringASCIICase(containerType, "video/"_s) && !startsWithLettersIgnoringASCIICase(containerType, "audio/"_s) && !startsWithLettersIgnoringASCIICase(containerType, "application/"_s))
+    auto& containerType = parameters.type->essence();
+    if (containerType == "application/octet-stream"_s)
+        return SupportsType::IsNotSupported;
+
+    if (!containerType.startsWith("video/"_s) && !containerType.startsWith("audio/"_s) && !containerType.startsWith("application/"_s))
         return SupportsType::IsNotSupported;
 
     CheckedPtr engine = bestMediaEngineForSupportParameters(parameters, selection);
@@ -1484,9 +1498,13 @@ bool MediaPlayer::attemptSniffAndReload()
     // https://mimesniff.spec.whatwg.org/#reading-the-resource-header defines a maximum size of 1445 bytes fetch.
     m_sniffer = MediaResourceSniffer::create(protect(client())->mediaPlayerCreateResourceLoader(), WTF::move(request), 1445);
     Ref sniffer = *m_sniffer;
-    sniffer->promise()->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, originalType = m_loadOptions.contentType](auto&& result) mutable {
+    sniffer->promise()->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, originalType = m_loadOptions.mimeType](auto&& result) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
+            return;
+        // A new load clears m_sniffer through cancelSniffer(), but an already settled promise still
+        // delivers this callback. The result describes a load that is no longer the current one.
+        if (!protectedThis->m_sniffer)
             return;
         protectedThis->m_sniffer = nullptr;
 
@@ -1502,7 +1520,7 @@ bool MediaPlayer::attemptSniffAndReload()
             return;
         }
         auto& sniffed = *result;
-        if (sniffed.isEmpty() || sniffed == originalType) {
+        if (!sniffed || sniffed == originalType) {
             // No new information; nothing to retry.
             reportOriginalFailure();
             return;
@@ -1510,10 +1528,13 @@ bool MediaPlayer::attemptSniffAndReload()
 
         // Reset engine state so a fresh selection runs with the sniffed type. Do not clear
         // m_sniffAttempted — this is a one-shot so we don't loop on a persistent FormatError.
-        protectedThis->m_loadOptions.contentType = sniffed;
+        protectedThis->m_loadOptions.mimeType = WTF::move(sniffed);
+        protectedThis->m_loadOptions.mimeTypeWasInferredFromExtension = MIMETypeWasInferredFromExtension::No;
         protectedThis->m_attemptedEngines.clear();
         protectedThis->m_currentMediaEngine = nullptr;
-        protectedThis->m_private = nullptr;
+        // Clearing m_private here would free the engine while the audio render thread reads it in
+        // audioSourceProvider(). loadWithNextMediaEngine() replaces it under the process lock.
+        protectedThis->cancelLoad();
         protectedThis->loadWithNextMediaEngine(nullptr);
     });
     return true;
@@ -1940,20 +1961,20 @@ bool MediaPlayer::shouldDisableSleep() const
 
 String MediaPlayer::contentMIMEType() const
 {
-    return contentType().containerType();
+    return mimeType() ? mimeType()->essence() : String { };
 }
 
 String MediaPlayer::contentTypeCodecs() const
 {
-    return contentType().parameter(ContentType::codecsParameter());
+    return mimeType() ? mimeType()->parameter("codecs"_s) : String { };
 }
 
 bool MediaPlayer::contentMIMETypeWasInferredFromExtension() const
 {
-    return contentType().typeWasInferredFromExtension();
+    return m_loadOptions.mimeTypeWasInferredFromExtension == MIMETypeWasInferredFromExtension::Yes;
 }
 
-const Vector<ContentType>& MediaPlayer::mediaContentTypesRequiringHardwareSupport() const
+const Vector<MIMEType>& MediaPlayer::mediaContentTypesRequiringHardwareSupport() const
 {
     return protect(client())->mediaContentTypesRequiringHardwareSupport();
 }
