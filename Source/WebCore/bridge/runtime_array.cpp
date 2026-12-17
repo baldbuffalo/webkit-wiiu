@@ -84,7 +84,7 @@ void RuntimeArray::getOwnPropertyNames(JSObject* object, JSGlobalObject* lexical
         propertyNames.add(Identifier::from(vm, i));
 
     if (mode == DontEnumPropertiesMode::Include)
-        propertyNames.add(vm->propertyNames->length);
+        propertyNames.add(JSC::Identifiers::lengthAtom());
 
     thisObject->getOwnNonIndexPropertyNames(lexicalGlobalObject, propertyNames, mode);
 }
@@ -93,7 +93,7 @@ bool RuntimeArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* lexicalG
 {
     Ref vm = lexicalGlobalObject->vm();
     RuntimeArray* thisObject = uncheckedDowncast<RuntimeArray>(object);
-    if (propertyName == vm->propertyNames->length) {
+    if (propertyName == JSC::Identifiers::lengthAtom()) {
         slot.setCacheableCustom(thisObject, PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, arrayLengthGetter);
         return true;
     }
@@ -123,10 +123,10 @@ bool RuntimeArray::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject* l
 bool RuntimeArray::put(JSCell* cell, JSGlobalObject* lexicalGlobalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     Ref vm = lexicalGlobalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm.get());
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     RuntimeArray* thisObject = uncheckedDowncast<RuntimeArray>(cell);
-    if (propertyName == vm->propertyNames->length) {
+    if (propertyName == JSC::Identifiers::lengthAtom()) {
         throwException(lexicalGlobalObject, scope, createRangeError(lexicalGlobalObject, "Range error"_s));
         return false;
     }
