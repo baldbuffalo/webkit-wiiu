@@ -58,6 +58,31 @@ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(VectorBuffer, WTF_EXPORT_PRIVA
 
 enum class NulloptBehavior : bool { Ignore, Abort };
 
+template<typename T, typename U> concept HasVectorElementEquals = requires(const T& item, const U& value)
+{
+    { VectorTraits<T>::elementEquals(item, value) } -> std::same_as<bool>;
+};
+
+namespace Detail {
+
+template<typename T, typename U> ALWAYS_INLINE bool vectorItemEquals(const T& item, const U& value)
+{
+    if constexpr (HasVectorElementEquals<T, U>)
+        return VectorTraits<T>::elementEquals(item, value);
+    else
+        return item == value;
+}
+
+template<typename T, typename V> ALWAYS_INLINE bool vectorItemEqualsPointer(const T& item, V* pointer)
+{
+    if constexpr (HasVectorElementEquals<T, V*>)
+        return VectorTraits<T>::elementEquals(item, pointer);
+    else
+        return GetPtrHelper<T>::getPtr(item) == pointer;
+}
+
+} // namespace Detail
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 template<typename T>
@@ -98,14 +123,9 @@ struct VectorTypeOperations
 
     static void initialize(T* begin, T* end)
     {
-        if constexpr (VectorTraits<T>::canInitializeWithMemset) {
-            // GCC's -Wstringop-overflow can't prove the byte count stays under
-            // the maximum object size for 1-byte element types and emits a false
-            // positive; the range is always valid here.
-IGNORE_WARNINGS_BEGIN("stringop-overflow")
+        if constexpr (VectorTraits<T>::canInitializeWithMemset)
             memset(static_cast<void*>(begin), 0, reinterpret_cast<char*>(end) - reinterpret_cast<char*>(begin));
-IGNORE_WARNINGS_END
-        } else {
+        else {
             for (T* current = begin; current != end; ++current)
                 new (NotNull, current) T();
         }
@@ -559,9 +579,11 @@ protected:
         : Base(inlineBuffer(), inlineCapacity, 0)
     {
         other.crashIfBorrowed();
-        if (other.buffer() == other.inlineBuffer())
+        if (other.buffer() == other.inlineBuffer()) {
+            RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(other.m_size <= inlineCapacity);
+            ASSERT(other.m_capacity == inlineCapacity);
             VectorTypeOperations<T>::move(other.inlineBuffer(), other.inlineBuffer() + other.m_size, inlineBuffer());
-        else {
+        } else {
             m_buffer = std::exchange(other.m_buffer, other.inlineBuffer());
             m_capacity = other.exchangeCapacity(inlineCapacity);
         }
@@ -577,8 +599,10 @@ protected:
             m_buffer = inlineBuffer();
         }
         if (other.buffer() == other.inlineBuffer()) {
+            RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(other.m_size <= inlineCapacity);
+            ASSERT(other.m_capacity == inlineCapacity);
             VectorTypeOperations<T>::move(other.inlineBuffer(), other.inlineBuffer() + other.m_size, inlineBuffer());
-            m_capacity = other.m_capacity;
+            m_capacity = inlineCapacity;
         } else {
             m_buffer = std::exchange(other.m_buffer, other.inlineBuffer());
             m_capacity = other.exchangeCapacity(inlineCapacity);
@@ -635,7 +659,7 @@ struct UnsafeVectorOverflow {
 
 // Template default values are in Forward.h.
 template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
-class Vector : private VectorBuffer<T, inlineCapacity, Malloc> {
+class WTF_OWNER_TYPE Vector : private VectorBuffer<T, inlineCapacity, Malloc> {
     WTF_MAKE_CONFIGURABLE_ALLOCATED_WITH_HEAP_IDENTIFIER(Vector, FastMalloc);
 private:
     typedef VectorBuffer<T, inlineCapacity, Malloc> Base;
@@ -654,6 +678,12 @@ public:
     typedef std::reverse_iterator<const_iterator> const_reverse_iterator;
 
     Vector()
+    {
+    }
+
+    // Constructs an empty Vector with room for at least `capacity` elements.
+    Vector(ReserveCapacityTag, size_t capacity)
+        : Base(capacity, 0)
     {
     }
 
@@ -745,10 +775,8 @@ public:
     template<typename... Items>
     static Vector from(Items&&... items)
     {
-        Vector result;
         auto size = sizeof...(items);
-
-        result.reserveInitialCapacity(size);
+        Vector result(ReserveCapacityTag { }, size);
         result.asanSetInitialBufferSizeTo(size);
         result.m_size = size;
 
@@ -759,8 +787,7 @@ public:
     template<typename SizedRange, typename MapFunction>
     static Vector map(SizedRange&& range, NOESCAPE const MapFunction& mapFunction)
     {
-        Vector result;
-        result.reserveInitialCapacity(std::size(range));
+        Vector result(ReserveCapacityTag { }, std::size(range));
         for (auto&& item : range)
             result.unsafeAppendWithoutCapacityCheck(mapFunction(std::forward<decltype(item)>(item)));
         return result;
@@ -935,6 +962,9 @@ public:
     void fill(const T& val) { fill(val, size()); }
 
     template<typename Iterator> void appendRange(Iterator start, Iterator end);
+    template<typename Range>
+        requires std::ranges::sized_range<Range> && std::convertible_to<std::ranges::range_value_t<Range>, T>
+    void appendRange(Range&&);
     template<typename ContainerType, typename MapFunction> void appendContainerWithMapping(ContainerType&&, NOESCAPE const MapFunction&);
 
     MallocSpan<T, Malloc> releaseBuffer();
@@ -1167,7 +1197,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 size_t Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::find(const auto& value) const
 {
     return findIf([&](auto& item) {
-        return item == value;
+        return Detail::vectorItemEquals(item, value);
     });
 }
 
@@ -1186,7 +1216,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 size_t Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::reverseFind(const auto& value) const
 {
     return reverseFindIf([&](auto& item) {
-        return item == value;
+        return Detail::vectorItemEquals(item, value);
     });
 }
 
@@ -1211,7 +1241,7 @@ template<SmartPtr U, typename V> requires std::same_as<U, T> && std::derived_fro
 size_t Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::find(V* ptr) const
 {
     return findIf([&](auto& item) {
-        return GetPtrHelper<U>::getPtr(item) == ptr;
+        return Detail::vectorItemEqualsPointer(item, ptr);
     });
 }
 
@@ -1220,7 +1250,7 @@ template<SmartPtr U, typename V> requires std::same_as<U, T> && std::derived_fro
 size_t Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::reverseFind(V* ptr) const
 {
     return reverseFindIf([&](auto& item) {
-        return GetPtrHelper<U>::getPtr(item) == ptr;
+        return Detail::vectorItemEqualsPointer(item, ptr);
     });
 }
 
@@ -1229,7 +1259,7 @@ template<SmartPtr U, typename V> requires std::same_as<U, T> && std::derived_fro
 bool Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::removeFirst(V* ptr)
 {
     return removeFirstMatching([&](auto& item) {
-        return GetPtrHelper<U>::getPtr(item) == ptr;
+        return Detail::vectorItemEqualsPointer(item, ptr);
     });
 }
 
@@ -1270,6 +1300,20 @@ void Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::appendRang
             unsafeAppendWithoutCapacityCheck(*it);
         else
             append(*it);
+    }
+}
+
+template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
+template<typename Range>
+    requires std::ranges::sized_range<Range> && std::convertible_to<std::ranges::range_value_t<Range>, T>
+void Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::appendRange(Range&& range)
+{
+    reserveCapacity(size() + std::ranges::size(range));
+    for (auto&& item : range) {
+        if constexpr (std::is_rvalue_reference_v<Range&&>)
+            unsafeAppendWithoutCapacityCheck(WTF::move(item));
+        else
+            unsafeAppendWithoutCapacityCheck(item);
     }
 }
 
@@ -1789,7 +1833,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 inline bool Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::removeFirst(const auto& value)
 {
     return removeFirstMatching([&value] (const T& current) {
-        return current == value;
+        return Detail::vectorItemEquals(current, value);
     });
 }
 
@@ -1809,7 +1853,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 inline bool Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::removeLast(const auto& value)
 {
     return removeLastMatching([&value] (const T& current) {
-        return current == value;
+        return Detail::vectorItemEquals(current, value);
     });
 }
 
@@ -1835,7 +1879,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 inline unsigned Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::removeAll(const auto& value)
 {
     return removeAllMatching([&value] (const T& current) {
-        return current == value;
+        return Detail::vectorItemEquals(current, value);
     });
 }
 
@@ -1877,8 +1921,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 template<typename ResultVector>
 inline ResultVector Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>::map(NOESCAPE const std::invocable<const T&> auto& mapFunction) const
 {
-    ResultVector result;
-    result.reserveInitialCapacity(size());
+    ResultVector result(ReserveCapacityTag { }, size());
     for (size_t i = 0; i < size(); ++i)
         result.unsafeAppendWithoutCapacityCheck(mapFunction(at(i)));
     return result;
@@ -1978,6 +2021,7 @@ struct CollectionInspector {
     using RealSourceType = typename std::remove_reference<SourceType>::type;
     using IteratorType = decltype(std::begin(std::declval<RealSourceType>()));
     using SourceItemType = typename std::iterator_traits<IteratorType>::value_type;
+    using IteratedItemType = std::remove_reference_t<decltype(*std::begin(std::declval<RealSourceType&>()))>;
 };
 
 template<typename MapFunction, typename DestinationVectorType, typename SourceType>
@@ -1991,10 +2035,10 @@ struct Mapper {
 };
 
 template<size_t inlineCapacity = 0, typename OverflowHandler = CrashOnOverflow, size_t minCapacity = 16, typename MapFunction, typename SourceType>
-Vector<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::SourceItemType&&>::type, inlineCapacity, OverflowHandler, minCapacity> map(SourceType&& source, NOESCAPE const MapFunction& mapFunction)
+Vector<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::IteratedItemType&&>::type, inlineCapacity, OverflowHandler, minCapacity> map(SourceType&& source, NOESCAPE const MapFunction& mapFunction)
 {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using DestinationItemType = typename std::invoke_result<const MapFunction&, SourceItemType&&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using DestinationItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&&>::type;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
     DestinationVectorType result;
@@ -2003,10 +2047,10 @@ Vector<typename std::invoke_result<const MapFunction&, typename CollectionInspec
 }
 
 template<size_t inlineCapacity = 0, typename OverflowHandler = CrashOnOverflow, size_t minCapacity = 16, typename MapFunction, typename SourceType>
-Vector<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::SourceItemType&>::type, inlineCapacity, OverflowHandler, minCapacity> map(SourceType& source, NOESCAPE const MapFunction& mapFunction)
+Vector<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::IteratedItemType&>::type, inlineCapacity, OverflowHandler, minCapacity> map(SourceType& source, NOESCAPE const MapFunction& mapFunction)
 {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using DestinationItemType = typename std::invoke_result<const MapFunction&, SourceItemType&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using DestinationItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&>::type;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
     DestinationVectorType result;
@@ -2051,8 +2095,8 @@ struct CompactMapTraits<RetainPtr<T>> {
 
 template<typename MapFunction, typename DestinationVectorType, typename SourceType, typename Enable = void>
 struct CompactMapper {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using ResultItemType = typename std::invoke_result<const MapFunction&, SourceItemType&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using ResultItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&>::type;
 
     static void compactMap(DestinationVectorType& result, const SourceType& source, NOESCAPE const MapFunction& mapFunction)
     {
@@ -2068,13 +2112,13 @@ struct CompactMapper {
 template<typename MapFunction, typename DestinationVectorType, typename SourceType>
     requires (std::is_rvalue_reference_v<SourceType&&>)
 struct CompactMapper<MapFunction, DestinationVectorType, SourceType> {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using ResultItemType = typename std::invoke_result<const MapFunction&, SourceItemType&&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using ResultItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&&>::type;
 
     static void compactMap(DestinationVectorType& result, SourceType&& source, NOESCAPE const MapFunction& mapFunction)
     {
         for (auto&& item : source) {
-            auto itemResult = mapFunction(WTF::move(item));
+            auto itemResult = mapFunction(WTF::forward_like_preserving_const<SourceType>(item));
             if (CompactMapTraits<ResultItemType>::hasValue(itemResult))
                 result.unsafeAppendWithoutCapacityCheck(CompactMapTraits<ResultItemType>::extractValue(WTF::move(itemResult)));
         }
@@ -2083,37 +2127,35 @@ struct CompactMapper<MapFunction, DestinationVectorType, SourceType> {
 };
 
 template<size_t inlineCapacity = 0, typename OverflowHandler = CrashOnOverflow, size_t minCapacity = 16, typename MapFunction, typename SourceType>
-Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::SourceItemType&&>::type>::ItemType, inlineCapacity, OverflowHandler, minCapacity> compactMap(SourceType&& source, NOESCAPE const MapFunction& mapFunction)
+Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::IteratedItemType&&>::type>::ItemType, inlineCapacity, OverflowHandler, minCapacity> compactMap(SourceType&& source, NOESCAPE const MapFunction& mapFunction)
 {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using ResultItemType = typename std::invoke_result<const MapFunction&, SourceItemType&&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using ResultItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&&>::type;
     using DestinationItemType = typename CompactMapTraits<ResultItemType>::ItemType;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
-    DestinationVectorType result;
-    result.reserveInitialCapacity(containerSize(source));
+    DestinationVectorType result(ReserveCapacityTag { }, containerSize(source));
     CompactMapper<MapFunction, DestinationVectorType, SourceType>::compactMap(result, std::forward<SourceType>(source), mapFunction);
     return result;
 }
 
 template<size_t inlineCapacity = 0, typename OverflowHandler = CrashOnOverflow, size_t minCapacity = 16, typename MapFunction, typename SourceType>
-Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::SourceItemType&>::type>::ItemType, inlineCapacity, OverflowHandler, minCapacity> compactMap(SourceType& source, NOESCAPE const MapFunction& mapFunction)
+Vector<typename CompactMapTraits<typename std::invoke_result<const MapFunction&, typename CollectionInspector<SourceType>::IteratedItemType&>::type>::ItemType, inlineCapacity, OverflowHandler, minCapacity> compactMap(SourceType& source, NOESCAPE const MapFunction& mapFunction)
 {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using ResultItemType = typename std::invoke_result<const MapFunction&, SourceItemType&>::type;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using ResultItemType = typename std::invoke_result<const MapFunction&, IteratedItemType&>::type;
     using DestinationItemType = typename CompactMapTraits<ResultItemType>::ItemType;
     using DestinationVectorType = Vector<DestinationItemType, inlineCapacity, OverflowHandler, minCapacity>;
 
-    DestinationVectorType result;
-    result.reserveInitialCapacity(containerSize(source));
+    DestinationVectorType result(ReserveCapacityTag { }, containerSize(source));
     CompactMapper<MapFunction, DestinationVectorType, SourceType&>::compactMap(result, source, mapFunction);
     return result;
 }
 
 template<typename MapFunction, typename SourceType>
 struct FlatMapper {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using DestinationItemType = typename CollectionInspector<typename std::invoke_result<const MapFunction&, SourceItemType&>::type>::SourceItemType;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using DestinationItemType = typename CollectionInspector<typename std::invoke_result<const MapFunction&, IteratedItemType&>::type>::SourceItemType;
 
     static Vector<DestinationItemType> flatMap(const SourceType& source, NOESCAPE const MapFunction& mapFunction)
     {
@@ -2128,14 +2170,14 @@ struct FlatMapper {
 template<typename MapFunction, typename SourceType>
     requires (std::is_rvalue_reference_v<SourceType&&>)
 struct FlatMapper<MapFunction, SourceType> {
-    using SourceItemType = typename CollectionInspector<SourceType>::SourceItemType;
-    using DestinationItemType = typename CollectionInspector<typename std::invoke_result<const MapFunction&, SourceItemType&&>::type>::SourceItemType;
+    using IteratedItemType = typename CollectionInspector<SourceType>::IteratedItemType;
+    using DestinationItemType = typename CollectionInspector<typename std::invoke_result<const MapFunction&, IteratedItemType&&>::type>::SourceItemType;
 
     static Vector<DestinationItemType> flatMap(SourceType&& source, NOESCAPE const MapFunction& mapFunction)
     {
         Vector<DestinationItemType> result;
         for (auto&& item : source)
-            result.appendVector(mapFunction(WTF::move(item)));
+            result.appendVector(mapFunction(WTF::forward_like_preserving_const<SourceType>(item)));
         result.shrinkToFit();
         return result;
     }
@@ -2150,8 +2192,7 @@ Vector<typename FlatMapper<MapFunction, SourceType>::DestinationItemType> flatMa
 template<typename DestinationVector, typename Collection>
 inline auto copyToVectorSpecialization(const Collection& collection) -> DestinationVector
 {
-    DestinationVector result;
-    result.reserveInitialCapacity(std::size(collection));
+    DestinationVector result(ReserveCapacityTag { }, std::size(collection));
     for (auto&& item : collection)
         result.unsafeAppendWithoutCapacityCheck(item);
     return result;
