@@ -43,6 +43,7 @@
 #include "DocumentQuirks.h"
 #include "EmptyScriptExecutionContext.h"
 #include "ErrorEvent.h"
+#include "EventLoop.h"
 #include "FontLoadRequest.h"
 #include "FrameDestructionObserverInlines.h"
 #include "JSDOMExceptionHandling.h"
@@ -113,10 +114,10 @@ using namespace Inspector;
 static std::atomic<CrossOriginMode> globalCrossOriginMode { CrossOriginMode::Shared };
 
 static Lock allScriptExecutionContextsMapLock;
-static HashMap<ScriptExecutionContextIdentifier, WeakRef<ScriptExecutionContext>>& LEGACY_NODELETE allScriptExecutionContextsMap() WTF_REQUIRES_LOCK(allScriptExecutionContextsMapLock)
+NODELETE static HashMap<ScriptExecutionContextIdentifier, WeakRef<ScriptExecutionContext>>& allScriptExecutionContextsMap() WTF_REQUIRES_LOCK(allScriptExecutionContextsMapLock)
 {
     static NeverDestroyed<HashMap<ScriptExecutionContextIdentifier, WeakRef<ScriptExecutionContext>>> contexts;
-    ASSERT(allScriptExecutionContextsMapLock.isLocked());
+    ASSERT_WITH_SECURITY_IMPLICATION(allScriptExecutionContextsMapLock.isLocked());
     return contexts;
 }
 
@@ -151,7 +152,7 @@ ScriptExecutionContext::ScriptExecutionContext(Type type, std::optional<ScriptEx
 
 std::unique_ptr<ContentSecurityPolicy> ScriptExecutionContext::makeEmptyContentSecurityPolicy()
 {
-    return makeUnique<ContentSecurityPolicy>(URL { emptyString() }, *this);
+    return makeUnique<ContentSecurityPolicy>(URL { emptyString().impl() }, *this);
 }
 
 void ScriptExecutionContext::regenerateIdentifier()
@@ -217,6 +218,10 @@ ScriptExecutionContext::~ScriptExecutionContext()
     }
 #endif // ASSERT_ENABLED
 
+    // Subclasses must destroy RejectedPromiseTracker since it holds a CheckedRef to us and the CheckedPtr counter
+    // lives in the subclass, which has already been destroyed at this point.
+    ASSERT(!m_rejectedPromiseTracker);
+
     m_inScriptExecutionContextDestructor = true;
 
     auto callbacks = WTF::move(m_notificationCallbacks);
@@ -239,7 +244,7 @@ ScriptExecutionContext::~ScriptExecutionContext()
 
 void ScriptExecutionContext::resumeAllMessagePortsSoon()
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     m_dispatchAllPorts = true;
 
     if (m_willprocessMessageWithMessagePortsSoon)
@@ -253,7 +258,7 @@ void ScriptExecutionContext::resumeAllMessagePortsSoon()
 
 void ScriptExecutionContext::processMessageForPortSoon(const MessagePortIdentifier& portIdentifier, CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     m_processMessageWithMessagePortsSoonHandlers.append(WTF::move(completionHandler));
     m_portsWithAvailableMessages.add(portIdentifier);
 
@@ -268,7 +273,7 @@ void ScriptExecutionContext::processMessageForPortSoon(const MessagePortIdentifi
 
 void ScriptExecutionContext::dispatchMessagePortEvents()
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     checkConsistency();
 
     Ref<ScriptExecutionContext> protectedThis(*this);
@@ -299,14 +304,14 @@ void ScriptExecutionContext::dispatchMessagePortEvents()
 
 void ScriptExecutionContext::createdMessagePort(MessagePort& messagePort)
 {
-    ASSERT(isContextThread());
+    RELEASE_ASSERT(isContextThread());
 
     m_messagePorts.add(messagePort);
 }
 
 void ScriptExecutionContext::destroyedMessagePort(MessagePort& messagePort)
 {
-    ASSERT(isContextThread());
+    RELEASE_ASSERT(isContextThread());
 
     m_messagePorts.remove(messagePort);
 }
@@ -320,7 +325,7 @@ CSSValuePool& ScriptExecutionContext::cssValuePool()
     return CSSValuePool::singleton();
 }
 
-RefPtr<FontLoadRequest> ScriptExecutionContext::fontLoadRequest(const String&, bool, bool, LoadedFromOpaqueSource)
+RefPtr<FontLoadRequest> ScriptExecutionContext::fontLoadRequest(const CSS::URL&, bool, bool)
 {
     return nullptr;
 }
@@ -377,7 +382,7 @@ URL ScriptExecutionContext::currentSourceURL(CallStackPosition position) const
         if (urlString.isEmpty())
             return IterationStatus::Continue;
 
-        auto newSourceURL = URL { WTF::move(urlString) };
+        auto newSourceURL = URL { WTF::move(urlString).releaseImpl() };
         if (!newSourceURL.isValid())
             return IterationStatus::Continue;
 
@@ -487,7 +492,7 @@ void ScriptExecutionContext::suspendActiveDOMObjectIfNeeded(ActiveDOMObject& act
         activeDOMObject.stop();
 }
 
-void ScriptExecutionContext::didCreateActiveDOMObject(ActiveDOMObject& activeDOMObject)
+SUPPRESS_NODELETE void ScriptExecutionContext::didCreateActiveDOMObject(ActiveDOMObject& activeDOMObject)
 {
     // The m_activeDOMObjectAdditionForbidden check is a RELEASE_ASSERT because of the
     // consequences of having an ActiveDOMObject that is not correctly reflected in the set.
@@ -503,13 +508,13 @@ void ScriptExecutionContext::willDestroyActiveDOMObject(ActiveDOMObject& activeD
     m_activeDOMObjects.remove(activeDOMObject);
 }
 
-void ScriptExecutionContext::didCreateDestructionObserver(ContextDestructionObserver& observer)
+SUPPRESS_NODELETE void ScriptExecutionContext::didCreateDestructionObserver(ContextDestructionObserver& observer)
 {
     ASSERT(!m_inScriptExecutionContextDestructor);
     m_destructionObservers.add(observer);
 }
 
-void ScriptExecutionContext::willDestroyDestructionObserver(ContextDestructionObserver& observer)
+SUPPRESS_NODELETE void ScriptExecutionContext::willDestroyDestructionObserver(ContextDestructionObserver& observer)
 {
     m_destructionObservers.remove(observer);
 }
@@ -563,8 +568,9 @@ void ScriptExecutionContext::reportException(const String& errorMessage, int lin
         logExceptionToConsole(exception->m_errorMessage, exception->m_sourceURL, exception->m_lineNumber, exception->m_columnNumber, WTF::move(exception->m_callStack));
 }
 
-void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject& state, JSC::JSPromise& promise, RefPtr<Inspector::ScriptCallStack>&& callStack, const String& unmaskedSourceURL)
+void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject& state, JSC::JSPromise& promise, RefPtr<Inspector::ScriptCallStack>&& callStackMoveIn, const String& unmaskedSourceURL)
 {
+    RefPtr callStack = WTF::move(callStackMoveIn);
     Page* page = nullptr;
     if (auto* document = dynamicDowncast<Document>(*this))
         page = document->page();
@@ -574,7 +580,7 @@ void ScriptExecutionContext::reportUnhandledPromiseRejection(JSC::JSGlobalObject
         return;
 
     Ref vm = state.vm();
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm.get());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     JSC::JSValue result = promise.result();
     String resultMessage = retrieveErrorMessage(state, vm, result, scope);
     String errorMessage;
@@ -786,7 +792,7 @@ void ScriptExecutionContext::registerServiceWorker(ServiceWorker& serviceWorker)
     ASSERT_UNUSED(addResult, addResult.isNewEntry);
 
     ensureOnMainThread([identifier = serviceWorker.identifier()] {
-        protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->registerServiceWorkerInServer(identifier);
+        ServiceWorkerProvider::singleton().serviceWorkerConnection()->registerServiceWorkerInServer(identifier);
     });
 }
 
@@ -795,7 +801,7 @@ void ScriptExecutionContext::unregisterServiceWorker(ServiceWorker& serviceWorke
     m_serviceWorkers.remove(serviceWorker.identifier());
 
     ensureOnMainThread([identifier = serviceWorker.identifier()] {
-        protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->unregisterServiceWorkerInServer(identifier);
+        ServiceWorkerProvider::singleton().serviceWorkerConnection()->unregisterServiceWorkerInServer(identifier);
     });
 }
 
@@ -826,8 +832,6 @@ ServiceWorkerContainer* ScriptExecutionContext::ensureServiceWorkerContainer()
 void ScriptExecutionContext::setCrossOriginMode(CrossOriginMode crossOriginMode)
 {
     globalCrossOriginMode = crossOriginMode;
-    if (crossOriginMode == CrossOriginMode::Isolated)
-        Performance::allowHighPrecisionTime();
 }
 
 CrossOriginMode ScriptExecutionContext::crossOriginMode()
@@ -911,6 +915,26 @@ bool ScriptExecutionContext::ensureOnContextThreadForCrossThreadTask(ScriptExecu
     return true;
 }
 
+void ScriptExecutionContext::queueTask(TaskSource source, Function<void()>&& task)
+{
+    protect(eventLoop())->queueTask(source, WTF::move(task));
+}
+
+EventLoopTimerHandle ScriptExecutionContext::scheduleTask(Seconds timeout, TaskSource source, Function<void()>&& task)
+{
+    return protect(eventLoop())->scheduleTask(timeout, source, WTF::move(task));
+}
+
+EventLoopTimerHandle ScriptExecutionContext::scheduleRepeatingTask(Seconds nextTimeout, Seconds interval, TaskSource source, Function<void()>&& task)
+{
+    return protect(eventLoop())->scheduleRepeatingTask(nextTimeout, interval, source, WTF::move(task));
+}
+
+void ScriptExecutionContext::queueMicrotask(Function<void()>&& task)
+{
+    protect(eventLoop())->queueMicrotask(protect(vm()), WTF::move(task));
+}
+
 void ScriptExecutionContext::postTaskToResponsibleDocument(Function<void(Document&)>&& callback)
 {
     if (auto* document = dynamicDowncast<Document>(*this)) {
@@ -941,7 +965,7 @@ ClientOrigin ScriptExecutionContext::storageClientOrigin() const
     return { storageTopOrigin().data(), securityOrigin()->data() };
 }
 
-static bool LEGACY_NODELETE isOriginEquivalentToLocal(const SecurityOrigin& origin)
+NODELETE static bool isOriginEquivalentToLocal(const SecurityOrigin& origin)
 {
     return origin.isLocal() && !origin.needsStorageAccessFromFileURLsQuirk() && !origin.hasUniversalAccess();
 }
@@ -1089,7 +1113,7 @@ bool ScriptExecutionContext::requiresScriptTrackingPrivacyProtection(ScriptTrack
     if (!page)
         return true;
 
-    bool shouldApplyConsistently = (category == ScriptTrackingPrivacyCategory::QueryParameters && document->quirks().needsConsistentQueryParameterFilteringQuirk(taintedURL))
+    bool shouldApplyConsistently = (category == ScriptTrackingPrivacyCategory::QueryParameters && document->quirks().needsConsistentQueryParameterFilteringQuirkForScript(taintedURL))
         || document->quirks().mayBenefitFromFingerprintingProtectionQuirk(taintedURL);
     if (!shouldEnableScriptTrackingPrivacy(category, advancedPrivacyProtections(), shouldApplyConsistently))
         return false;
@@ -1103,7 +1127,7 @@ bool ScriptExecutionContext::requiresScriptTrackingPrivacyProtection(ScriptTrack
     if ((includeConsoleLog == IncludeConsoleLog::No || !page->reportScriptTrackingPrivacy(taintedURL, category)) && !shouldApplyConsistently)
         return true;
 
-    addConsoleMessage(MessageSource::JS, MessageLevel::Info, makeLogMessage(taintedURL, category));
+    addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(taintedURL, category));
     return true;
 }
 
