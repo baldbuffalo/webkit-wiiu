@@ -26,7 +26,7 @@
 
 #pragma once
 
-#include <WebCore/Exception.h>
+#include "Exception.h"
 #include <JavaScriptCore/Forward.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <span>
