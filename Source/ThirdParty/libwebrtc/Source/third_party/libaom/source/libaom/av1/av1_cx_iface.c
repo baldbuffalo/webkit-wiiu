@@ -1029,6 +1029,18 @@ static aom_codec_err_t validate_img(aom_codec_alg_priv_t *ctx,
 #endif
 
 #if CONFIG_AV1_HIGHBITDEPTH
+  if (img->fmt & AOM_IMG_FMT_HIGHBITDEPTH) {
+    // Note there is no high bitdepth version of NV12 defined. If one is
+    // added, `num_planes` should be 2 in that case.
+    const int num_planes = ctx->cfg.monochrome ? 1 : 3;
+    // Validate that it is safe to cast each row pointer to `unsigned short *`.
+    for (int plane = 0; plane < num_planes; ++plane) {
+      if ((((uintptr_t)img->planes[plane]) & 1) || (img->stride[plane] & 1)) {
+        ERROR("High bit-depth image planes and strides must be 2-byte aligned");
+      }
+    }
+  }
+
   if (ctx->extra_cfg.validate_hbd_input &&
       (img->fmt & AOM_IMG_FMT_HIGHBITDEPTH)) {
     const unsigned int bit_depth = ctx->cfg.g_bit_depth;
@@ -1672,8 +1684,8 @@ static aom_codec_err_t encoder_set_config(aom_codec_alg_priv_t *ctx,
     if (cfg->g_lag_in_frames > 1 || cfg->g_pass != AOM_RC_ONE_PASS)
       ERROR("Cannot change width or height after initialization");
     // Note: function encoder_set_config() is allowed to be called multiple
-    // times. In single-pass realtime mode without lookahead (g_lag_in_frames ==
-    // 0), and with the maximum frame size declared up front via
+    // times. In one-pass mode without lookahead (g_lag_in_frames == 0),
+    // and with the maximum frame size declared up front via
     // g_forced_max_frame_width/height, reference frame scaling allows upscaling
     // up to 16x and downscaling by up to 2x without forcing a keyframe. The
     // forced maximum frame size is required because the internal buffers are
@@ -1688,8 +1700,7 @@ static aom_codec_err_t encoder_set_config(aom_codec_alg_priv_t *ctx,
     // actual coded frame size.
     const bool allow_ref_scaled_upscale =
         cfg->g_forced_max_frame_width && cfg->g_forced_max_frame_height &&
-        ctx->oxcf.mode == REALTIME && cfg->g_pass == AOM_RC_ONE_PASS &&
-        cfg->g_lag_in_frames == 0;
+        cfg->g_pass == AOM_RC_ONE_PASS && cfg->g_lag_in_frames == 0;
     if (ctx->ppi->cpi->svc.number_spatial_layers == 1 &&
         ctx->ppi->cpi->last_coded_width && ctx->ppi->cpi->last_coded_height &&
         (!valid_ref_frame_size(ctx->ppi->cpi->last_coded_width,

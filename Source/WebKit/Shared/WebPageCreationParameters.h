@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "BidiPreloadScripts.h"
 #include "ContentInversion.h"
 #include "DrawingAreaInfo.h"
 #include "FrameTreeCreationParameters.h"
@@ -48,6 +49,7 @@
 #include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/CornerRadii.h>
 #include <WebCore/DocumentSyncData.h>
+#include <WebCore/EmulationOverrides.h>
 #include <WebCore/FloatSize.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/HighlightVisibility.h>
@@ -56,8 +58,10 @@
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/LayoutMilestone.h>
 #include <WebCore/MediaProducer.h>
+#include <WebCore/NetworkInterception.h>
 #include <WebCore/PageIdentifier.h>
 #include <WebCore/Pagination.h>
+#include <WebCore/RegistrableDomain.h>
 #include <WebCore/ScrollTypes.h>
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/UserInterfaceLayoutDirection.h>
@@ -72,6 +76,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+#include <WebCore/DocumentURLMutationData.h>
 #include <WebCore/LinkDecorationFilteringData.h>
 #endif
 
@@ -112,6 +117,8 @@ struct RemotePageParameters {
     FrameTreeCreationParameters frameTreeParameters;
     std::optional<WebsitePoliciesData> websitePoliciesData;
     Ref<WebCore::DocumentSyncData> topDocumentSyncData;
+    double pageScaleFactor { 1 };
+    bool textSearchOperationIsActive { false };
 };
 
 struct WebPageCreationParameters {
@@ -120,9 +127,6 @@ struct WebPageCreationParameters {
     OptionSet<WebCore::ActivityState> activityState { };
     
     WebPreferencesStore store { };
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    DrawingAreaType drawingAreaType { };
-#endif
     DrawingAreaIdentifier drawingAreaIdentifier;
     WebPageProxyIdentifier webPageProxyIdentifier;
     WebPageGroupData pageGroupData;
@@ -147,6 +151,7 @@ struct WebPageCreationParameters {
     bool alwaysShowsVerticalScroller { false };
 
     bool suppressScrollbarAnimations { false };
+    std::optional<WebCore::ScrollbarStyle> scrollbarStyleOverride { };
 
     WebCore::Pagination::Mode paginationMode { WebCore::Pagination::Mode::Unpaginated };
     bool paginationBehavesLikeColumns { false };
@@ -180,6 +185,8 @@ struct WebPageCreationParameters {
     bool mayStartMediaWhenInWindow { false };
     bool mediaPlaybackIsSuspended { false };
     bool areActiveDOMObjectsAndAnimationsSuspended { false };
+    bool shouldSuppressHDR { false };
+    bool isTakingSnapshotsForApplicationSuspension { false };
 
     WebCore::IntSize minimumSizeForAutoLayout { };
     WebCore::IntSize sizeToContentAutoSizeMaximumSize { };
@@ -198,6 +205,11 @@ struct WebPageCreationParameters {
     Vector<String> mimeTypesWithCustomContentProviders { };
 
     bool controlledByAutomation { false };
+#if ENABLE(WEBDRIVER_BIDI)
+    BidiPreloadScripts bidiPreloadScripts { };
+#endif
+    Inspector::NetworkInterception networkInterception { };
+    bool resourceCachingDisabledByAutomation { false };
     bool isProcessSwap { false };
 
     bool useDarkAppearance { false };
@@ -209,6 +221,7 @@ struct WebPageCreationParameters {
 #if PLATFORM(MAC)
     std::optional<WebCore::ColorSpace> colorSpace { };
     bool useFormSemanticContext { false };
+    bool wantsSelectionGeometryUpdates { false };
     int headerBannerHeight { 0 };
     int footerBannerHeight { 0 };
     std::optional<ViewWindowCoordinates> viewWindowCoordinates { };
@@ -228,6 +241,7 @@ struct WebPageCreationParameters {
     WebCore::FloatSize overrideAvailableScreenSize { };
     float textAutosizingWidth { 0 };
     WebCore::IntDegrees deviceOrientation { 0 };
+    WebCore::FloatBoxExtent unobscuredSafeAreaInsets { };
     HardwareKeyboardState hardwareKeyboardState { };
     bool canShowWhileLocked { false };
     bool isCapturingScreen { false };
@@ -242,9 +256,6 @@ struct WebPageCreationParameters {
     Vector<String> additionalSupportedImageTypes { };
     Vector<SandboxExtension::Handle> gpuIOKitExtensionHandles { };
     Vector<SandboxExtension::Handle> gpuMachExtensionHandles { };
-#endif
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    SandboxExtension::Handle renderServerMachExtensionHandle { };
 #endif
 #if HAVE(STATIC_FONT_REGISTRY) && !ENABLE(REMOVE_XPC_AND_MACH_SANDBOX_EXTENSIONS_IN_WEBCONTENT)
     Vector<SandboxExtension::Handle> fontMachExtensionHandles { };
@@ -306,7 +317,9 @@ struct WebPageCreationParameters {
     bool shouldCaptureAudioInUIProcess { false };
     bool shouldCaptureVideoInUIProcess { false };
     bool shouldCaptureDisplayInUIProcess { false };
+#if !PLATFORM(COCOA)
     bool shouldRenderDOMInGPUProcess { false };
+#endif
 #if ENABLE(APP_BOUND_DOMAINS)
     bool limitsNavigationsToAppBoundDomains { false };
 #endif
@@ -343,6 +356,7 @@ struct WebPageCreationParameters {
     std::optional<ProvisionalFrameCreationParameters> provisionalFrameCreationParameters { };
     WebCore::FrameIdentifier mainFrameIdentifier;
     String openedMainFrameName;
+    WebCore::RegistrableDomain openedByScriptDomain;
     std::optional<WebCore::FrameIdentifier> mainFrameOpenerIdentifier { };
     URL mainFrameOpenerURL;
     WebCore::SandboxFlags initialSandboxFlags;
@@ -352,6 +366,7 @@ struct WebPageCreationParameters {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     Vector<WebCore::LinkDecorationFilteringData> linkDecorationFilteringData { };
     Vector<WebCore::LinkDecorationFilteringData> allowedQueryParametersForAdvancedPrivacyProtections { };
+    Vector<WebCore::DocumentURLMutationData> documentURLMutationData { };
 #endif
 
 #if HAVE(MACH_BOOTSTRAP_EXTENSION)
@@ -380,6 +395,7 @@ struct WebPageCreationParameters {
     String presentingApplicationBundleIdentifier;
 #endif
     bool shouldSendConsoleLogsToUIProcessForTesting { false };
+    bool shouldDispatchFakeMouseMoveEvents { true };
 
 #if ENABLE(IMAGE_ANALYSIS)
     std::optional<WebCore::ImageTranslationLanguageIdentifiers> imageTranslationLanguageIdentifiers { std::nullopt };
@@ -392,9 +408,13 @@ struct WebPageCreationParameters {
     bool isPopup { false };
 
     WebCore::AccessibilityMode accessibilityMode { };
-    bool shouldForceSiteIsolationAlwaysOnForTesting { false };
+    std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting { };
     bool shouldEnableNetworkInstrumentation { false };
     bool shouldEnablePageInstrumentation { false };
+#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
+    std::optional<bool> imageAnimationEnabledOverride { };
+#endif
+    Inspector::EmulationOverrides emulationOverrides { };
 };
 
 } // namespace WebKit

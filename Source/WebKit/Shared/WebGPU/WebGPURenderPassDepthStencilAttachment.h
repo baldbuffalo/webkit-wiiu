@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 #include <WebCore/WebGPUCppAPI.h>
@@ -35,7 +35,7 @@
 namespace WebKit::WebGPU {
 
 struct RenderPassDepthStencilAttachment {
-    WebGPUIdentifier view;
+    WebGPURenderPassAttachmentViewIdentifier view;
 
     float depthClearValue { 0 };
     std::optional<::WebGPU::LoadOp> depthLoadOp;
@@ -50,4 +50,4 @@ struct RenderPassDepthStencilAttachment {
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

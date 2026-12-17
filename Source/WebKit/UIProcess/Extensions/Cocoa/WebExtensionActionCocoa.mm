@@ -51,7 +51,9 @@
 #import "WebPageProxy.h"
 #import "WebProcessProxy.h"
 #import <WebCore/LocalizedStrings.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/darwin/DispatchExtras.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -121,7 +123,7 @@ using namespace WebKit;
 
     // New window or main frame navigation to an external URL opens in a new tab.
     if (!navigationAction.targetFrame || (navigationAction.targetFrame.isMainFrame && !isURLForThisExtension)) {
-        if (!extensionContext->canOpenURLInNewTabOrWindow(targetURL)) {
+        if (!extensionContext->canNavigateToURL(targetURL)) {
             decisionHandler(WKNavigationActionPolicyCancel);
             return;
         }
@@ -173,7 +175,7 @@ using namespace WebKit;
     if (!extensionContext)
         return nil;
 
-    if (!extensionContext->canOpenURLInNewTabOrWindow(navigationAction.request.URL))
+    if (!extensionContext->canNavigateToURL(navigationAction.request.URL))
         return nil;
 
     WebExtensionTabParameters tabParameters;
@@ -408,7 +410,7 @@ static void* kvoContext = &kvoContext;
     navigationItem.title = protect(extensionContext->extension())->displayName().createNSString().get();
     navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(_dismissPopup)];
 
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(_viewControllerDismissalTransitionDidEnd:) name:UIPresentationControllerDismissalTransitionDidEndNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(_viewControllerDismissalTransitionDidEnd:) name:PAL::UIPresentationControllerDismissalTransitionDidEndNotification object:nil];
 
     return self;
 }
@@ -445,7 +447,7 @@ static void* kvoContext = &kvoContext;
 - (void)_viewControllerDismissalTransitionDidEnd:(NSNotification *)notification
 {
     RefPtr webExtensionAction = _webExtensionAction.get();
-    if (!webExtensionAction || !objectForKey<NSNumber>(notification.userInfo, UIPresentationControllerDismissalTransitionDidEndCompletedKey).boolValue)
+    if (!webExtensionAction || !objectForKey<NSNumber>(notification.userInfo, PAL::UIPresentationControllerDismissalTransitionDidEndCompletedKey).boolValue)
         return;
 
     auto *dismissedViewController = dynamic_objc_cast<UIViewController>(notification.object);
@@ -694,7 +696,7 @@ void WebExtensionAction::propertiesDidChange()
         }
 
         auto callDelegateForTabs = [=](auto&& tabs) {
-            for (Ref tab : tabs) {
+            for (Ref tab : borrow(tabs)) {
                 Ref tabAction = extensionContext->getAction(tab.ptr());
 
                 // Skip tabs with no custom action (i.e., default or window action).
@@ -706,6 +708,9 @@ void WebExtensionAction::propertiesDidChange()
         };
 
         if (isWindowAction()) {
+            // Call the delegate about the window action, since it is retrievable via the API.
+            [delegate webExtensionController:extensionController->wrapper() didUpdateAction:wrapper() forExtensionContext:extensionContext->wrapper()];
+
             // Call the delegate about tab-specific actions that inherit from the window.
             RefPtr window = protectedThis->window();
             callDelegateForTabs(window->tabs());
@@ -846,7 +851,7 @@ String WebExtensionAction::popupPath() const
     return protect(extensionContext->extension())->actionPopupPath();
 }
 
-void WebExtensionAction::setPopupPath(String path)
+void WebExtensionAction::setPopupPath(const String& path)
 {
     if (m_customPopupPath == path)
         return;
@@ -1026,7 +1031,7 @@ WKWebView *WebExtensionAction::popupWebView()
 
     extensionContext->addPopupPage(Ref { *m_popupWebView.get()._page.get() }, *this);
 
-    auto url = URL { extensionContext->baseURL(), popupPath() };
+    auto url = URL { extensionContext->baseURL(), popupPath().impl() };
     [m_popupWebView loadRequest:[NSURLRequest requestWithURL:url.createNSURL().get()]];
 
     return m_popupWebView.get();
@@ -1214,7 +1219,7 @@ String WebExtensionAction::label(FallbackWhenEmpty fallback) const
     return extension->displayName();
 }
 
-void WebExtensionAction::setLabel(String label)
+void WebExtensionAction::setLabel(const String& label)
 {
     if (m_customLabel == label)
         return;
@@ -1242,7 +1247,7 @@ String WebExtensionAction::badgeText() const
     return emptyString();
 }
 
-void WebExtensionAction::setBadgeText(String badgeText)
+void WebExtensionAction::setBadgeText(const String& badgeText)
 {
     if (m_customBadgeText == badgeText)
         return;

@@ -37,26 +37,27 @@
 
 namespace WebKit {
 
-DatabaseUtilities::DatabaseUtilities(String&& storageFilePath)
+DatabaseUtilities::DatabaseUtilities(WorkQueue& queue, String&& storageFilePath)
     : m_storageFilePath(WTF::move(storageFilePath))
     , m_database(makeUniqueRef<WebCore::SQLiteDatabase>())
     , m_transaction(m_database.get())
+    , m_queue(queue)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 }
 
 DatabaseUtilities::~DatabaseUtilities()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 }
 
 WebCore::SQLiteStatementAutoResetScope DatabaseUtilities::scopedStatement(std::unique_ptr<WebCore::SQLiteStatement>& statement, ASCIILiteral query, ASCIILiteral logString) const
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     if (!statement) {
         statement = m_database->prepareStatement(query);
         if (!statement) {
-            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::%s failed to prepare statement, error message: %" PUBLIC_LOG_STRING, this, logString.characters(), m_database->lastErrorMsg());
+            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::%s failed to prepare statement, error message: %" PUBLIC_LOG_STRING, this, logString, m_database->lastErrorMsg());
             return WebCore::SQLiteStatementAutoResetScope { };
         }
         ASSERT(m_database->isOpen());
@@ -66,7 +67,7 @@ WebCore::SQLiteStatementAutoResetScope DatabaseUtilities::scopedStatement(std::u
 
 ScopeExit<Function<void()>> DatabaseUtilities::beginTransactionIfNecessary()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     if (m_transaction.inProgress())
         return makeScopeExit(Function<void()> { [] { } });
 
@@ -85,18 +86,18 @@ static bool evaluateStatementAndExpect(std::unique_ptr<WebCore::SQLiteStatement>
 
 auto DatabaseUtilities::openDatabaseAndCreateSchemaIfNecessary() -> CreatedNewFile
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     CreatedNewFile createdNewFile = CreatedNewFile::No;
-    if (!FileSystem::fileExists(m_storageFilePath)) {
-        if (!FileSystem::makeAllDirectories(FileSystem::parentPath(m_storageFilePath))) {
-            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::open failed, error message: Failed to create directory database path: %" PUBLIC_LOG_STRING, this, m_storageFilePath.utf8());
+    if (!FileSystem::fileExists(m_storageFilePath.impl())) {
+        if (!FileSystem::makeAllDirectories(FileSystem::parentPath(m_storageFilePath.impl()))) {
+            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::open failed, error message: Failed to create directory database path: %" PUBLIC_LOG_STRING, this, m_storageFilePath);
             return createdNewFile;
         }
         createdNewFile = CreatedNewFile::Yes;
     }
 
     if (!m_database->open(m_storageFilePath, WebCore::SQLiteDatabase::OpenMode::ReadWriteCreate, WebCore::SQLiteDatabase::OpenOptions::CanSuspendWhileLocked)) {
-        RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::open failed, error message: %" PUBLIC_LOG_STRING ", database path: %" PUBLIC_LOG_STRING, this, m_database->lastErrorMsg(), m_storageFilePath.utf8());
+        RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::open failed, error message: %" PUBLIC_LOG_STRING ", database path: %" PUBLIC_LOG_STRING, this, m_database->lastErrorMsg(), m_storageFilePath);
         return createdNewFile;
     }
     
@@ -109,7 +110,7 @@ auto DatabaseUtilities::openDatabaseAndCreateSchemaIfNecessary() -> CreatedNewFi
 
     if (createdNewFile == CreatedNewFile::Yes) {
         if (!createSchema()) {
-            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::createSchema failed, error message: %" PUBLIC_LOG_STRING ", database path: %" PUBLIC_LOG_STRING, this, m_database->lastErrorMsg(), m_storageFilePath.utf8());
+            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::createSchema failed, error message: %" PUBLIC_LOG_STRING ", database path: %" PUBLIC_LOG_STRING, this, m_database->lastErrorMsg(), m_storageFilePath);
         }
     }
     return createdNewFile;
@@ -124,7 +125,7 @@ void DatabaseUtilities::enableForeignKeys()
 
 void DatabaseUtilities::close()
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
     destroyStatements();
     if (m_database->isOpen())
         m_database->close();
@@ -132,14 +133,14 @@ void DatabaseUtilities::close()
 
 void DatabaseUtilities::interrupt()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     if (m_database->isOpen())
         m_database->interrupt();
 }
 
 WebCore::PrivateClickMeasurement DatabaseUtilities::buildPrivateClickMeasurementFromDatabase(WebCore::SQLiteStatement& statement, PrivateClickMeasurementAttributionType attributionType) const
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     auto sourceSiteDomain = getDomainStringFromDomainID(statement.columnInt(0));
     auto destinationSiteDomain = getDomainStringFromDomainID(statement.columnInt(1));
     auto sourceID = statement.columnInt(2);
@@ -269,7 +270,7 @@ static std::unique_ptr<WebCore::SQLiteStatement> insertDistinctValuesInTableStat
 
 void DatabaseUtilities::migrateDataToNewTablesIfNecessary()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
     if (!needsUpdatedSchema())
         return;
 
@@ -293,7 +294,7 @@ void DatabaseUtilities::migrateDataToNewTablesIfNecessary()
     for (auto& table : sortedTables()) {
         if (!evaluateStatementAndExpect(insertDistinctValuesInTableStatement(m_database, table), SQLITE_DONE)) {
             transaction.rollback();
-            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::migrateDataToNewTablesIfNecessary (table %s) failed to migrate schema, error message: %s", this, table.characters(), m_database->lastErrorMsg());
+            RELEASE_LOG_ERROR(PrivateClickMeasurement, "%p - DatabaseUtilities::migrateDataToNewTablesIfNecessary (table %s) failed to migrate schema, error message: %s", this, table, m_database->lastErrorMsg());
             return;
         }
     }

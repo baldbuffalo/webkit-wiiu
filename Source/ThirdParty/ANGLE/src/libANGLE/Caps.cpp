@@ -51,7 +51,8 @@ TextureCaps GenerateMinimumTextureCaps(GLenum sizedInternalFormat,
     caps.renderbuffer      = internalFormatInfo.renderbufferSupport(clientVersion, extensions);
     caps.blendable         = internalFormatInfo.blendSupport(clientVersion, extensions);
 
-    caps.sampleCounts.insert(0);
+    // The sample counts are the ones that GL_SAMPLES returns, which are positive (OpenGL ES 3.0
+    // section 6.1.15). Every renderable format supports single-sampled storage.
     if (internalFormatInfo.isRequiredRenderbufferFormat(clientVersion))
     {
         if (clientVersion >= ES_3_1 || (clientVersion == ES_3_0 && !internalFormatInfo.isInt()))
@@ -1253,10 +1254,12 @@ std::vector<std::string> DisplayExtensions::getStrings() const
     InsertExtensionString("EGL_ANGLE_metal_commands_scheduled_sync",             mtlSyncCommandsScheduledANGLE,      &extensionStrings);
     InsertExtensionString("EGL_ANGLE_global_fence_sync",                         globalFenceSyncANGLE,               &extensionStrings);
     InsertExtensionString("EGL_ANGLE_memory_usage_report",                       memoryUsageReportANGLE,             &extensionStrings);
+    InsertExtensionString("EGL_ANGLE_query_renderer_strings",                    queryRendererStringsANGLE,          &extensionStrings);
     InsertExtensionString("EGL_EXT_surface_compression",                         surfaceCompressionEXT,              &extensionStrings);
     InsertExtensionString("EGL_ANGLE_webgpu_texture_client_buffer",              webgpuTextureClientBuffer,          &extensionStrings);
     InsertExtensionString("EGL_ANGLE_create_context_passthrough_shaders",        createContextPassthroughShadersANGLE, &extensionStrings);
     InsertExtensionString("EGL_NV_context_priority_realtime",                    contextPriorityRealtimeNV,          &extensionStrings);
+    InsertExtensionString("EGL_ANGLE_lose_device",                               loseDeviceANGLE,                    &extensionStrings);
     // clang-format on
 
     return extensionStrings;

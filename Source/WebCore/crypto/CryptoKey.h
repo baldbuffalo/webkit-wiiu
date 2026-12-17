@@ -54,6 +54,7 @@ public:
     Type type() const;
     bool extractable() const { return m_extractable; }
     Vector<CryptoKeyUsage> usages() const;
+    Vector<String> keyOps() const;
     virtual KeyAlgorithm algorithm() const = 0;
     virtual CryptoKeyClass keyClass() const = 0;
     virtual bool isValid() const { return true; }
@@ -80,7 +81,7 @@ inline auto CryptoKey::type() const -> Type
     return m_type;
 }
 
-WebCoreOpaqueRoot LEGACY_NODELETE root(CryptoKey*);
+NODELETE WebCoreOpaqueRoot root(CryptoKey*);
 
 } // namespace WebCore
 

@@ -63,7 +63,9 @@ void ResourceLoadNotifier::willSendRequest(ResourceLoader& loader, ResourceLoade
 {
     protect(m_frame->loader())->applyUserAgentIfNeeded(clientRequest);
 
-    dispatchWillSendRequest(protect(loader.documentLoader()), identifier, clientRequest, redirectResponse, protect(loader.cachedResource()).get(), &loader);
+    RefPtr cachedResource = loader.cachedResource();
+    NetworkRequestDetails details { loader.options().destination, cachedResource ? String { cachedResource->initiatorType() } : String { } };
+    dispatchWillSendRequest(protect(loader.documentLoader()), identifier, clientRequest, redirectResponse, cachedResource.get(), &loader, details);
 }
 
 void ResourceLoadNotifier::didReceiveResponse(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const ResourceResponse& r)
@@ -92,7 +94,7 @@ void ResourceLoadNotifier::didFinishLoad(ResourceLoader& loader, ResourceLoaderI
     dispatchDidFinishLoading(protect(loader.documentLoader()), identifier, networkLoadMetrics, &loader);
 }
 
-void ResourceLoadNotifier::didFailToLoad(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const ResourceError& error)
+void ResourceLoadNotifier::didFailToLoad(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     RefPtr page = m_frame->page();
     if (!page) // This may be called during the frame's destruction after detaching from parent page.
@@ -105,7 +107,7 @@ void ResourceLoadNotifier::didFailToLoad(ResourceLoader& loader, ResourceLoaderI
     if (!error.isNull())
         frame->loader().client().dispatchDidFailLoading(protect(loader.documentLoader()), identifier, error);
 
-    InspectorInstrumentation::didFailLoading(frame.ptr(), protect(loader.documentLoader()), identifier, error);
+    InspectorInstrumentation::didFailLoading(frame.ptr(), protect(loader.documentLoader()), identifier, error, loadWillContinueInAnotherProcess);
 }
 
 void ResourceLoadNotifier::assignIdentifierToInitialRequest(ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceRequest& request)
@@ -120,7 +122,7 @@ void ResourceLoadNotifier::assignIdentifierToInitialRequest(ResourceLoaderIdenti
     protect(m_frame->loader().client())->assignIdentifierToInitialRequest(identifier, loader, request);
 }
 
-void ResourceLoadNotifier::dispatchWillSendRequest(DocumentLoader* loader, ResourceLoaderIdentifier identifier, ResourceRequest& request, const ResourceResponse& redirectResponse, const CachedResource* cachedResource, ResourceLoader* resourceLoader)
+void ResourceLoadNotifier::dispatchWillSendRequest(DocumentLoader* loader, ResourceLoaderIdentifier identifier, ResourceRequest& request, const ResourceResponse& redirectResponse, const CachedResource* cachedResource, ResourceLoader* resourceLoader, const std::optional<NetworkRequestDetails>& details)
 {
 #if USE(QUICK_LOOK)
     // Always allow QuickLook-generated URLs based on the protocol scheme.
@@ -135,7 +137,7 @@ void ResourceLoadNotifier::dispatchWillSendRequest(DocumentLoader* loader, Resou
     if (RefPtr documentLoader = frame->loader().documentLoader())
         documentLoader->didTellClientAboutLoad(request.url().string());
 
-    frame->loader().client().dispatchWillSendRequest(loader, identifier, request, redirectResponse);
+    frame->loader().client().dispatchWillSendRequest(loader, identifier, request, redirectResponse, details);
 
     // If the URL changed, then we want to put that new URL in the "did tell client" set too.
     if (!request.isNull() && oldRequestURL != request.url().string()) {

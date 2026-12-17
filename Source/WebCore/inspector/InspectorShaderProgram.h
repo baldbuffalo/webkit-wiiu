@@ -37,8 +37,6 @@
 
 namespace WebCore {
 
-class GPUComputePipeline;
-class GPURenderPipeline;
 class InspectorCanvas;
 class InspectorCanvasAgent;
 
@@ -46,22 +44,31 @@ class InspectorCanvasAgent;
 class WebGLProgram;
 #endif // ENABLE(WEBGL)
 
+#if ENABLE(WEBGPU)
+class GPUComputePipeline;
+class GPURenderPipeline;
+#endif // ENABLE(WEBGPU)
+
 class InspectorShaderProgram final : public RefCounted<InspectorShaderProgram> {
 public:
 #if ENABLE(WEBGL)
-    static Ref<InspectorShaderProgram> LEGACY_NODELETE create(WebGLProgram&, InspectorCanvas&);
+    NODELETE static Ref<InspectorShaderProgram> create(WebGLProgram&, InspectorCanvas&);
 #endif // ENABLE(WEBGL)
-    static Ref<InspectorShaderProgram> LEGACY_NODELETE create(GPUComputePipeline&, InspectorCanvas&);
-    static Ref<InspectorShaderProgram> LEGACY_NODELETE create(GPURenderPipeline&, InspectorCanvas&);
+#if ENABLE(WEBGPU)
+    NODELETE static Ref<InspectorShaderProgram> create(GPUComputePipeline&, InspectorCanvas&);
+    NODELETE static Ref<InspectorShaderProgram> create(GPURenderPipeline&, InspectorCanvas&);
+#endif // ENABLE(WEBGPU)
 
     const String& identifier() const LIFETIME_BOUND { return m_identifier; }
     InspectorCanvas& canvas() const { return m_canvas; }
 
 #if ENABLE(WEBGL)
-    WebGLProgram* LEGACY_NODELETE program() const;
+    NODELETE WebGLProgram* program() const;
 #endif // ENABLE(WEBGL)
-    GPUComputePipeline* LEGACY_NODELETE computePipeline() const;
-    GPURenderPipeline* LEGACY_NODELETE renderPipeline() const;
+#if ENABLE(WEBGPU)
+    NODELETE GPUComputePipeline* computePipeline() const;
+    NODELETE GPURenderPipeline* renderPipeline() const;
+#endif // ENABLE(WEBGPU)
 
     String requestShaderSource(Inspector::Protocol::Canvas::ShaderType);
     void updateShader(Inspector::Protocol::Canvas::ShaderType, const String& source, CompletionHandler<void(bool)>&&);
@@ -80,6 +87,7 @@ private:
 #if ENABLE(WEBGL)
     InspectorShaderProgram(WebGLProgram&, InspectorCanvas&);
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
     InspectorShaderProgram(GPUComputePipeline&, InspectorCanvas&);
     InspectorShaderProgram(GPURenderPipeline&, InspectorCanvas&);
 
@@ -87,21 +95,25 @@ private:
     void prepareRenderPipelinesForHighlighting(CompletionHandler<void()>&&);
     void requestRenderPipelineForHighlighting(unsigned canvasColorAttachmentMask, CompletionHandler<void()>&&);
     RefPtr<::WebGPU::RenderPipeline> renderPipelineForHighlighting(unsigned canvasColorAttachmentMask);
+#endif // ENABLE(WEBGPU)
 
     String m_identifier;
     WeakRef<InspectorCanvas> m_canvas;
-    Variant<
-#if ENABLE(WEBGL)
-        WeakRef<WebGLProgram>,
-#endif // ENABLE(WEBGL)
-        WeakRef<GPUComputePipeline>,
-        WeakRef<GPURenderPipeline>
-    > m_program;
+#if ENABLE(WEBGL) && ENABLE(WEBGPU)
+    Variant<WeakRef<WebGLProgram>, WeakRef<GPUComputePipeline>, WeakRef<GPURenderPipeline>> m_program;
+#elif ENABLE(WEBGL)
+    Variant<WeakRef<WebGLProgram>> m_program;
+#elif ENABLE(WEBGPU)
+    Variant<WeakRef<GPUComputePipeline>, WeakRef<GPURenderPipeline>> m_program;
+#endif
 
+#if ENABLE(WEBGPU)
     HashSet<unsigned> m_canvasColorAttachmentMasks;
     HashMap<unsigned, Ref<::WebGPU::RenderPipeline>> m_renderPipelinesForHighlighting;
     HashMap<unsigned, uint64_t> m_renderPipelineHighlightRequestGenerations;
     uint64_t m_renderPipelineHighlightGeneration { 0 };
+#endif // ENABLE(WEBGPU)
+
 
     bool m_disabled { false };
     bool m_highlighted { false };

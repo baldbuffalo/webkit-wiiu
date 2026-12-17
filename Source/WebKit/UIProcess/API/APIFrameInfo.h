@@ -28,6 +28,8 @@
 #include "APIObject.h"
 #include "FrameInfoData.h"
 #include <WebCore/ResourceRequest.h>
+#include <WebCore/SecurityOriginData.h>
+#include <wtf/URL.h>
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
@@ -51,8 +53,9 @@ public:
     virtual ~FrameInfo();
 
     bool isMainFrame() const { return m_stateSnapshot.isMainFrame; }
-    const WebCore::ResourceRequest& request() const LIFETIME_BOUND { return m_data.request; }
-    const WebCore::SecurityOriginData& securityOrigin() const LIFETIME_BOUND { return m_data.securityOrigin; }
+    const WTF::URL& url() const LIFETIME_BOUND { return m_stateSnapshot.url; }
+    const WebCore::SecurityOriginData& securityOrigin() const LIFETIME_BOUND { return m_stateSnapshot.securityOrigin; }
+    const WebCore::SecurityOriginData& topOrigin() const LIFETIME_BOUND { return m_stateSnapshot.topOrigin; }
     Ref<FrameHandle> handle() const;
     WebKit::WebPageProxy* page();
     const WebKit::WebPageProxy* page() const;
@@ -62,7 +65,7 @@ public:
     bool isFocused() const { return m_data.isFocused; }
     bool errorOccurred() const { return m_data.errorOccurred; }
     WTF::String title() const { return m_stateSnapshot.title; }
-    const WebCore::CertificateInfo& certificateInfo() const { return m_stateSnapshot.certificateInfo; }
+    const WebCore::CertificateInfo& certificateInfo() const LIFETIME_BOUND { return m_stateSnapshot.certificateInfo; }
 
     const WebKit::FrameInfoData& frameInfoData() const LIFETIME_BOUND { return m_data; }
 
@@ -70,19 +73,34 @@ private:
     FrameInfo(WebKit::FrameInfoData&&);
 
     struct StateSnapshot {
-        const WebCore::CertificateInfo certificateInfo;
-        Markable<WebCore::FrameIdentifier> parentFrameID;
-        WTF::String title;
-        bool isMainFrame { true };
-        ProcessID processID { 0 };
-        WeakPtr<WebKit::WebPageProxy> page;
+        const WebCore::CertificateInfo certificateInfo { };
+        const WTF::URL url { aboutBlankURL() };
+        const WebCore::SecurityOriginData securityOrigin { };
+        const WebCore::SecurityOriginData topOrigin { };
+        const Markable<WebCore::FrameIdentifier> parentFrameID { };
+        const WTF::String title { };
+        const bool isMainFrame { true };
+        const ProcessID processID { 0 };
+        const WeakPtr<WebKit::WebPageProxy> page { };
     };
     static StateSnapshot stateSnapshot(WebCore::FrameIdentifier);
 
     const WebKit::FrameInfoData m_data;
     const StateSnapshot m_stateSnapshot;
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refFrameInfo, derefFrameInfo);
 
 } // namespace API
+
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
+inline void refFrameInfo(API::FrameInfo* WTF_NONNULL obj)
+{
+    obj->ref();
+}
+
+inline void derefFrameInfo(API::FrameInfo* WTF_NONNULL obj)
+{
+    obj->deref();
+}
+#endif
 
 SPECIALIZE_TYPE_TRAITS_API_OBJECT(FrameInfo);

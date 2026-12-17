@@ -23,25 +23,7 @@
 
 // This is more-or-less duplicate of WebKit/StdLibExtras.swift. Remove this file once that is in WTF.
 
-#if ENABLE_CXX_INTEROP
-
 import wtf
-
-extension WTF.String: LosslessStringConvertible {
-    // Protocol requirement; no documentation needed.
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public init(_ string: Swift.String) {
-        let ns = string as NSString
-        let cf: CFString = ns as CFString
-        self = WTF.String(cf)
-    }
-
-    // Protocol requirement; no documentation needed.
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public var description: Swift.String {
-        unsafe createNSString().get()
-    }
-}
 
 extension WTF.String: ExpressibleByStringLiteral {
     // Protocol requirement; no documentation needed.
@@ -58,5 +40,3 @@ extension WTF.String: ExpressibleByNilLiteral {
         self = unsafe WTF.nullString().pointee
     }
 }
-
-#endif // ENABLE_CXX_INTEROP

@@ -36,7 +36,7 @@ class BumpPointerAllocator;
 }
 using WTF::BumpPointerAllocator;
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 class ByteDisjunction;
 
@@ -572,12 +572,12 @@ public:
     bool multiline() const { return m_flags.contains(Flags::Multiline); }
     bool hasIndices() const { return m_flags.contains(Flags::HasIndices); }
     bool sticky() const { return m_flags.contains(Flags::Sticky); }
-    bool LEGACY_NODELETE unicode() const { return m_flags.contains(Flags::Unicode); }
-    bool LEGACY_NODELETE unicodeSets() const { return m_flags.contains(Flags::UnicodeSets); }
-    bool LEGACY_NODELETE eitherUnicode() const { return unicode() || unicodeSets(); }
+    NODELETE bool unicode() const { return m_flags.contains(Flags::Unicode); }
+    NODELETE bool unicodeSets() const { return m_flags.contains(Flags::UnicodeSets); }
+    NODELETE bool eitherUnicode() const { return unicode() || unicodeSets(); }
     bool dotAll() const { return m_flags.contains(Flags::DotAll); }
 
-    std::unique_ptr<ByteDisjunction> m_body;
+    const std::unique_ptr<ByteDisjunction> m_body;
     OptionSet<Flags> m_flags;
     // Each BytecodePattern is associated with a RegExp, each RegExp is associated
     // with a VM.  Cache a pointer to our VM's m_regExpAllocator.
@@ -602,4 +602,4 @@ private:
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr);
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr

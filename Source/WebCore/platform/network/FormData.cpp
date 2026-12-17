@@ -75,11 +75,6 @@ Ref<FormData> FormData::create(Vector<uint8_t>&& vector)
     return data;
 }
 
-Ref<FormData> FormData::create(const Vector<uint8_t>& vector)
-{
-    return create(vector.span());
-}
-
 Ref<FormData> FormData::create(const DOMFormData& formData, EncodingType encodingType)
 {
     auto result = create();
@@ -159,7 +154,7 @@ uint64_t FormDataElement::lengthInBytes(NOESCAPE const Function<uint64_t(const U
         }, [] (const FormDataElement::EncodedFileData& fileData) {
             if (fileData.fileLength != BlobDataItem::toEndOfFile)
                 return static_cast<uint64_t>(fileData.fileLength);
-            return FileSystem::fileSize(fileData.filename).value_or(0);
+            return FileSystem::fileSize(fileData.filename.impl()).value_or(0);
         }, [&blobSize] (const FormDataElement::EncodedBlobData& blobData) {
             return blobSize(blobData.url);
         }, [] (const FormDataElement::PendingStreamData&) -> uint64_t {
@@ -238,7 +233,7 @@ void FormData::appendMultiPartFileValue(const File& file, Vector<uint8_t>& heade
         contentType = "application/octet-stream"_s;
     ASSERT(Blob::isNormalizedContentType(contentType));
 
-    FormDataBuilder::addContentTypeToMultiPartHeader(header, contentType.ascii());
+    FormDataBuilder::addContentTypeToMultiPartHeader(header, makeASCIICString(contentType));
 
     FormDataBuilder::finishMultiPartHeader(header);
     appendData(header.span());
@@ -403,14 +398,14 @@ FormDataForUpload FormData::prepareForUpload()
         auto* fileData = std::get_if<FormDataElement::EncodedFileData>(&element.data);
         if (!fileData)
             continue;
-        if (FileSystem::fileTypeFollowingSymlinks(fileData->filename) != FileSystem::FileType::Directory)
+        if (FileSystem::fileTypeFollowingSymlinks(fileData->filename.impl()) != FileSystem::FileType::Directory)
             continue;
         if (fileData->fileStart || fileData->fileLength != BlobDataItem::toEndOfFile)
             continue;
         if (!fileData->fileModificationTimeMatchesExpectation())
             continue;
 
-        auto generatedFilename = FileSystem::createTemporaryZipArchive(fileData->filename);
+        String generatedFilename = FileSystem::createTemporaryZipArchive(fileData->filename.impl());
         if (!generatedFilename)
             continue;
         fileData->filename = generatedFilename;
@@ -430,7 +425,7 @@ FormDataForUpload::~FormDataForUpload()
 {
     ASSERT(isMainThread());
     for (auto& file : m_temporaryZipFiles)
-        FileSystem::deleteFile(file);
+        FileSystem::deleteFile(file.impl());
 }
 
 uint64_t FormData::lengthInBytes() const
@@ -468,7 +463,7 @@ bool FormDataElement::EncodedFileData::fileModificationTimeMatchesExpectation() 
     if (!expectedFileModificationTime)
         return true;
 
-    auto fileModificationTime = FileSystem::fileModificationTime(filename);
+    auto fileModificationTime = FileSystem::fileModificationTime(filename.impl());
     if (!fileModificationTime)
         return false;
 

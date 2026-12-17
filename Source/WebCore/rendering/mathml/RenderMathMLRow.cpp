@@ -45,7 +45,7 @@ using namespace MathMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLRow);
 
-RenderMathMLRow::RenderMathMLRow(Type type, MathMLRowElement& element, Style::ComputedStyle&& style)
+RenderMathMLRow::RenderMathMLRow(Type type, MathMLRowElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLBlock(type, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLRow());
@@ -66,7 +66,7 @@ CheckedPtr<RenderMathMLOperator> RenderMathMLRow::unembellishedOperator() const
     if (!child || child->nextInFlowSiblingBox())
         return nullptr;
 
-    if (CheckedPtr renderOperator = dynamicDowncast<RenderMathMLOperator>(*child))
+    if (auto* renderOperator = dynamicDowncast<RenderMathMLOperator>(*child))
         return renderOperator;
 
     CheckedPtr mathMLBlock = dynamicDowncast<RenderMathMLBlock>(*child);
@@ -155,19 +155,10 @@ LayoutUnit RenderMathMLRow::preferredLogicalWidthOfRowItems()
     return preferredWidth;
 }
 
-void RenderMathMLRow::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLRow::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
-
-    m_maxContentLogicalWidthContribution = preferredLogicalWidthOfRowItems();
-    m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
-
-    auto sizes = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth);
-    applySizeToMathContent(LayoutPhase::CalculatePreferredLogicalWidth, sizes);
-
-    adjustContentLogicalWidthsForBorderAndPadding();
-
-    clearContentLogicalWidthsInvalidation();
+    return intrinsicLogicalWidthContributionsForMathContent(preferredLogicalWidthOfRowItems());
 }
 
 void RenderMathMLRow::layoutRowItems(LayoutUnit width, LayoutUnit ascent)
@@ -199,6 +190,8 @@ void RenderMathMLRow::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit)
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     recomputeLogicalWidth();
     computeAndSetBlockDirectionMarginsOfChildren();
 
@@ -217,7 +210,7 @@ void RenderMathMLRow::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit)
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 }

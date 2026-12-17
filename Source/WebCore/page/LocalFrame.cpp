@@ -42,6 +42,7 @@
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ComposedTreeIterator.h"
+#include "ContentSecurityPolicy.h"
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
 #include "DocumentLoader.h"
@@ -76,6 +77,7 @@
 #include "HTMLFrameElementBase.h"
 #include "HTMLIFrameElement.h"
 #include "HTMLNames.h"
+#include "HTMLObjectElement.h"
 #include "HTMLTableCellElement.h"
 #include "HTMLTableRowElement.h"
 #include "HitTestResult.h"
@@ -115,6 +117,7 @@
 #include "ScriptSourceCode.h"
 #include "ScrollingCoordinator.h"
 #include "SecurityOrigin.h"
+#include "SecurityOriginPolicy.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -134,6 +137,7 @@
 #include <JavaScriptCore/APICast.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SystemTracing.h>
@@ -152,17 +156,13 @@ namespace WebCore {
 
 using namespace HTMLNames;
 
-#if PLATFORM(IOS_FAMILY)
-static const Seconds scrollFrequency { 1000_s / 60. };
-#endif
-
 struct OverrideScreenSize {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(OverrideScreenSize);
 
     FloatSize size;
 };
 
-static const LocalFrame& LEGACY_NODELETE rootFrame(const LocalFrame& frame, Frame* parent)
+NODELETE static const LocalFrame& rootFrame(const LocalFrame& frame, Frame* parent)
 {
     SUPPRESS_UNCOUNTED_LOCAL auto* localParent = dynamicDowncast<LocalFrame>(parent);
     if (localParent)
@@ -210,6 +210,7 @@ LocalFrame::LocalFrame(Page& page, ClientCreator&& clientCreator, FrameIdentifie
 
 void LocalFrame::init()
 {
+    InspectorInstrumentation::frameAttached(*this);
     loader().init();
 }
 
@@ -233,7 +234,7 @@ LocalFrame::~LocalFrame()
 {
     setView(nullptr);
 
-    m_inspectorController->inspectedFrameDestroyed();
+    m_inspectorController->inspectedFrameDestroyed(*this);
 
     // Clear prefetched resources before the FrameLoader is torn down. In-flight
     // prefetch loads trigger a cancel chain (allClientsRemoved -> cancelLoad ->
@@ -243,7 +244,7 @@ LocalFrame::~LocalFrame()
     if (!loader->isComplete())
         loader->closeURL();
 
-    loader->clear(protect(document()), false);
+    loader->detachCurrentDocument(nullptr, ClearWindowProperties::No);
     protect(script())->updatePlatformScriptObjects();
 
     // FIXME: We should not be doing all this work inside the destructor
@@ -262,12 +263,12 @@ LocalFrame::~LocalFrame()
 
 RefPtr<const LocalFrame> LocalFrame::localMainFrame() const
 {
-    return dynamicDowncast<const LocalFrame>(mainFrame());
+    return dynamicDowncast<const LocalFrame>(mainFrameIfExists());
 }
 
 RefPtr<LocalFrame> LocalFrame::localMainFrame()
 {
-    return dynamicDowncast<LocalFrame>(mainFrame());
+    return dynamicDowncast<LocalFrame>(mainFrameIfExists());
 }
 
 JSC::Debugger* LocalFrame::debugger() const
@@ -321,8 +322,9 @@ void LocalFrame::setView(RefPtr<LocalFrameView>&& view)
     loader().resetMultipleFormSubmissionProtection();
 }
 
-void LocalFrame::setDocument(RefPtr<Document>&& newDocument)
+void LocalFrame::setDocument(RefPtr<Document>&& newDocumentMoveIn)
 {
+    const RefPtr newDocument = WTF::move(newDocumentMoveIn);
     ASSERT(!newDocument || newDocument->frame() == this);
 
     if (m_documentIsBeingReplaced)
@@ -382,11 +384,29 @@ void LocalFrame::frameDetached()
     loader().frameDetached();
 }
 
+bool LocalFrame::renderFallbackContentInOwnerElement()
+{
+    if (RefPtr owner = dynamicDowncast<HTMLObjectElement>(ownerElement())) {
+        owner->renderFallbackContent();
+        return true;
+    }
+
+    RefPtr parentFrame = tree().parent();
+    if (!parentFrame)
+        parentFrame = protect(loader().client())->provisionalParentFrame();
+    if (is<RemoteFrame>(parentFrame))
+        protect(loader().client())->renderFallbackContentInOwnerElementInAnotherProcess();
+    return false;
+}
+
 bool LocalFrame::preventsParentFromBeingComplete() const
 {
-    if (loader().isWaitingForDelegatedBackForwardLoad())
+    Ref loader = this->loader();
+    if (loader->isWaitingForDelegatedBackForwardLoad())
         return true;
-    return !loader().isComplete() && (!ownerElement() || !protect(ownerElement())->isLazyLoadObserverActive());
+    if (RefPtr ownerElement = this->ownerElement(); ownerElement && !ownerElement->shouldDelayOwnerDocumentLoadEvent())
+        return false;
+    return !loader->isComplete() || loader->hasInFlightLoadDelayingOwnerDocumentLoadEvent();
 }
 
 void LocalFrame::changeLocation(FrameLoadRequest&& request)
@@ -417,7 +437,7 @@ void LocalFrame::invalidateContentEventRegionsIfNeeded(InvalidateContentEventReg
     bool needsUpdateForEditableElements = false;
     bool needsUpdateForInteractionRegions = false;
 #if ENABLE(WHEEL_EVENT_REGIONS)
-    needsUpdateForWheelEventHandlers = document->hasWheelEventHandlers() || reason == InvalidateContentEventRegionsReason::EventHandlerChange;
+    needsUpdateForWheelEventHandlers = document->hasWheelEventHandlers() || document->mayHaveListBoxes() || reason == InvalidateContentEventRegionsReason::EventHandlerChange;
 #else
     UNUSED_PARAM(reason);
 #endif
@@ -474,8 +494,9 @@ static JSC::Yarr::RegularExpression createRegExpForLabels(const Vector<String>& 
     static NeverDestroyed<JSC::Yarr::RegularExpression> wordRegExp("\\w"_s);
     StringBuilder pattern;
     pattern.append('(');
+    Borrow borrowedLabels = labels;
     for (unsigned i = 0, numLabels = labels.size(); i < numLabels; i++) {
-        auto& label = labels[i];
+        auto& label = borrowedLabels[i];
 
         bool startsWithWordCharacter = false;
         bool endsWithWordCharacter = false;
@@ -706,10 +727,16 @@ void LocalFrame::setPrinting(bool printing, FloatSize pageSize, FloatSize origin
     ResourceCacheValidationSuppressor validationSuppressor(document->cachedResourceLoader());
 
     protect(view())->adjustMediaTypeForPrinting(printing);
+    document->updateRenderViewState();
 
     // FIXME: Consider invoking Page::updateRendering or an equivalent.
     document->styleScope().didChangeStyleSheetEnvironment();
     document->evaluateMediaQueriesAndReportChanges();
+    if (!view())
+        return;
+
+    // The forced layout below doesn't update style, so transfer the printing state to the render tree first.
+    document->updateStyleIfNeeded();
     if (!view())
         return;
 
@@ -828,40 +855,29 @@ void LocalFrame::injectUserScriptImmediately(DOMWrapperWorld& world, const UserS
     if (!page)
         return;
 
+    if (script.pageID() && script.pageID() != page->identifier())
+        return;
+
     if (script.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly && !isMainFrame())
         return;
 
-    auto url = document->url();
-
-    if (RefPtr parentDocument = document->parentDocument()) {
-        switch (script.matchParentFrame()) {
-        case UserContentMatchParentFrame::ForOpaqueOrigins:
-            if (url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData())
-                url = parentDocument->url();
-            break;
-
-        case UserContentMatchParentFrame::ForAboutBlank:
-            if (url.isAboutBlank())
-                url = parentDocument->url();
-            break;
-
-        case UserContentMatchParentFrame::Never:
-            break;
-        }
-    }
-
+    auto url = UserContentURLPattern::urlForMatching(*document, script.matchParentFrame());
     if (!UserContentURLPattern::matchesPatterns(url, script.allowlist(), script.blocklist()))
+        return;
+
+    // We may attempt to add the same script more than once, so ensure it's only added once per document in a world.
+    if (!document->recordInjectedUserScript(world, script))
         return;
 
     page->setHasInjectedUserScript();
     loader->client().willInjectUserScript(world);
 
-    WTFBeginSignpost(this, UserScript, "injectUserScript: %" PRIVATE_LOG_STRING " (%u bytes, top frame only %d, doc start %d)", script.debugDescription().utf8(), script.source().length(), script.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly, script.injectionTime() == UserScriptInjectionTime::DocumentStart);
+    WTFBeginSignpost(this, UserScript, "injectUserScript: %" PRIVATE_LOG_STRING " (%u bytes, top frame only %d, doc start %d)", makeUTF8CString(script.debugDescription()), script.source().length(), script.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly, script.injectionTime() == UserScriptInjectionTime::DocumentStart);
     protect(this->script())->evaluateInWorldIgnoringException(ScriptSourceCode(script.source(), JSC::SourceTaintedOrigin::Untainted, URL(script.url())), world);
     WTFEndSignpost(this, UserScript);
 }
 
-RenderView* LEGACY_NODELETE LocalFrame::contentRenderer() const
+NODELETE RenderView* LocalFrame::contentRenderer() const
 {
     return document() ? document()->renderView() : nullptr;
 }
@@ -921,6 +937,32 @@ void LocalFrame::willDetachPage()
     ASSERT(!document() || !document()->renderView());
 }
 
+void LocalFrame::willBeReplacedByRemoteFrame()
+{
+    if (!m_cachedPageCount) {
+        loader().detachFromParent();
+        return;
+    }
+
+    ASSERT(isMainFrame());
+    ASSERT(m_doc && m_doc->backForwardCacheState() == Document::InBackForwardCache);
+    ASSERT(!tree().firstChild());
+    ASSERT(!m_existsOnlyForCachedPages);
+    m_existsOnlyForCachedPages = true;
+
+    InspectorInstrumentation::frameDetachedFromParent(*this);
+
+    if (RefPtr page = this->page()) {
+        page->removeRootFrame(*this);
+        if (RefPtr scrollingCoordinator = page->scrollingCoordinator())
+            scrollingCoordinator->rootFrameWasRemoved(frameID());
+    }
+
+#if ASSERT_ENABLED
+    frameExistsOnlyForCachedPages(*this);
+#endif
+}
+
 String LocalFrame::displayStringModifiedByEncoding(const String& str) const
 {
     return document() ? protect(document())->displayStringModifiedByEncoding(str) : str;
@@ -928,7 +970,7 @@ String LocalFrame::displayStringModifiedByEncoding(const String& str) const
 
 VisiblePosition LocalFrame::visiblePositionForPoint(const IntPoint& framePoint) const
 {
-    constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
+    constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
     HitTestResult result = eventHandler().hitTestResultAtPoint(framePoint, hitType);
     RefPtr node = result.innerNonSharedNode();
     if (!node)
@@ -1130,9 +1172,21 @@ void LocalFrame::setPageAndTextZoomFactors(float pageZoomFactor, float textZoomF
     }
 }
 
-float LocalFrame::frameScaleFactorForChild(const Frame& child) const
+void LocalFrame::frameOwnerZoomDidChange()
 {
-    // The frame scale factor for a child frame is the accumulated CSS zoom
+    // https://github.com/w3c/csswg-drafts/issues/9644
+    RefPtr parentFrame = tree().parent();
+    auto frameOwnerZoomFactor = parentFrame ? parentFrame->frameOwnerZoomFactorForChild(*this) : 1.0f;
+    if (frameOwnerZoomFactor == m_frameOwnerZoomFactor)
+        return;
+    m_frameOwnerZoomFactor = frameOwnerZoomFactor;
+    if (RefPtr document = this->document())
+        document->scheduleFullStyleRebuild();
+}
+
+float LocalFrame::frameOwnerZoomFactorForChild(const Frame& child) const
+{
+    // The frame owner zoom factor for a child frame is the accumulated CSS zoom
     // applied to the frame element. On the ComputedStyle, the used zoom also
     // includes the page zoom factor, so we must divide it out to get back to
     // the accumulated CSS zoom value.
@@ -1188,6 +1242,9 @@ void LocalFrame::deviceOrPageScaleFactorChanged()
         if (auto* localFrame = dynamicDowncast<LocalFrame>(child))
             localFrame->deviceOrPageScaleFactorChanged();
     }
+
+    if (RefPtr document = this->document())
+        document->updateRenderViewState();
 
     if (CheckedPtr root = contentRenderer())
         protect(root->compositor())->deviceOrPageScaleFactorChanged();
@@ -1319,6 +1376,21 @@ LocalFrame* LocalFrame::contentFrameFromWindowOrFrameElement(JSContextRef contex
 
     RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(jsNode->wrapped());
     return frameOwner ? dynamicDowncast<LocalFrame>(frameOwner->contentFrame()) : nullptr;
+}
+
+bool LocalFrame::isWindowOrFrameElement(JSContextRef context, JSValueRef valueRef)
+{
+    ASSERT(context);
+    ASSERT(valueRef);
+
+    JSC::JSGlobalObject* globalObject = toJS(context);
+    JSC::JSValue value = toJS(globalObject, valueRef);
+
+    if (JSDOMWindow::toWrapped(globalObject->vm(), value))
+        return true;
+
+    auto* jsNode = dynamicDowncast<JSNode>(value);
+    return jsNode && is<HTMLFrameOwnerElement>(jsNode->wrapped());
 }
 
 void LocalFrame::documentURLOrOriginDidChange()
@@ -1464,9 +1536,7 @@ ReferrerPolicy LocalFrame::effectiveReferrerPolicy() const
 {
     // Policy will be the one passed in from parent frame or opener.
     // Otherwise, use default.
-    if (m_parentFrameOrOpenerReferrerPolicy != ReferrerPolicy::EmptyString)
-        return m_parentFrameOrOpenerReferrerPolicy;
-    return ReferrerPolicy::Default;
+    return resolveEmptyReferrerPolicy(m_parentFrameOrOpenerReferrerPolicy);
 }
 
 void LocalFrame::updateReferrerPolicy(ReferrerPolicy referrerPolicy)
@@ -1666,9 +1736,9 @@ void LocalFrame::showResourceMonitoringError()
         protect(page->diagnosticLoggingClient())->logDiagnosticMessageWithValueDictionary(DiagnosticLoggingKeys::iframeResourceMonitoringKey(), "IFrame ResourceMonitoring Unloaded"_s, valueDictionaryForResult(true), ShouldSample::No);
     }
 
-    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": unloading", url.isValid() ? url.string().utf8() : "invalid"_s, mainFrameURL.isValid() ? mainFrameURL.string().utf8() : "invalid"_s);
+    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": unloading", url.isValid() ? protect(url.string()) : "invalid"_si, mainFrameURL.isValid() ? protect(mainFrameURL.string()) : "invalid"_si);
 
-    document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Error, makeString("Frame was unloaded because its network usage exceeded the limit: "_s, ResourceMonitorChecker::singleton().networkUsageThreshold(), " bytes, url="_s, url.string()));
+    document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Error, makeString("Frame was unloaded because its network usage exceeded the limit: "_s, ResourceMonitorChecker::singleton().networkUsageThreshold(), " bytes, url="_s, protect(url.string())));
 
     for (RefPtr<Frame> frame = this; frame; frame = frame->tree().traverseNext()) {
         if (RefPtr localFrame = dynamicDowncast<LocalFrame>(frame)) {
@@ -1697,7 +1767,7 @@ void LocalFrame::reportResourceMonitoringWarning()
         protect(page->diagnosticLoggingClient())->logDiagnosticMessageWithValueDictionary(DiagnosticLoggingKeys::iframeResourceMonitoringKey(), "IFrame ResourceMonitoring Throttled"_s, valueDictionaryForResult(false), ShouldSample::No);
     }
 
-    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": not unloading due to global limits", url.isValid() ? url.string().utf8() : "invalid"_s, mainFrameURL.isValid() ? mainFrameURL.string().utf8() : "invalid"_s);
+    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": not unloading due to global limits", url.isValid() ? protect(url.string()) : "invalid"_si, mainFrameURL.isValid() ? protect(mainFrameURL.string()) : "invalid"_si);
 
     if (RefPtr document = this->document())
         document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Warning, "Frame's network usage exceeded the limit."_s);
@@ -1792,7 +1862,9 @@ std::optional<DocumentSecurityPolicy> LocalFrame::frameDocumentSecurityPolicy() 
     if (!document)
         return std::nullopt;
 
-    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier() };
+    CheckedPtr contentSecurityPolicy = document->contentSecurityPolicy();
+    bool hasUpgradeInsecureRequests = contentSecurityPolicy && contentSecurityPolicy->upgradeInsecureRequests();
+    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier(), document->isSandboxed(SandboxFlag::Origin), document->shouldEnforceContentDispositionAttachmentSandbox(), hasUpgradeInsecureRequests };
 }
 
 std::optional<AgentClusterIdentifier> LocalFrame::frameAgentClusterIdentifier() const
@@ -1807,6 +1879,13 @@ String LocalFrame::frameURLProtocol() const
         return document->url().protocol().toString();
 
     return ""_s;
+}
+
+FrameAncestorRange<Frame> ancestorFramesOfPossiblyProvisionalFrame(const LocalFrame& frame)
+{
+    if (RefPtr parent = frame.tree().parent())
+        return inclusiveAncestorFrames(parent.get());
+    return inclusiveAncestorFrames(protect(frame.loader().client())->provisionalParentFrame().get());
 }
 
 #if PLATFORM(COCOA)
@@ -1869,7 +1948,7 @@ static inline NodeQualifier ancestorRespondingToClickEventsNodeQualifier(Securit
 RefPtr<Node> LocalFrame::betterApproximateNode(const IntPoint& testPoint, const NodeQualifier& nodeQualifierFunction, Node* best, Node* failedNode, IntPoint& bestPoint, IntRect& bestRect, const IntRect& testRect)
 {
     IntRect candidateRect;
-    constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
+    constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
     RefPtr candidate = nodeQualifierFunction(eventHandler().hitTestResultAtPoint(testPoint, hitType), failedNode, &candidateRect);
 
     // Bail if we have no candidate, or the candidate is already equal to our current best node,
@@ -1910,7 +1989,7 @@ bool LocalFrame::hitTestResultAtViewportLocation(const FloatPoint& viewportLocat
         return false;
 
     center = view->windowToContents(roundedIntPoint(viewportLocation));
-    constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
+    constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
     hitTestResult = eventHandler().hitTestResultAtPoint(center, hitType);
     return true;
 }
@@ -1961,7 +2040,7 @@ RefPtr<Node> LocalFrame::qualifyingNodeAtViewportLocation(const FloatPoint& view
             IntSize testOffset(testOffsets[n] * searchRadius, testOffsets[n + 1] * searchRadius);
             IntPoint testPoint = testCenter + testOffset;
 
-            constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowChildFrameContent };
+            constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowChildFrameContent };
             auto candidateInfo = eventHandler().hitTestResultAtPoint(testPoint, hitType);
             RefPtr candidateNode = nodeQualifierFunction(candidateInfo, 0, 0);
             if (candidateNode && candidateNode->isDescendantOf(originalApproximateNode)) {

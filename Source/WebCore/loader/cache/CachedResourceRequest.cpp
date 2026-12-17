@@ -30,6 +30,7 @@
 #include "CachePolicy.h"
 #include "CachedResourceLoader.h"
 #include "CachedResourceRequestInitiatorTypes.h"
+#include "CommonAtomStrings.h"
 #include "ContentExtensionsBackend.h"
 #include "CrossOriginAccessControl.h"
 #include "Document.h"
@@ -54,11 +55,11 @@
 
 namespace WebCore {
 
-CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> priority, String&& charset)
+CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> internalPriority, String&& charset)
     : m_resourceRequest(WTF::move(resourceRequest))
     , m_charset(WTF::move(charset))
     , m_options(options)
-    , m_priority(priority)
+    , m_internalPriority(internalPriority)
     , m_fragmentIdentifier(splitFragmentIdentifierFromRequestURL(m_resourceRequest))
 {
 }
@@ -95,8 +96,7 @@ const AtomString& CachedResourceRequest::initiatorType() const
     if (!m_initiatorType.isEmpty())
         return m_initiatorType;
 
-    static MainThreadNeverDestroyed<const AtomString> defaultName("other"_s);
-    return defaultName;
+    return otherAtom();
 }
 
 void CachedResourceRequest::updateForAccessControl(Document& document)
@@ -179,6 +179,7 @@ String CachedResourceRequest::acceptHeaderValueFromType(CachedResource::Type typ
 {
     switch (type) {
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"_s;
     case CachedResource::Type::ImageResource:
         return acceptHeaderValueForImageResource(usingSecureProtocol);
@@ -281,8 +282,7 @@ void CachedResourceRequest::applyResults(ContentRuleListResults&& results, Page*
 
 void CachedResourceRequest::updateReferrerPolicy(ReferrerPolicy defaultPolicy)
 {
-    if (m_options.referrerPolicy == ReferrerPolicy::EmptyString)
-        m_options.referrerPolicy = defaultPolicy;
+    m_options.referrerPolicy = resolveEmptyReferrerPolicy(m_options.referrerPolicy, defaultPolicy);
 }
 
 void CachedResourceRequest::updateReferrerAndOriginHeaders(FrameLoader& frameLoader)
@@ -290,7 +290,7 @@ void CachedResourceRequest::updateReferrerAndOriginHeaders(FrameLoader& frameLoa
     // Implementing step 9 to 11 of https://fetch.spec.whatwg.org/#http-network-or-cache-fetch as of 16 March 2018
     URL outgoingReferrerURL;
     if (m_resourceRequest.hasHTTPReferrer())
-        outgoingReferrerURL = URL { m_resourceRequest.httpReferrer() };
+        outgoingReferrerURL = URL { m_resourceRequest.httpReferrer().impl() };
     else
         outgoingReferrerURL = frameLoader.outgoingReferrerURL();
     updateRequestReferrer(m_resourceRequest, m_options.referrerPolicy, outgoingReferrerURL, OriginAccessPatternsForWebProcess::singleton());

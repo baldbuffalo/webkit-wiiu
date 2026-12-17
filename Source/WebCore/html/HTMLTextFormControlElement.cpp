@@ -61,6 +61,7 @@
 #include "ScriptDisallowedScope.h"
 #include "ShadowRoot.h"
 #include "StyleAdjuster.h"
+#include "StyleChange.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleKeyword+Mappings.h"
 #include "Text.h"
@@ -178,8 +179,9 @@ void HTMLTextFormControlElement::setHovered(bool over, Style::InvalidationScope 
     updatePlaceholderVisibility();
 }
 
-void HTMLTextFormControlElement::dispatchFocusEvent(RefPtr<Element>&& oldFocusedElement, const FocusOptions& options)
+void HTMLTextFormControlElement::dispatchFocusEvent(RefPtr<Element>&& oldFocusedElementMoveIn, const FocusOptions& options)
 {
+    RefPtr oldFocusedElement = WTF::move(oldFocusedElementMoveIn);
     if (supportsPlaceholder())
         updatePlaceholderVisibility();
     handleFocusEvent(oldFocusedElement.get(), options.direction);
@@ -971,7 +973,7 @@ void HTMLTextFormControlElement::adjustInnerTextStyle(const Style::ComputedStyle
 
     // The used value of user-select needs adjusting here because the adjuster won't run
     // on this style later (because it was not produced by the cascade).
-    Style::Adjuster adjuster(protect(document()), parentStyle, nullptr, nullptr);
+    Style::Adjuster adjuster(document(), parentStyle, nullptr, nullptr);
     adjuster.adjustUsedUserSelect(textBlockStyle);
 
     if (parentStyle.fieldSizing() == FieldSizing::Content)
@@ -1002,6 +1004,16 @@ void HTMLTextFormControlElement::adjustInnerTextStyle(const Style::ComputedStyle
         textBlockStyle.setDirection(TextDirection::LTR);
     }
 #endif
+}
+
+void HTMLTextFormControlElement::didRecalcStyle(OptionSet<Style::Change> styleChange)
+{
+    if (styleChange) {
+        if (RefPtr innerText = innerTextElement())
+            innerText->invalidateStyle();
+    }
+
+    HTMLFormControlElement::didRecalcStyle(styleChange);
 }
 
 bool HTMLTextFormControlElement::shouldApplyScriptTrackingPrivacyProtection() const

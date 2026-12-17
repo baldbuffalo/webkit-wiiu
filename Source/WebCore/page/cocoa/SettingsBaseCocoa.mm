@@ -68,7 +68,7 @@ void SettingsBase::initializeDefaultFontFamilies()
 
 #if ENABLE(MEDIA_SOURCE)
 
-bool LEGACY_NODELETE SettingsBase::platformDefaultMediaSourceEnabled()
+NODELETE bool SettingsBase::platformDefaultMediaSourceEnabled()
 {
 #if PLATFORM(MAC)
     return true;
@@ -77,17 +77,17 @@ bool LEGACY_NODELETE SettingsBase::platformDefaultMediaSourceEnabled()
 #endif
 }
 
-uint64_t LEGACY_NODELETE SettingsBase::defaultMaximumSourceBufferSize()
+NODELETE uint64_t SettingsBase::defaultMaximumSourceBufferSize()
 {
 #if PLATFORM(IOS_FAMILY)
     // iOS Devices have lower memory limits, enforced by jetsam rates, and a very limited
-    // ability to swap. Allow SourceBuffers to store up to 105MB each, roughly a third of
-    // the limit on macOS, and approximately equivalent to the limit on Firefox.
-    return 110376422;
+    // ability to swap. Allow SourceBuffers to store up to 165MB each, roughly half the
+    // limit on macOS, and approximately equivalent to the limit on Firefox and Chrome.
+    return 165 * 1024 * 1024;
 #endif
     // For other platforms, allow SourceBuffers to store up to 304MB each, enough for approximately five minutes
     // of 1080p video and stereo audio.
-    return 318767104;
+    return 304 * 1024 * 1024;
 }
 
 #endif

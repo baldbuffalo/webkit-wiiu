@@ -31,6 +31,7 @@
 #import "Connection.h"
 #import "Logging.h"
 #import <WebCore/RegistrableDomain.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/HashMap.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RunLoop.h>
@@ -126,7 +127,7 @@ static bool determineTrackingPreventionStateInternal(bool appWasLinkedOnOrAfter,
         return true;
 
 #if USE(ITP_TCC_CHECK)
-    TCCAccessPreflightResult result = TCCAccessPreflight(get_TCC_kTCCServiceWebKitIntelligentTrackingPreventionSingleton(), nullptr);
+    TCCAccessPreflightResult result = TCCAccessPreflight(PAL::kTCCServiceWebKitIntelligentTrackingPrevention, nullptr);
     return result != kTCCAccessPreflightDenied;
 #else
     // FIXME(rdar://72817121): We should use the normal TCC Check once this bug is fixed.
@@ -134,7 +135,7 @@ static bool determineTrackingPreventionStateInternal(bool appWasLinkedOnOrAfter,
 #endif
 }
 
-static RefPtr<WorkQueue>& LEGACY_NODELETE itpQueue()
+NODELETE static RefPtr<WorkQueue>& itpQueue()
 {
     static NeverDestroyed<RefPtr<WorkQueue>> itpQueue;
     return itpQueue;
@@ -142,7 +143,7 @@ static RefPtr<WorkQueue>& LEGACY_NODELETE itpQueue()
 
 void determineTrackingPreventionState()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (currentTrackingPreventionState != TrackingPreventionState::Uninitialized)
         return;
 
@@ -150,7 +151,7 @@ void determineTrackingPreventionState()
 
     Ref queue = WorkQueue::create("com.apple.WebKit.itpCheckQueue"_s);
     itpQueue() = queue.copyRef();
-    queue->dispatch([appWasLinkedOnOrAfter, bundleIdentifier = applicationBundleIdentifier().isolatedCopy()] {
+    queue->dispatch([appWasLinkedOnOrAfter, bundleIdentifier = String { applicationBundleIdentifier() }.isolatedCopy()] {
         currentTrackingPreventionState = determineTrackingPreventionStateInternal(appWasLinkedOnOrAfter, bundleIdentifier) ? TrackingPreventionState::Enabled : TrackingPreventionState::Disabled;
         RunLoop::mainSingleton().dispatch([] {
             itpQueue() = nullptr;
@@ -161,7 +162,7 @@ void determineTrackingPreventionState()
 bool doesAppHaveTrackingPreventionEnabled()
 {
     ASSERT(!isInWebKitChildProcess());
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     // If we're still computing the ITP state on the background thread, then synchronize with it.
     if (RefPtr queue = itpQueue())
         queue->dispatchSync([] { });
@@ -193,7 +194,7 @@ bool doesParentProcessHaveTrackingPreventionEnabled(AuxiliaryProcess& auxiliaryP
             RELEASE_LOG_ERROR(IPC, "Unable to get parent process audit token");
             return true;
         }
-        result = TCCAccessPreflightWithAuditToken(get_TCC_kTCCServiceWebKitIntelligentTrackingPreventionSingleton(), auditToken.value(), nullptr);
+        result = TCCAccessPreflightWithAuditToken(PAL::kTCCServiceWebKitIntelligentTrackingPrevention, auditToken.value(), nullptr);
         return result != kTCCAccessPreflightDenied;
 #else
         // FIXME(rdar://72817121): We should use the normal TCC Check once this bug is fixed.
@@ -228,11 +229,10 @@ bool hasProhibitedUsageStrings()
         @"NSLocationAlwaysAndWhenInUseUsageDescription"
     ];
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *prohibitedString : prohibitedStrings) {
+    for (NSString *prohibitedString : prohibitedStrings) {
         if ([infoDictionary objectForKey:prohibitedString]) {
             String message = adoptNS([[NSString alloc] initWithFormat:@"[In-App Browser Privacy] %@ used prohibited usage string %@.", retainPtr([[NSBundle mainBundle] bundleIdentifier]).get(), prohibitedString]).get();
-            SAFE_WTFLOGALWAYS("%s", message.utf8());
+            SAFE_WTFLOGALWAYS("%s", message);
             hasProhibitedUsageStrings = true;
             break;
         }
@@ -263,7 +263,7 @@ bool isParentProcessAFullWebBrowser(AuxiliaryProcess& auxiliaryProcess)
         return WTF::hasEntitlement(*auditToken, "com.apple.developer.web-browser"_s);
     }();
 
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 
     if (isRunningTest(bundleID))
         return true;
@@ -317,13 +317,13 @@ bool isFullWebBrowserOrRunningTest()
     return isFullWebBrowserOrRunningTest(applicationBundleIdentifier());
 }
 
-bool isSystemApplicationOrRunningTest()
+bool isSystemApplication()
 {
     ASSERT(!isInWebKitChildProcess());
 
-    static bool staticIsSystemApplicationOrRunningTest = isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
-        || (WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary());
-    return staticIsSystemApplicationOrRunningTest;
+    static bool staticIsSystemApplication = !isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
+        && WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary();
+    return staticIsSystemApplication;
 }
 
 } // namespace WebKit

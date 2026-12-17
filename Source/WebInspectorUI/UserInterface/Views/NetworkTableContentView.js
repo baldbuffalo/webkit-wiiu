@@ -39,7 +39,6 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
 
         this._entriesSortComparator = null;
 
-        this._showingRepresentedObjectCookie = null;
 
         this._table = null;
         this._hoveredRowIndex = null;
@@ -373,10 +372,8 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
         }
 
         this._selectedObject = representedObject;
-        this._showingRepresentedObjectCookie = cookie;
         this._table.selectRow(rowIndex);
-        this._showingRepresentedObjectCookie = null;
-        this._showDetailView(representedObject);
+        this._showDetailView(representedObject, cookie);
     }
 
     get canFocusFilterBar()
@@ -1298,7 +1295,7 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
             break;
 
         default:
-            console.assert("Unexpected sort column", sortColumnIdentifier);
+            console.assert(false, sortColumnIdentifier);
             return;
         }
 
@@ -1818,14 +1815,11 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
         this._table.reloadVisibleColumnCells(this._waterfallColumn);
     }
 
-    _showDetailView(object)
+    _showDetailView(object, cookie)
     {
         let oldDetailView = this._detailView;
 
         this._detailView = this._detailViewMap.get(object);
-        if (this._detailView === oldDetailView)
-            return;
-
         if (!this._detailView) {
             if (object instanceof WI.Resource) {
                 let entry = this._activeCollection.resourceEntryMap.get(object);
@@ -1860,13 +1854,16 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
             this._detailViewMap.set(object, this._detailView);
         }
 
+        if (cookie)
+            this._detailView.willShowWithCookie(cookie);
+
+        if (this._detailView === oldDetailView)
+            return;
+
         if (oldDetailView)
             this.replaceSubview(oldDetailView, this._detailView);
         else
             this.addSubview(this._detailView);
-
-        if (this._showingRepresentedObjectCookie)
-            this._detailView.willShowWithCookie(this._showingRepresentedObjectCookie);
 
         this.element.classList.add("showing-detail");
         this._table.scrollContainer.style.width = this._nameColumn.width + "px";
@@ -1948,6 +1945,12 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
     {
         let frame = event.target;
 
+        // While a page target transition builds the new frame tree, its frames report a change when they are created. The
+        // main frame's change then lists the whole tree, so listing them earlier would only mark them as a previous session
+        // when Preserve Log is on.
+        if (this._transitioningPageTarget && !frame.isMainFrame())
+            return;
+
         if (frame.isMainFrame() && !this._transitioningPageTarget)
             this._startUpdatingLoadTimeStatistic();
 
@@ -1967,6 +1970,8 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
                 }
             }
 
+            // WI.Frame's constructor reports a change before the frame is marked as the main frame, so only this change, after the
+            // new main frame has its child frames, completes the transition.
             if (this._transitioningPageTarget) {
                 this._transitioningPageTarget = false;
                 this._needsInitialPopulate = true;
@@ -2126,20 +2131,29 @@ WI.NetworkTableContentView = class NetworkTableContentView extends WI.ContentVie
 
     _handleFrameWasAdded(event)
     {
-        if (this._needsInitialPopulate)
+        // The main frame's change at the end of a page target transition lists the whole frame tree.
+        if (this._needsInitialPopulate || this._transitioningPageTarget)
             return;
 
-        this._runForMainCollection((collection, wasMain) => {
-            let frame = event.data.childFrame;
+        // The frame is not always new: a frame restored from the back/forward cache is attached again with the resources
+        // and child frames it already has, and no other event reports them.
+        let insertResourcesForFrame = (frame) => {
             let mainResource = frame.provisionalMainResource || frame.mainResource;
             console.assert(mainResource, "Frame should have a main resource.");
             this._insertResourceAndReloadTable(mainResource);
 
+            for (let resource of frame.resourceCollection)
+                this._insertResourceAndReloadTable(resource);
+
+            for (let childFrame of frame.childFrameCollection)
+                insertResourcesForFrame(childFrame);
+        };
+
+        this._runForMainCollection((collection, wasMain) => {
+            insertResourcesForFrame(event.data.childFrame);
+
             if (wasMain)
                 this._updateStatisticsSoon();
-
-            console.assert(!frame.resourceCollection.size, "New frame should be empty.");
-            console.assert(!frame.childFrameCollection.size, "New frame should be empty.");
         });
     }
 

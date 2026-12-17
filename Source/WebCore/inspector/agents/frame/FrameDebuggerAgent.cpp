@@ -92,6 +92,9 @@ void FrameDebuggerAgent::internalDisable(bool isBeingDestroyed)
 {
     Ref { m_instrumentingAgents.get() }->setEnabledFrameDebuggerAgent(nullptr);
 
+    // The frame's debugger outlives the agent, and a navigation that suppressed its pauses may end after this.
+    setSuppressAllPauses(false);
+
     WebDebuggerAgent::internalDisable(isBeingDestroyed);
 }
 
@@ -100,7 +103,7 @@ String FrameDebuggerAgent::sourceMapURLForScript(const JSC::Debugger::Script& sc
     if (script.url.isEmpty())
         return InspectorDebuggerAgent::sourceMapURLForScript(script);
 
-    RefPtr resource = ResourceUtilities::cachedResource(protect(m_inspectedFrame).ptr(), URL({ }, script.url));
+    RefPtr resource = ResourceUtilities::cachedResource(protect(m_inspectedFrame).ptr(), URL({ }, script.url.impl()));
     if (!resource)
         return InspectorDebuggerAgent::sourceMapURLForScript(script);
 

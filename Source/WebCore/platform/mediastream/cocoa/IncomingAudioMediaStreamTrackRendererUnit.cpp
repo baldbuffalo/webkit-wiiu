@@ -77,14 +77,15 @@ std::pair<bool, Vector<Ref<AudioSampleDataSource>>> IncomingAudioMediaStreamTrac
     return std::make_pair(shouldStart, copyToVector(mixer.sources));
 }
 
-void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifier, Ref<AudioSampleDataSource>&& source)
+void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifier, Ref<AudioSampleDataSource>&& sourceMoveIn)
 {
+    Ref source = WTF::move(sourceMoveIn);
     String deviceID = AudioMediaStreamTrackRendererUnit::supportsPerDeviceRendering() ? identifier : AudioMediaStreamTrackRenderer::defaultDeviceID();
 
 #if !RELEASE_LOG_DISABLED
     protect(source->logger())->logAlways(LogWebRTC, "IncomingAudioMediaStreamTrackRendererUnit::addSource ", source->logIdentifier());
 #endif
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 #if !RELEASE_LOG_DISABLED
         if (!m_logger)
             lazyInitialize(m_logger, Ref { source->logger() });
@@ -151,7 +152,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::removeSource(const String& ident
 #if !RELEASE_LOG_DISABLED
     protect(source.logger())->logAlways(LogWebRTC, "IncomingAudioMediaStreamTrackRendererUnit::removeSource ", source.logIdentifier());
 #endif
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto result = removeSourceFromMixer(deviceID, source);
     bool shouldStop = result.first;
@@ -186,7 +187,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::start(Mixer& mixer)
 void IncomingAudioMediaStreamTrackRendererUnit::stop(Mixer& mixer)
 {
     RELEASE_LOG(WebRTC, "IncomingAudioMediaStreamTrackRendererUnit::stop");
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     AudioMediaStreamTrackRendererUnit::singleton().removeSource(mixer.deviceID, protect(*mixer.registeredMixedSource));
     mixer.registeredMixedSource = nullptr;

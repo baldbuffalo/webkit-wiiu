@@ -53,6 +53,26 @@ WI.Timeline = class Timeline extends WI.Object
         return new WI.Timeline(type);
     }
 
+    static timeWeightedAverage(records, startTime, endTime, getValue)
+    {
+        let total = 0;
+        let weightedSum = 0;
+        let totalTime = 0;
+        for (let record of records) {
+            total += getValue(record);
+            // A record may begin before or end after the time range, so only weight the part inside it.
+            let duration = Math.min(record.endTime, endTime) - Math.max(record.startTime, startTime);
+            if (duration <= 0)
+                continue;
+            weightedSum += getValue(record) * duration;
+            totalTime += duration;
+        }
+        // Records can neighbor the time range without overlapping it, such as a selection inside
+        // a gap between records. Fall back to the plain mean so the average stays consistent with
+        // the min and max computed from the same records.
+        return totalTime ? weightedSum / totalTime : (records.length ? total / records.length : 0);
+    }
+
     // Public
 
     get type() { return this._type; }
@@ -132,6 +152,24 @@ WI.Timeline = class Timeline extends WI.Object
             ++upperIndex;
 
         return this._records.slice(lowerIndex, upperIndex);
+    }
+
+    mainThreadRecordsInTimeRange(startTime, endTime, options, recording)
+    {
+        let records = this.recordsInTimeRange(startTime, endTime, options);
+        let processRecords = recording?.timelineForRecordType(WI.TimelineRecord.Type.CPU)?.processRecords;
+        if (!processRecords?.size)
+            return records;
+
+        return records.filter((record) => {
+            if (!record.target || !record.target.processIdentifier)
+                return true;
+
+            let processKey = WI.TargetManager.processKeyForTarget(record.target);
+            if (options?.processKey)
+                return processKey === options.processKey;
+            return processRecords.has(processKey);
+        });
     }
 
     // Private

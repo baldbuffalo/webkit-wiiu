@@ -29,6 +29,7 @@
 #if PLATFORM(COCOA) && ENABLE(MEDIA_RECORDER)
 #include <WebCore/MediaRecorderPrivateWriter.h>
 #endif
+#include <WebCore/FloatRect.h>
 #include <WebCore/HTMLMediaElementIdentifier.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/MediaPlayerIdentifier.h>
@@ -46,7 +47,7 @@ class AudioDestination;
 class AudioIOCallback;
 class AudioVideoRenderer;
 class CDMFactory;
-class ContentType;
+class MIMEType;
 class NowPlayingManager;
 class VideoFrame;
 
@@ -67,17 +68,20 @@ public:
     virtual void isActiveNowPlayingSessionInGPUProcessForTesting(MediaSessionIdentifier, CompletionHandler<void(bool)>&&);
     virtual void isRemoteCommandTargetSessionInGPUProcessForTesting(MediaSessionIdentifier, CompletionHandler<void(bool)>&&);
     virtual bool postNowPlayingRemoteControlCommandToGPUProcessForTesting(PlatformMediaSession::RemoteControlCommandType, const PlatformMediaSession::RemoteCommandArgument&);
+#if ENABLE(VIDEO)
+    virtual void hostedVideoLayerBoundsInGPUProcessForTesting(HTMLMediaElementIdentifier, CompletionHandler<void(std::optional<FloatRect>)>&&);
+#endif
     void resetMediaEngines();
     virtual bool hasThreadSafeMediaSourceSupport() const;
 #if ENABLE(MEDIA_SOURCE)
     virtual void enableMockMediaSource();
-    bool LEGACY_NODELETE mockMediaSourceEnabled() const;
+    NODELETE bool mockMediaSourceEnabled() const;
     static void addMockMediaSourceEngine();
 #endif
 
 #if ENABLE(VIDEO)
     virtual void nativeImageFromVideoFrame(const VideoFrame&, CompletionHandler<void(std::optional<RefPtr<NativeImage>>&&)>&&);
-    virtual bool canDecodeExtendedType(PlatformMediaDecodingType, const ContentType&) { return false; }
+    virtual bool canDecodeExtendedType(PlatformMediaDecodingType, const MIMEType&) { return false; }
     virtual void ensureCodecsSupportChecksInitialized() { }
 #endif
 
@@ -90,7 +94,7 @@ public:
 #endif
 
 protected:
-    MediaStrategy();
+    NODELETE MediaStrategy();
     virtual ~MediaStrategy();
     bool m_mockMediaSourceEnabled { false };
 

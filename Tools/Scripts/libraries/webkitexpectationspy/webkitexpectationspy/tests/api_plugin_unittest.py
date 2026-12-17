@@ -24,6 +24,8 @@
 
 import unittest
 
+from webkitexpectationspy.manager import ExpectationsManager
+from webkitexpectationspy.parser import ExpectationParser
 from webkitexpectationspy.suites.api_tests import APITestSuite
 from webkitexpectationspy.expectations import ResultStatus
 
@@ -114,6 +116,50 @@ class APITestSuiteTest(unittest.TestCase):
         for pattern in invalid_patterns:
             self.assertIsNone(self.suite.validate_test_pattern(pattern),
                               f"Pattern should be invalid: {pattern}")
+
+
+class APITestWildcardTest(unittest.TestCase):
+
+    def manager(self, content):
+        manager = ExpectationsManager(suite=APITestSuite())
+        manager.load_content('apitests', content)
+        return manager
+
+    def test_wildcard_is_a_wildcard(self):
+        self.assertTrue(APITestSuite().is_wildcard_pattern('TestWebKitAPI.WTF.*'))
+        self.assertFalse(APITestSuite().is_wildcard_pattern('TestWebKitAPI.WTF.StringTest'))
+
+    def test_wildcard_applies_to_matching_tests(self):
+        manager = self.manager('TestWebKitAPI.WTF.* [ Skip ]\n')
+        self.assertTrue(manager.get_expectation('TestWebKitAPI.WTF.StringTest').skip)
+        self.assertIsNone(manager.get_expectation('TestWebKitAPI.WebKit.Load'))
+
+    def test_exact_entry_wins_over_wildcard(self):
+        manager = self.manager('TestWebKitAPI.WTF.* [ Skip ]\nTestWebKitAPI.WTF.StringTest [ Fail ]\n')
+        self.assertEqual(manager.get_expectation('TestWebKitAPI.WTF.StringTest').expected, ResultStatus.FAIL)
+
+    def test_wildcard_matching_a_test_is_not_stale(self):
+        warnings = self.manager('TestWebKitAPI.WTF.* [ Skip ]\n').lint(all_tests=['TestWebKitAPI.WTF.StringTest'])
+        self.assertFalse([warning for warning in warnings if 'matches no tests' in warning.message])
+
+
+class APITestFlakeBudgetTest(unittest.TestCase):
+
+    def parse(self, line):
+        return ExpectationParser(suite=APITestSuite()).parse('apitests', line)[0]
+
+    def test_flakeable_results(self):
+        self.assertEqual(APITestSuite().flakeable_results, {FAIL, CRASH, TIMEOUT})
+
+    def test_flake_budget_for_declared_result(self):
+        exp, _ = self.parse('TestWebKitAPI.WTF.Test [ Flaky:Crash:3% ]')
+        self.assertEqual(APITestSuite().flake_budget_for(CRASH, exp), 3.0)
+        self.assertIsNone(APITestSuite().flake_budget_for(FAIL, exp))
+
+    def test_image_only_failure_is_rejected(self):
+        exp, warnings = self.parse('TestWebKitAPI.WTF.Test [ Flaky:ImageOnlyFailure:5% ]')
+        self.assertIsNone(exp)
+        self.assertEqual([warning.error for warning in warnings], ['"ImageOnlyFailure" is not a result that can flake'])
 
 
 if __name__ == '__main__':

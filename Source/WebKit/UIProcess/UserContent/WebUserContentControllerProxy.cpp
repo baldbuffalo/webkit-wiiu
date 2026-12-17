@@ -41,6 +41,7 @@
 #include "WebUserContentControllerMessages.h"
 #include <WebCore/SerializedScriptValue.h>
 #include <WebCore/SharedMemory.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedPtr.h>
 
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -60,7 +61,7 @@ namespace WebKit {
 
 using namespace WebCore;
 
-static HashMap<UserContentControllerIdentifier, WeakRef<WebUserContentControllerProxy>>& LEGACY_NODELETE webUserContentControllerProxies()
+NODELETE static HashMap<UserContentControllerIdentifier, WeakRef<WebUserContentControllerProxy>>& webUserContentControllerProxies()
 {
     static NeverDestroyed<HashMap<UserContentControllerIdentifier, WeakRef<WebUserContentControllerProxy>>> proxies;
     return proxies;
@@ -129,9 +130,15 @@ void WebUserContentControllerProxy::resetTransferStringCache()
     m_transferStringCache.clear();
 }
 
-WebCoreUserScriptData WebUserContentControllerProxy::dataFromUserScript(const WebCore::UserScript& script) const
+WebCoreUserScriptData WebUserContentControllerProxy::dataFromUserScript(const API::UserScript& userScript, WebProcessProxy& process) const
 {
-    return { cachedTransferString(script.source()), script.url(), script.allowlist(), script.blocklist(), script.injectionTime(), script.injectedFrames(), script.matchParentFrame() };
+    auto& script = userScript.userScript();
+
+    std::optional<WebCore::PageIdentifier> pageID;
+    if (RefPtr page = userScript.page())
+        pageID = page->webPageIDInProcess(process);
+
+    return { cachedTransferString(script.source()), script.url(), script.allowlist(), script.blocklist(), script.injectionTime(), script.injectedFrames(), script.matchParentFrame(), pageID };
 }
 
 WebCoreUserStyleSheetData WebUserContentControllerProxy::dataFromUserStyleSheet(const API::UserStyleSheet& userStyleSheet, WebProcessProxy& process) const
@@ -142,7 +149,7 @@ WebCoreUserStyleSheetData WebUserContentControllerProxy::dataFromUserStyleSheet(
     if (RefPtr page = userStyleSheet.page())
         pageID = page->webPageIDInProcess(process);
 
-    return { cachedTransferString(sheet.source()), sheet.url(), sheet.allowlist(), sheet.blocklist(), sheet.injectedFrames(), sheet.matchParentFrame(), sheet.level(), pageID };
+    return { cachedTransferString(sheet.source()), sheet.url(), sheet.allowlist(), sheet.blocklist(), sheet.injectedFrames(), sheet.matchParentFrame(), sheet.level(), pageID, sheet.persistsAcrossDocuments() };
 }
 
 UserContentControllerParameters WebUserContentControllerProxy::parametersForProcess(WebProcessProxy& process) const
@@ -150,8 +157,12 @@ UserContentControllerParameters WebUserContentControllerProxy::parametersForProc
     m_processes.add(process);
 
     Vector<WebUserScriptData> userScripts;
-    for (RefPtr userScript : m_userScripts->elementsOfType<API::UserScript>())
-        userScripts.append({ userScript->identifier(), Ref { userScript->contentWorld() }->worldDataForProcess(process), dataFromUserScript(userScript->userScript()) });
+    for (RefPtr userScript : m_userScripts->elementsOfType<API::UserScript>()) {
+        if (userScript->isOrphaned())
+            continue;
+
+        userScripts.append({ userScript->identifier(), Ref { userScript->contentWorld() }->worldDataForProcess(process), dataFromUserScript(*userScript, process) });
+    }
 
     Vector<WebUserStyleSheetData> userStyleSheets;
     for (RefPtr userStyleSheet : m_userStyleSheets->elementsOfType<API::UserStyleSheet>()) {
@@ -161,7 +172,7 @@ UserContentControllerParameters WebUserContentControllerProxy::parametersForProc
     }
 
     Vector<WebJSBufferData> buffers;
-    for (auto& [pair, buffer] : m_buffers) {
+    for (auto& [pair, buffer] : borrow(m_buffers)) {
         if (RefPtr world = API::ContentWorld::worldForIdentifier(pair.first))
             buffers.append(WebJSBufferData { buffer, world->worldDataForProcess(process), pair.second });
     }
@@ -197,8 +208,11 @@ void WebUserContentControllerProxy::addUserScript(API::UserScript& userScript, I
 
     m_userScripts->elements().append(&userScript);
 
+    if (userScript.isOrphaned())
+        return;
+
     for (Ref process : m_processes)
-        process->send(Messages::WebUserContentController::AddUserScripts({ { userScript.identifier(), world->worldDataForProcess(process), dataFromUserScript(userScript.userScript()) } }, immediately), identifier());
+        process->send(Messages::WebUserContentController::AddUserScripts({ { userScript.identifier(), world->worldDataForProcess(process), dataFromUserScript(userScript, process) } }, immediately), identifier());
 }
 
 void WebUserContentControllerProxy::removeUserScript(API::UserScript& userScript)
@@ -367,16 +381,17 @@ bool WebUserContentControllerProxy::addUserScriptMessageHandler(WebScriptMessage
 
 void WebUserContentControllerProxy::removeUserMessageHandlerForName(const String& name, API::ContentWorld& world)
 {
-    for (auto it = m_scriptMessageHandlers.begin(), end = m_scriptMessageHandlers.end(); it != end; ++it) {
-        if (it->value->name() == name && it->value->world().identifier() == world.identifier()) {
-            for (Ref process : m_processes)
-                process->send(Messages::WebUserContentController::RemoveUserScriptMessageHandler(world.identifier(), it->value->identifier()), identifier());
+    bool removed = false;
+    m_scriptMessageHandlers.removeIf([&](auto& entry) {
+        if (removed || entry.value->name() != name || entry.value->world().identifier() != world.identifier())
+            return false;
 
-            m_scriptMessageHandlers.remove(it);
+        for (Ref process : m_processes)
+            process->send(Messages::WebUserContentController::RemoveUserScriptMessageHandler(world.identifier(), entry.value->identifier()), identifier());
 
-            return;
-        }
-    }
+        removed = true;
+        return true;
+    });
 }
 
 void WebUserContentControllerProxy::removeAllUserMessageHandlers(API::ContentWorld& world)
@@ -456,7 +471,7 @@ void WebUserContentControllerProxy::removeAllContentRuleLists()
 
     const Vector ruleListsToRemove = [&] {
         Vector<String> ruleListsToRemove;
-        for (auto& entry : m_contentRuleLists) {
+        for (auto& entry : borrow(m_contentRuleLists)) {
             const auto& contentRuleListName = entry.key;
             const auto& extensionBaseURL = std::get<URL>(entry.value);
 

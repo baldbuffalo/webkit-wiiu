@@ -35,7 +35,7 @@ namespace WebCore {
 
 class ISOStringBox final : public ISOBox {
 public:
-    const String& LEGACY_NODELETE contents() { return m_contents; }
+    NODELETE const String& contents() LIFETIME_BOUND { return m_contents; }
 
 private:
     bool parse(const ByteView& view, unsigned& offset) override
@@ -54,8 +54,7 @@ private:
         if (characterCount > bytesRemaining)
             return false;
 
-        Vector<Latin1Character> characters;
-        characters.reserveInitialCapacity(static_cast<size_t>(characterCount));
+        Vector<Latin1Character> characters(ReserveCapacityTag { }, static_cast<size_t>(characterCount));
         while (characterCount--) {
             int8_t character = 0;
             if (!checkedRead<int8_t>(character, view, localOffset, BigEndian))
@@ -70,11 +69,11 @@ private:
     String m_contents;
 };
 
-static FourCC LEGACY_NODELETE vttIdBoxType() { return std::span { "iden" }; }
-static FourCC LEGACY_NODELETE vttSettingsBoxType() { return std::span { "sttg" }; }
-static FourCC LEGACY_NODELETE vttPayloadBoxType() { return std::span { "payl" }; }
-static FourCC LEGACY_NODELETE vttCurrentTimeBoxType() { return std::span { "ctim" }; }
-static FourCC LEGACY_NODELETE vttCueSourceIDBoxType() { return std::span { "vsid" }; }
+NODELETE static FourCC vttIdBoxType() { return std::span { "iden" }; }
+NODELETE static FourCC vttSettingsBoxType() { return std::span { "sttg" }; }
+NODELETE static FourCC vttPayloadBoxType() { return std::span { "payl" }; }
+NODELETE static FourCC vttCurrentTimeBoxType() { return std::span { "ctim" }; }
+NODELETE static FourCC vttCueSourceIDBoxType() { return std::span { "vsid" }; }
 
 ISOWebVTTCue::ISOWebVTTCue(const MediaTime& presentationTime, const MediaTime& duration)
     : ISOBox(boxTypeName())
@@ -127,21 +126,21 @@ bool ISOWebVTTCue::parse(const ByteView& view, unsigned& offset)
     return true;
 }
 
-String ISOWebVTTCue::toJSONString() const
+RefPtr<StringImpl> ISOWebVTTCue::toJSONString() const
 {
     auto object = JSON::Object::create();
 
     object->setString("text"_s, m_cueText);
-    object->setString("sourceId"_s, encodeWithURLEscapeSequences(m_sourceID));
-    object->setString("id"_s, encodeWithURLEscapeSequences(m_identifier));
+    object->setString("sourceId"_s, encodeWithURLEscapeSequences(m_sourceID.impl()));
+    object->setString("id"_s, encodeWithURLEscapeSequences(m_identifier.impl()));
 
-    object->setString("originalStartTime"_s, encodeWithURLEscapeSequences(m_originalStartTime));
-    object->setString("settings"_s, encodeWithURLEscapeSequences(m_settings));
+    object->setString("originalStartTime"_s, encodeWithURLEscapeSequences(m_originalStartTime.impl()));
+    object->setString("settings"_s, encodeWithURLEscapeSequences(m_settings.impl()));
 
     object->setDouble("presentationTime"_s, m_presentationTime.toDouble());
     object->setDouble("duration"_s, m_duration.toDouble());
 
-    return object->toJSONString();
+    return object->toJSONString().releaseImpl();
 }
 
 ISOWebVTTCue ISOWebVTTCue::isolatedCopy() const &

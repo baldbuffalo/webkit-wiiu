@@ -34,6 +34,7 @@
 #include "CaptionUserPreferences.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
+#include "CommonAtomStrings.h"
 #include "ContextMenu.h"
 #include "ContextMenuController.h"
 #include "ContextMenuItem.h"
@@ -48,6 +49,7 @@
 #include "EventTarget.h"
 #include "FloatRect.h"
 #include "FrameDestructionObserverInlines.h"
+#include "HTMLCanvasElement.h"
 #include "HTMLElement.h"
 #include "HTMLMediaElement.h"
 #include "HTMLVideoElement.h"
@@ -79,8 +81,10 @@
 #include "VideoTrackList.h"
 #include "VoidCallback.h"
 #include <JavaScriptCore/JSCJSValueInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/Function.h>
 #include <wtf/JSONValues.h>
+#include <wtf/MathExtras.h>
 #include <wtf/Scope.h>
 #include <wtf/UUID.h>
 #include <wtf/text/TextStream.h>
@@ -102,12 +106,6 @@ const AtomString& MediaControlsHost::forcedOnlyKeyword()
 static const AtomString& alwaysOnKeyword()
 {
     static MainThreadNeverDestroyed<const AtomString> alwaysOn("always-on"_s);
-    return alwaysOn;
-}
-
-static const AtomString& manualKeyword()
-{
-    static MainThreadNeverDestroyed<const AtomString> alwaysOn("manual"_s);
     return alwaysOn;
 }
 
@@ -221,7 +219,7 @@ AtomString MediaControlsHost::captionDisplayMode() const
     case CaptionUserPreferences::CaptionDisplayMode::AlwaysOn:
         return alwaysOnKeyword();
     case CaptionUserPreferences::CaptionDisplayMode::Manual:
-        return manualKeyword();
+        return manualAtom();
     default:
         ASSERT_NOT_REACHED();
         return emptyAtom();
@@ -410,6 +408,38 @@ void MediaControlsHost::spatialCameraDidMove(double yaw, double pitch, double fi
         videoElement->spatialCameraDidMove(yaw, pitch, fieldOfView);
 }
 
+void MediaControlsHost::setSpatialVideoRendererActive(bool active)
+{
+    if (RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement))
+        videoElement->setSpatialVideoRendererActive(active);
+}
+
+void MediaControlsHost::projectionFrameDidRender(HTMLCanvasElement& canvas)
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    if (!videoElement)
+        return;
+    videoElement->projectionFrameDidRender(canvas);
+}
+
+void MediaControlsHost::projectionRendererDidStop()
+{
+    if (RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement))
+        videoElement->projectionRendererDidStop();
+}
+
+int MediaControlsHost::projectionViewportWidth() const
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    return videoElement ? clampTo<int>(videoElement->projectionViewportSize().width()) : 0;
+}
+
+int MediaControlsHost::projectionViewportHeight() const
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    return videoElement ? clampTo<int>(videoElement->projectionViewportSize().height()) : 0;
+}
+
 bool MediaControlsHost::isAVExperienceControllerFullscreenEnabled() const
 {
 #if HAVE(AVEXPERIENCECONTROLLER)
@@ -490,11 +520,6 @@ String MediaControlsHost::generateUUID()
     return createVersion4UUIDString();
 }
 
-Vector<String, 2> MediaControlsHost::shadowRootStyleSheets() const
-{
-    return RenderTheme::singleton().mediaControlsStyleSheets(protect(m_mediaElement));
-}
-
 String MediaControlsHost::base64StringForIconNameAndType(const String& iconName, const String& iconType)
 {
     return RenderTheme::singleton().mediaControlsBase64StringForIconNameAndType(iconName, iconType);
@@ -525,7 +550,7 @@ private:
 
     void populateContextMenu(ContextMenu* menu) override
     {
-        for (auto& item : m_items)
+        for (auto& item : borrow(m_items))
             menu->appendItem(item);
     }
 
@@ -548,12 +573,12 @@ private:
         m_items.clear();
     }
 
-    ContextMenuContext::Type LEGACY_NODELETE contextMenuContextType() override
+    NODELETE ContextMenuContext::Type contextMenuContextType() override
     {
         return ContextMenuContext::Type::MediaControls;
     }
 
-    void LEGACY_NODELETE prepareContext(ContextMenuContext& context) override
+    NODELETE void prepareContext(ContextMenuContext& context) override
     {
         context.setMediaElementIdentifier(m_identifier);
     }
@@ -566,7 +591,7 @@ private:
 
 class MediaControlsContextMenuEventListener final : public EventListener {
 public:
-    static Ref<MediaControlsContextMenuEventListener> LEGACY_NODELETE create(Ref<MediaControlsContextMenuProvider>&& contextMenuProvider)
+    NODELETE static Ref<MediaControlsContextMenuEventListener> create(Ref<MediaControlsContextMenuProvider>&& contextMenuProvider)
     {
         return adoptRef(*new MediaControlsContextMenuEventListener(WTF::move(contextMenuProvider)));
     }
@@ -730,7 +755,7 @@ auto MediaControlsHost::mediaControlsContextMenuItems(String&& optionsJSONString
                 subtitleMenuItems.append(createSeparator());
 
                 Vector<MenuItem> languages;
-                for (auto& textTrack : sortedTextTracks) {
+                for (auto& textTrack : borrow(sortedTextTracks)) {
                     if (textTrack.ptr() == &TextTrack::captionMenuOffItemSingleton()
                         || textTrack.ptr() == &TextTrack::captionMenuOnItemSingleton()
                         || textTrack.ptr() == &TextTrack::captionMenuAutomaticItemSingleton())
@@ -883,7 +908,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
             },
 #endif // ENABLE(VIDEO_PRESENTATION_MODE)
             [&] (Ref<AudioTrack>& selectedAudioTrack) {
-                for (auto& track : idMap.values()) {
+                for (auto& track : borrow(idMap).values()) {
                     if (auto* audioTrack = std::get_if<Ref<AudioTrack>>(&track))
                         (*audioTrack)->setEnabled(*audioTrack == selectedAudioTrack);
                 }
@@ -892,7 +917,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
                 protectedThis->savePreviouslySelectedTextTrackIfNecessary();
                 if (selectedTextTrack.ptr() != &TextTrack::captionMenuOnItemSingleton()
                     && selectedTextTrack.ptr() != &TextTrack::captionMenuOffItemSingleton()) {
-                    for (auto& track : idMap.values()) {
+                    for (auto& track : borrow(idMap).values()) {
                         if (auto* textTrack = std::get_if<Ref<TextTrack>>(&track))
                             (*textTrack)->setMode(TextTrack::Mode::Disabled);
                     }

@@ -32,19 +32,17 @@
 #include "HeapSnapshot.h"
 #include "JSCInlines.h"
 #include "JSCast.h"
+#include "MarkedSpace.h"
 #include "PreventCollectionScope.h"
 #include "VM.h"
 #include <wtf/HexNumber.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/UniquedStringImpl.h>
 
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(HeapSnapshotBuilder);
-
-NodeIdentifier HeapSnapshotBuilder::nextAvailableObjectIdentifier = 1;
-NodeIdentifier HeapSnapshotBuilder::getNextObjectIdentifier() { return nextAvailableObjectIdentifier++; }
-void HeapSnapshotBuilder::resetNextAvailableObjectIdentifier() { HeapSnapshotBuilder::nextAvailableObjectIdentifier = 1; }
 
 HeapSnapshotBuilder::HeapSnapshotBuilder(HeapProfiler& profiler, SnapshotType type)
     : HeapAnalyzer()
@@ -81,6 +79,33 @@ void HeapSnapshotBuilder::buildSnapshot()
         m_snapshot->finalize();
     }
     m_profiler.appendSnapshot(WTF::move(m_snapshot));
+
+    VM& vm = m_profiler.vm();
+    m_builtSnapshot = m_profiler.mostRecentSnapshot();
+    m_markingVersionAtBuild = vm.heap.objectSpace().markingVersion();
+    m_edenVersionAtBuild = vm.heap.objectSpace().edenVersion();
+    m_outermostEntryCountAtBuild = vm.outermostEntryCount();
+    m_wasVMEnteredAtBuild = vm.isEntered();
+}
+
+bool HeapSnapshotBuilder::isSnapshotOfCurrentHeap() const
+{
+    if (m_hasConsumedEdges)
+        return false;
+
+    if (!m_builtSnapshot || m_profiler.mostRecentSnapshot() != m_builtSnapshot)
+        return false;
+
+    // Every garbage collection advances one of these versions.
+    VM& vm = m_profiler.vm();
+    if (vm.heap.objectSpace().markingVersion() != m_markingVersionAtBuild || vm.heap.objectSpace().edenVersion() != m_edenVersionAtBuild)
+        return false;
+
+    // While the VM is entered, JavaScript can run without a new outermost entry.
+    if (m_wasVMEnteredAtBuild || vm.isEntered())
+        return false;
+
+    return vm.outermostEntryCount() == m_outermostEntryCountAtBuild;
 }
 
 void HeapSnapshotBuilder::analyzeNode(JSCell* cell)
@@ -97,7 +122,7 @@ void HeapSnapshotBuilder::analyzeNode(JSCell* cell)
     auto addResult = m_appendedCells.add(cell);
     if (!addResult.isNewEntry)
         return;
-    m_snapshot->appendNode(HeapSnapshotNode(cell, getNextObjectIdentifier()));
+    m_snapshot->appendNode(HeapSnapshotNode(cell, m_profiler.takeNextObjectIdentifier()));
 }
 
 void HeapSnapshotBuilder::analyzeEdge(JSCell* from, JSCell* to, RootMarkReason rootMarkReason)
@@ -330,35 +355,99 @@ String HeapSnapshotBuilder::descriptionForNode(const HeapSnapshotNode& node)
     return emptyString();
 }
 
-String HeapSnapshotBuilder::json()
+void HeapSnapshotBuilder::allowReachableNodes(HashMap<JSCell*, NodeIdentifier>& allowedNodeIdentifiers, HashMap<JSCell*, NodeIdentifier>&& nodeIdentifiersAllowedIfReachable)
 {
-    StringPrintStream string;
-    dumpToStream(string);
-    if (m_hasOverflowed)
-        return { };
-    return string.tryToString().value_or(String());
+    ASSERT(m_client);
+
+    Vector<JSCell*> reachedCells;
+    auto reach = [&](JSCell* cell) {
+        auto iterator = nodeIdentifiersAllowedIfReachable.find(cell);
+        if (iterator == nodeIdentifiersAllowedIfReachable.end())
+            return;
+
+        HeapSnapshotNode node { cell, iterator->value };
+        nodeIdentifiersAllowedIfReachable.remove(iterator);
+        allowedNodeIdentifiers.add(cell, node.identifier);
+        m_client->heapSnapshotBuilderDidIncludeReachableNode(*this, node);
+        reachedCells.append(cell);
+    };
+
+    using CellEdge = std::pair<JSCell*, JSCell*>;
+    Vector<CellEdge> edgesFromUnreachedNodes;
+    for (auto& edge : m_edges) {
+        // Don't let a root edge make a node reachable.
+        // FIXME: <https://webkit.org/b/336464> A cell of no realm that only roots hold is in no frame target's snapshot.
+        if (!edge.from.cell || !nodeIdentifiersAllowedIfReachable.contains(edge.to.cell))
+            continue;
+
+        if (allowedNodeIdentifiers.contains(edge.from.cell))
+            reach(edge.to.cell);
+        else if (nodeIdentifiersAllowedIfReachable.contains(edge.from.cell))
+            edgesFromUnreachedNodes.append({ edge.from.cell, edge.to.cell });
+    }
+
+    std::ranges::sort(edgesFromUnreachedNodes, std::ranges::less { }, &CellEdge::first);
+
+    while (!reachedCells.isEmpty()) {
+        auto edges = std::ranges::equal_range(edgesFromUnreachedNodes, reachedCells.takeLast(), std::ranges::less { }, &CellEdge::first);
+        for (auto& edge : edges)
+            reach(edge.second);
+    }
 }
 
-void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
+String HeapSnapshotBuilder::json(KeepEdges keepEdges)
 {
+    StringPrintStream string;
+    dumpToStream(string, keepEdges);
+    if (m_hasOverflowed)
+        return { };
+    return string.tryToString().value_or(nullptr);
+}
+
+void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges keepEdges)
+{
+    ASSERT(!m_hasConsumedEdges);
+
     VM& vm = m_profiler.vm();
     DeferGCForAWhile deferGC(vm);
 
-    // Build a node to identifier map of allowed nodes to use when serializing edges.
-    UncheckedKeyHashMap<JSCell*, NodeIdentifier> allowedNodeIdentifiers;
+    m_hasOverflowed = false;
+
+    // Decide every allowed node before serializing any, since the reachable ones depend on the edges.
+    HashMap<JSCell*, NodeIdentifier> allowedNodeIdentifiers;
+    {
+        HashMap<JSCell*, NodeIdentifier> nodeIdentifiersAllowedIfReachable;
+        for (HeapSnapshot* snapshot = m_profiler.mostRecentSnapshot(); snapshot; snapshot = snapshot->previous()) {
+            for (auto& node : snapshot->m_nodes) {
+                switch (m_client ? m_client->heapSnapshotBuilderNodeInclusion(*this, node) : Client::NodeInclusion::Include) {
+                case Client::NodeInclusion::Include:
+                    allowedNodeIdentifiers.add(node.cell, node.identifier);
+                    break;
+                case Client::NodeInclusion::IncludeIfReachable:
+                    nodeIdentifiersAllowedIfReachable.add(node.cell, node.identifier);
+                    break;
+                case Client::NodeInclusion::Ignore:
+                    break;
+                }
+            }
+        }
+
+        if (!nodeIdentifiersAllowedIfReachable.isEmpty())
+            allowReachableNodes(allowedNodeIdentifiers, WTF::move(nodeIdentifiersAllowedIfReachable));
+    }
 
     // Build a list of used class names.
-    UncheckedKeyHashMap<String, unsigned> classNameIndexes;
+    HashMap<String, unsigned> classNameIndexes;
     classNameIndexes.set("<root>"_s, 0);
     unsigned nextClassNameIndex = 1;
 
     // Build a list of labels (this is just a string table).
-    UncheckedKeyHashMap<String, unsigned> labelIndexes;
+    HashMap<String, unsigned> labelIndexes;
     labelIndexes.set(emptyString(), 0);
     unsigned nextLabelIndex = 1;
 
     // Build a list of used edge names.
-    UncheckedKeyHashMap<UniquedStringImpl*, unsigned> edgeNameIndexes;
+    HashMap<UniquedStringImpl*, unsigned> edgeNameIndexes;
     unsigned nextEdgeNameIndex = 0;
 
     auto printJSONString = [&](const auto& value) {
@@ -368,16 +457,11 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
         if (json.hasOverflowed()) [[unlikely]]
             m_hasOverflowed = true;
         else
-            out.print(json.toString().utf8());
+            out.print(makeUTF8CString(json.toString()));
     };
 
     auto appendNodeJSON = [&] (const HeapSnapshotNode& node) {
-        if (m_client && m_client->heapSnapshotBuilderIgnoreNode(*this, node.cell))
-            return;
-
         unsigned flags = 0;
-
-        allowedNodeIdentifiers.set(node.cell, node.identifier);
 
         String className = node.cell->classInfo()->className;
         if (node.cell->isObject() && className == JSObject::info()->className) {
@@ -389,7 +473,7 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
             JSObject* object = asObject(node.cell);
             if (JSGlobalObject* globalObject = object->realmMayBeNull()) {
                 PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
-                if (!object->getOwnPropertySlot(object, globalObject, vm.propertyNames->constructor, slot))
+                if (!object->getOwnPropertySlot(object, globalObject, Identifiers::constructorAtom(), slot))
                     className = JSObject::calculatedClassName(object);
             }
         }
@@ -498,8 +582,10 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
         out.print("0,0,0,0"_s);
 
     for (HeapSnapshot* snapshot = m_profiler.mostRecentSnapshot(); snapshot; snapshot = snapshot->previous()) {
-        for (auto& node : snapshot->m_nodes)
-            appendNodeJSON(node);
+        for (auto& node : snapshot->m_nodes) {
+            if (allowedNodeIdentifiers.contains(node.cell))
+                appendNodeJSON(node);
+        }
     }
     out.print(']');
 
@@ -522,7 +608,7 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
     // Process edges.
     // Replace pointers with identifiers.
     // Remove any edges that we won't need.
-    m_edges.removeAllMatching([&] (HeapSnapshotEdge& edge) {
+    auto replaceCellsWithIdentifiers = [&](HeapSnapshotEdge& edge) {
         // If the from cell is null, this means a <root> edge.
         if (!edge.from.cell)
             edge.from.identifier = 0;
@@ -533,7 +619,7 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
                     if (Options::verboseHeapSnapshotLogging())
                         WTFLogAlways("Failed to find node for from-edge cell %p", edge.from.cell);
                 }
-                return true;
+                return false;
             }
             edge.from.identifier = fromLookup->value;
         }
@@ -547,27 +633,50 @@ void HeapSnapshotBuilder::dumpToStream(PrintStream& out)
                     if (Options::verboseHeapSnapshotLogging())
                         WTFLogAlways("Failed to find node for to-edge cell %p", edge.to.cell);
                 }
-                return true;
+                return false;
             }
             edge.to.identifier = toLookup->value;
         }
 
-        return false;
-    });
+        return true;
+    };
+
+    Vector<HeapSnapshotEdge> keptEdges;
+    if (keepEdges == KeepEdges::Yes) {
+        bool needsEdgeNames = !m_hasEdgeNamesForLaterSerializations;
+        m_hasEdgeNamesForLaterSerializations = true;
+        for (auto& edge : m_edges) {
+            if (needsEdgeNames && (edge.type == EdgeType::Property || edge.type == EdgeType::Variable))
+                m_edgeNamesForLaterSerializations.add(edge.u.name);
+
+            HeapSnapshotEdge allowedEdge = edge;
+            if (replaceCellsWithIdentifiers(allowedEdge))
+                keptEdges.append(allowedEdge);
+        }
+    } else {
+        m_edges.removeAllMatching([&](HeapSnapshotEdge& edge) {
+            return !replaceCellsWithIdentifiers(edge);
+        });
+        m_hasConsumedEdges = true;
+    }
 
     allowedNodeIdentifiers.clear();
-    m_edges.shrinkToFit();
+    if (keepEdges == KeepEdges::No)
+        m_edges.shrinkToFit();
+
+    auto& edges = keepEdges == KeepEdges::Yes ? keptEdges : m_edges;
 
     // Sort edges based on from identifier.
-    std::ranges::sort(m_edges, [&](const auto& a, const auto& b) {
+    std::ranges::sort(edges, [&](const auto& a, const auto& b) {
         return a.from.identifier < b.from.identifier;
     });
 
     // edges
     out.print(",\"edges\":["_s);
-    for (auto& edge : m_edges)
+    for (auto& edge : edges)
         appendEdgeJSON(edge);
     out.print(']');
+    keptEdges.clear();
 
     // edge types
     out.print(",\"edgeTypes\":[\""_s, edgeTypeToString(EdgeType::Internal), "\",\""_s, edgeTypeToString(EdgeType::Property), "\",\""_s, edgeTypeToString(EdgeType::Index), "\",\""_s, edgeTypeToString(EdgeType::Variable), "\"]"_s);

@@ -26,9 +26,8 @@
 #include "config.h"
 #include "InspectorShaderProgram.h"
 
-#include "GPUComputePipeline.h"
-#include "GPURenderPipeline.h"
 #include "InspectorCanvas.h"
+#include "InspectorObjectIdentifier.h"
 #include "JSExecState.h"
 #include "ScriptExecutionContext.h"
 #include "WebGLProgram.h"
@@ -36,11 +35,15 @@
 #include "WebGLSampler.h"
 #include "WebGLShader.h"
 #include <JavaScriptCore/ConsoleMessage.h>
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/ScriptCallStack.h>
 #include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/text/MakeString.h>
+
+#if ENABLE(WEBGPU)
+#include "GPUComputePipeline.h"
+#include "GPURenderPipeline.h"
+#endif
 
 namespace WebCore {
 
@@ -54,7 +57,7 @@ Ref<InspectorShaderProgram> InspectorShaderProgram::create(WebGLProgram& program
 }
 
 InspectorShaderProgram::InspectorShaderProgram(WebGLProgram& program, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("program:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("program:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(program)
 {
@@ -62,6 +65,8 @@ InspectorShaderProgram::InspectorShaderProgram(WebGLProgram& program, InspectorC
 }
 
 #endif // ENABLE(WEBGL)
+
+#if ENABLE(WEBGPU)
 
 Ref<InspectorShaderProgram> InspectorShaderProgram::create(GPUComputePipeline& pipeline, InspectorCanvas& inspectorCanvas)
 {
@@ -74,7 +79,7 @@ Ref<InspectorShaderProgram> InspectorShaderProgram::create(GPURenderPipeline& pi
 }
 
 InspectorShaderProgram::InspectorShaderProgram(GPUComputePipeline& pipeline, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("pipeline:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("pipeline:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(pipeline)
 {
@@ -82,12 +87,14 @@ InspectorShaderProgram::InspectorShaderProgram(GPUComputePipeline& pipeline, Ins
 }
 
 InspectorShaderProgram::InspectorShaderProgram(GPURenderPipeline& pipeline, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("pipeline:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("pipeline:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(pipeline)
 {
     ASSERT(inspectorCanvas.deviceContext());
 }
+
+#endif // ENABLE(WEBGPU)
 
 #if ENABLE(WEBGL)
 
@@ -98,6 +105,8 @@ WebGLProgram* InspectorShaderProgram::program() const
 }
 
 #endif // ENABLE(WEBGL)
+
+#if ENABLE(WEBGPU)
 
 GPUComputePipeline* InspectorShaderProgram::computePipeline() const
 {
@@ -111,9 +120,11 @@ GPURenderPipeline* InspectorShaderProgram::renderPipeline() const
     return pipeline ? pipeline->ptr() : nullptr;
 }
 
+#endif // ENABLE(WEBGPU)
+
 #if ENABLE(WEBGL)
 
-static RefPtr<WebGLShader> LEGACY_NODELETE shaderForType(WebGLProgram& program, Inspector::Protocol::Canvas::ShaderType shaderType)
+NODELETE static RefPtr<WebGLShader> shaderForType(WebGLProgram& program, Inspector::Protocol::Canvas::ShaderType shaderType)
 {
     switch (shaderType) {
     case Inspector::Protocol::Canvas::ShaderType::Fragment:
@@ -133,6 +144,8 @@ static RefPtr<WebGLShader> LEGACY_NODELETE shaderForType(WebGLProgram& program, 
 
 #endif // ENABLE(WEBGL)
 
+#if ENABLE(WEBGL) || ENABLE(WEBGPU)
+
 String InspectorShaderProgram::requestShaderSource(Inspector::Protocol::Canvas::ShaderType shaderType)
 {
     return WTF::switchOn(m_program
@@ -143,6 +156,7 @@ String InspectorShaderProgram::requestShaderSource(Inspector::Protocol::Canvas::
             return shader ? shader->getSource() : nullString();
         }
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
         , [&](const WeakRef<GPUComputePipeline>& weakPipeline) {
             Ref pipeline = weakPipeline.get();
             return shaderType == Inspector::Protocol::Canvas::ShaderType::Compute ? pipeline->shaderSource() : nullString();
@@ -161,6 +175,7 @@ String InspectorShaderProgram::requestShaderSource(Inspector::Protocol::Canvas::
             ASSERT_NOT_REACHED();
             return nullString();
         }
+#endif // ENABLE(WEBGPU)
     );
 }
 
@@ -204,6 +219,7 @@ void InspectorShaderProgram::updateShader(Inspector::Protocol::Canvas::ShaderTyp
             completionHandler(true);
         }
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
         , [&](const WeakRef<GPUComputePipeline>& weakPipeline) {
             Ref pipeline = weakPipeline.get();
             switch (shaderType) {
@@ -250,6 +266,7 @@ void InspectorShaderProgram::updateShader(Inspector::Protocol::Canvas::ShaderTyp
 
             RELEASE_ASSERT_NOT_REACHED();
         }
+#endif // ENABLE(WEBGPU)
     );
 }
 
@@ -262,11 +279,13 @@ bool InspectorShaderProgram::setDisabled(bool disabled)
             return true;
         }
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
         , [](const WeakRef<GPUComputePipeline>&) { return false; }
         , [&](const WeakRef<GPURenderPipeline>&) {
             m_disabled = disabled;
             return true;
         }
+#endif // ENABLE(WEBGPU)
     );
 }
 
@@ -276,19 +295,49 @@ bool InspectorShaderProgram::setHighlighted(bool highlighted)
 #if ENABLE(WEBGL)
         , [](const WeakRef<WebGLProgram>&) { return true; }
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
         , [](const WeakRef<GPUComputePipeline>&) { return false; }
         , [](const WeakRef<GPURenderPipeline>& weakPipeline) {
             return !weakPipeline->fragmentShaderSource().isNull();
         }
+#endif // ENABLE(WEBGPU)
     );
     if (!supported)
         return false;
 
     m_highlighted = highlighted;
+#if ENABLE(WEBGPU)
     if (!highlighted)
         invalidateRenderPipelinesForHighlighting();
+#endif
     return true;
 }
+
+#else
+
+String InspectorShaderProgram::requestShaderSource(Inspector::Protocol::Canvas::ShaderType)
+{
+    return nullString();
+}
+
+void InspectorShaderProgram::updateShader(Inspector::Protocol::Canvas::ShaderType, const String&, CompletionHandler<void(bool)>&& completionHandler)
+{
+    completionHandler(false);
+}
+
+bool InspectorShaderProgram::setDisabled(bool)
+{
+    return false;
+}
+
+bool InspectorShaderProgram::setHighlighted(bool)
+{
+    return false;
+}
+
+#endif // ENABLE(WEBGL) || ENABLE(WEBGPU)
+
+#if ENABLE(WEBGPU)
 
 void InspectorShaderProgram::invalidateRenderPipelinesForHighlighting()
 {
@@ -349,15 +398,19 @@ RefPtr<WebGPU::RenderPipeline> InspectorShaderProgram::renderPipelineForHighligh
     return nullptr;
 }
 
+#endif // ENABLE(WEBGPU)
+
 Ref<Inspector::Protocol::Canvas::ShaderProgram> InspectorShaderProgram::buildObjectForShaderProgram()
 {
     auto programType = Inspector::Protocol::Canvas::ProgramType::Render;
     bool sharesVertexFragmentShader = false;
     String name;
+#if ENABLE(WEBGL) || ENABLE(WEBGPU)
     WTF::switchOn(m_program
 #if ENABLE(WEBGL)
         , [](const WeakRef<WebGLProgram>&) { }
 #endif // ENABLE(WEBGL)
+#if ENABLE(WEBGPU)
         , [&](const WeakRef<GPUComputePipeline>& weakPipeline) {
             Ref pipeline = weakPipeline.get();
 
@@ -376,8 +429,11 @@ Ref<Inspector::Protocol::Canvas::ShaderProgram> InspectorShaderProgram::buildObj
 
             name = pipeline->label();
         }
+#endif // ENABLE(WEBGPU)
     );
+#endif // ENABLE(WEBGL) || ENABLE(WEBGPU)
     auto payload = Inspector::Protocol::Canvas::ShaderProgram::create()
+
         .setProgramId(m_identifier)
         .setProgramType(programType)
         .setCanvasId(m_canvas->identifier())

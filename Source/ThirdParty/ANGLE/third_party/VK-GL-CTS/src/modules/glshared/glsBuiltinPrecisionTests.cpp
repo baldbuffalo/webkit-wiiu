@@ -652,22 +652,35 @@ public:
     template <typename T>
     void bind(const Variable<T> &variable, const typename Traits<T>::IVal &value)
     {
-        uint8_t *const data = new uint8_t[sizeof(value)];
-
-        deMemcpy(data, &value, sizeof(value));
-        de::insert(m_map, variable.getName(), SharedPtr<uint8_t>(data, de::ArrayDeleter<uint8_t>()));
+        de::insert(m_map, variable.getName(), SharedPtr<ValueBase>(new Value<typename Traits<T>::IVal>(value)));
     }
 
     template <typename T>
     typename Traits<T>::IVal &lookup(const Variable<T> &variable) const
     {
-        uint8_t *const data = de::lookup(m_map, variable.getName()).get();
+        ValueBase *const value = de::lookup(m_map, variable.getName()).get();
 
-        return *reinterpret_cast<typename Traits<T>::IVal *>(data);
+        return static_cast<Value<typename Traits<T>::IVal> *>(value)->value;
     }
 
 private:
-    map<string, SharedPtr<uint8_t>> m_map;
+    // Type-erased holders, so values are copied with their own constructors instead of as raw bytes.
+    struct ValueBase
+    {
+        virtual ~ValueBase() = default;
+    };
+
+    template <typename V>
+    struct Value : public ValueBase
+    {
+        explicit Value(const V &value_) : value(value_)
+        {
+        }
+
+        V value;
+    };
+
+    map<string, SharedPtr<ValueBase>> m_map;
 };
 
 /*--------------------------------------------------------------------*//*!
@@ -1946,7 +1959,8 @@ protected:
     DoubleFunc2 &m_func;
 };
 
-class InfixOperator : public FloatFunc2
+// Printed as an infix operator: (a op b).
+class InfixFunc2 : public FloatFunc2
 {
 protected:
     virtual string getSymbol(void) const = 0;
@@ -1955,7 +1969,12 @@ protected:
     {
         os << "(" << *args[0] << " " << getSymbol() << " " << *args[1] << ")";
     }
+};
 
+// An infix operator with a correctly rounded result, like GLSL +, - and *.
+class InfixOperator : public InfixFunc2
+{
+protected:
     Interval applyPoint(const EvalContext &ctx, double x, double y) const
     {
         const double exact = this->applyExact(x, y);
@@ -2157,7 +2176,8 @@ protected:
     }
 };
 
-class Div : public InfixOperator
+// Not an InfixOperator: GLSL division is accurate to 2.5 ULP, not correctly rounded.
+class Div : public InfixFunc2
 {
 public:
     string getName(void) const
@@ -3067,7 +3087,8 @@ public:
 
     void doPrint(ostream &os, const BaseArgExprs &args) const
     {
-        Func<Sig>::doPrint(os, args);
+        // Printed as a function call, matrixCompMult(a, b), not as Mul's infix operator.
+        os << getName() << "(" << *args[0] << ", " << *args[1] << ")";
     }
 };
 

@@ -50,18 +50,18 @@ public:
 
     JS_EXPORT_PRIVATE ~ScriptCallStack();
 
-    JS_EXPORT_PRIVATE const ScriptCallFrame& LEGACY_NODELETE at(size_t) const;
-    JS_EXPORT_PRIVATE size_t LEGACY_NODELETE size() const;
+    NODELETE JS_EXPORT_PRIVATE const ScriptCallFrame& at(size_t) const;
+    NODELETE JS_EXPORT_PRIVATE size_t size() const;
     bool truncated() const { return m_truncated; }
 
-    const RefPtr<AsyncStackTrace>& parentStackTrace() const { return m_parentStackTrace; }
+    const RefPtr<AsyncStackTrace>& parentStackTrace() const LIFETIME_BOUND { return m_parentStackTrace; }
     void removeParentStackTrace();
 
     JS_EXPORT_PRIVATE const ScriptCallFrame* firstNonNativeCallFrame() const;
 
     void append(const ScriptCallFrame&);
 
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isEqual(ScriptCallStack*) const;
+    NODELETE JS_EXPORT_PRIVATE bool isEqual(ScriptCallStack*) const;
 
     Ref<JSON::ArrayOf<Protocol::Console::CallFrame>> buildInspectorArray() const;
     JS_EXPORT_PRIVATE Ref<Protocol::Console::StackTrace> buildInspectorObject() const;

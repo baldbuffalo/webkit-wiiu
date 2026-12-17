@@ -102,7 +102,7 @@ void Connection::readEventHandler()
             DWORD error = ::GetLastError();
             switch (error) {
             case ERROR_BROKEN_PIPE:
-                connectionDidClose();
+                close();
                 return;
             case ERROR_MORE_DATA: {
                 // Read the rest of the message out of the pipe.
@@ -111,7 +111,7 @@ void Connection::readEventHandler()
                 if (!::PeekNamedPipe(m_connectionPipe, 0, 0, 0, 0, &bytesToRead)) {
                     DWORD error = ::GetLastError();
                     if (error == ERROR_BROKEN_PIPE) {
-                        connectionDidClose();
+                        close();
                         return;
                     }
                     ASSERT_NOT_REACHED();
@@ -157,7 +157,7 @@ void Connection::readEventHandler()
         if (!::PeekNamedPipe(m_connectionPipe, 0, 0, 0, 0, &bytesToRead)) {
             DWORD error = ::GetLastError();
             if (error == ERROR_BROKEN_PIPE) {
-                connectionDidClose();
+                close();
                 return;
             }
             ASSERT_NOT_REACHED();
@@ -198,7 +198,7 @@ void Connection::readEventHandler()
         }
 
         if (error == ERROR_BROKEN_PIPE) {
-            connectionDidClose();
+            close();
             return;
         }
 
@@ -221,7 +221,7 @@ void Connection::writeEventHandler()
             return;
         }
         if (error == ERROR_BROKEN_PIPE) {
-            connectionDidClose();
+            close();
             return;
         }
         ASSERT_NOT_REACHED();
@@ -267,12 +267,30 @@ void Connection::platformOpen()
     invokeReadEventHandler();
 }
 
+auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) -> Vector<OutgoingMessage, 1>
+{
+    Vector<OutgoingMessage, 1> messages;
+    messages.append(WTF::move(encoder));
+    return messages;
+}
+
 bool Connection::platformCanSendOutgoingMessages() const
+{
+    return m_isConnected && !platformHasMessageInFlight();
+}
+
+auto Connection::platformSendOutgoingMessage(OutgoingMessage& message) -> PlatformSendResult
+{
+    sendOutgoingMessage(WTF::move(message));
+    return PlatformSendResult::Done;
+}
+
+bool Connection::platformHasMessageInFlight() const
 {
     // We only allow sending one asynchronous message at a time. If we wanted to send more than one
     // at once, we'd have to use multiple OVERLAPPED structures and hold onto multiple pending
     // MessageEncoders (one of each for each simultaneous asynchronous message).
-    return !m_pendingWriteEncoder;
+    return !!m_pendingWriteEncoder;
 }
 
 bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
@@ -298,7 +316,7 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
 
     if (error == ERROR_NO_DATA) {
         // The pipe is being closed.
-        connectionDidClose();
+        close();
         return false;
     }
 
@@ -311,7 +329,7 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
     // before the write completes.
     m_pendingWriteEncoder = encoder.moveToUniquePtr();
 
-    // We can only send one asynchronous message at a time (see comment in platformCanSendOutgoingMessages).
+    // We can only send one asynchronous message at a time (see comment in platformHasMessageInFlight).
     return false;
 }
 

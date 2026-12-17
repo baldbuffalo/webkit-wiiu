@@ -4,30 +4,25 @@
  * Portions are Copyright (C) 2017-2021 Mozilla Corporation.
  *
  * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are
- * met:
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
  *
- *     * Redistributions of source code must retain the above copyright
- * notice, this list of conditions and the following disclaimer.
- *     * Redistributions in binary form must reproduce the above
- * copyright notice, this list of conditions and the following disclaimer
- * in the documentation and/or other materials provided with the
- * distribution.
- *     * Neither the name of Google Inc. nor the names of its
- * contributors may be used to endorse or promote products derived from
- * this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
- * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
- * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include "config.h"
@@ -990,7 +985,8 @@ TEST(NativePromise, MoveOnlyType)
         });
 }
 
-// A WTFString can be directly returned by a producer. More generically, so long as an object implements an `isolatedCopy()` method, it will be automatically called.
+// Strings are shared across threads, so a WTFString can be directly returned by a producer. Other objects are copied automatically if they
+// implement an `isolatedCopy()` method.
 TEST(NativePromise, WTFString)
 {
     using MyPromise = NativePromise<String, String>;
@@ -1013,20 +1009,17 @@ TEST(NativePromise, WTFString)
         [queue](MyPromise::Result&& val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_EQ(String("hello"_s), val.value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
         });
 
     MyPromise::createAndReject("error"_s)->whenSettled(queue,
         [queue](MyPromise::Result&& val) {
             EXPECT_FALSE(val.has_value());
             EXPECT_EQ(String("error"_s), val.error());
-            EXPECT_TRUE(val.error().isSafeToSendToAnotherThread());
         });
 
     MyPromise::createAndResolve(String("hello"_s))->then(queue,
         [](String&& val) {
             EXPECT_EQ(String("hello"_s), val);
-            EXPECT_TRUE(val.isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1036,7 +1029,6 @@ TEST(NativePromise, WTFString)
     MyPromise::createAndResolve(String("hello"_s))->then(queue,
         [](const String& val) {
             EXPECT_EQ(String("hello"_s), val);
-            EXPECT_TRUE(val.isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1046,7 +1038,6 @@ TEST(NativePromise, WTFString)
     MyPromise::createAndResolve(AtomString("hello"_s))->then(queue,
         [](String&& val) {
             EXPECT_EQ(String("hello"_s), val);
-            EXPECT_TRUE(val.isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1055,7 +1046,6 @@ TEST(NativePromise, WTFString)
     MyPromise::createAndResolve(AtomString("hello"_s))->then(queue,
         [](const String& val) {
             EXPECT_EQ(String("hello"_s), val);
-            EXPECT_TRUE(val.isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1064,7 +1054,6 @@ TEST(NativePromise, WTFString)
     MyPromise::createAndResolve(AtomString("hello"_s))->then(queue,
         [](String val) {
             EXPECT_EQ(String("hello"_s), val);
-            EXPECT_TRUE(val.isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1073,56 +1062,48 @@ TEST(NativePromise, WTFString)
     MyPromise::createAndResolve(String("hello"_s))->whenSettled(queue,
         [](MyPromise::Result&& val) {
             EXPECT_TRUE(val.has_value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("hello"_s), val.value());
         });
 
     MyPromise::createAndResolve(String("hello"_s))->whenSettled(queue,
         [](MyPromise::Result val) {
             EXPECT_TRUE(val.has_value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("hello"_s), val.value());
         });
 
     MyPromise::createAndResolve(String("hello"_s))->whenSettled(queue,
         [](const MyPromise::Result& val) {
             EXPECT_TRUE(val.has_value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("hello"_s), val.value());
         });
 
     MyPromise::createAndReject(String("error"_s))->whenSettled(queue,
         [](MyPromise::Result&& val) {
             EXPECT_FALSE(val.has_value());
-            EXPECT_TRUE(val.error().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("error"_s), val.error());
         });
 
     MyPromise::createAndResolve(AtomString("hello"_s))->whenSettled(queue,
         [](MyPromise::Result&& val) {
             EXPECT_TRUE(val.has_value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("hello"_s), val.value());
             return MyPromise::createAndSettle(WTF::move(val));
         })->whenSettled(queue2,
             [](MyPromise::Result val) {
                 EXPECT_TRUE(val.has_value());
-                EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
                 EXPECT_EQ(String("hello"_s), val.value());
             });
 
     MyPromise::createAndResolve(AtomString("hello"_s))->whenSettled(queue,
         [queue](MyPromise::Result val) {
             EXPECT_TRUE(val.has_value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("hello"_s), val.value());
             queue->beginShutdown();
-            // Don't move the result to make sure we get a new isolatedCopy.
+            // Don't move the result, so that the next promise shares it.
             return MyPromise::createAndSettle(val);
         })->whenSettled(queue2,
             [queue2](MyPromise::Result val) {
                 EXPECT_TRUE(val.has_value());
-                EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
                 EXPECT_EQ(String("hello"_s), val.value());
                 queue2->beginShutdown();
             });
@@ -1150,7 +1131,6 @@ TEST(NativePromise, WTFStringWithDelayedResolve)
             promise->whenSettled(queue1,
                 [queue1](MyPromise::Result val) {
                     EXPECT_TRUE(val.has_value());
-                    EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
                     EXPECT_EQ(String("hello"_s), val.value());
                     queue1->beginShutdown();
                 });
@@ -1168,31 +1148,26 @@ TEST(NativePromise, NonExclusiveWithCrossThreadCopy)
     {
         AutoWorkQueue awq;
         auto queue = awq.queue();
-        // If you replace PromiseOption::WithCrossThreadCopy with PromiseOption::WithoutCrossThreadCopy, this test will crash due to the AtomString being deleted on the target queue.
         using MyPromise = NativePromise<std::expected<String, AtomString>, bool, PromiseOption::NonExclusive | PromiseOption::WithCrossThreadCopy>;
-        static_assert(CrossThreadCopier<std::expected<String, AtomString>>::IsNeeded);
+        // Strings and AtomStrings don't need to be copied, so this only checks that PromiseOption::WithCrossThreadCopy works with them.
+        static_assert(!CrossThreadCopier<std::expected<String, AtomString>>::IsNeeded);
         MyPromise::Producer producer;
         Ref<MyPromise> promise = producer;
         promise->whenSettled(queue, [&resolution] (const MyPromise::Result& val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_TRUE(val.value().has_value());
-            EXPECT_TRUE(val.value().value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("that worked"_s), val.value().value());
             resolution++;
         });
         promise->whenSettled(queue, [&resolution] (MyPromise::Result val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_TRUE(val.value().has_value());
-            // Being a non-exclusive promise, the value is passed by const reference, so we copied the object in val.
-            EXPECT_TRUE(!val.value().value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("that worked"_s), val.value().value());
             resolution++;
         });
         promise->whenSettled(queue, [queue, &resolution] (const MyPromise::Result& val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_TRUE(val.value().has_value());
-            // The previous whenSettled() has run already, and the object was derefed.
-            EXPECT_TRUE(val.value().value().isSafeToSendToAnotherThread());
             EXPECT_EQ(String("that worked"_s), val.value().value());
             resolution++;
             queue->beginShutdown();
@@ -1202,19 +1177,28 @@ TEST(NativePromise, NonExclusiveWithCrossThreadCopy)
     EXPECT_EQ(3, resolution);
 }
 
+struct NeedsIsolatedCopy {
+    NeedsIsolatedCopy isolatedCopy() const { return { }; }
+};
+
 TEST(NativePromise, WithCrossThreadCopyType)
 {
+    // Strings and AtomStrings are shared across threads rather than copied.
     using MyPromiseWithString = NativePromise<String, AtomString>;
-    static_assert(MyPromiseWithString::WithAutomaticCrossThreadCopy);
-    static_assert(CrossThreadCopier<typename MyPromiseWithString::RejectValueType>::IsNeeded);
-    // Check that if making a NativePromise with an AtomString, you actually get a String
-    static_assert(std::is_same_v<typename MyPromiseWithString::RejectValueType, String>);
+    static_assert(!MyPromiseWithString::WithAutomaticCrossThreadCopy);
+    static_assert(std::is_same_v<typename MyPromiseWithString::RejectValueType, AtomString>);
+
+    using MyPromiseWithArrayOfString = NativePromise<Vector<String>, bool>;
+    static_assert(!MyPromiseWithArrayOfString::WithAutomaticCrossThreadCopy);
 
     using MyPromiseWithoutString = NativePromise<int, bool>;
     static_assert(!MyPromiseWithoutString::WithAutomaticCrossThreadCopy);
 
-    using MyPromiseWithArrayOfString = NativePromise<Vector<String>, bool>;
-    static_assert(MyPromiseWithArrayOfString::WithAutomaticCrossThreadCopy);
+    // Objects with an isolatedCopy() method are copied, including inside a Vector.
+    using MyPromiseWithCopiedType = NativePromise<NeedsIsolatedCopy, bool>;
+    static_assert(MyPromiseWithCopiedType::WithAutomaticCrossThreadCopy);
+    using MyPromiseWithArrayOfCopiedType = NativePromise<Vector<NeedsIsolatedCopy>, bool>;
+    static_assert(MyPromiseWithArrayOfCopiedType::WithAutomaticCrossThreadCopy);
 
     using MyNonExclusivePromise = NativePromise<Vector<int>, bool, PromiseOption::Default | PromiseOption::NonExclusive>;
     // No need for crossThreadProxy for a Vector not containing a type with isolatedCopy() method.
@@ -1232,7 +1216,6 @@ TEST(NativePromise, ExpectedWithString)
         [](MyPromise::ResolveValueType&& val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_EQ(String("hello"_s), val.value());
-            EXPECT_TRUE(val.value().isSafeToSendToAnotherThread());
         },
         [] {
             EXPECT_TRUE(false);
@@ -1242,7 +1225,6 @@ TEST(NativePromise, ExpectedWithString)
         [queue](MyPromise::Result&& val) {
             EXPECT_TRUE(val.has_value());
             EXPECT_EQ(String("hello"_s), val.value());
-            EXPECT_TRUE(val.value().value().isSafeToSendToAnotherThread());
         });
 
     std::expected<String, String> error = std::unexpected<String>("error"_s);
@@ -1251,7 +1233,6 @@ TEST(NativePromise, ExpectedWithString)
             EXPECT_TRUE(val.has_value());
             EXPECT_FALSE(val.value().has_value());
             EXPECT_EQ(String("error"_s), val.value().error());
-            EXPECT_TRUE(val.value().error().isSafeToSendToAnotherThread());
             queue->beginShutdown();
         });
 }
@@ -1692,6 +1673,44 @@ TEST(NativePromise, DisconnectNotOwnedInstance)
     producer.resolve();
 }
 
+// The void and non-void overloads of NativePromise and NativePromiseProducer must only be available for the matching
+// resolve and reject types.
+template<typename P>
+concept CanCreateAndResolveWithoutValue = requires {
+    P::createAndResolve();
+};
+
+template<typename P>
+concept CanCreateAndRejectWithoutValue = requires {
+    P::createAndReject();
+};
+
+template<typename P>
+concept CanResolveWithoutValue = requires(typename P::Producer& producer)
+{
+    producer.resolve();
+};
+
+template<typename P>
+concept CanRejectWithoutValue = requires(typename P::Producer& producer)
+{
+    producer.reject();
+};
+
+static_assert(std::is_default_constructible_v<GenericPromise::AutoRejectProducer>);
+static_assert(std::is_default_constructible_v<NativePromise<int, void>::AutoRejectProducer>);
+static_assert(!std::is_default_constructible_v<NativePromise<void, int>::AutoRejectProducer>);
+static_assert(CanCreateAndResolveWithoutValue<NativePromise<void, int>>);
+static_assert(!CanCreateAndResolveWithoutValue<NativePromise<int, int>>);
+static_assert(CanCreateAndRejectWithoutValue<NativePromise<int, void>>);
+static_assert(!CanCreateAndRejectWithoutValue<NativePromise<int, int>>);
+static_assert(CanResolveWithoutValue<NativePromise<void, int>>);
+static_assert(!CanResolveWithoutValue<NativePromise<int, int>>);
+static_assert(CanRejectWithoutValue<NativePromise<int, void>>);
+static_assert(!CanRejectWithoutValue<NativePromise<int, int>>);
+static_assert(std::is_same_v<GenericPromise::AllPromiseType, GenericPromise>);
+static_assert(std::is_same_v<NativePromise<int, void>::AllPromiseType, NativePromise<Vector<int>, void>>);
+
 TEST(NativePromise, AutoRejectProducer)
 {
     AutoWorkQueue awq;
@@ -1734,6 +1753,31 @@ TEST(NativePromise, AutoRejectProducer)
         promise4->then(queue, doFail(), [queue](auto&& result) {
             EXPECT_EQ(*result, -1);
             queue->beginShutdown();
+        });
+    });
+}
+
+TEST(NativePromise, ResolveOrRejectIfNeeded)
+{
+    runInCurrentRunLoopUntilDone([](auto& runLoop, bool& done) {
+        GenericPromise::Producer producer1;
+        producer1.resolveIfNeeded();
+        producer1.rejectIfNeeded();
+        producer1.resolveIfNeeded();
+        EXPECT_TRUE(producer1.isSettled());
+        producer1->whenSettled(runLoop, [](auto&& result) {
+            EXPECT_TRUE(!!result);
+        });
+
+        NativePromise<int, int>::Producer producer2;
+        producer2.rejectIfNeeded(1);
+        producer2.resolveIfNeeded(2);
+        producer2.rejectIfNeeded(3);
+        EXPECT_TRUE(producer2.isSettled());
+        producer2->whenSettled(runLoop, [&](auto&& result) {
+            EXPECT_TRUE(!result);
+            EXPECT_EQ(result.error(), 1);
+            done = true;
         });
     });
 }

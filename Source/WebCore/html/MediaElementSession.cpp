@@ -31,6 +31,7 @@
 #include "AudioTrack.h"
 #include "AudioTrackConfiguration.h"
 #include "AudioTrackList.h"
+#include "AutoplayPolicy.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "DocumentFullscreen.h"
@@ -56,6 +57,7 @@
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "ScriptController.h"
+#include "SecurityOrigin.h"
 #include "Settings.h"
 #include "SourceBuffer.h"
 #include "TextTrack.h"
@@ -132,11 +134,11 @@ static String restrictionNames(MediaElementSession::BehaviorRestrictions restric
 
 #endif
 
-static bool LEGACY_NODELETE pageExplicitlyAllowsElementToAutoplayInline(const HTMLMediaElement& element)
+NODELETE static bool pageExplicitlyAllowsElementToAutoplayInline(const HTMLMediaElement& element)
 {
     auto& document = element.document();
     auto* page = document.page();
-    return document.isMediaDocument() && !document.ownerElement() && page && page->allowsMediaDocumentInlinePlayback();
+    return document.isTopLevelMediaDocument() && page && page->allowsMediaDocumentInlinePlayback();
 }
 
 #if ENABLE(MEDIA_SESSION)
@@ -153,7 +155,7 @@ public:
         m_mediaSession->removeObserver(*this);
     }
 
-    void LEGACY_NODELETE ref() const final { RefCounted::ref(); }
+    NODELETE void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
     void metadataChanged(const RefPtr<MediaMetadata>& metadata) final
@@ -475,7 +477,7 @@ std::expected<void, MediaPlaybackDenialExplanation> MediaElementSession::playbac
     if (!page || page->mediaPlaybackIsSuspended())
         return makeUnexpectedDenial(MediaPlaybackDenialReason::PageConsentRequired, "Playback is suspended"_s);
 
-    if (document->isMediaDocument() && !document->ownerElement())
+    if (document->isTopLevelMediaDocument())
         return { };
 
     if (startingAudiblePlaybackWhileHiddenRequiresUserGesture(state, forAutoplay, *element, document))
@@ -544,6 +546,14 @@ std::expected<void, MediaPlaybackDenialExplanation> MediaElementSession::playbac
     if (mainFrameDocument
         && mainFrameDocument->mediaState() & MediaProducerMediaState::HasUserInteractedWithMediaElement
         && mainFrameDocument->quirks().needsPerDocumentAutoplayBehavior())
+        return { };
+
+    // FIXME: Returning permitted also skips the low power, thermal and page visibility restrictions
+    // below, which may not be intended.
+    if (mainFrameDocument
+        && mainFrameDocument->quirks().allowsAutoplayToCarryForwardAcrossNavigation()
+        && protect(page->mainFrame())->autoplayPolicy() != AutoplayPolicy::Deny
+        && page->canCarryMediaUserInteractionForwardAcrossNavigation(document->securityOrigin().data()))
         return { };
 
     if (document->quirks().needsYouTubeEmbedAutoplayQuirk())
@@ -745,7 +755,7 @@ bool MediaElementSession::canShowControlsManager(PlaybackControlsPurpose purpose
         return true;
     }
 
-#if ENABLE(REQUIRES_PAGE_VISIBILITY_FOR_NOW_PLAYING)
+#if PLATFORM(APPLETV)
     if (purpose == MediaElementSession::PlaybackControlsPurpose::NowPlaying
         && hasBehaviorRestriction(RequirePageVisibilityForVideoToBeNowPlaying)
         && element->isVideo()
@@ -1052,6 +1062,15 @@ bool MediaElementSession::isPlayingToWirelessPlaybackTarget() const
 
 void MediaElementSession::setShouldPlayToPlaybackTarget(bool shouldPlay)
 {
+#if ENABLE(WIRELESS_PLAYBACK_TARGET)
+    if (shouldPlay && playbackTargetType() == MediaPlaybackTargetType::WirelessPlayback) {
+        if (RefPtr element = m_element; element && element->isWirelessPlaybackTargetDisabled()) {
+            INFO_LOG(LOGIDENTIFIER, "not playing to target because wireless playback is disabled");
+            shouldPlay = false;
+        }
+    }
+#endif
+
     INFO_LOG(LOGIDENTIFIER, shouldPlay);
     m_shouldPlayToPlaybackTarget = shouldPlay;
     updateClientDataBuffering();
@@ -1152,7 +1171,7 @@ bool MediaElementSession::requiresFullscreenForVideoPlayback() const
         return !element->hasAttributeWithoutSynchronization(HTMLNames::webkit_playsinlineAttr);
 #endif
 
-    if (element->document().isMediaDocument() && element->document().ownerElement())
+    if (element->document().isMediaDocument() && !protect(element->document())->isTopLevelMediaDocument())
         return false;
 
     return !element->hasAttributeWithoutSynchronization(HTMLNames::playsinlineAttr);
@@ -1499,7 +1518,7 @@ bool MediaElementSession::allowsPlaybackControlsForAutoplayingAudio() const
 
 #if ENABLE(MEDIA_SESSION)
 #if ENABLE(MEDIA_STREAM)
-static bool LEGACY_NODELETE isDocumentPlayingSeveralMediaStreamsAndCapturing(Document& document)
+NODELETE static bool isDocumentPlayingSeveralMediaStreamsAndCapturing(Document& document)
 {
     // We restrict to capturing document for now, until we have a good way to state to the UIProcess application that audio rendering is muted from here.
     auto* page = document.page();
@@ -1769,7 +1788,7 @@ void MediaElementSession::updateMediaUsageIfChanged()
         isElementRectMostlyInMainFrame(*element),
         !!playbackStateChangePermitted(MediaPlaybackState::Playing),
         page->mediaPlaybackIsSuspended(),
-        document->isMediaDocument() && !document->ownerElement(),
+        document->isTopLevelMediaDocument(),
         pageExplicitlyAllowsElementToAutoplayInline(*element),
         requiresFullscreenForVideoPlayback() && !fullscreenPermitted(),
         isVideo && hasBehaviorRestriction(RequireUserGestureForVideoRateChange) && !processingUserGesture,

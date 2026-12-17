@@ -83,6 +83,7 @@ public:
     // and then remove these methods after doing so.
     std::optional<SimpleRange> activeSessionRange() const;
     void intelligenceTextAnimationsDidComplete();
+    NODELETE RefPtr<Document> document() const;
 
 
     struct State : CanMakeCheckedPtr<State> {
@@ -185,7 +186,7 @@ private:
     static String plainText(const SimpleRange&);
 
     template<WritingTools::Session::Type Type>
-    StateFromSessionType<Type>::Value* LEGACY_NODELETE currentState();
+    NODELETE StateFromSessionType<Type>::Value* currentState();
 
     template<WritingTools::Session::Type Type>
     const StateFromSessionType<Type>::Value* currentState() const;
@@ -224,7 +225,7 @@ private:
 
     void commitComposition(CompositionState&, Document&);
 
-    RefPtr<Document> LEGACY_NODELETE document() const;
+    NODELETE RefPtr<Document> focusedDocument() const;
 
     WeakPtr<Page> m_page;
     std::unique_ptr<State> m_state;

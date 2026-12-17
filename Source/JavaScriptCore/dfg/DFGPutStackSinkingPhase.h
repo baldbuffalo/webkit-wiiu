@@ -27,7 +27,7 @@
 
 #if ENABLE(DFG_JIT)
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -35,8 +35,8 @@ class Graph;
 // side-effects that may observe them. This eliminates PutStacks if it sinks them past the point of
 // their deaths.
 
-bool performPutStackSinking(Graph&);
+bool performPutStackSinking(Graph&, bool* didIntroduceValueNodes = nullptr);
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

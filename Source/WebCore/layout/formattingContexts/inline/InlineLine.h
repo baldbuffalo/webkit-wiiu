@@ -36,8 +36,7 @@
 #include <unicode/ubidi.h>
 #include <wtf/Range.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct ExpansionInfo;
 class InlineContentAligner;
@@ -53,12 +52,12 @@ public:
     using ShapingBoundary = LineShapingBoundary;
     void appendText(const InlineTextItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth, std::optional<ShapingBoundary>);
     void appendTextFast(const InlineTextItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth); // Reserved for TextOnlySimpleLineBuilder
-    void appendAtomicInlineBox(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit marginBoxLogicalWidth);
+    void appendAtomicInlineBox(const InlineItem&, InlineLayoutUnit marginBoxLogicalWidth);
     void appendInlineBoxStart(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth, InlineLayoutUnit textSpacingAdjustment);
     void appendInlineBoxEnd(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth);
-    void appendLineBreak(const InlineItem&, const Style::ComputedStyle&);
-    void appendWordBreakOpportunity(const InlineItem&, const Style::ComputedStyle&);
-    void appendOutOfFlow(const InlineItem&, const Style::ComputedStyle&);
+    void appendLineBreak(const InlineItem&);
+    void appendWordBreakOpportunity(const InlineItem&);
+    void appendOutOfFlow(const InlineItem&);
     void appendBlock(const InlineItem&, InlineLayoutUnit marginBoxLogicalWidth);
 
     void setContentNeedsBidiReordering() { m_hasNonDefaultBidiLevelRun = true; }
@@ -81,13 +80,13 @@ public:
     bool isTrailingRunFullyTrimmable() const { return m_trimmableTrailingContent.isTrailingRunFullyTrimmable(); }
 
     std::optional<InlineLayoutUnit> trailingSoftHyphenWidth() const { return m_trailingSoftHyphenWidth; }
-    void LEGACY_NODELETE addTrailingHyphen(InlineLayoutUnit hyphenLogicalWidth);
+    NODELETE void addTrailingHyphen(InlineLayoutUnit hyphenLogicalWidth);
 
     enum class TrailingContentAction : uint8_t { Remove, Preserve };
     InlineLayoutUnit handleTrailingTrimmableContent(TrailingContentAction);
     void handleTrailingHangingContent(std::optional<IntrinsicWidthMode>, InlineLayoutUnit horizontalAvailableSpace, bool isLastFormattedLine);
     void handleOverflowingNonBreakingSpace(TrailingContentAction, InlineLayoutUnit overflowingWidth);
-    const Box* LEGACY_NODELETE removeOverflowingOutOfFlowContent();
+    NODELETE const Box* removeOverflowingOutOfFlowContent();
     void resetBidiLevelForTrailingWhitespace(UBiDiLevel rootBidiLevel);
 
     using Run = LineRun;
@@ -105,27 +104,28 @@ public:
     Result close(TrailingContentAction hangingTrailingWhitespace = TrailingContentAction::Preserve);
 
     static bool restoreTrimmedTrailingWhitespace(InlineLayoutUnit trimmedTrailingWhitespaceWidth, RunList&, InlineItemRange, const InlineItemList&);
-    static bool LEGACY_NODELETE hasTrailingForcedLineBreak(const RunList&);
+    NODELETE static bool hasTrailingForcedLineBreak(const RunList&);
 
 private:
     InlineLayoutUnit lastRunLogicalRight() const { return m_runs.isEmpty() ? 0.0f : m_runs.last().logicalRight(); }
 
-    void LEGACY_NODELETE resetTrailingContent();
+    NODELETE void resetTrailingContent();
     void removeHangingTrailingWhitespace();
 
     bool lineHasVisuallyNonEmptyContent() const;
 
     bool isFirstFormattedLine() const { return m_isFirstFormattedLine; }
-    const InlineFormattingContext& LEGACY_NODELETE formattingContext() const LIFETIME_BOUND;
+    NODELETE const InlineFormattingContext& formattingContext() const LIFETIME_BOUND;
     static bool appendTrailingInlineItemAsTrailingRun(RunList&, InlineLayoutUnit trimmedTrailingWhitespaceWidth, InlineItemRange, const InlineItemList&);
 
     struct TrimmableTrailingContent {
-        TrimmableTrailingContent(RunList&);
+        NODELETE TrimmableTrailingContent(RunList&);
 
-        void LEGACY_NODELETE addFullyTrimmableContent(size_t runIndex, InlineLayoutUnit trimmableContentOffset, InlineLayoutUnit trimmableWidth);
-        void LEGACY_NODELETE addPartiallyTrimmableContent(size_t runIndex, InlineLayoutUnit trimmableWidth);
-        InlineLayoutUnit remove();
-        InlineLayoutUnit removePartiallyTrimmableContent();
+        NODELETE void addFullyTrimmableContent(size_t runIndex, InlineLayoutUnit trimmableContentOffset, InlineLayoutUnit trimmableWidth);
+        NODELETE void addPartiallyTrimmableContent(size_t runIndex, InlineLayoutUnit trimmableWidth);
+        void addOghamSpaceMarks(const InlineTextItem&, size_t runIndex, InlineLayoutUnit logicalWidth, const FontCascade&);
+        InlineLayoutUnit remove(bool isFirstFormattedLine);
+        InlineLayoutUnit removePartiallyTrimmableContent(bool isFirstFormattedLine);
 
         InlineLayoutUnit width() const { return m_fullyTrimmableWidth + m_partiallyTrimmableWidth; }
         bool isEmpty() const { return !m_firstTrimmableRunIndex.has_value(); }
@@ -141,6 +141,10 @@ private:
         InlineLayoutUnit m_trimmableContentOffset { 0 };
         InlineLayoutUnit m_fullyTrimmableWidth { 0 };
         InlineLayoutUnit m_partiallyTrimmableWidth { 0 };
+        // Trailing U+1680 OGHAM SPACE MARKs come before any trailing whitespace. They may continue into the runs of nested inline boxes,
+        // but only the first trimmable run has content in front of them.
+        size_t m_oghamSpaceMarkLengthInFirstRun { 0 };
+        InlineLayoutUnit m_oghamSpaceMarkWidthInFirstRun { 0 };
     };
 
     struct HangingContent {
@@ -198,7 +202,7 @@ inline bool Line::hasContent() const
     if (m_runs.isEmpty())
         return false;
     for (auto& run : m_runs | std::views::reverse) {
-        if (run.isContentful() && !run.isListMarker())
+        if (run.isContentful())
             return true;
     }
     return false;
@@ -211,6 +215,8 @@ inline void Line::TrimmableTrailingContent::reset()
     m_fullyTrimmableWidth = { };
     m_partiallyTrimmableWidth = { };
     m_trimmableContentOffset = { };
+    m_oghamSpaceMarkLengthInFirstRun = { };
+    m_oghamSpaceMarkWidthInFirstRun = { };
 }
 
 inline void Line::HangingContent::setTrailingPunctuation(InlineLayoutUnit logicalWidth)
@@ -241,5 +247,4 @@ inline size_t Line::HangingContent::length() const
     return length;
 }
 
-}
 }

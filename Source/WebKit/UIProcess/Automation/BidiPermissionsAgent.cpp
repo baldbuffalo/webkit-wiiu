@@ -35,9 +35,8 @@
 #include "WebAutomationSessionMacros.h"
 #include "WebDriverBidiProtocolObjects.h"
 #include "WebPageProxy.h"
-#include "WebProcessPool.h"
+#include "WebsiteDataStore.h"
 #include <WebCore/RegistrableDomain.h>
-#include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 
 namespace WebKit {
@@ -54,23 +53,9 @@ BidiPermissionsAgent::BidiPermissionsAgent(WebAutomationSession& session, Backen
 
 BidiPermissionsAgent::~BidiPermissionsAgent() = default;
 
-static Vector<Ref<WebPageProxy>> allPageProxiesFor(const WebAutomationSession& session)
+void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptorMoveIn, const String& origin, Inspector::Protocol::BidiPermissions::PermissionState state, const String& optionalUserContext, CommandCallback<void>&& callback)
 {
-    Vector<Ref<WebPageProxy>> pages;
-    RefPtr processPool = session.processPool();
-    for (Ref process : borrow(processPool->processes()).get()) {
-        for (Ref page : process->pages()) {
-            if (!page->isControlledByAutomation())
-                continue;
-            pages.append(WTF::move(page));
-        }
-    }
-
-    return pages;
-}
-
-void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptor, const String& origin, Inspector::Protocol::BidiPermissions::PermissionState state, const String& optionalUserContext, CommandCallback<void>&& callback)
-{
+    const Ref descriptor = WTF::move(descriptorMoveIn);
     RefPtr session = m_session.get();
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
@@ -78,16 +63,16 @@ void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptor, const S
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!permissionName, MissingParameter, "The parameter 'name' was not found."_s);
 
     if (permissionName == "storage-access"_s) {
-        auto topFrameOrigin = RegistrableDomain { URL { origin } };
+        auto topFrameOrigin = RegistrableDomain { URL { origin.impl() } };
         auto subFrameURLString = descriptor->getString("subFrameURL"_s);
         bool embeddedOriginIsWildcard = subFrameURLString == "*"_s;
-        auto embeddedOrigin = RegistrableDomain { URL { subFrameURLString } };
+        auto embeddedOrigin = RegistrableDomain { URL { subFrameURLString.impl() } };
 
         Ref callbackAggregator = CallbackAggregator::create([callback = WTF::move(callback)]() {
             callback({ });
         });
 
-        for (auto page : allPageProxiesFor(*session)) {
+        for (Ref page : session->pagesControlledByAutomation()) {
             auto pageOrigin = RegistrableDomain { page->pageLoadState().origin() };
             if (pageOrigin != topFrameOrigin)
                 continue;

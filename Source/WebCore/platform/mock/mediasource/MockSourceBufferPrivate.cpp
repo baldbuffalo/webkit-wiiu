@@ -46,7 +46,7 @@ namespace WebCore {
 
 class MockMediaSample final : public MediaSample {
 public:
-    static Ref<MockMediaSample> LEGACY_NODELETE create(const MockSampleBox& box) { return adoptRef(*new MockMediaSample(box)); }
+    NODELETE static Ref<MockMediaSample> create(const MockSampleBox& box) { return adoptRef(*new MockMediaSample(box)); }
     virtual ~MockMediaSample() = default;
 
 private:
@@ -71,7 +71,7 @@ private:
     Ref<MediaSample> createNonDisplayingCopy() const override;
     Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const override;
 
-    unsigned LEGACY_NODELETE generation() const { return m_box.generation(); }
+    NODELETE unsigned generation() const { return m_box.generation(); }
 
     MockSampleBox m_box;
     TrackID m_id;
@@ -153,8 +153,9 @@ RefPtr<MockMediaSourcePrivate> MockSourceBufferPrivate::mediaSourcePrivate() con
     return dynamicDowncast<MockMediaSourcePrivate>(m_mediaSource.get());
 }
 
-Ref<MediaPromise> MockSourceBufferPrivate::appendInternal(Ref<SharedBuffer>&& data)
+Ref<MediaPromise> MockSourceBufferPrivate::appendInternal(Ref<SharedBuffer>&& dataMoveIn)
 {
+    const Ref data = WTF::move(dataMoveIn);
     m_inputBuffer.appendVector(data->extractData());
 
     while (m_inputBuffer.size()) {
@@ -231,17 +232,18 @@ bool MockSourceBufferPrivate::canSetMinimumUpcomingPresentationTime(TrackID) con
     return true;
 }
 
-bool MockSourceBufferPrivate::canSwitchToType(const ContentType& contentType)
+bool MockSourceBufferPrivate::canSwitchToType(const MIMEType& mimeType)
 {
     MediaEngineSupportParameters parameters {
         .platformType = PlatformMediaDecodingType::MediaSource,
-        .type = contentType
+        .type = mimeType
     };
     return MockMediaPlayerMediaSource::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
 }
 
-void MockSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sample, TrackID)
+void MockSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sampleMoveIn, TrackID)
 {
+    const Ref sample = WTF::move(sampleMoveIn);
     RefPtr mediaSource = mediaSourcePrivate();
     if (!mediaSource)
         return;

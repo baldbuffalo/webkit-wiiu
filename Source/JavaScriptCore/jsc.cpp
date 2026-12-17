@@ -27,8 +27,6 @@
 #include "AtomicsObject.h"
 #include "BigIntConstructor.h"
 #include "BytecodeCacheError.h"
-#include "CloneDeserializerBase.h"
-#include "CloneSerializerBase.h"
 #include "CodeBlock.h"
 #include "CodeCache.h"
 #include "CompilerTimingScope.h"
@@ -90,6 +88,10 @@
 #include "WasmDebugServer.h"
 #include "WasmFaultSignalHandler.h"
 #include "WebAssemblyMemoryConstructor.h"
+#include "shell/Message.h"
+#include "shell/StructuredClone.h"
+#include "shell/Worker.h"
+#include "shell/WorkerChannel.h"
 #include <span>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,6 +203,12 @@ struct MemoryFootprint {
 #endif
 
 using namespace JSC;
+using JSCShell::JSCCloneDeserializer;
+using JSCShell::JSCCloneSerializer;
+using JSCShell::Message;
+using JSCShell::WorkerChannel;
+using JSCShell::serializeMessage;
+using JSCShell::throwSerializationError;
 
 namespace {
 
@@ -208,22 +216,15 @@ namespace {
 
 [[noreturn]] static void jscExit(int status)
 {
-#if ENABLE(DFG_JIT)
-    if (DFG::isCrashing()) {
-        for (;;) {
-#if OS(WINDOWS)
-            Sleep(1000);
-#else
-            pause();
-#endif
-        }
-    }
-#endif // ENABLE(DFG_JIT)
+    // Wait for the other thread's crash, so that tests see it instead of a normal exit.
+    if (WTF::isAnotherThreadCrashing())
+        sleep(Seconds::infinity());
     exitProcess(status);
 }
 
 static unsigned asyncTestPasses { 0 };
 static unsigned asyncTestExpectedPasses { 0 };
+static bool didCheckUncaughtException { false };
 
 }
 
@@ -231,49 +232,12 @@ static RefPtr<Uint8Array> fillBufferWithContentsOfFile(const String& fileName);
 
 class CommandLine;
 class GlobalObject;
+class Worker;
 class Workers;
 
-template<typename Func>
-int runJSC(const CommandLine&, bool isWorker, NOESCAPE const Func&);
+int runJSC(const CommandLine&, bool isWorker, NOESCAPE const WTF::Invocable<void(VM&, GlobalObject*, bool& success)> auto&);
+int runJSC(const CommandLine&, bool isWorker, UniqueRef<Worker>&& adoptedWorker, NOESCAPE const WTF::Invocable<void(VM&, GlobalObject*, bool& success)> auto&);
 static void checkException(GlobalObject*, bool isLastFile, bool hasException, JSValue, const CommandLine&, bool& success);
-
-class Message : public ThreadSafeRefCounted<Message> {
-public:
-    static Ref<Message> create(Vector<uint8_t>&& data, CloneSerializationSideChannels&& sideChannels, int32_t index)
-    {
-        return adoptRef(*new Message(WTF::move(data), WTF::move(sideChannels), index));
-    }
-
-    std::span<const uint8_t> data() const { return m_data.span(); }
-    int32_t LEGACY_NODELETE index() const { return m_index; }
-
-    // Every recipient worker gets this same Message and deserializes from it concurrently, which
-    // is safe because the side channels (other than arrayBufferContents) are read-only.
-    CloneDeserializationSideChannels sideChannels()
-    {
-        return {
-            // Broadcast never transfers buffers, so there is no transferred-buffer channel.
-            .arrayBufferContents = nullptr,
-            .sharedBuffers = &m_sideChannels.sharedBuffers,
-#if ENABLE(WEBASSEMBLY)
-            .wasmModules = &m_sideChannels.wasmModules,
-            .wasmMemoryHandles = &m_sideChannels.wasmMemoryHandles,
-#endif
-        };
-    }
-
-private:
-    Message(Vector<uint8_t>&& data, CloneSerializationSideChannels&& sideChannels, int32_t index)
-        : m_data(WTF::move(data))
-        , m_sideChannels(WTF::move(sideChannels))
-        , m_index(index)
-    {
-    }
-
-    const Vector<uint8_t> m_data;
-    CloneSerializationSideChannels m_sideChannels;
-    int32_t m_index { 0 };
-};
 
 class Worker : public BasicRawSentinelNode<Worker> {
 public:
@@ -282,8 +246,12 @@ public:
     
     void enqueue(const AbstractLocker&, RefPtr<Message>);
     RefPtr<Message> dequeue();
-    bool LEGACY_NODELETE isMain() const { return m_isMain; }
+    NODELETE bool isMain() const { return m_isMain; }
 
+    // Registration happens in the constructor, on whichever thread creates the Worker, so a
+    // broadcast can reach an agent whose thread has not started yet. The thread that will
+    // dequeue claims it separately.
+    void bindToCurrentThread();
     static Worker& current();
 
 private:
@@ -321,81 +289,6 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Workers);
 
-class JSCCloneSerializer final : public CloneSerializerBase<JSCCloneSerializer> {
-    using Base = CloneSerializerBase<JSCCloneSerializer>;
-public:
-    struct Result {
-        SerializationReturnCode code;
-        SideChannels sideChannels;
-    };
-
-    static Result serialize(JSGlobalObject* globalObject, JSValue value, Vector<uint8_t>& out, const ArgList& transferList = ArgList())
-    {
-        JSCCloneSerializer serializer(globalObject, out);
-        for (unsigned i = 0; i < transferList.size(); ++i)
-            serializer.m_transferredArrayBuffers.add(asObject(transferList.at(i)), i);
-        auto code = serializer.Base::serialize(value);
-        return { code, serializer.takeSideChannels() };
-    }
-
-    bool dumpDerivedTerminal(JSObject*, SerializationReturnCode&) { return false; }
-
-private:
-    JSCCloneSerializer(JSGlobalObject* globalObject, Vector<uint8_t>& out)
-        : Base(globalObject, out)
-    {
-        write(currentVersion());
-    }
-};
-static_assert(StructuredCloneSerializerHandler<JSCCloneSerializer>);
-
-class JSCCloneDeserializer final : public CloneDeserializerBase<JSCCloneDeserializer> {
-    using Base = CloneDeserializerBase<JSCCloneDeserializer>;
-public:
-    static DeserializationResult deserialize(JSGlobalObject* globalObject, std::span<const uint8_t> data,
-        CloneDeserializationSideChannels sideChannels)
-    {
-        JSCCloneDeserializer deserializer(globalObject, data, sideChannels);
-        if (!deserializer.isValid())
-            return { JSValue(), SerializationReturnCode::ValidationError };
-        return deserializer.Base::deserialize();
-    }
-
-    bool isTagExposed(SerializationTag) const { return true; }
-    // An empty JSValue tells CloneDeserializerBase::readTerminal() that the tag it just consumed
-    // isn't a terminal after all, so it should rewind and let the walker re-read the tag as the
-    // start of an Array/Object/Map/Set.
-    JSValue readDerivedTerminal(SerializationTag) { return { }; }
-
-private:
-    JSCCloneDeserializer(JSGlobalObject* globalObject, std::span<const uint8_t> data, CloneDeserializationSideChannels sideChannels)
-        : Base(globalObject, globalObject, data, sideChannels)
-    {
-        readAndStoreVersion();
-    }
-};
-static_assert(StructuredCloneDeserializerHandler<JSCCloneDeserializer>);
-
-static EncodedJSValue throwSerializationError(JSGlobalObject* globalObject, ThrowScope& scope, SerializationReturnCode code)
-{
-    switch (code) {
-    case SerializationReturnCode::SuccessfullyCompleted:
-        RELEASE_ASSERT_NOT_REACHED();
-    case SerializationReturnCode::StackOverflowError:
-        return throwVMException(globalObject, scope, createStackOverflowError(globalObject));
-    case SerializationReturnCode::ValidationError:
-    case SerializationReturnCode::DataCloneError:
-        return throwVMTypeError(globalObject, scope, "Value could not be cloned."_s);
-    case SerializationReturnCode::ExistingExceptionError:
-        ASSERT(scope.exception());
-        return encodedJSValue();
-    case SerializationReturnCode::InterruptedExecutionError:
-    case SerializationReturnCode::UnspecifiedError:
-        break;
-    }
-    return throwVMException(globalObject, scope, createError(globalObject, "Value could not be cloned."_s));
-}
-
 
 static JSC_DECLARE_HOST_FUNCTION(functionAtob);
 static JSC_DECLARE_HOST_FUNCTION(functionBtoa);
@@ -423,6 +316,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSize);
 static JSC_DECLARE_HOST_FUNCTION(functionMemoryUsageStatistics);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateMemoryFootprint);
+static JSC_DECLARE_HOST_FUNCTION(functionCreateWeakHolder);
+static JSC_DECLARE_HOST_FUNCTION(functionSetWeakHolderValue);
 static JSC_DECLARE_HOST_FUNCTION(functionResetMemoryPeak);
 static JSC_DECLARE_HOST_FUNCTION(functionAddressOf);
 static JSC_DECLARE_HOST_FUNCTION(functionVersion);
@@ -430,6 +325,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionRun);
 static JSC_DECLARE_HOST_FUNCTION(functionRunString);
 static JSC_DECLARE_HOST_FUNCTION(functionLoad);
 static JSC_DECLARE_HOST_FUNCTION(functionLoadString);
+static JSC_DECLARE_HOST_FUNCTION(functionWorkerImportScripts);
+static JSC_DECLARE_HOST_FUNCTION(functionModuleWorkerImportScripts);
 static JSC_DECLARE_HOST_FUNCTION(functionReadFile);
 static JSC_DECLARE_HOST_FUNCTION(functionWriteFile);
 static JSC_DECLARE_HOST_FUNCTION(functionCheckSyntax);
@@ -621,7 +518,7 @@ void StopWatch::stop()
     m_stopTime = MonotonicTime::now();
 }
 
-long LEGACY_NODELETE StopWatch::getElapsedMS()
+NODELETE long StopWatch::getElapsedMS()
 {
     return (m_stopTime - m_startTime).millisecondsAs<long>();
 }
@@ -664,7 +561,18 @@ public:
         return Structure::create(vm, nullptr, prototype, TypeInfo(GlobalObjectType, StructureFlags), info());
     }
 
-    static RuntimeFlags LEGACY_NODELETE javaScriptRuntimeFlags(const JSGlobalObject*) { return RuntimeFlags::createAllEnabled(); }
+    NODELETE static RuntimeFlags javaScriptRuntimeFlags(const JSGlobalObject*) { return RuntimeFlags::createAllEnabled(); }
+
+    void addWorkerScopeProperties(VM& vm, bool isModuleWorker)
+    {
+        auto& filter = ensurePropertyFilter();
+        putDirectImpl(filter, vm, Identifier::fromString(vm, "self"_s), globalThis(), DontEnum);
+        putDirectImpl(filter, vm, Identifier::fromString(vm, "onmessage"_s), jsNull(), DontEnum);
+        addFunctionImpl(filter, vm, "postMessage"_s, JSCShell::functionWorkerScopePostMessage, 1);
+        addFunctionImpl(filter, vm, "close"_s, JSCShell::functionWorkerScopeClose, 0);
+        // A module worker has importScripts too, but HTML has it throw rather than load anything.
+        addFunctionImpl(filter, vm, "importScripts"_s, isModuleWorker ? functionModuleWorkerImportScripts : functionWorkerImportScripts, 1);
+    }
 
     static void getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
     {
@@ -695,11 +603,11 @@ private:
         }
 
         bool contains(UniquedStringImpl* name) const { return m_names.contains(name); }
-        const UncheckedKeyHashSet<UniquedStringImpl*>& LEGACY_NODELETE names() const { return m_names; }
+        NODELETE const HashSet<UniquedStringImpl*>& names() const { return m_names; }
 
     private:
         Vector<AtomString> m_strings; // To keep the UniqueStringImpls alive.
-        UncheckedKeyHashSet<UniquedStringImpl*> m_names;
+        HashSet<UniquedStringImpl*> m_names;
     };
 
     void finishCreation(VM& vm, const Vector<String>& arguments)
@@ -772,6 +680,8 @@ private:
         addFunction(vm, "gcHeapSize"_s, functionHeapSize, 0);
         addFunction(vm, "memoryUsageStatistics"_s, functionMemoryUsageStatistics, 0);
         addFunction(vm, "MemoryFootprint"_s, functionCreateMemoryFootprint, 0);
+        addFunction(vm, "createWeakHolder"_s, functionCreateWeakHolder, 1);
+        addFunction(vm, "setWeakHolderValue"_s, functionSetWeakHolderValue, 2);
         addFunction(vm, "resetMemoryPeak"_s, functionResetMemoryPeak, 0);
         addFunction(vm, "addressOf"_s, functionAddressOf, 1);
         addFunction(vm, "version"_s, functionVersion, 1);
@@ -909,6 +819,14 @@ private:
         addFunctionToObject(vm, agent, "getReport"_s, functionDollarAgentGetReport, 0);
         addFunctionToObject(vm, agent, "leaving"_s, functionDollarAgentLeaving, 0);
         addFunctionToObject(vm, agent, "monotonicNow"_s, functionDollarAgentMonotonicNow, 0);
+
+        // Nested workers are unsupported: a channel holds a raw VM pointer for its parent side,
+        // which would dangle once an outer worker's VM is torn down.
+        // FIXME: Support them by giving each parent a registry of the channels it owns,
+        // terminated before its VM goes away, as WorkerMessagingProxy does for a worker whose
+        // ScriptExecutionContext is destroyed.
+        if (isMainThread())
+            putDirect(vm, Identifier::fromString(vm, "Worker"_s), JSCShell::createWorkerConstructor(vm, this), DontEnum);
 
         addFunction(vm, "waiterListSize"_s, functionWaiterListSize, 2);
 
@@ -1054,7 +972,7 @@ private:
 STATIC_ASSERT_ISO_SUBSPACE_SHARABLE(GlobalObject, JSGlobalObject);
 
 static bool supportsRichSourceInfo = true;
-static bool LEGACY_NODELETE shellSupportsRichSourceInfo(const JSGlobalObject*)
+NODELETE static bool shellSupportsRichSourceInfo(const JSGlobalObject*)
 {
     return supportsRichSourceInfo;
 }
@@ -1108,7 +1026,7 @@ JSC_DEFINE_CUSTOM_SETTER(testCustomValueSetter, (JSGlobalObject* lexicalGlobalOb
     return GlobalObject::testCustomSetterImpl(lexicalGlobalObject, thisObject, encodedValue, "_testCustomValueSetter"_s);
 }
 
-static char16_t LEGACY_NODELETE pathSeparator()
+NODELETE static char16_t pathSeparator()
 {
 #if OS(WINDOWS)
     return '\\';
@@ -1161,7 +1079,7 @@ static URL currentWorkingDirectory()
 // FIXME: We may wish to support module specifiers beginning with a (back)slash on Windows. We could either:
 // - align with V8 and SM:  treat '/foo' as './foo'
 // - align with PowerShell: treat '/foo' as 'C:/foo'
-static bool LEGACY_NODELETE isAbsolutePath(StringView path)
+NODELETE static bool isAbsolutePath(StringView path)
 {
 #if OS(WINDOWS)
     // Just look for local drives like C:\.
@@ -1196,7 +1114,7 @@ static URL absoluteFileURL(const String& fileName)
     if (!directoryName.isValid())
         return URL::fileURLWithFileSystemPath(fileName);
 
-    return URL(directoryName, fileName);
+    return URL(directoryName, fileName.impl());
 }
 
 JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, JSModuleLoader*, JSString* moduleNameValue, RefPtr<ScriptFetchParameters> fetchParams, const SourceOrigin& sourceOrigin, bool deferred)
@@ -1216,11 +1134,11 @@ JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, 
 
     if (!referrer.protocolIsFile()) [[unlikely]] {
         auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
-        promise->reject(vm, createError(globalObject, makeString("Could not resolve the referrer's path '"_s, referrer.string(), "', while trying to resolve module '"_s, specifier.data, "'."_s)));
+        promise->reject(vm, createError(globalObject, makeString("Could not resolve the referrer's path '"_s, protect(referrer.string()), "', while trying to resolve module '"_s, specifier.data, "'."_s)));
         return promise;
     }
 
-    auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, specifier), Identifier::fromString(vm, referrer.string()), WTF::move(fetchParams), nullptr, deferred);
+    auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, specifier), Identifier::fromString(vm, String { referrer.string() }), WTF::move(fetchParams), nullptr, deferred);
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 
@@ -1252,18 +1170,18 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
         }
 
         if (!directoryURL.protocolIsFile()) {
-            throwException(globalObject, scope, createError(globalObject, makeString("Could not resolve the referrer's path: "_s, directoryURL.string())));
+            throwException(globalObject, scope, createError(globalObject, makeString("Could not resolve the referrer's path: "_s, protect(directoryURL.string()))));
             return { };
         }
 
-        auto resolvedURL = specifierIsAbsolute ? URL::fileURLWithFileSystemPath(specifier) : URL(directoryURL, specifier);
+        auto resolvedURL = specifierIsAbsolute ? URL::fileURLWithFileSystemPath(specifier) : URL(directoryURL, specifier.impl());
         if (!resolvedURL.isValid()) {
-            throwException(globalObject, scope, createError(globalObject, makeString("Resolved module url is not valid: "_s, resolvedURL.string())));
+            throwException(globalObject, scope, createError(globalObject, makeString("Resolved module url is not valid: "_s, protect(resolvedURL.string()))));
             return { };
         }
         ASSERT(resolvedURL.protocolIsFile());
 
-        return Identifier::fromString(vm, resolvedURL.string());
+        return Identifier::fromString(vm, String { resolvedURL.string() });
     };
 
     if (referrerValue.isUndefined())
@@ -1282,7 +1200,7 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
 }
 
 template<typename Vector>
-static void LEGACY_NODELETE convertShebangToJSComment(Vector& buffer)
+NODELETE static void convertShebangToJSComment(Vector& buffer)
 {
     if (buffer.size() >= 2) {
         if (buffer[0] == '#' && buffer[1] == '!')
@@ -1315,9 +1233,9 @@ static RefPtr<Uint8Array> fillBufferWithContentsOfFile(FILE* file)
 
 static RefPtr<Uint8Array> fillBufferWithContentsOfFile(const String& fileName)
 {
-    FILE* f = posixFopen(fileName.utf8(), "rb"_s);
+    FILE* f = posixFopen(makeUTF8CString(fileName), "rb"_s);
     if (!f) {
-        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName.utf8());
+        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName);
         return nullptr;
     }
 
@@ -1352,9 +1270,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 static bool fillBufferWithContentsOfFile(const String& fileName, Vector<char>& buffer)
 {
     struct stat statBuf;
-    auto fileNameUTF = fileName.tryGetUTF8();
+    auto fileNameUTF = tryMakeUTF8CString(fileName);
     if (!fileNameUTF.has_value()) {
-        SAFE_FPRINTF(stderr, "Error when parsing file name: %s\n", fileName.utf8());
+        constexpr unsigned maxLength = 256;
+        SAFE_FPRINTF(stderr, "Error when parsing file name: %s%s\n", StringView(fileName).left(maxLength), fileName.length() > maxLength ? "..."_s : ""_s);
         return false;
     }
     if (FileSystem::statFile(fileNameUTF->spanIncludingNullTerminator(), statBuf) == -1) {
@@ -1436,7 +1355,7 @@ public:
         });
 
         String filename = cachePath();
-        auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::ReadWrite, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Exclusive, FileSystem::FileLockMode::Nonblocking });
+        auto handle = FileSystem::openFile(filename.impl(), FileSystem::FileOpenMode::ReadWrite, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Exclusive, FileSystem::FileLockMode::Nonblocking });
         if (!handle)
             return;
 
@@ -1467,7 +1386,7 @@ private:
         if (!cacheEnabled())
             return { };
         String cachePath { Options::diskCachePath() };
-        String filename = FileSystem::encodeForFileName(FileSystem::lastComponentOfPathIgnoringTrailingSlash(sourceOrigin().url().fileSystemPath()));
+        String filename = FileSystem::encodeForFileName(FileSystem::lastComponentOfPathIgnoringTrailingSlash(sourceOrigin().url().fileSystemPath().get()));
         return FileSystem::pathByAppendingComponent(cachePath, makeString(source().hash(), '-', filename, ".bytecode-cache"_s));
     }
 
@@ -1480,7 +1399,7 @@ private:
         if (filename.isNull())
             return;
 
-        auto handle = FileSystem::openFile(filename, FileSystem::FileOpenMode::Read, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Shared, FileSystem::FileLockMode::Nonblocking });
+        auto handle = FileSystem::openFile(filename.impl(), FileSystem::FileOpenMode::Read, FileSystem::FileAccessPermission::All, { FileSystem::FileLockMode::Shared, FileSystem::FileLockMode::Nonblocking });
         if (!handle)
             return;
 
@@ -1501,7 +1420,7 @@ private:
     {
     }
 
-    bool LEGACY_NODELETE cacheEnabled() const { return m_cacheEnabled; }
+    NODELETE bool cacheEnabled() const { return m_cacheEnabled; }
 
     mutable RefPtr<CachedBytecode> m_cachedBytecode;
     const bool m_cacheEnabled;
@@ -1539,7 +1458,7 @@ static bool fetchModuleFromLocalFileSystem(const URL& fileURL, Vector& buffer)
 
     FILE* f = _wfopen(pathName.span().data(), L"rb");
 #else
-    auto pathName = fileName.utf8();
+    auto pathName = makeUTF8CString(fileName);
     struct stat status { };
     if (FileSystem::statFile(pathName.spanIncludingNullTerminator(), status))
         return false;
@@ -1549,7 +1468,7 @@ static bool fetchModuleFromLocalFileSystem(const URL& fileURL, Vector& buffer)
     FILE* f = posixFopen(pathName, "r"_s);
 #endif
     if (!f) {
-        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName.utf8());
+        SAFE_FPRINTF(stderr, "Could not open file: %s\n", fileName);
         return false;
     }
 
@@ -1576,7 +1495,7 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
     String moduleKey = key.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
 
-    URL moduleURL({ }, moduleKey);
+    URL moduleURL({ }, moduleKey.impl());
     ASSERT(moduleURL.protocolIsFile());
     // Strip the URI from our key so Errors print canonical system paths.
     moduleKey = moduleURL.fileSystemPath();
@@ -1678,7 +1597,7 @@ static UTF8CString toUTF8CString(JSGlobalObject* globalObject, ThrowScope& scope
 
 template<typename T> static UTF8CString toUTF8CString(JSGlobalObject* globalObject, ThrowScope& scope, T& string)
 {
-    return toUTF8CString(globalObject, scope, string.tryGetUTF8());
+    return toUTF8CString(globalObject, scope, tryMakeUTF8CString(string));
 }
 
 static EncodedJSValue printInternal(JSGlobalObject* globalObject, CallFrame* callFrame, FILE* out, bool pretty)
@@ -1747,7 +1666,7 @@ JSC_DEFINE_HOST_FUNCTION(functionAtob, (JSGlobalObject* globalObject, CallFrame*
     if (encodedString.isNull())
         return JSValue::encode(jsEmptyString(vm));
 
-    auto decodedString = base64DecodeToString(encodedString, { Base64DecodeOption::ValidatePadding, Base64DecodeOption::IgnoreWhitespace });
+    String decodedString = base64DecodeToString(encodedString, { Base64DecodeOption::ValidatePadding, Base64DecodeOption::IgnoreWhitespace });
     if (decodedString.isNull())
         return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Invalid character in argument for atob."_s)));
 
@@ -1771,7 +1690,7 @@ JSC_DEFINE_HOST_FUNCTION(functionBtoa, (JSGlobalObject* globalObject, CallFrame*
     if (!stringToEncode.containsOnlyLatin1())
         return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Invalid character in argument for btoa."_s)));
 
-    String encodedString = base64EncodeToStringReturnNullIfOverflow(stringToEncode.latin1());
+    String encodedString = base64EncodeToStringReturnNullIfOverflow(stringToEncode);
     if (!encodedString)
         return JSValue::encode(throwException(globalObject, scope, createOutOfMemoryError(globalObject)));
 
@@ -1786,65 +1705,21 @@ JSC_DEFINE_HOST_FUNCTION(functionStructuredClone, (JSGlobalObject* globalObject,
     if (!callFrame->argumentCount())
         return throwVMError(globalObject, scope, createNotEnoughArgumentsError(globalObject));
 
-    MarkedArgumentBuffer transferredObjects;
-    Vector<Ref<ArrayBuffer>> transferredBuffers;
-
+    JSValue transfer = jsUndefined();
     JSValue optionsValue = callFrame->argument(1);
     if (!optionsValue.isUndefinedOrNull()) {
         JSObject* options = optionsValue.getObject();
         if (!options)
             return throwVMTypeError(globalObject, scope, "structuredClone options must be an object."_s);
 
-        JSValue transfer = options->get(globalObject, Identifier::fromString(vm, "transfer"_s));
+        transfer = options->get(globalObject, Identifier::fromString(vm, "transfer"_s));
         RETURN_IF_EXCEPTION(scope, { });
-
-        if (!transfer.isUndefined()) {
-            HashSet<ArrayBuffer*> visited;
-            forEachInIterable(globalObject, transfer, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
-                auto scope = DECLARE_THROW_SCOPE(vm);
-                RefPtr arrayBuffer = toPossiblySharedArrayBuffer(vm, value);
-                if (!arrayBuffer) {
-                    throwTypeError(globalObject, scope, "structuredClone transfer list can only contain ArrayBuffers"_s);
-                    return;
-                }
-                if (!visited.add(arrayBuffer.get()).isNewEntry) {
-                    throwTypeError(globalObject, scope, "Duplicate transferable for structured clone"_s);
-                    return;
-                }
-                transferredObjects.appendWithCrashOnOverflow(value);
-                transferredBuffers.append(arrayBuffer.releaseNonNull());
-            });
-            RETURN_IF_EXCEPTION(scope, { });
-        }
     }
 
-    Vector<uint8_t> data;
-    auto [code, sideChannels] = JSCCloneSerializer::serialize(globalObject, callFrame->argument(0), data, ArgList(transferredObjects));
+    RefPtr message = serializeMessage(globalObject, callFrame->argument(0), transfer, "structuredClone"_s);
     RETURN_IF_EXCEPTION(scope, { });
-    if (code != SerializationReturnCode::SuccessfullyCompleted)
-        return throwSerializationError(globalObject, scope, code);
 
-    for (auto& arrayBuffer : transferredBuffers) {
-        if (arrayBuffer->isDetached() || arrayBuffer->isShared() || !arrayBuffer->isDetachable())
-            return throwSerializationError(globalObject, scope, SerializationReturnCode::DataCloneError);
-    }
-
-    ArrayBufferContentsArray transferredContents(transferredBuffers.size());
-    for (size_t i = 0; i < transferredBuffers.size(); ++i) {
-        if (!transferredBuffers[i]->transferTo(vm, transferredContents[i]))
-            return throwSerializationError(globalObject, scope, SerializationReturnCode::DataCloneError);
-    }
-
-    CloneDeserializationSideChannels deserializationSideChannels {
-        .arrayBufferContents = &transferredContents,
-        .sharedBuffers = &sideChannels.sharedBuffers,
-#if ENABLE(WEBASSEMBLY)
-        .wasmModules = &sideChannels.wasmModules,
-        .wasmMemoryHandles = &sideChannels.wasmMemoryHandles,
-#endif
-    };
-
-    auto result = JSCCloneDeserializer::deserialize(globalObject, data.span(), deserializationSideChannels);
+    auto result = JSCCloneDeserializer::deserialize(globalObject, message->data(), message->sideChannels());
     RETURN_IF_EXCEPTION(scope, { });
     if (result.code != SerializationReturnCode::SuccessfullyCompleted)
         return throwSerializationError(globalObject, scope, result.code);
@@ -1875,7 +1750,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDisassembleBase64, (JSGlobalObject* globalObjec
     // prefix with "\n" so the first line has the same whitespace as the rest when displayed from jsc.
     out.print("\n");
     if (tryToDisassemble(code, decodedVector->sizeInBytes(), "", out))
-        return JSValue::encode(jsString(vm, out.toString()));
+        return JSValue::encode(jsString(vm, String { out.toString() }));
 
     return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Couldn't disassemble."_s)));
 }
@@ -1958,7 +1833,7 @@ JSC_DEFINE_HOST_FUNCTION(functionJSCStack, (JSGlobalObject* globalObject, CallFr
 
     FunctionJSCStackFunctor functor(trace);
     StackVisitor::visit(callFrame, vm, functor);
-    SAFE_FPRINTF(stderr, "%s", trace.toString().utf8());
+    SAFE_FPRINTF(stderr, "%s", trace.toString());
     return JSValue::encode(jsUndefined());
 }
 
@@ -1997,7 +1872,7 @@ class JSCMemoryFootprint : public JSDestructibleObject {
     using Base = JSDestructibleObject;
 public:
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* LEGACY_NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.destructibleObjectSpace();
     }
@@ -2044,6 +1919,91 @@ private:
 };
 
 const ClassInfo JSCMemoryFootprint::s_info = { "MemoryFootprint"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSCMemoryFootprint) };
+
+// Holds its value in a Weak<> but keeps it alive by visiting it, as WebCore's JSValueInWrappedObject
+// does. Concurrent markers read the Weak<> while the mutator may replace it.
+class JSCWeakHolder final : public JSDestructibleObject {
+    using Base = JSDestructibleObject;
+public:
+    template<typename CellType, SubspaceAccess>
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
+    {
+        return &vm.destructibleObjectSpace();
+    }
+
+    static Structure* createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
+    {
+        return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
+    }
+
+    static JSCWeakHolder* create(VM& vm, JSGlobalObject* globalObject)
+    {
+        Structure* structure = createStructure(vm, globalObject, jsNull());
+        JSCWeakHolder* holder = new (NotNull, allocateCell<JSCWeakHolder>(vm)) JSCWeakHolder(vm, structure);
+        holder->finishCreation(vm);
+        return holder;
+    }
+
+    static void destroy(JSCell* cell)
+    {
+        static_cast<JSCWeakHolder*>(cell)->JSCWeakHolder::~JSCWeakHolder();
+    }
+
+    void setValue(VM& vm, JSValue value)
+    {
+        if (!value.isCell()) {
+            m_value.clear();
+            return;
+        }
+        Weak<JSCell> weak { value.asCell() };
+        WTF::storeStoreFence();
+        m_value = WTF::move(weak);
+        vm.writeBarrier(this, value);
+    }
+
+    DECLARE_INFO;
+    DECLARE_VISIT_CHILDREN;
+
+private:
+    JSCWeakHolder(VM& vm, Structure* structure)
+        : Base(vm, structure)
+    { }
+
+    Weak<JSCell> m_value;
+};
+
+const ClassInfo JSCWeakHolder::s_info = { "WeakHolder"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSCWeakHolder) };
+
+template<typename Visitor>
+void JSCWeakHolder::visitChildrenImpl(JSCell* cell, Visitor& visitor)
+{
+    auto* thisObject = uncheckedDowncast<JSCWeakHolder>(cell);
+    ASSERT_GC_OBJECT_INHERITS(thisObject, info());
+    Base::visitChildren(thisObject, visitor);
+    visitor.append(thisObject->m_value);
+}
+
+DEFINE_VISIT_CHILDREN(JSCWeakHolder);
+
+JSC_DEFINE_HOST_FUNCTION(functionCreateWeakHolder, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    JSLockHolder lock(vm);
+    JSCWeakHolder* holder = JSCWeakHolder::create(vm, globalObject);
+    holder->setValue(vm, callFrame->argument(0));
+    return JSValue::encode(holder);
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionSetWeakHolderValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* holder = dynamicDowncast<JSCWeakHolder>(callFrame->argument(0));
+    if (!holder)
+        return throwVMTypeError(globalObject, scope, "Expected a WeakHolder"_s);
+    holder->setValue(vm, callFrame->argument(1));
+    return JSValue::encode(jsUndefined());
+}
 
 JSC_DEFINE_HOST_FUNCTION(functionMemoryUsageStatistics, (JSGlobalObject* globalObject, CallFrame*))
 {
@@ -2168,9 +2128,9 @@ static URL computeFilePath(VM& vm, JSGlobalObject* globalObject, CallFrame* call
 
     URL path;
     if (callerRelative) {
-        path = URL(callFrame->callerSourceOrigin(vm).url(), fileName);
+        path = URL(callFrame->callerSourceOrigin(vm).url(), fileName.impl());
         if (!path.protocolIsFile()) {
-            throwException(globalObject, scope, createURIError(globalObject, makeString("caller relative URL path is not a local file: "_s, path.string())));
+            throwException(globalObject, scope, createURIError(globalObject, makeString("caller relative URL path is not a local file: "_s, protect(path.string()))));
             return URL();
         }
     } else
@@ -2216,6 +2176,49 @@ JSC_DEFINE_HOST_FUNCTION(functionLoadString, (JSGlobalObject* globalObject, Call
         throwException(globalObject, scope, evaluationException);
     }
     return JSValue::encode(result);
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionWorkerImportScripts, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // Resolve every URL against the importing script before fetching any of them, as
+    // https://html.spec.whatwg.org/multipage/workers.html#importing-scripts-and-libraries does,
+    // so one bad argument imports nothing.
+    URL base = callFrame->callerSourceOrigin(vm).url();
+    Vector<URL> urls(ReserveCapacityTag { }, callFrame->argumentCount());
+    for (unsigned i = 0; i < callFrame->argumentCount(); ++i) {
+        String urlString = callFrame->uncheckedArgument(i).toWTFString(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        URL url(base, urlString.impl());
+        if (!url.protocolIsFile())
+            return throwVMError(globalObject, scope, createURIError(globalObject, makeString("importScripts URL is not a local file: "_s, protect(url.string()))));
+        urls.append(WTF::move(url));
+    }
+
+    for (auto& url : urls) {
+        Vector<char> script;
+        if (!fetchScriptFromLocalFileSystem(url.fileSystemPath(), script))
+            return throwVMError(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, url.fileSystemPath())));
+
+        NakedPtr<Exception> evaluationException;
+        evaluate(globalObject, jscSource(script, SourceOrigin { url }, url.fileSystemPath()), JSValue(), evaluationException);
+        if (evaluationException) {
+            if (vm.isTerminationException(evaluationException.get()))
+                vm.setExecutionForbidden();
+            throwException(globalObject, scope, evaluationException);
+            return { };
+        }
+    }
+    return JSValue::encode(jsUndefined());
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionModuleWorkerImportScripts, (JSGlobalObject* globalObject, CallFrame*))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    return throwVMTypeError(globalObject, scope, "importScripts cannot be used if worker type is \"module\""_s);
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionReadFile, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -2283,12 +2286,12 @@ JSC_DEFINE_HOST_FUNCTION(functionWriteFile, (JSGlobalObject* globalObject, CallF
         RETURN_IF_EXCEPTION(scope, { });
     }
 
-    auto handle = FileSystem::openFile(fileName, FileSystem::FileOpenMode::Truncate);
+    auto handle = FileSystem::openFile(fileName.impl(), FileSystem::FileOpenMode::Truncate);
     if (!handle)
         return throwVMError(globalObject, scope, "Could not open file."_s);
 
     auto size = WTF::visit(WTF::makeVisitor([&](const String& string) {
-        return handle.write(byteCast<uint8_t>(string.utf8().span()));
+        return handle.write(utf8Bytes(string));
     }, [&] (const std::span<const uint8_t>& data) {
         return handle.write(data);
     }), data);
@@ -2376,7 +2379,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCallerSourceOrigin, (JSGlobalObject* globalObje
     SourceOrigin sourceOrigin = callFrame->callerSourceOrigin(vm);
     if (sourceOrigin.url().isNull())
         return JSValue::encode(jsNull());
-    return JSValue::encode(jsString(vm, sourceOrigin.string()));
+    return JSValue::encode(jsString(vm, String { sourceOrigin.string() }));
 }
 
 // This class doesn't use WTF::File because we don't want to map the entire file into dirty memory
@@ -2384,7 +2387,7 @@ class JSFileDescriptor : public JSDestructibleObject {
     using Base = JSDestructibleObject;
 public:
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* LEGACY_NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.destructibleObjectSpace();
     }
@@ -2415,7 +2418,7 @@ public:
         static_cast<JSFileDescriptor*>(thisObject)->~JSFileDescriptor();
     }
 
-    FILE* LEGACY_NODELETE descriptor() const { return m_descriptor; }
+    NODELETE FILE* descriptor() const { return m_descriptor; }
 
     DECLARE_INFO;
 
@@ -2442,9 +2445,9 @@ JSC_DEFINE_HOST_FUNCTION(functionOpenFile, (JSGlobalObject* globalObject, CallFr
     URL filePath = computeFilePath(vm, globalObject, callFrame);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    FILE* descriptor = fopen(filePath.fileSystemPath().ascii().data(), "r");
+    FILE* descriptor = posixFopen(FileSystem::fileSystemRepresentation(filePath.fileSystemPath().get()), "r"_s);
     if (!descriptor)
-        return throwVMException(globalObject, scope, createURIError(globalObject, makeString("Could not open file at "_s, filePath.string(), " fopen had error: "_s, safeStrerror(errno))));
+        return throwVMException(globalObject, scope, createURIError(globalObject, makeString("Could not open file at "_s, protect(filePath.string()), " fopen had error: "_s, safeStrerror(errno))));
 
     RELEASE_AND_RETURN(scope, JSValue::encode(JSFileDescriptor::create(vm, globalObject, WTF::move(descriptor))));
 }
@@ -2544,7 +2547,10 @@ Worker::Worker(Workers& workers, bool isMain)
 {
     Locker locker { m_workers.m_lock };
     m_workers.m_workers.append(this);
-    
+}
+
+void Worker::bindToCurrentThread()
+{
     *currentWorker() = this;
 }
 
@@ -2575,13 +2581,7 @@ Worker& Worker::current()
 
 ThreadSpecific<Worker*>& Worker::currentWorker()
 {
-    static ThreadSpecific<Worker*>* result;
-    static std::once_flag flag;
-    std::call_once(
-        flag,
-        [] () {
-            result = new ThreadSpecific<Worker*>();
-        });
+    static ThreadSpecific<Worker*>* result = new ThreadSpecific<Worker*>();
     return *result;
 }
 
@@ -2606,7 +2606,7 @@ void Workers::broadcast(NOESCAPE const Func& func)
 void Workers::report(const String& string)
 {
     Locker locker { m_lock };
-    m_reports.append(string.isolatedCopy());
+    m_reports.append(string);
     m_condition.notifyAll();
 }
 
@@ -2628,13 +2628,7 @@ String Workers::getReport()
 
 Workers& Workers::singleton()
 {
-    static Workers* result;
-    static std::once_flag flag;
-    std::call_once(
-        flag,
-        [] {
-            result = new Workers();
-        });
+    static Workers* result = new Workers();
     return *result;
 }
 
@@ -2704,17 +2698,10 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarGlobalObjectFor, (JSGlobalObject* globalO
 constexpr unsigned maxLiveAgentsInFuzzerMode = 64;
 static std::atomic<unsigned> numLiveAgents;
 
-JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject, CallFrame* callFrame))
+static void startAgentThread(JSGlobalObject* globalObject, ASCIILiteral threadName, Function<void()>&& body)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-
-    String sourceCode = callFrame->argument(0).toWTFString(globalObject);
-    RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    
-    Lock didStartLock;
-    Condition didStartCondition;
-    bool didStart = false;
 
     auto isGigacageMemoryExhausted = [&](Gigacage::Kind kind) {
         if (!Gigacage::isEnabled(kind))
@@ -2724,8 +2711,35 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject
         return true;
     };
 
-    if (isGigacageMemoryExhausted(Gigacage::Primitive))
-        return JSValue::encode(throwOutOfMemoryError(globalObject, scope, "Gigacage is exhausted"_s));
+    if (isGigacageMemoryExhausted(Gigacage::Primitive)) {
+        throwOutOfMemoryError(globalObject, scope, "Gigacage is exhausted"_s);
+        return;
+    }
+
+    unsigned previousLiveAgents = numLiveAgents.fetch_add(1);
+    if (Options::useFuzzerMode() && previousLiveAgents >= maxLiveAgentsInFuzzerMode) {
+        numLiveAgents.fetch_sub(1);
+        throwException(globalObject, scope, createError(globalObject, "Too many live agents"_s));
+        return;
+    }
+
+    bool started = JSCShell::Worker::start(threadName, [body = WTF::move(body)] {
+        body();
+        numLiveAgents.fetch_sub(1);
+    });
+    if (!started) [[unlikely]] {
+        numLiveAgents.fetch_sub(1);
+        throwOutOfMemoryError(globalObject, scope, "Failed to create agent thread"_s);
+    }
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    String sourceCode = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     String workerPath = "worker"_s;
     if (!callFrame->argument(1).isUndefined()) {
@@ -2733,47 +2747,140 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentStart, (JSGlobalObject* globalObject
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
 
-    unsigned previousLiveAgents = numLiveAgents.fetch_add(1);
-    if (Options::useFuzzerMode() && previousLiveAgents >= maxLiveAgentsInFuzzerMode) {
-        numLiveAgents.fetch_sub(1);
-        return JSValue::encode(throwException(globalObject, scope, createError(globalObject, "Too many live agents"_s)));
-    }
+    // Register the agent here, on the starting thread, so a broadcast that happens before its
+    // thread runs is queued for it rather than lost. That is what lets the agent start detached.
+    auto agentWorker = makeUniqueRef<Worker>(Workers::singleton(), false);
+    startAgentThread(globalObject, "JSC Agent"_s, [sourceCode = WTF::move(sourceCode), workerPath = WTF::move(workerPath), agentWorker = WTF::move(agentWorker)] mutable {
+        CommandLine commandLine(CommandLine::CommandLineForWorkers);
+        commandLine.m_interactive = false;
+        runJSC(
+            commandLine, true, WTF::move(agentWorker),
+            [&](VM&, GlobalObject* globalObject, bool& success) {
+                NakedPtr<Exception> evaluationException;
+                JSValue result;
+                result = evaluate(globalObject, jscSource(sourceCode, SourceOrigin(URL({ }, workerPath.impl()))), JSValue(), evaluationException);
+                if (evaluationException)
+                    result = evaluationException->value();
+                checkException(globalObject, true, evaluationException, result, commandLine, success);
+                if (!success)
+                    exitProcess(EXIT_FAILURE);
+            });
+    });
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    Thread::create(
-        "JSC Agent"_s,
-        [sourceCode = WTF::move(sourceCode).isolatedCopy(), workerPath = WTF::move(workerPath).isolatedCopy(), &didStartLock, &didStartCondition, &didStart] () {
-            CommandLine commandLine(CommandLine::CommandLineForWorkers);
-            commandLine.m_interactive = false;
-            runJSC(
-                commandLine, true,
-                [&] (VM&, GlobalObject* globalObject, bool& success) {
-                    // Notify the thread that started us that we have registered a worker.
-                    {
-                        Locker locker { didStartLock };
-                        didStart = true;
-                        didStartCondition.notifyOne();
-                    }
-                    
-                    NakedPtr<Exception> evaluationException;
-                    JSValue result;
-                    result = evaluate(globalObject, jscSource(sourceCode, SourceOrigin(URL({ }, workerPath))), JSValue(), evaluationException);
-                    if (evaluationException)
-                        result = evaluationException->value();
-                    checkException(globalObject, true, evaluationException, result, commandLine, success);
-                    if (!success)
-                        exitProcess(EXIT_FAILURE);
-                });
-            numLiveAgents.fetch_sub(1);
-        })->detach();
-    
-    {
-        Locker locker { didStartLock };
-        while (!didStart)
-            didStartCondition.wait(didStartLock);
-    }
-    
     return JSValue::encode(jsUndefined());
 }
+
+// A null source means we should load from sourceURL.
+static void runWorker(const String& source, const URL& sourceURL, bool isModule, Ref<WorkerChannel>&& channelMoveIn)
+{
+    const Ref channel = WTF::move(channelMoveIn);
+    CommandLine commandLine(CommandLine::CommandLineForWorkers);
+    commandLine.m_interactive = false;
+    RefPtr<VM> protectedVM;
+    runJSC(
+        commandLine, true,
+        [&](VM& vm, GlobalObject* globalObject, bool& success) {
+            // runJSC drops its reference to a worker's VM before returning, but the channel
+            // points at the VM until workerDidExit().
+            protectedVM = &vm;
+            vm.ensureTerminationException();
+            vm.forbidExecutionOnTermination();
+            globalObject->addWorkerScopeProperties(vm, isModule);
+            channel->open(WorkerChannel::Side::Worker, vm, globalObject);
+
+            // The settle handlers below copy this lambda and run from runJSC's run loop, after
+            // this one has returned. Capturing by reference is safe only because `commandLine`
+            // and `success` both outlive that run loop.
+            auto checkResult = [globalObject, &commandLine, &success](bool isException, JSValue result) {
+                checkException(globalObject, true, isException, result, commandLine, success);
+                if (!success)
+                    exitProcess(EXIT_FAILURE);
+            };
+
+            if (!isModule) {
+                String scriptSource = source;
+                if (scriptSource.isNull()) {
+                    Vector<char> buffer;
+                    if (!fetchScriptFromLocalFileSystem(sourceURL.fileSystemPath(), buffer)) {
+                        checkResult(true, createError(globalObject, makeString("Could not open file: "_s, sourceURL.fileSystemPath())));
+                        return;
+                    }
+                    scriptSource = stringFromUTF(buffer);
+                }
+
+                NakedPtr<Exception> evaluationException;
+                JSValue result = evaluate(globalObject, jscSource(scriptSource, SourceOrigin { sourceURL }, sourceURL.string()), JSValue(), evaluationException);
+                if (evaluationException) {
+                    if (vm.isTerminationException(evaluationException.get()))
+                        return;
+                    result = evaluationException->value();
+                }
+                checkResult(!!evaluationException, result);
+                return;
+            }
+
+            auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+            JSPromise* promise = source.isNull()
+                ? loadAndEvaluateModule(globalObject, sourceURL.fileSystemPath(), nullptr, nullptr)
+                : loadAndEvaluateModule(globalObject, jscSource(source, SourceOrigin { sourceURL }, sourceURL.string(), TextPosition(), SourceProviderSourceType::Module), nullptr);
+            if (Exception* exception = scope.exception()) {
+                if (vm.isTerminationException(exception))
+                    return;
+                scope.clearException();
+                checkResult(true, exception->value());
+                return;
+            }
+
+            auto createSettleHandler = [&](bool isRejection) {
+                return JSNativeStdFunction::create(vm, globalObject, 1, String(), [checkResult, isRejection](JSGlobalObject*, CallFrame* callFrame) {
+                    checkResult(isRejection, callFrame->argument(0));
+                    return JSValue::encode(jsUndefined());
+                });
+            };
+            promise->then(globalObject, createSettleHandler(false), createSettleHandler(true));
+            scope.releaseAssertNoExceptionExceptTermination();
+        });
+    channel->workerDidExit();
+
+    JSLockHolder locker(*protectedVM);
+    protectedVM = nullptr;
+}
+
+namespace JSCShell {
+
+void startWorkerThread(JSGlobalObject* globalObject, WorkerScript&& script, Ref<WorkerChannel>&& channel)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    String source;
+    URL sourceURL;
+    WTF::switchOn(script.script,
+        [&](InlineSource& inlineSource) {
+            source = WTF::move(inlineSource.text);
+            sourceURL = WTF::move(script.callerURL);
+        },
+        [&](ScriptPath& scriptPath) {
+            sourceURL = URL(script.callerURL, scriptPath.path.impl());
+            if (!sourceURL.protocolIsFile())
+                sourceURL = absoluteFileURL(scriptPath.path);
+            // Check here so that a bad path is a synchronous throw, but leave `source` null and
+            // let the worker read the file on its own thread, which keeps the I/O off the
+            // critical path when many workers start at once.
+            String path = sourceURL.fileSystemPath();
+            if (!FileSystem::fileExists(path.impl()))
+                throwException(globalObject, scope, createError(globalObject, makeString("Could not open file: "_s, path)));
+        });
+    RETURN_IF_EXCEPTION(scope, void());
+
+    scope.release();
+    startAgentThread(globalObject, "JSC Worker"_s, [source = WTF::move(source), sourceURL = WTF::move(sourceURL), isModule = script.isModule, channel = WTF::move(channel)] mutable {
+        runWorker(source, sourceURL, isModule, WTF::move(channel));
+    });
+}
+
+} // namespace JSCShell
 
 JSC_DEFINE_HOST_FUNCTION(functionDollarAgentReceiveBroadcast, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -3103,7 +3210,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDumpBytecodeProfile, (JSGlobalObject* globalObj
     String path = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    bool ok = vm.m_perBytecodeProfiler->save(path.utf8());
+    bool ok = vm.m_perBytecodeProfiler->save(makeUTF8CString(path));
     return JSValue::encode(jsBoolean(ok));
 }
 
@@ -3424,9 +3531,9 @@ JSC_DEFINE_HOST_FUNCTION(functionWebAssemblyMemoryMode, (JSGlobalObject* globalO
 
     if (JSObject* object = callFrame->argument(0).getObject()) {
         if (auto* memory = dynamicDowncast<JSWebAssemblyMemory>(object))
-            return JSValue::encode(jsString(vm, createString(memory->memory().mode())));
+            return JSValue::encode(jsString(vm, String { createString(memory->memory().mode()) }));
         if (auto* instance = dynamicDowncast<JSWebAssemblyInstance>(object))
-            return JSValue::encode(jsString(vm, createString(instance->memory0Mode())));
+            return JSValue::encode(jsString(vm, String { createString(instance->memory0Mode()) }));
     }
 
     return throwVMTypeError(globalObject, scope, "WebAssemblyMemoryMode expects either a WebAssembly.Memory or WebAssembly.Instance"_s);
@@ -3661,7 +3768,7 @@ static void startTimeoutTimer(Seconds duration)
 // jsc shell test timeouts (i.e. crashDueToJSCShellTimeout is present in crash stack
 // traces) from other crashes.
 NO_RETURN_DUE_TO_CRASH NEVER_INLINE void crashDueToJSCShellTimeout();
-void LEGACY_NODELETE crashDueToJSCShellTimeout()
+NODELETE void crashDueToJSCShellTimeout()
 {
     CRASH();
 }
@@ -3809,7 +3916,7 @@ static void dumpException(GlobalObject* globalObject, JSValue exception)
 
     auto exceptionString = exception.toWTFString(globalObject);
     CHECK_EXCEPTION();
-    auto expectedCString = exceptionString.tryGetUTF8();
+    auto expectedCString = tryMakeUTF8CString(exceptionString);
     if (expectedCString)
         SAFE_PRINTF("Exception: %s\n", expectedCString.value());
     else
@@ -3841,14 +3948,14 @@ static void dumpException(GlobalObject* globalObject, JSValue exception)
         CHECK_EXCEPTION();
         auto lineNumberString = lineNumberValue.toWTFString(globalObject);
         CHECK_EXCEPTION();
-        SAFE_PRINTF("at %s:%s\n", fileNameString.utf8(), lineNumberString.utf8());
+        SAFE_PRINTF("at %s:%s\n", fileNameString, lineNumberString);
     }
     
     if (!stackValue.isUndefinedOrNull()) {
         auto stackString = stackValue.toWTFString(globalObject);
         CHECK_EXCEPTION();
         if (stackString.length()) {
-            auto expectedUtf8 = stackString.tryGetUTF8();
+            auto expectedUtf8 = tryMakeUTF8CString(stackString);
             if (expectedUtf8)
                 SAFE_PRINTF("%s\n", expectedUtf8.value());
         }
@@ -3864,19 +3971,19 @@ static bool checkUncaughtException(VM& vm, GlobalObject* globalObject, JSValue e
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     scope.clearException();
     if (!exception) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but none was thrown\n", expectedExceptionName.utf8());
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but none was thrown\n", expectedExceptionName);
         return false;
     }
 
     JSValue exceptionClass = globalObject->get(globalObject, Identifier::fromString(vm, expectedExceptionName));
     if (!exceptionClass.isObject() || scope.exception()) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class is not defined\n", expectedExceptionName.utf8());
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class is not defined\n", expectedExceptionName);
         return false;
     }
 
     bool isInstanceOfExpectedException = uncheckedDowncast<JSObject>(exceptionClass)->hasInstance(globalObject, exception);
     if (scope.exception()) {
-        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class fails performing hasInstance\n", expectedExceptionName.utf8());
+        SAFE_PRINTF("Expected uncaught exception with name '%s' but given exception class fails performing hasInstance\n", expectedExceptionName);
         return false;
     }
     if (isInstanceOfExpectedException) {
@@ -3885,7 +3992,7 @@ static bool checkUncaughtException(VM& vm, GlobalObject* globalObject, JSValue e
         return true;
     }
 
-    SAFE_PRINTF("Expected uncaught exception with name '%s' but exception value is not instance of this exception class\n", expectedExceptionName.utf8());
+    SAFE_PRINTF("Expected uncaught exception with name '%s' but exception value is not instance of this exception class\n", expectedExceptionName);
     dumpException(globalObject, exception);
     return false;
 }
@@ -3920,8 +4027,10 @@ static void checkException(GlobalObject* globalObject, bool isLastFile, bool has
         success = success && (!hasException || options.m_ignoreUncaughtExceptions);
         if (hasException && !options.m_ignoreUncaughtExceptions)
             dumpException(globalObject, value);
-    } else
+    } else {
+        didCheckUncaughtException = true;
         success = success && (checkUncaughtException(vm, globalObject, (hasException) ? value : JSValue(), options) || options.m_ignoreUncaughtExceptions);
+    }
 }
 
 void GlobalObject::reportUncaughtExceptionAtEventLoop(JSGlobalObject* globalObject, Exception* exception)
@@ -4062,7 +4171,7 @@ static void runInteractive(GlobalObject* globalObject)
         } while (error.syntaxErrorType() == ParserError::SyntaxErrorRecoverable);
         
         if (error.isValid()) {
-            SAFE_PRINTF("%s:%d\n", error.message().utf8(), error.line());
+            SAFE_PRINTF("%s:%d\n", error.message(), error.line());
             continue;
         }
         
@@ -4091,9 +4200,9 @@ static void runInteractive(GlobalObject* globalObject)
         std::expected<UTF8CString, UTF8ConversionError> utf8;
         if (evaluationException) {
             fputs("Exception: ", stdout);
-            utf8 = evaluationException->value().toWTFString(globalObject).tryGetUTF8();
+            utf8 = tryMakeUTF8CString(evaluationException->value().toWTFString(globalObject));
         } else
-            utf8 = returnValue.toWTFStringForConsole(globalObject).tryGetUTF8();
+            utf8 = tryMakeUTF8CString(returnValue.toWTFStringForConsole(globalObject));
 
         UTF8CString result;
         if (utf8)
@@ -4142,6 +4251,7 @@ static void runInteractive(GlobalObject* globalObject)
     fprintf(stderr, "  --options                  Dumps all JSC VM options and exits\n");
     fprintf(stderr, "  --dumpOptions              Dumps all non-default JSC VM options before continuing\n");
     fprintf(stderr, "  --enable-all-experimental-features  Enables all JSC feature-flag options (off-by-default in-development features)\n");
+    SAFE_FPRINTF(stderr, "  --preset=<name>            Applies a shipping configuration's JSC VM options: enhancedSecurity, lockdownMode, or default (changes nothing). Options after it override the preset's values\n");
     fprintf(stderr, "  --<jsc VM option>=<value>  Sets the specified JSC VM option\n");
 #if USE(LIBPAS)
     fprintf(stderr, "  --crash-vm=<value>         Crash VM on startup due to PGM failure. Options PGMOOBLowerGuardPage, PGMOOBUpperGuardPage, or PGMUAF (For Testing Purposes).\n");
@@ -4206,7 +4316,8 @@ void CommandLine::parseArguments(int argc, char** argv, int start)
 {
     Options::AllowUnfinalizedAccessScope scope;
     Options::initialize([] {
-        Options::useSharedArrayBuffer() = true;
+        Options::alwaysUseSharedArrayBuffer() = true;
+        Options::acceptEagerWasmValidationOption() = true;
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(APPLETV) && !PLATFORM(WATCHOS)
         Options::crashIfCantAllocateJITMemory() = true;
 #endif
@@ -4356,6 +4467,17 @@ void CommandLine::parseArguments(int argc, char** argv, int start)
             continue;
         }
 
+        constexpr auto presetOption = "--preset="_s;
+        if (StringView::fromLatin1(arg).startsWith(presetOption)) {
+            if (auto preset = JSC::Options::presetFromName(&arg[presetOption.length()]))
+                JSC::Options::applyPreset(*preset);
+            else {
+                hasBadJSCOptions = true;
+                dataLog("ERROR: invalid preset: ", arg, "\n");
+            }
+            continue;
+        }
+
         static const char* timeoutMultiplierOptStr = "--timeoutMultiplier=";
         static const unsigned timeoutMultiplierOptStrLength = strlen(timeoutMultiplierOptStr);
         if (!strncmp(arg, timeoutMultiplierOptStr, timeoutMultiplierOptStrLength)) {
@@ -4434,7 +4556,7 @@ void CommandLine::parseArguments(int argc, char** argv, int start)
             // We just assume input is utf-8 (probably ascii)
             String subArgList = String::fromLatin1(arg + singleStringSubArgList.length());
             auto splitArgs = subArgList.split(" "_s).map([](const String& arg) {
-                return arg.impl()->utf8();
+                return makeUTF8CString(*arg.impl());
             });
             Vector<char*> buffer = splitArgs.map([](const UTF8CString& arg) {
                 return const_cast<char*>(arg.legacyCStringPointer());
@@ -4504,12 +4626,17 @@ CommandLine::CommandLine(CommandLineForWorkersTag)
 {
 }
 
-template<typename Func>
-int runJSC(const CommandLine& options, bool isWorker, NOESCAPE const Func& func)
+int runJSC(const CommandLine& options, bool isWorker, NOESCAPE const WTF::Invocable<void(VM&, GlobalObject*, bool& success)> auto& func)
 {
-    Worker worker(Workers::singleton(), !isWorker);
+    return runJSC(options, isWorker, makeUniqueRef<Worker>(Workers::singleton(), !isWorker), func);
+}
+
+int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker, NOESCAPE const WTF::Invocable<void(VM&, GlobalObject*, bool& success)> auto& func)
+{
+    worker->bindToCurrentThread();
     
-    VM& vm = VM::create(HeapType::Large).leakRef();
+    // WebCore gives a dedicated worker a Medium heap; match it so workers here size and collect alike.
+    VM& vm = VM::create(isWorker ? HeapType::Medium : HeapType::Large).leakRef();
     if (!isWorker && options.m_canBlockIsFalse)
         vm.m_typedArrayController = adoptRef(new JSC::SimpleTypedArrayController(false));
 
@@ -4549,12 +4676,18 @@ int runJSC(const CommandLine& options, bool isWorker, NOESCAPE const Func& func)
 
             func(vm, globalObject, success);
             vm.drainMicrotasks();
+            if (isWorker) {
+                if (RefPtr channel = JSCShell::WorkerChannel::currentWorkerSide())
+                    channel->closeWorkerIfItCannotReceive(globalObject);
+            }
         }
         if (vm.hasPendingTerminationException()) {
             vm.setExecutionForbidden();
             if (!options.m_treatWatchdogExceptionAsSuccess)
                 success = false;
-        } else {
+        } else if (success && (options.m_uncaughtExceptionName.isNull() || !didCheckUncaughtException)) {
+            // Once a script has failed or --exception has been checked the result is decided, so
+            // don't wait on keep-alives such as a live Worker.
             vm.deferredWorkTimer->runRunLoop();
             {
                 JSLockHolder locker(vm);
@@ -4575,7 +4708,7 @@ int runJSC(const CommandLine& options, bool isWorker, NOESCAPE const Func& func)
 
         if (Options::useProfiler()) {
             JSLockHolder locker(vm);
-            if (!vm.m_perBytecodeProfiler->save(options.m_profilerOutput.utf8()))
+            if (!vm.m_perBytecodeProfiler->save(makeUTF8CString(options.m_profilerOutput)))
                 fprintf(stderr, "could not save profiler output.\n");
         }
 
@@ -4729,11 +4862,15 @@ int jscmain(int argc, char** argv)
         // We set these racily with respect to reading them from the JS execution thread.
         *memoryPressureCriticalState = critical;
         *memoryPressureSynchronousState = synchronous;
+        VMManager::forEachVM([](VM& vm) {
+            vm.requestMicrotaskTickCallback();
+            return IterationStatus::Continue;
+        });
     });
     memoryPressureHandler.setShouldLogMemoryMemoryPressureEvents(false);
     memoryPressureHandler.install();
 
-    auto onEachMicrotaskTick = [&] (VM& vm) {
+    auto onMicrotaskTick = [&](VM& vm) {
         if (*memoryPressureCriticalState == Critical::No)
             return;
 
@@ -4758,7 +4895,7 @@ int jscmain(int argc, char** argv)
         [&] (VM& vm, GlobalObject* globalObject, bool& success) {
             UNUSED_PARAM(vm);
 #if PLATFORM(COCOA)
-            vm.setOnEachMicrotaskTick(WTF::move(onEachMicrotaskTick));
+            vm.setMicrotaskTickCallback(WTF::move(onMicrotaskTick));
 #endif
             runWithOptions(globalObject, mainCommandLine.get(), success);
         });

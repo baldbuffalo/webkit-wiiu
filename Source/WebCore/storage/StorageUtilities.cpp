@@ -29,6 +29,7 @@
 #include "ClientOrigin.h"
 #include "WebCorePersistentCoders.h"
 #include <pal/crypto/CryptoDigest.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/Scope.h>
@@ -39,21 +40,21 @@
 #include <wtf/RunLoop.h>
 #endif
 
-namespace WebCore {
-namespace StorageUtilities {
+namespace WebCore::StorageUtilities {
 
 std::optional<ClientOrigin> readOriginFromFile(const String& filePath)
 {
     ASSERT(!RunLoop::isMain());
 
-    if (filePath.isEmpty() || !FileSystem::fileExists(filePath))
+    if (filePath.isEmpty() || !FileSystem::fileExists(filePath.impl()))
         return std::nullopt;
 
-    auto originContent = FileSystem::readEntireFile(filePath);
+    auto originContent = FileSystem::readEntireFile(filePath.impl());
     if (!originContent)
         return std::nullopt;
 
-    WTF::Persistence::Decoder decoder(originContent->span());
+    Borrow borrowedOriginContent = *originContent;
+    WTF::Persistence::Decoder decoder(borrowedOriginContent->span());
     std::optional<ClientOrigin> origin;
     decoder >> origin;
     return origin;
@@ -61,14 +62,14 @@ std::optional<ClientOrigin> readOriginFromFile(const String& filePath)
 
 bool writeOriginToFile(const String& filePath, const ClientOrigin& origin)
 {
-    if (filePath.isEmpty() || FileSystem::fileExists(filePath))
+    if (filePath.isEmpty() || FileSystem::fileExists(filePath.impl()))
         return false;
 
-    FileSystem::makeAllDirectories(FileSystem::parentPath(filePath));
-    auto originFileHandle = FileSystem::openFile(filePath, FileSystem::FileOpenMode::ReadWrite);
+    FileSystem::makeAllDirectories(FileSystem::parentPath(filePath.impl()));
+    auto originFileHandle = FileSystem::openFile(filePath.impl(), FileSystem::FileOpenMode::ReadWrite);
 
     if (!originFileHandle) {
-        LOG_ERROR("writeOriginToFile: Failed to open origin file '%s'", filePath.utf8());
+        LOG_ERROR("writeOriginToFile: Failed to open origin file '%s'", filePath);
         return false;
     }
 
@@ -81,11 +82,10 @@ bool writeOriginToFile(const String& filePath, const ClientOrigin& origin)
 String encodeSecurityOriginForFileName(FileSystem::Salt salt, const SecurityOriginData& origin)
 {
     auto crypto = PAL::Crypto::CryptoDigest::create(PAL::Crypto::CryptoDigest::Algorithm::SHA_256);
-    auto originString = origin.toString().utf8();
+    auto originString = makeUTF8CString(origin.toString());
     crypto->addBytes(std::as_bytes(originString.span()));
     crypto->addBytes(salt);
     return base64URLEncodeToString(crypto->computeHash());
 }
 
-} // namespace StorageUtilities
-} // namespace WebCore
+} // namespace WebCore::StorageUtilities

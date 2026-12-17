@@ -26,15 +26,17 @@
 #include "config.h"
 #include "GlobalSorting.h"
 
+#include "ASTArrayTypeExpression.h"
+#include "ASTElaboratedTypeExpression.h"
 #include "ASTIdentifierExpression.h"
 #include "ASTScopedVisitorInlines.h"
 #include "ASTVariableStatement.h"
 #include "ContextProviderInlines.h"
 #include "WGSLShaderModule.h"
+#include <wtf/Borrow.h>
 #include <wtf/DataLog.h>
-#include <wtf/Deque.h>
 #include <wtf/HashMap.h>
-#include <wtf/ListHashSet.h>
+#include <wtf/OrderedHashSet.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -54,7 +56,7 @@ public:
     class Node;
     struct EdgeHash;
     struct EdgeHashTraits;
-    using EdgeSet = ListHashSet<Edge, EdgeHash>;
+    using EdgeSet = OrderedHashSet<Edge, EdgeHash, EdgeHashTraits>;
 
     class Edge {
         friend EdgeHash;
@@ -72,23 +74,29 @@ public:
         {
         }
 
-        Node& LEGACY_NODELETE source() const { return *m_source; }
-        Node& LEGACY_NODELETE target() const { return *m_target; }
+        NODELETE Node& source() const { return *m_source; }
+        NODELETE Node& target() const { return *m_target; }
 
-        bool LEGACY_NODELETE operator==(const Edge& other) const
+        NODELETE bool operator==(const Edge& other) const
         {
             return m_source == other.m_source && m_target == other.m_target;
         }
 
     private:
+        explicit Edge(WTF::HashTableDeletedValueType)
+            : m_source(std::bit_cast<Node*>(static_cast<intptr_t>(-1)))
+            , m_target(nullptr)
+        {
+        }
+
         Node* m_source;
         Node* m_target;
     };
 
     struct EdgeHashTraits : HashTraits<Edge> {
         static constexpr bool emptyValueIsZero = true;
-        static void LEGACY_NODELETE constructDeletedValue(Edge& slot) { slot.m_source = std::bit_cast<Node*>(static_cast<intptr_t>(-1)); }
-        static bool LEGACY_NODELETE isDeletedValue(const Edge& edge) { return edge.m_source == std::bit_cast<Node*>(static_cast<intptr_t>(-1)); }
+        NODELETE static void constructDeletedValue(Edge& slot) { new (NotNull, std::addressof(slot)) Edge(WTF::HashTableDeletedValue); }
+        NODELETE static bool isDeletedValue(const Edge& edge) { return edge.m_source == std::bit_cast<Node*>(static_cast<intptr_t>(-1)); }
     };
 
     struct EdgeHash {
@@ -96,7 +104,7 @@ public:
         {
             return WTF::TupleHash<Node*, Node*>::hash(std::tuple(edge.m_source, edge.m_target));
         }
-        static bool LEGACY_NODELETE equal(const Edge& a, const Edge& b)
+        NODELETE static bool equal(const Edge& a, const Edge& b)
         {
             return a == b;
         }
@@ -116,10 +124,10 @@ public:
         {
         }
 
-        unsigned LEGACY_NODELETE index() const { return m_index; }
-        AST::Declaration& LEGACY_NODELETE astNode() const { return *m_astNode; }
-        EdgeSet& LEGACY_NODELETE incomingEdges() { return m_incomingEdges; }
-        EdgeSet& LEGACY_NODELETE outgoingEdges() { return m_outgoingEdges; }
+        NODELETE unsigned index() const { return m_index; }
+        NODELETE AST::Declaration& astNode() const { return *m_astNode; }
+        NODELETE EdgeSet& incomingEdges() { return m_incomingEdges; }
+        NODELETE EdgeSet& outgoingEdges() { return m_outgoingEdges; }
 
     private:
         unsigned m_index;
@@ -134,7 +142,7 @@ public:
     {
     }
 
-    FixedVector<Node>& LEGACY_NODELETE nodes() { return m_nodes; }
+    NODELETE FixedVector<Node>& nodes() { return m_nodes; }
     Node* addNode(unsigned index, AST::Declaration& astNode)
     {
         bool isConstAssert = is<AST::ConstAssert>(astNode);
@@ -155,13 +163,15 @@ public:
         return it->value;
     }
 
-    EdgeSet& LEGACY_NODELETE edges() { return m_edges; }
+    NODELETE EdgeSet& edges() { return m_edges; }
     void addEdge(Node& source, Node& target)
     {
         if constexpr (shouldLogGlobalSorting)
             dataLogLn("addEdge: source: ", nameForDeclaration(source.astNode()), ", target: ", target.astNode().name());
         auto result = m_edges.add(Edge(source, target));
-        Edge& edge = *result.iterator;
+        if (!result.isNewEntry)
+            return;
+        const Edge& edge = *result.iterator;
         source.outgoingEdges().add(edge);
         target.incomingEdges().add(edge);
     }
@@ -189,6 +199,8 @@ public:
     void visit(AST::VariableStatement&) override;
     void visit(AST::Expression&) override;
     void visit(AST::IdentifierExpression&) override;
+    void visit(AST::ElaboratedTypeExpression&) override;
+    void visit(AST::ArrayTypeExpression&) override;
 
 private:
     GraphBuilder(Graph&, Graph::Node&);
@@ -216,14 +228,14 @@ GraphBuilder::GraphBuilder(Graph& graph, Graph::Node& node)
 
 void GraphBuilder::visit(AST::Parameter& parameter)
 {
-    introduceVariable(parameter.name());
     Base::visit(parameter);
+    introduceVariable(parameter.name());
 }
 
 void GraphBuilder::visit(AST::VariableStatement& variable)
 {
-    introduceVariable(variable.variable().name());
     Base::visit(variable);
+    introduceVariable(variable.variable().name());
 }
 
 void GraphBuilder::visit(AST::Expression& expression)
@@ -240,6 +252,19 @@ void GraphBuilder::visit(AST::Expression& expression)
 void GraphBuilder::visit(AST::IdentifierExpression& identifier)
 {
     readVariable(identifier.identifier());
+}
+
+void GraphBuilder::visit(AST::ElaboratedTypeExpression& elaborated)
+{
+    readVariable(elaborated.base());
+    Base::visit(elaborated);
+}
+
+void GraphBuilder::visit(AST::ArrayTypeExpression& array)
+{
+    auto arrayIdentifier = AST::Identifier::make("array"_s);
+    readVariable(arrayIdentifier);
+    Base::visit(array);
 }
 
 void GraphBuilder::introduceVariable(AST::Identifier& name)
@@ -275,14 +300,13 @@ static std::optional<FailedCheck> reorder(AST::Declaration::List& list)
         graphNodeList.append(graphNode);
     }
 
-    for (auto* graphNode : graphNodeList) {
+    for (auto* graphNode : borrow(graphNodeList)) {
         auto result = GraphBuilder::visit(graph, *graphNode);
         if (!result)
             return FailedCheck { Vector<Error> { result.error() }, { } };
     }
 
     list.clear();
-    Deque<Graph::Node> queue;
 
     std::function<void(Graph::Node&, unsigned)> processNode;
     processNode = [&](Graph::Node& node, unsigned currentIndex) {

@@ -13,6 +13,19 @@
             "type": "string"
         },
         {
+            "id": "Download",
+            "description": "A unique identifier for a download.",
+            "spec": "https://w3c.github.io/webdriver-bidi/#type-browsingContext-Download",
+            "type": "string"
+        },
+        {
+            "id": "DownloadEndStatus",
+            "description": "How a download ended.",
+            "spec": "https://w3c.github.io/webdriver-bidi/#event-browsingContext-downloadEnd",
+            "type": "string",
+            "enum": [ "canceled", "complete" ]
+        },
+        {
             "id": "CreateType",
             "description": "The type of browsing context to be created.",
             "spec": "https://w3c.github.io/webdriver-bidi/#command-browsingContext-create",
@@ -114,9 +127,8 @@
             "id": "LocatorType",
             "description": "The type of locator strategy to use for finding nodes.",
             "spec": "https://w3c.github.io/webdriver-bidi/#type-browsingContext-Locator",
-            "bug": "https://bugs.webkit.org/show_bug.cgi?id=288329",
             "type": "string",
-            "enum": [ "css" ]
+            "enum": [ "css", "xpath", "innerText", "accessibility", "context" ]
         },
         {
             "id": "Viewport",
@@ -181,19 +193,20 @@
                 { "name": "userContext", "$ref": "BidiBrowser.UserContext", "optional": true }
             ],
             "returns": [
-                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context to close. It is an error to pass a non-top level traversable." }
+                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context to close. It is an error to pass a non-top level traversable." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext", "description": "The user context of the new browsing context." }
             ]
         },
         {
             "name": "handleUserPrompt",
             "description": "Allows closing an open prompt.",
-            "spec": "https://w3c.github.io/webdriver-bidi/#command-browsingContext-create",
-            "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/create",
+            "spec": "https://w3c.github.io/webdriver-bidi/#command-browsingContext-handleUserPrompt",
+            "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/handle_user_prompt",
             "async": true,
             "parameters": [
-                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context in which to handle a user prompt.  It is an error to pass a non-top level traversable." },
-                { "name": "accept", "type": "boolean", "optional": true },
-                { "name": "userText", "type": "string", "optional": true }
+                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context in which to handle a user prompt. A child context handles the prompt of its top-level traversable." },
+                { "name": "accept", "type": "boolean", "optional": true, "description": "Whether to accept the prompt. Defaults to true." },
+                { "name": "userText", "type": "string", "optional": true, "description": "Text to enter into a prompt dialog before accepting it. Ignored for other dialog types." }
             ]
         },
         {
@@ -251,8 +264,8 @@
             "async": true,
             "parameters": [
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context to reload." },
-                { "name": "ignoreCache", "type": "boolean", "optional": true },
-                { "name": "wait", "$ref": "BidiBrowsingContext.ReadinessState", "optional": true }
+                { "name": "ignoreCache", "type": "boolean", "optional": true, "description": "Whether to bypass the cache (default is false)." },
+                { "name": "wait", "type": "string", "optional": true, "description": "The readiness state at which the command will return (default is 'none'). Should be a BidiBrowsingContext.ReadinessState value." }
             ],
             "returns": [
                 { "name": "url", "type": "string", "description": "The URL the browsing context navigated to." },
@@ -266,7 +279,7 @@
             "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/traverse_history",
             "parameters": [
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the browsing context to traverse history." },
-                { "name": "delta", "type": "integer", "description": "The number of steps to traverse in history. Positive values go forward, negative values go backward, and a value of zero will succeed with no action." }
+                { "name": "delta", "type": "number", "description": "The number of steps to traverse in history. Positive values go forward, negative values go backward, and a value of zero will succeed with no action. Declared as a number so that non-integer and unsafe-integer values can be rejected with invalid argument." }
             ],
             "async": true
         },
@@ -294,7 +307,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string", "description": "The provisional URL being navigated to." }
+                { "name": "url", "type": "string", "description": "The provisional URL being navigated to." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -306,7 +320,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": false },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string", "description": "The URL that navigation committed to." }
+                { "name": "url", "type": "string", "description": "The URL that navigation committed to." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -318,7 +333,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true, "description": "The navigation ID, or null when the navigation is canceled before making progress." },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string", "description": "The URL that failed to navigate to." }
+                { "name": "url", "type": "string", "description": "The URL that failed to navigate to." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -329,7 +345,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true, "description": "The navigation ID, or null when the navigation is canceled before making progress." },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string", "description": "The URL that was being navigated to when aborted." }
+                { "name": "url", "type": "string", "description": "The URL that was being navigated to when aborted." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -341,7 +358,20 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string", "description": "The URL with the fragment that was navigated to." }
+                { "name": "url", "type": "string", "description": "The URL with the fragment that was navigated to." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
+            ]
+        },
+        {
+            "name": "historyUpdated",
+            "description": "Event fired when the URL or state of a navigable's active document changes without a navigation, e.g. via pushState or replaceState.",
+            "spec": "https://w3c.github.io/webdriver-bidi/#event-browsingContext-historyUpdated",
+            "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/history_updated",
+            "parameters": [
+                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
+                { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
+                { "name": "url", "type": "string", "description": "The URL of the navigable's active document after the update." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -353,7 +383,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string" }
+                { "name": "url", "type": "string" },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -364,7 +395,39 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
                 { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true },
                 { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
-                { "name": "url", "type": "string" }
+                { "name": "url", "type": "string" },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
+            ]
+        },
+        {
+            "name": "downloadWillBegin",
+            "description": "Event fired when a download is about to begin in a navigable.",
+            "spec": "https://w3c.github.io/webdriver-bidi/#event-browsingContext-downloadWillBegin",
+            "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/download_will_begin",
+            "parameters": [
+                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
+                { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true, "description": "The navigation ID, or null when the download did not start as a navigation, e.g. a link with a download attribute." },
+                { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
+                { "name": "url", "type": "string", "description": "The URL of the response being downloaded." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" },
+                { "name": "download", "$ref": "BidiBrowsingContext.Download" },
+                { "name": "suggestedFilename", "type": "string" }
+            ]
+        },
+        {
+            "name": "downloadEnd",
+            "description": "Event fired when a download finishes or is canceled.",
+            "spec": "https://w3c.github.io/webdriver-bidi/#event-browsingContext-downloadEnd",
+            "wpt": "https://github.com/web-platform-tests/wpt/tree/master/webdriver/tests/bidi/browsing_context/download_end",
+            "parameters": [
+                { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext" },
+                { "name": "navigation", "$ref": "BidiBrowsingContext.NavigationID", "nullable": true },
+                { "name": "timestamp", "type": "number", "description": "Time value in milliseconds representing the current date and time in UTC." },
+                { "name": "url", "type": "string", "description": "The URL of the response that was downloaded." },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" },
+                { "name": "download", "$ref": "BidiBrowsingContext.Download" },
+                { "name": "status", "$ref": "BidiBrowsingContext.DownloadEndStatus" },
+                { "name": "filepath", "type": "string", "optional": true, "nullable": true, "description": "The absolute path of the downloaded file, or null when it is not available. Only present when the status is 'complete'." }
             ]
         },
         {
@@ -376,7 +439,8 @@
                 { "name": "context", "$ref": "BidiBrowsingContext.BrowsingContext", "description": "The identifier of the navigable that triggered the user prompt." },
                 { "name": "type", "$ref": "BidiBrowsingContext.UserPromptType" },
                 { "name": "accepted", "type": "boolean" },
-                { "name": "userText", "type": "string", "optional": true }
+                { "name": "userText", "type": "string", "optional": true },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {
@@ -389,7 +453,8 @@
                 { "name": "type", "$ref": "BidiBrowsingContext.UserPromptType" },
                 { "name": "handler", "$ref": "BidiSession.UserPromptHandlerType" },
                 { "name": "message", "type": "string" },
-                { "name": "defaultValue", "type": "string", "optional": true }
+                { "name": "defaultValue", "type": "string", "optional": true },
+                { "name": "userContext", "$ref": "BidiBrowser.UserContext" }
             ]
         },
         {

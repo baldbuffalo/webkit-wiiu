@@ -37,6 +37,8 @@
 #import "CompletionHandlerCallChecker.h"
 #import "PDFPluginIdentifier.h"
 #import "WKAPICast.h"
+#import "WKAppKitGestureController.h"
+#import "WKClickHighlightController.h"
 #import "WKIntelligenceTextEffectCoordinator.h"
 #import "WKTextFinderClient.h"
 #import "WKWebViewConfigurationPrivate.h"
@@ -61,10 +63,6 @@
 #import <wtf/StdLibExtras.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
-
-#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WKWebViewMacAdditionsBefore.mm>)
-#import <WebKitAdditions/WKWebViewMacAdditionsBefore.mm>
-#endif
 
 _WKOverlayScrollbarStyle toAPIScrollbarStyle(std::optional<WebCore::ScrollbarOverlayStyle> coreScrollbarStyle)
 {
@@ -98,7 +96,7 @@ std::optional<WebCore::ScrollbarOverlayStyle> toCoreScrollbarStyle(_WKOverlayScr
     return std::nullopt;
 }
 
-static WebCore::FloatBoxExtent LEGACY_NODELETE coreBoxExtentsFromEdgeInsets(NSEdgeInsets insets)
+NODELETE static WebCore::FloatBoxExtent coreBoxExtentsFromEdgeInsets(NSEdgeInsets insets)
 {
     return {
         static_cast<float>(insets.top),
@@ -261,6 +259,21 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         _impl->renewGState();
     [super renewGState];
 }
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+- (_NSMouseEmulationGestureConfig)_gestureRecognizersViewConfigForMouseEmulation
+{
+    return (_NSMouseEmulationGestureConfig)0;
+}
+
+- (NSView *)_hitTestToBlockWindowResizingForResizeDirection:(NSWindowFrameResizePosition)direction context:(NSHitTestContext *)context
+{
+    if (context.source == NSHitTestContextSourceTouch && _impl && _impl->isPointInScrollbar([self convertPoint:context.point fromView:nil]))
+        return self;
+
+    return [super _hitTestToBlockWindowResizingForResizeDirection:direction context:context];
+}
+#endif // HAVE(APPKIT_GESTURES_SUPPORT)
 
 #pragma mark - macOS IBAction/NSResponder
 
@@ -562,17 +575,17 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)mouseDown:(NSEvent *)event
 {
-    _impl->mouseDown(event, WebKit::WebEventInputSource::UserDriven);
+    _impl->mouseDown(event, WebKit::WebEventInputSource::Default);
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
-    _impl->mouseUp(event, WebKit::WebEventInputSource::UserDriven);
+    _impl->mouseUp(event, WebKit::WebEventInputSource::Default);
 }
 
 - (void)mouseDragged:(NSEvent *)event
 {
-    _impl->mouseDragged(event, WebKit::WebEventInputSource::UserDriven);
+    _impl->mouseDragged(event, WebKit::WebEventInputSource::Default);
 }
 
 - (void)otherMouseDown:(NSEvent *)event
@@ -877,14 +890,23 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if HAVE(NSVIEW_CORNER_CONFIGURATION)
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+- (void)viewDidChangeEffectiveCornerRadii
+#else
 - (void)_viewDidChangeEffectiveCornerRadii
+#endif
 {
     if (!_impl)
         return;
 
     WebCore::CornerRadii newRadii;
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-    if (RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii) {
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+    RetainPtr<NSViewCornerRadii> radii = self.effectiveCornerRadii;
+#else
+    RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii;
+#endif
+    if (radii) {
         newRadii = WebCore::CornerRadii {
             static_cast<float>([radii topLeft]),
             static_cast<float>([radii topRight]),
@@ -901,6 +923,18 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     _page->setScrollbarAvoidanceCornerRadii(WTF::move(newRadii));
 }
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+
+- (NSViewCornerConfiguration *)cornerConfiguration
+{
+    if (self.enclosingScrollView)
+        return [super cornerConfiguration];
+
+    return [NSViewCornerConfiguration configurationWithRadius:NSViewCornerRadius.containerConcentricRadius];
+}
+
+#else
+
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
 - (NSViewCornerConfiguration *)_cornerConfiguration
 {
@@ -911,6 +945,8 @@ ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
     SUPPRESS_MEMORY_UNSAFE_CAST return [NSViewCornerConfiguration configurationWithRadius:(id)_NSCornerRadius.containerConcentricRadius];
 }
 ALLOW_NEW_API_WITHOUT_GUARDS_END
+
+#endif
 
 #endif
 
@@ -1174,16 +1210,6 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return _impl->candidateListTouchBarItem();
 }
 
-- (void)_web_didAddMediaControlsManager:(id)controlsManager
-{
-    [self _addMediaPlaybackControlsView:controlsManager];
-}
-
-- (void)_web_didRemoveMediaControlsManager
-{
-    [self _removeMediaPlaybackControlsView];
-}
-
 - (void)_interactWithMediaControlsForTesting
 {
     [self _setWantsMediaPlaybackControlsView:YES];
@@ -1208,11 +1234,22 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return _impl->hasScrolledContentsUnderTitlebar();
 }
 
+- (void)_scrollToTopForTitlebarTap
+{
+    [self _scrollToEdge:_WKRectEdgeTop animated:YES];
+}
+
 - (BOOL)respondsToSelector:(SEL)selector
 {
 #if ENABLE(SCROLL_POCKET_IN_FULLSCREEN)
-    if (selector == @selector(setFullScreenTitlebarOverlayHeight:))
+    if (selector == @selector(setFullScreenTitlebarOverlayHeight:)) {
+        // The top scroll pocket is suppressed while in element fullscreen, so we must not claim to
+        // draw our own pocket behind the titlebar; otherwise AppKit removes its titlebar backdrop
+        // and the revealed titlebar becomes translucent.
+        if (_impl && _impl->isInElementFullScreenWindow())
+            return NO;
         return [self _scrollPocketInFullscreenEnabled];
+    }
 #endif
     return [super respondsToSelector:selector];
 }
@@ -1305,9 +1342,65 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 @end
 
-#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WKWebViewMacAdditionsAfter.mm>)
-#import <WebKitAdditions/WKWebViewMacAdditionsAfter.mm>
-#endif
+#if ENABLE(TWO_PHASE_CLICKS)
+
+@implementation WKWebView (TwoPhaseClicks)
+
+- (void)_didNotHandleTapAsClick:(const WebCore::IntPoint&)point
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        [gestureController didNotHandleTapAsClickAtPoint:point];
+}
+
+- (void)_didHandleTapAsHover
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        [gestureController didHandleTapAsHover];
+}
+
+- (void)_didCompleteSyntheticClick
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        [gestureController didCompleteSyntheticClick];
+}
+
+- (void)_commitPotentialTapFailed
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        [gestureController commitPotentialTapFailed];
+}
+
+- (void)_didGetTapHighlightGeometries:(WebKit::TapIdentifier)requestID color:(const WebCore::Color&)color quads:(const Vector<WebCore::FloatQuad>&)highlightedQuads cornerRadii:(WebCore::CornerRadii&&)cornerRadii nodeHasBuiltInClickHandling:(BOOL)nodeHasBuiltInClickHandling
+{
+    RetainPtr gestureController = _impl->appKitGestureController();
+    if (!gestureController)
+        return;
+
+    RELEASE_LOG(ViewGestures, "[pageProxyID=%llu] %s: Received tap highlight for request %llu, nodeHasBuiltInClickHandling=%d", _page->logIdentifier(), __PRETTY_FUNCTION__, requestID.toUInt64(), nodeHasBuiltInClickHandling);
+
+    [protect([gestureController clickHighlightController]) didReceiveHighlightForRequest:requestID color:color quads:highlightedQuads cornerRadii:WTF::move(cornerRadii) nodeHasBuiltInClickHandling:nodeHasBuiltInClickHandling];
+}
+
+- (BOOL)_isPotentialTapInProgress
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        return [gestureController isPotentialTapInProgress];
+    return NO;
+}
+
+- (void)_disableDoubleTapGesturesDuringTapIfNecessary:(WebKit::TapIdentifier)requestID
+{
+    if (RetainPtr gestureController = _impl->appKitGestureController())
+        [gestureController disableDoubleTapGesturesDuringTapIfNecessaryForRequest:requestID.toUInt64()];
+}
+
+- (void)_handleSmartMagnificationInformationForPotentialTap:(WebKit::TapIdentifier)requestID renderRect:(const WebCore::FloatRect&)renderRect fitEntireRect:(BOOL)fitEntireRect viewportMinimumScale:(double)viewportMinimumScale viewportMaximumScale:(double)viewportMaximumScale nodeIsRootLevel:(BOOL)nodeIsRootLevel nodeIsPluginElement:(BOOL)nodeIsPluginElement
+{
+}
+
+@end
+
+#endif // ENABLE(TWO_PHASE_CLICKS)
 
 #pragma mark -
 
@@ -1461,6 +1554,20 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     _lastContentSize = newSize;
 }
+
+#if HAVE(TOUCH_BAR)
+
+- (void)_web_didAddMediaControlsManager:(id)controlsManager
+{
+    [self _addMediaPlaybackControlsView:controlsManager];
+}
+
+- (void)_web_didRemoveMediaControlsManager
+{
+    [self _removeMediaPlaybackControlsView];
+}
+
+#endif // HAVE(TOUCH_BAR)
 
 - (BOOL)_web_hasActiveIntelligenceTextEffects
 {
@@ -1619,8 +1726,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         if (!receiver)
             return;
 
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSString *typeIdentifier in [receiver fileTypes]) {
+        for (NSString *typeIdentifier in [receiver fileTypes]) {
             RetainPtr type = [UTType typeWithIdentifier:typeIdentifier];
             if (!type)
                 continue;
@@ -1635,8 +1741,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         if (!filenames)
             return { };
 
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL id name in filenames.get()) {
+        for (id name in filenames.get()) {
             RetainPtr pathExtension = [dynamic_objc_cast<NSString>(name) pathExtension];
             if (![pathExtension length])
                 continue;
@@ -1948,7 +2053,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (CGSize)_sizeToContentAutoSizeMaximumSize
 {
-    return _page->minimumSizeForAutoLayout();
+    return _page->sizeToContentAutoSizeMaximumSize();
 }
 
 - (void)_setSizeToContentAutoSizeMaximumSize:(CGSize)size
@@ -1956,7 +2061,6 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     BOOL expandsToFit = size.width > 0 && size.height > 0;
 
     _page->setSizeToContentAutoSizeMaximumSize(WebCore::IntSize(size.width, size.height));
-    _page->setMainFrameIsScrollable(!expandsToFit);
 
     _impl->setClipsToVisibleRect(expandsToFit);
 }
@@ -2118,12 +2222,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_disableFrameSizeUpdates
 {
-    _impl->disableFrameSizeUpdates();
+    // Frame size updates are no longer deferred. This remains for clients that still call it.
 }
 
 - (void)_enableFrameSizeUpdates
 {
-    _impl->enableFrameSizeUpdates();
+    // Frame size updates are no longer deferred. This remains for clients that still call it.
 }
 
 - (void)_beginDeferringViewInWindowChanges

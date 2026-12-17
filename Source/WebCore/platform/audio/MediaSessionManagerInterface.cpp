@@ -62,7 +62,7 @@ MediaSessionManagerInterface::~MediaSessionManagerInterface()
     m_taskGroup.cancel();
 }
 
-static inline unsigned LEGACY_NODELETE indexFromMediaType(PlatformMediaSession::MediaType type)
+NODELETE static inline unsigned indexFromMediaType(PlatformMediaSession::MediaType type)
 {
     return static_cast<unsigned>(type);
 }
@@ -174,7 +174,7 @@ bool MediaSessionManagerInterface::activeAudioSessionRequired() const
         return true;
 
     return std::ranges::any_of(m_audioCaptureSources, [](auto& source) {
-        return Ref { source }->isCapturingAudio();
+        return Ref { source }->needsActiveAudioSession();
     });
 #else
     return false;
@@ -193,7 +193,7 @@ bool MediaSessionManagerInterface::audioSessionActivationRequired() const
         return true;
 
     return std::ranges::any_of(m_audioCaptureSources, [](auto& source) {
-        return Ref { source }->isCapturingAudio();
+        return Ref { source }->needsActiveAudioSession();
     });
 #else
     return false;
@@ -221,6 +221,29 @@ void MediaSessionManagerInterface::updateNowPlayingInfoIfNecessary()
     scheduleSessionStatusUpdate();
 }
 
+void MediaSessionManagerInterface::scheduleSessionStatusUpdate()
+{
+    if (m_sessionStatusUpdateIsPending)
+        return;
+
+    m_sessionStatusUpdateIsPending = true;
+    enqueueTaskOnMainThread([this, protectedThis = Ref { *this }] {
+        m_sessionStatusUpdateIsPending = false;
+        ++m_sessionStatusUpdateCountForTesting;
+        performSessionStatusUpdate();
+    });
+}
+
+void MediaSessionManagerInterface::performSessionStatusUpdate()
+{
+}
+
+SetForScope<uint64_t> MediaSessionManagerInterface::beginRemoteControlsSelection()
+{
+    // MediaSession::activeMediaElement() starts a nested selection from inside the outer one's filter; it keeps the outer identifier.
+    return { m_remoteControlsSelectionIdentifier, m_remoteControlsSelectionIdentifier ? m_remoteControlsSelectionIdentifier : ++m_lastRemoteControlsSelectionIdentifier };
+}
+
 void MediaSessionManagerInterface::updateNowPlayingInfo()
 {
     updateNowPlayingInfoIfNecessary();
@@ -238,6 +261,37 @@ double MediaSessionManagerInterface::nowPlayingUpdateInterval()
 void MediaSessionManagerInterface::updateAudioSessionCategoryIfNecessary()
 {
     scheduleUpdateSessionState();
+}
+
+// Keep in sync with PlatformMediaSessionManager::bestEligibleSessionForRemoteControls().
+NowPlayingSelectionState MediaSessionManagerInterface::nowPlayingSelectionState()
+{
+    auto selectionScope = beginRemoteControlsSelection();
+
+    Vector<WeakPtr<PlatformMediaSessionInterface>> eligibleAudioVideoSessions;
+    bool hasPlayingWebAudioSession = false;
+
+#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
+    forEachMatchingSession([](auto& session) {
+        return session.isNowPlayingEligible();
+    }, [&](auto& session) {
+        if (session.presentationType() == PlatformMediaSessionMediaType::WebAudio)
+            hasPlayingWebAudioSession |= session.isPlaying();
+        else
+            eligibleAudioVideoSessions.append(session);
+    });
+#endif
+
+    // Web Audio counts only when there is no eligible audio or video session.
+    if (eligibleAudioVideoSessions.isEmpty()) {
+        NowPlayingSelectionState state;
+        state.hasPlayingWebAudioSession = hasPlayingWebAudioSession;
+        return state;
+    }
+
+    auto state = protect(eligibleAudioVideoSessions[0].get())->nowPlayingSelectionState(eligibleAudioVideoSessions);
+    state.hasEligibleAudioVideoSession = true;
+    return state;
 }
 
 void MediaSessionManagerInterface::addNowPlayingMetadataObserver(const NowPlayingMetadataObserver& observer)
@@ -371,7 +425,7 @@ void MediaSessionManagerInterface::processWillSuspend()
     });
 #endif
 
-    if (std::ranges::any_of(m_audioCaptureSources, [](auto& source) { return Ref { source }->isCapturingAudio(); }))
+    if (std::ranges::any_of(m_audioCaptureSources, [](auto& source) { return Ref { source }->needsActiveAudioSession(); }))
         MEDIASESSIONMANAGERINTERFACE_RELEASE_LOG(ProcessWillSuspendWhileCapturing);
 
 
@@ -637,6 +691,11 @@ void MediaSessionManagerInterface::enforceConcurrentPlaybackRestriction(Platform
 #endif
 }
 
+void MediaSessionManagerInterface::sessionCanProduceAudioChangedWhilePlaying(PlatformMediaSessionInterface& session)
+{
+    enforceConcurrentPlaybackRestriction(session);
+}
+
 void MediaSessionManagerInterface::sessionWillEndPlayback(PlatformMediaSessionInterface& pausingSession, DelayCallingUpdateNowPlaying)
 {
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
@@ -866,7 +925,7 @@ void MediaSessionManagerInterface::removeSession(PlatformMediaSessionInterface& 
 
 bool MediaSessionManagerInterface::hasNoSession() const
 {
-    return sessions().isEmptyIgnoringNullReferences();
+    return sessions().computeIsEmpty();
 }
 
 bool MediaSessionManagerInterface::computeSupportsSeeking() const

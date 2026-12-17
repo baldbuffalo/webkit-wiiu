@@ -27,7 +27,7 @@
 
 #include "ArrayConstructor.h"
 #include "ArrayPrototype.h"
-#include "CommonIdentifiers.h"
+#include "BuiltinNames.h"
 #include "Error.h"
 #include "ExceptionHelpers.h"
 #include "GetVM.h"
@@ -63,7 +63,31 @@ ALWAYS_INLINE bool arraySpeciesWatchpointIsValid(VM& vm, JSObject* thisObject)
     if (!thisObject->hasCustomProperties())
         return true;
 
-    return thisObject->getDirectOffset(vm, vm.propertyNames->constructor) == invalidOffset;
+    return thisObject->getDirectOffset(vm, Identifiers::constructorAtom()) == invalidOffset;
+}
+
+ALWAYS_INLINE int32_t arrayIndexOfAtomString(JSGlobalObject* globalObject, VM& vm, const WriteBarrier<Unknown>* data, uint32_t length, JSString* searchString, uint32_t index)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    ASSERT(!searchString->isRope() && searchString->getValueImpl()->isAtom());
+    RefPtr impl = searchString->getValueImpl();
+    for (; index < length; ++index) {
+        JSValue value = data[index].get();
+        if (!value || !value.isString())
+            continue;
+        JSString* string = asString(value);
+        if (string->isDefinitelyAtom()) {
+            if (isSameImpl(string->getValueImpl(), impl))
+                return index;
+            continue;
+        }
+        bool isEqual = string == searchString || string->equal(globalObject, searchString);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (isEqual)
+            return index;
+    }
+    return -1;
 }
 
 ALWAYS_INLINE bool arrayMissingIsConcatSpreadable(VM& vm, JSObject* thisObject)
@@ -87,7 +111,7 @@ ALWAYS_INLINE bool arrayMissingIsConcatSpreadable(VM& vm, JSObject* thisObject)
     if (!thisObject->hasCustomProperties())
         return true;
 
-    return thisObject->getDirectOffset(vm, vm.propertyNames->isConcatSpreadableSymbol) == invalidOffset;
+    return thisObject->getDirectOffset(vm, Identifiers::isConcatSpreadableSymbol()) == invalidOffset;
 }
 
 ALWAYS_INLINE std::pair<SpeciesConstructResult, JSObject*> speciesConstructArray(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length)
@@ -109,7 +133,7 @@ ALWAYS_INLINE std::pair<SpeciesConstructResult, JSObject*> speciesConstructArray
         if (isValid) [[likely]]
             return std::pair { SpeciesConstructResult::FastPath, nullptr };
 
-        constructor = thisObject->get(globalObject, vm.propertyNames->constructor);
+        constructor = thisObject->get(globalObject, Identifiers::constructorAtom());
         RETURN_IF_EXCEPTION(scope, exceptionResult);
 
         if (constructor == globalObject->arrayConstructor() && globalObject->arraySpeciesWatchpointSet().state() == IsWatched)
@@ -123,7 +147,7 @@ ALWAYS_INLINE std::pair<SpeciesConstructResult, JSObject*> speciesConstructArray
                 return std::pair { SpeciesConstructResult::FastPath, nullptr };
         }
         if (constructor.isObject()) {
-            constructor = constructor.get(globalObject, vm.propertyNames->speciesSymbol);
+            constructor = constructor.get(globalObject, Identifiers::speciesSymbol());
             RETURN_IF_EXCEPTION(scope, exceptionResult);
             if (constructor.isNull())
                 return std::pair { SpeciesConstructResult::FastPath, nullptr };
@@ -154,8 +178,9 @@ ALWAYS_INLINE void setLength(JSGlobalObject* globalObject, VM& vm, JSObject* obj
             return;
         }
         JSArray* array = uncheckedDowncast<JSArray>(obj);
-        // Only ArrayStorage can hold a read-only length, whose unchanged assignment must still throw.
-        if (!hasAnyArrayStorage(array->indexingType()) && array->length() == value)
+        // Only ArrayStorage and frozen copy-on-write arrays can hold a read-only length, whose unchanged
+        // assignment must still throw.
+        if (!hasAnyArrayStorage(array->indexingType()) && !array->hasFrozenCopyOnWriteButterfly() && array->length() == value)
             return;
         scope.release();
         array->setLength(globalObject, static_cast<uint32_t>(value), throwException);
@@ -163,7 +188,7 @@ ALWAYS_INLINE void setLength(JSGlobalObject* globalObject, VM& vm, JSObject* obj
     }
     scope.release();
     PutPropertySlot slot(obj, throwException);
-    obj->methodTable()->put(obj, globalObject, vm.propertyNames->length, jsNumber(value), slot);
+    obj->methodTable()->put(obj, globalObject, Identifiers::lengthAtom(), jsNumber(value), slot);
 }
 
 // The shift/unshift function implement the shift/unshift behaviour required
@@ -317,8 +342,8 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
             break;
         auto data = butterfly.contiguous().data();
 
-        JSOnlyStringsAndInt32sJoiner onlyInt32sJoiner(separator);
-        if (auto joined = onlyInt32sJoiner.tryJoin<Int32Shape>(globalObject, data, length))
+        JSExactLengthJoiner exactLengthJoiner(separator);
+        if (auto joined = exactLengthJoiner.tryJoin<Int32Shape>(globalObject, data, length))
             RELEASE_AND_RETURN(scope, joined);
         RETURN_IF_EXCEPTION(scope, { });
 
@@ -349,8 +374,8 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
         auto data = butterfly.contiguous().data();
         bool holesKnownToBeOK = false;
 
-        JSOnlyStringsAndInt32sJoiner onlyStringsJoiner(separator);
-        if (auto joined = onlyStringsJoiner.tryJoin<ContiguousShape>(globalObject, data, length))
+        JSExactLengthJoiner exactLengthJoiner(separator);
+        if (auto joined = exactLengthJoiner.tryJoin<ContiguousShape>(globalObject, data, length))
             RELEASE_AND_RETURN(scope, joined);
         RETURN_IF_EXCEPTION(scope, { });
 

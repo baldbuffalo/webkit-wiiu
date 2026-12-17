@@ -74,11 +74,11 @@ public:
 
 // SamplePresentationTimeIsInsideRangeComparator matches (range.first, range.second]
 struct SamplePresentationTimeIsInsideRangeComparator {
-    bool LEGACY_NODELETE operator()(std::pair<MediaTime, MediaTime> range, const std::pair<MediaTime, RefPtr<MediaSample>>& value)
+    NODELETE bool operator()(std::pair<MediaTime, MediaTime> range, const std::pair<MediaTime, RefPtr<MediaSample>>& value)
     {
         return range.second < value.first;
     }
-    bool LEGACY_NODELETE operator()(const std::pair<MediaTime, RefPtr<MediaSample>>& value, std::pair<MediaTime, MediaTime> range)
+    NODELETE bool operator()(const std::pair<MediaTime, RefPtr<MediaSample>>& value, std::pair<MediaTime, MediaTime> range)
     {
         return value.first <= range.first;
     }
@@ -86,11 +86,11 @@ struct SamplePresentationTimeIsInsideRangeComparator {
 
 // SamplePresentationTimeIsWithinRangeComparator matches [range.first, range.second)
 struct SamplePresentationTimeIsWithinRangeComparator {
-    bool LEGACY_NODELETE operator()(std::pair<MediaTime, MediaTime> range, const std::pair<MediaTime, RefPtr<MediaSample>>& value)
+    NODELETE bool operator()(std::pair<MediaTime, MediaTime> range, const std::pair<MediaTime, RefPtr<MediaSample>>& value)
     {
         return range.second <= value.first;
     }
-    bool LEGACY_NODELETE operator()(const std::pair<MediaTime, RefPtr<MediaSample>>& value, std::pair<MediaTime, MediaTime> range)
+    NODELETE bool operator()(const std::pair<MediaTime, RefPtr<MediaSample>>& value, std::pair<MediaTime, MediaTime> range)
     {
         return value.first < range.first;
     }
@@ -108,8 +108,9 @@ void SampleMap::clear()
     m_totalSize = 0;
 }
 
-void SampleMap::addSample(Ref<MediaSample>&& sample)
+void SampleMap::addSample(Ref<MediaSample>&& sampleMoveIn)
 {
+    Ref sample = WTF::move(sampleMoveIn);
     MediaTime presentationTime = sample->presentationTime();
 
     m_totalSize += sample->sizeInBytes();
@@ -131,8 +132,9 @@ void SampleMap::removeSample(const MediaSample& sample)
     decodeOrder().m_samples.erase(decodeKey);
 }
 
-void SampleMap::replaceSample(const MediaSample& original, Ref<MediaSample>&& replacement)
+void SampleMap::replaceSample(const MediaSample& original, Ref<MediaSample>&& replacementMoveIn)
 {
+    Ref replacement = WTF::move(replacementMoveIn);
     // Swap an already-buffered sample for a replacement carrying nearly-identical
     // keys (typically a small timing shift). The erase() return iterator is a
     // valid insertion-point hint for the new entry as long as the replacement's

@@ -45,7 +45,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
 
+class FloatPoint;
 class GlyphBuffer;
+class GraphicsContext;
 
 #if ENABLE(MATHML)
 class OpenTypeMathData;
@@ -62,6 +64,7 @@ enum class FontOrigin : bool { Remote, Local };
 enum class FontIsInterstitial : bool { No, Yes };
 enum class FontVisibility : bool { Visible, Invisible };
 enum class FontIsOrientationFallback : bool { No, Yes };
+enum class FontIsSmallCapsFace : bool { No, Yes };
 
 struct FontInternalAttributes {
     WEBCORE_EXPORT RenderingResourceIdentifier ensureRenderingResourceIdentifier() const;
@@ -71,6 +74,7 @@ struct FontInternalAttributes {
     FontIsInterstitial isInterstitial : 1;
     FontVisibility visibility : 1;
     FontIsOrientationFallback isTextOrientationFallback : 1;
+    FontIsSmallCapsFace isSmallCapsFace : 1; // NOLINT(runtime/enum_bitfields)
 };
 
 class FontBase : public AbstractRefCounted {
@@ -80,6 +84,7 @@ public:
     using IsInterstitial = FontIsInterstitial;
     using Visibility = FontVisibility;
     using IsOrientationFallback = FontIsOrientationFallback;
+    using IsSmallCapsFace = FontIsSmallCapsFace;
 
     WEBCORE_EXPORT ~FontBase();
 
@@ -97,14 +102,16 @@ public:
     bool isInterstitial() const { return m_attributes.isInterstitial == IsInterstitial::Yes; }
     Visibility visibility() const { return m_attributes.visibility; }
     bool isTextOrientationFallback() const { return m_attributes.isTextOrientationFallback == IsOrientationFallback::Yes; }
+    bool isSmallCapsFace() const { return m_attributes.isSmallCapsFace == IsSmallCapsFace::Yes; }
     WEBCORE_EXPORT RenderingResourceIdentifier renderingResourceIdentifier() const;
 
     const FontMetrics& fontMetrics() const LIFETIME_BOUND { return m_fontMetrics; }
     float sizePerUnit() const { return platformData().size() / (fontMetrics().unitsPerEm() ? fontMetrics().unitsPerEm() : 1); }
 
     float syntheticBoldOffset() const { return m_syntheticBoldOffset; }
+    static constexpr float syntheticObliqueAngle() { return 14; }
 
-    float LEGACY_NODELETE spaceWidth() const { return m_spaceWidth; }
+    NODELETE float spaceWidth() const { return m_spaceWidth; }
 
     float maxCharWidth() const { return m_maxCharWidth; }
     void setMaxCharWidth(float maxCharWidth) { m_maxCharWidth = maxCharWidth; }
@@ -116,9 +123,7 @@ public:
     bool hasVerticalGlyphs() const { return m_hasVerticalGlyphs; }
     bool isUsedInSystemFallbackFontCache() const { return m_isUsedInSystemFallbackFontCache; }
     void setIsUsedInSystemFallbackFontCache() { m_isUsedInSystemFallbackFontCache = true; }
-#if PLATFORM(IOS_FAMILY)
     bool shouldNotBeUsedForArabic() const { return m_shouldNotBeUsedForArabic; };
-#endif
 
 #if USE(CORE_TEXT)
     CTFontRef ctFont() const { return m_platformData.ctFont(); }
@@ -142,19 +147,15 @@ public:
 
     bool hasAnyComplexColorFormatGlyphs(std::span<const GlyphBufferGlyph>) const;
 
+    void drawGlyphs(GraphicsContext&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) const;
+
 protected:
     struct NoEmojiGlyphs { };
-#if USE(SKIA)
     struct AllEmojiGlyphs { };
-#endif
     struct SomeEmojiGlyphs {
         BitVector colorGlyphs;
     };
-#if USE(SKIA)
     using EmojiType = Variant<NoEmojiGlyphs, AllEmojiGlyphs, SomeEmojiGlyphs>;
-#else
-    using EmojiType = Variant<NoEmojiGlyphs, SomeEmojiGlyphs>;
-#endif
 
     enum class IsSystemFallbackFontPlaceholder : bool { No, Yes };
 
@@ -191,11 +192,11 @@ protected:
     };
 #endif
 
-    WEBCORE_EXPORT FontBase(const FontPlatformData&, Origin, IsInterstitial, Visibility, IsOrientationFallback, std::optional<RenderingResourceIdentifier>);
+    WEBCORE_EXPORT FontBase(const FontPlatformData&, Origin, IsInterstitial, Visibility, IsOrientationFallback, IsSmallCapsFace, std::optional<RenderingResourceIdentifier>);
     FontBase();
 
     WEBCORE_EXPORT void platformInit();
-    WEBCORE_EXPORT void LEGACY_NODELETE platformVerticalDataInit();
+    NODELETE WEBCORE_EXPORT void platformVerticalDataInit();
     WEBCORE_EXPORT void applyFontMetricsOverrides();
 
 #if PLATFORM(COCOA)
@@ -209,7 +210,7 @@ protected:
     Attributes m_attributes;
 
 #if ENABLE(MATHML)
-    mutable RefPtr<OpenTypeMathData> m_mathData;
+    const RefPtr<OpenTypeMathData> m_mathData;
 #endif
 #if ENABLE(OPENTYPE_VERTICAL)
     RefPtr<OpenTypeVerticalData> m_verticalData;
@@ -237,9 +238,7 @@ protected:
     unsigned m_allowsAntialiasing : 1 { true };
     unsigned m_hasVerticalGlyphs : 1 { false };
     unsigned m_isUsedInSystemFallbackFontCache : 1 { false };
-#if PLATFORM(IOS_FAMILY)
     unsigned m_shouldNotBeUsedForArabic : 1 { false };
-#endif
 };
 
 } // namespace WebCore

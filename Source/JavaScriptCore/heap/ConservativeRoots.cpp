@@ -29,6 +29,7 @@
 #include "CalleeBits.h"
 #include "CodeBlock.h"
 #include "CodeBlockSetInlines.h"
+#include "Collector.h"
 #include "JITStubRoutineSet.h"
 #include "JSCast.h"
 #include "JSString.h"
@@ -70,7 +71,6 @@ void ConservativeRoots::grow()
 template<bool lookForWasmCallees, typename MarkHook>
 inline void ConservativeRoots::genericAddPointer(char* pointer, HeapVersion markingVersion, HeapVersion newlyAllocatedVersion, TinyBloomFilter<uintptr_t> jsGCFilter, TinyBloomFilter<uintptr_t> boxedWasmCalleeFilter, MarkHook& markHook)
 {
-    ASSERT(m_heap.worldIsStopped());
     pointer = removeArrayPtrTag(pointer);
     markHook.mark(pointer);
 
@@ -84,7 +84,7 @@ inline void ConservativeRoots::genericAddPointer(char* pointer, HeapVersion mark
         m_roots[m_size++] = std::bit_cast<HeapCell*>(p);
     };
 
-    const UncheckedKeyHashSet<MarkedBlock*>& set = m_heap.objectSpace().blocks().set();
+    const HashSet<MarkedBlock*>& set = m_heap.objectSpace().blocks().set();
 
     ASSERT(m_heap.objectSpace().isMarking());
     static constexpr bool isMarking = true;
@@ -227,8 +227,8 @@ void ConservativeRoots::genericAddSpan(void* begin, void* end, MarkHook& markHoo
 
 class DummyMarkHook {
 public:
-    void LEGACY_NODELETE mark(void*) { }
-    void LEGACY_NODELETE markKnownJSCell(JSCell*) { }
+    NODELETE void mark(void*) { }
+    NODELETE void markKnownJSCell(JSCell*) { }
 };
 
 void ConservativeRoots::add(void* begin, void* end)

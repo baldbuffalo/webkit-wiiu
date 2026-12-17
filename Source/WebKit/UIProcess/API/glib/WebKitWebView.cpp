@@ -451,6 +451,7 @@ struct _WebKitWebViewPrivate {
 #endif
 
     GRefPtr<WebKitAuthenticationRequest> authenticationRequest;
+    Markable<WebCore::NavigationIdentifier> authenticationRequestNavigationID;
 
 #if ENABLE(2022_GLIB_API)
     GRefPtr<WebKitNetworkSession> networkSession;
@@ -508,7 +509,7 @@ void PageLoadStateObserver::didChangeIsLoading()
 
 void PageLoadStateObserver::didChangeTitle()
 {
-    m_webView->priv->title = getPage(m_webView).pageLoadState().title().utf8();
+    m_webView->priv->title = makeUTF8CString(getPage(m_webView).pageLoadState().title());
     g_object_notify_by_pspec(G_OBJECT(m_webView), sObjProperties[PROP_TITLE]);
     g_object_thaw_notify(G_OBJECT(m_webView));
 }
@@ -524,7 +525,7 @@ void PageLoadStateObserver::didChangeActiveURL()
 {
     if (m_webView->priv->isActiveURIChangeBlocked)
         return;
-    m_webView->priv->activeURI = getPage(m_webView).pageLoadState().activeURL().string().utf8();
+    m_webView->priv->activeURI = makeUTF8CString(getPage(m_webView).pageLoadState().activeURL().string());
     g_object_notify_by_pspec(G_OBJECT(m_webView), sObjProperties[PROP_URI]);
     g_object_thaw_notify(G_OBJECT(m_webView));
 }
@@ -970,7 +971,9 @@ static void webkitWebViewCreatePage(WebKitWebView* webView, Ref<API::PageConfigu
 #endif
 #endif
 #if USE(LIBWPE)
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     webView->priv->view = WKWPE::ViewLegacy::create(webkit_web_view_backend_get_wpe_backend(webView->priv->backend.get()), configuration.get());
+    ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 #endif
 }
@@ -1408,19 +1411,23 @@ static void webkit_web_view_class_init(WebKitWebViewClass* webViewClass)
 
 #if PLATFORM(WPE)
 #if USE(LIBWPE)
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     /**
      * WebKitWebView:backend:
      *
      * The #WebKitWebViewBackend of the view.
      *
      * Since: 2.20
+     *
+     * Deprecated: 2.56: Use WPE Platform API instead.
      */
     sObjProperties[PROP_BACKEND] =
         g_param_spec_boxed(
             "backend",
             nullptr, nullptr,
             WEBKIT_TYPE_WEB_VIEW_BACKEND,
-            static_cast<GParamFlags>(WEBKIT_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY));
+            static_cast<GParamFlags>(WEBKIT_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_DEPRECATED));
+    ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 #if ENABLE(WPE_PLATFORM)
     /**
@@ -2769,6 +2776,11 @@ static void webkitWebViewCompleteAuthenticationRequest(WebKitWebView* webView)
     priv->authenticationRequest = nullptr;
 }
 
+static bool webkitWebViewAuthenticationRequestIsForNavigation(WebKitWebView* webView, API::Navigation* navigation)
+{
+    return navigation && webView->priv->authenticationRequest && navigation->navigationID() == webView->priv->authenticationRequestNavigationID;
+}
+
 WebPageProxy& webkitWebViewGetPage(WebKitWebView* webView)
 {
     return getPage(webView);
@@ -2796,7 +2808,7 @@ void webkitWebViewWillStartLoad(WebKitWebView* webView)
         error.get());
 }
 
-void webkitWebViewLoadChanged(WebKitWebView* webView, WebKitLoadEvent loadEvent)
+void webkitWebViewLoadChanged(WebKitWebView* webView, WebKitLoadEvent loadEvent, API::Navigation* navigation)
 {
     WebKitWebViewPrivate* priv = webView->priv;
     switch (loadEvent) {
@@ -2805,12 +2817,13 @@ void webkitWebViewLoadChanged(WebKitWebView* webView, WebKitLoadEvent loadEvent)
         webkitWebViewCancelFaviconRequest(webView);
         webkitWebViewWatchForChangesInFavicon(webView);
 #endif
-        webkitWebViewCompleteAuthenticationRequest(webView);
+        if (!webkitWebViewAuthenticationRequestIsForNavigation(webView, navigation))
+            webkitWebViewCompleteAuthenticationRequest(webView);
         priv->mainResource = nullptr;
         webView->priv->isActiveURIChangeBlocked = false;
         break;
     case WEBKIT_LOAD_COMMITTED: {
-        auto activeURL = getPage(webView).pageLoadState().activeURL().string().utf8();
+        auto activeURL = makeUTF8CString(getPage(webView).pageLoadState().activeURL().string());
         // Active URL is trusted now. If it's different to our active URI, due to the
         // update block before WEBKIT_LOAD_STARTED, we update it here to be in sync
         // again with the page load state.
@@ -2841,7 +2854,7 @@ void webkitWebViewLoadFailed(WebKitWebView* webView, WebKitLoadEvent loadEvent, 
     webkitWebViewCompleteAuthenticationRequest(webView);
 
     gboolean returnValue;
-    gSignalEmit(webView, signals[LOAD_FAILED], 0, loadEvent, failingURI.utf8(), error, &returnValue);
+    gSignalEmit(webView, signals[LOAD_FAILED], 0, loadEvent, makeUTF8CString(failingURI), error, &returnValue);
     g_signal_emit(webView, signals[LOAD_CHANGED], 0, WEBKIT_LOAD_FINISHED);
 }
 
@@ -2856,7 +2869,7 @@ void webkitWebViewLoadFailedWithTLSErrors(WebKitWebView* webView, const String& 
     WebKitTLSErrorsPolicy tlsErrorsPolicy = webkit_website_data_manager_get_tls_errors_policy(websiteDataManager);
 #endif
     if (tlsErrorsPolicy == WEBKIT_TLS_ERRORS_POLICY_FAIL) {
-        auto failingURIUTF8 = failingURI.utf8();
+        auto failingURIUTF8 = makeUTF8CString(failingURI);
         gboolean returnValue;
         gSignalEmit(webView, signals[LOAD_FAILED_WITH_TLS_ERRORS], 0, failingURIUTF8, certificate, tlsErrors, &returnValue);
         if (!returnValue)
@@ -2867,7 +2880,7 @@ void webkitWebViewLoadFailedWithTLSErrors(WebKitWebView* webView, const String& 
 }
 
 #if PLATFORM(GTK) || ENABLE(2022_GLIB_API)
-void webkitWebViewGetLoadDecisionForIcons(WebKitWebView* webView, const HashMap<CallbackID, WebCore::LinkIcon>& icons, CompletionHandler<void(HashSet<WebKit::CallbackID>&&)>&& completionHandler)
+void webkitWebViewGetLoadDecisionForIcons(WebKitWebView* webView, const Vector<std::pair<CallbackID, WebCore::LinkIcon>>& icons, CompletionHandler<void(HashSet<WebKit::CallbackID>&&)>&& completionHandler)
 {
     struct CallbackAggregator final : public ThreadSafeRefCounted<CallbackAggregator>  {
         explicit CallbackAggregator(CompletionHandler<void(HashSet<WebKit::CallbackID>&&)>&& completionHandler)
@@ -2891,7 +2904,7 @@ void webkitWebViewGetLoadDecisionForIcons(WebKitWebView* webView, const HashMap<
         return;
 
     const auto isEphemeral = webkitWebViewIsEphemeral(webView);
-    const auto& activeURL = getPage(webView).pageLoadState().activeURL().string();
+    String activeURL = getPage(webView).pageLoadState().activeURL().string();
     for (const auto& [identifier, icon] : icons) {
         // FIXME: Maybe we should consider other icon types as loadable.
         if (!icon.url.protocolIsInHTTPFamily() || icon.type != LinkIconType::Favicon)
@@ -2912,7 +2925,7 @@ void webkitWebViewUpdatePageIcons(WebKitWebView *webView)
         return;
 
     auto cancellable = adoptGRef(g_cancellable_new());
-    webkit_favicon_database_get_page_icons(database, getPage(webView).pageLoadState().activeURL().string().utf8().legacyCStringPointer(), cancellable.get(), [](GObject* database, GAsyncResult* result, gpointer userData) {
+    webkit_favicon_database_get_page_icons(database, makeUTF8CString(getPage(webView).pageLoadState().activeURL().string()).legacyCStringPointer(), cancellable.get(), [](GObject* database, GAsyncResult* result, gpointer userData) {
         auto webView = adoptGRef(WEBKIT_WEB_VIEW(userData));
 
         GUniqueOutPtr<GError> error;
@@ -3263,6 +3276,7 @@ void webkitWebViewHandleAuthenticationChallenge(WebKitWebView* webView, Authenti
     bool credentialStorageEnabled = webkit_website_data_manager_get_persistent_credential_storage_enabled(websiteDataManager);
 #endif
     webView->priv->authenticationRequest = adoptGRef(webkitAuthenticationRequestCreate(authenticationChallenge, webkitWebViewIsEphemeral(webView), credentialStorageEnabled));
+    webView->priv->authenticationRequestNavigationID = getPage(webView).pageLoadState().pendingAPIRequest().navigationID;
     gboolean returnValue;
     g_signal_emit(webView, signals[AUTHENTICATE], 0, webView->priv->authenticationRequest.get(), &returnValue);
 }
@@ -3343,8 +3357,7 @@ void webkitWebViewRequestPointerLock(WebKitWebView* webView, CompletionHandler<v
 #endif
 
 #if PLATFORM(WPE)
-    webView->priv->view->requestPointerLock();
-    completionHandler(true);
+    completionHandler(webView->priv->view->requestPointerLock());
 #endif
 }
 
@@ -3433,6 +3446,8 @@ RendererBufferDescription webkitWebViewGetRendererBufferDescription(WebKitWebVie
  * Returns: (transfer none): the #WebKitWebViewBackend of @web_view
  *
  * Since: 2.20
+ *
+ * Deprecated: 2.56: Use WPE Platform API instead.
  */
 WebKitWebViewBackend* webkit_web_view_get_backend(WebKitWebView* webView)
 {
@@ -3652,7 +3667,7 @@ void webkit_web_view_load_uri(WebKitWebView* webView, const gchar* uri)
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(uri);
 
-    getPage(webView).loadRequest(URL({ }, String::fromUTF8(uri)));
+    getPage(webView).loadRequest(URL({ }, String::fromUTF8(uri).impl()));
 }
 
 /**
@@ -3677,8 +3692,7 @@ void webkit_web_view_load_html(WebKitWebView* webView, const gchar* content, con
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(content);
 
-    auto contentData = spanReinterpretCast<const uint8_t>(UTF8CStringView::unsafeFromUTF8(content).span());
-    getPage(webView).loadData(WebCore::SharedBuffer::create(WTF::move(contentData)), "text/html"_s, "UTF-8"_s, String::fromUTF8(baseURI));
+    getPage(webView).loadData(WebCore::SharedBuffer::create(spanReinterpretCast<const uint8_t>(unsafeSpan(content))), "text/html"_s, "UTF-8"_s, String::fromUTF8(baseURI).releaseImpl());
 }
 
 /**
@@ -3701,8 +3715,7 @@ void webkit_web_view_load_alternate_html(WebKitWebView* webView, const gchar* co
     g_return_if_fail(content);
     g_return_if_fail(contentURI);
 
-    Vector contentData(spanReinterpretCast<const uint8_t>(UTF8CStringView::unsafeFromUTF8(content).span()));
-    getPage(webView).loadAlternateHTML(WebCore::DataSegment::create(WTF::move(contentData)), "UTF-8"_s, URL { String::fromUTF8(baseURI) }, URL { String::fromUTF8(contentURI) }, nullptr);
+    getPage(webView).loadAlternateHTML(WebCore::DataSegment::create(spanReinterpretCast<const uint8_t>(unsafeSpan(content))), "UTF-8"_s, URL { String::fromUTF8(baseURI).releaseImpl() }, URL { String::fromUTF8(contentURI).releaseImpl() }, nullptr);
 }
 
 /**
@@ -4100,7 +4113,7 @@ const gchar* webkit_web_view_get_custom_charset(WebKitWebView* webView)
     if (customTextEncoding.isEmpty())
         return 0;
 
-    webView->priv->customTextEncoding = customTextEncoding.utf8();
+    webView->priv->customTextEncoding = makeUTF8CString(customTextEncoding);
     return webView->priv->customTextEncoding.legacyCStringPointer();
 }
 
@@ -4542,7 +4555,7 @@ static void webkitWebViewRunJavaScriptWithParams(WebKitWebView* webView, WebKit:
             }
             builder.append(exceptionDetails.message);
             SAFE_G_TASK_RETURN_NEW_ERROR(task.get(), WEBKIT_JAVASCRIPT_ERROR, WEBKIT_JAVASCRIPT_ERROR_SCRIPT_FAILED,
-                "%s", builder.toString().utf8());
+                "%s", makeUTF8CString(builder.toString()));
         }
     });
 }
@@ -4582,7 +4595,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
     WebKit::RunJavaScriptParameters params {
         WTF::move(*string),
         JSC::SourceTaintedOrigin::Untainted,
-        URL({ }, String::fromUTF8(sourceURI)),
+        URL({ }, String::fromUTF8(sourceURI).impl()),
         RunAsAsyncFunction::No,
         std::nullopt,
         ForceUserGesture::Yes,
@@ -4730,7 +4743,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
     WebKit::RunJavaScriptParameters params {
         WTF::move(*string),
         JSC::SourceTaintedOrigin::Untainted,
-        URL({ }, String::fromUTF8(sourceURI)),
+        URL({ }, String::fromUTF8(sourceURI).impl()),
         RunAsAsyncFunction::Yes,
         WTF::move(argumentsVector),
         ForceUserGesture::Yes,
@@ -5682,6 +5695,8 @@ void webkit_web_view_remove_frame_displayed_callback(WebKitWebView* webView, uns
  * webkit_web_view_send_message_to_page_finish() to get the message reply.
  *
  * Since: 2.28
+ *
+ * Deprecated: 2.56
  */
 void webkit_web_view_send_message_to_page(WebKitWebView* webView, WebKitUserMessage* message, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
 {
@@ -5725,6 +5740,8 @@ void webkit_web_view_send_message_to_page(WebKitWebView* webView, WebKitUserMess
  * Returns: (transfer full): a #WebKitUserMessage with the reply or %NULL in case of error.
  *
  * Since: 2.28
+ *
+ * Deprecated: 2.56
  */
 WebKitUserMessage* webkit_web_view_send_message_to_page_finish(WebKitWebView* webView, GAsyncResult* result, GError** error)
 {

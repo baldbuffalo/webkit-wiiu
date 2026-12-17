@@ -38,6 +38,7 @@
 #include "WebPage.h"
 #include "WebPageProxyMessages.h"
 #include <WebCore/AuthenticationChallenge.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -57,7 +58,7 @@ struct AuthenticationManager::Challenge {
 
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(AuthenticationManager::Challenge);
 
-static bool LEGACY_NODELETE canCoalesceChallenge(const WebCore::AuthenticationChallenge& challenge)
+NODELETE static bool canCoalesceChallenge(const WebCore::AuthenticationChallenge& challenge)
 {
     // Do not coalesce server trust evaluation requests because ProtectionSpace comparison does not evaluate server trust (e.g. certificate).
     return challenge.protectionSpace().authenticationScheme() != ProtectionSpace::AuthenticationScheme::ServerTrustEvaluationRequested;
@@ -90,7 +91,7 @@ void AuthenticationManager::deref() const
 
 AuthenticationChallengeIdentifier AuthenticationManager::addChallengeToChallengeMap(UniqueRef<Challenge>&& challenge)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     auto challengeID = AuthenticationChallengeIdentifier::generate();
     m_challenges.set(challengeID, WTF::move(challenge));
@@ -102,7 +103,7 @@ bool AuthenticationManager::shouldCoalesceChallenge(std::optional<WebPageProxyId
     if (!canCoalesceChallenge(challenge))
         return false;
 
-    for (auto& item : m_challenges) {
+    for (auto& item : borrow(m_challenges)) {
         if (item.key != challengeID && item.value->pageID == pageID && ProtectionSpace::compare(challenge.protectionSpace(), item.value->challenge.protectionSpace()))
             return true;
     }
@@ -111,7 +112,8 @@ bool AuthenticationManager::shouldCoalesceChallenge(std::optional<WebPageProxyId
 
 Vector<AuthenticationChallengeIdentifier> AuthenticationManager::coalesceChallengesMatching(AuthenticationChallengeIdentifier challengeID) const
 {
-    auto* challenge = m_challenges.get(challengeID);
+    Borrow challenges { m_challenges };
+    auto* challenge = challenges->get(challengeID);
     if (!challenge) {
         ASSERT_NOT_REACHED();
         return { };
@@ -123,7 +125,7 @@ Vector<AuthenticationChallengeIdentifier> AuthenticationManager::coalesceChallen
     if (!canCoalesceChallenge(challenge->challenge))
         return challengesToCoalesce;
 
-    for (auto& item : m_challenges) {
+    for (auto& item : challenges) {
         if (item.key != challengeID && item.value->pageID == challenge->pageID && ProtectionSpace::compare(challenge->challenge.protectionSpace(), item.value->challenge.protectionSpace()))
             challengesToCoalesce.append(item.key);
     }
@@ -162,7 +164,7 @@ void AuthenticationManager::didReceiveAuthenticationChallenge(IPC::MessageSender
 
 void AuthenticationManager::completeAuthenticationChallenge(AuthenticationChallengeIdentifier challengeID, AuthenticationChallengeDisposition disposition, WebCore::Credential&& credential)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     for (auto& coalescedChallengeID : coalesceChallengesMatching(challengeID)) {
         auto challenge = m_challenges.take(coalescedChallengeID);

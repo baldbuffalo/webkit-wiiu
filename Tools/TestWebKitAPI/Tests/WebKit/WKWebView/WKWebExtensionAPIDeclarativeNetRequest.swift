@@ -47,6 +47,68 @@ private import WebKit_Private._WKWebExtensionSidebar
 @MainActor
 struct WKWebExtensionAPIDeclarativeNetRequestTests {
     @Test
+    func resourceTypeEnum() async throws {
+        let backgroundScript = """
+            browser.test.assertEq(typeof browser.declarativeNetRequest.ResourceType, 'object', 'ResourceType should be an object')
+
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.MAIN_FRAME, 'main_frame', 'MAIN_FRAME should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.SUB_FRAME, 'sub_frame', 'SUB_FRAME should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.STYLESHEET, 'stylesheet', 'STYLESHEET should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.SCRIPT, 'script', 'SCRIPT should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.IMAGE, 'image', 'IMAGE should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.FONT, 'font', 'FONT should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.XMLHTTPREQUEST, 'xmlhttprequest', 'XMLHTTPREQUEST should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.PING, 'ping', 'PING should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.MEDIA, 'media', 'MEDIA should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.WEBSOCKET, 'websocket', 'WEBSOCKET should be defined')
+            browser.test.assertEq(browser.declarativeNetRequest.ResourceType.OTHER, 'other', 'OTHER should be defined')
+
+            browser.test.assertDeepEq(Object.keys(browser.declarativeNetRequest.ResourceType).sort(), [ 'FONT', 'IMAGE', 'MAIN_FRAME', 'MEDIA', 'OTHER', 'PING', 'SCRIPT', 'STYLESHEET', 'SUB_FRAME', 'WEBSOCKET', 'XMLHTTPREQUEST' ], 'ResourceType should only define the supported values')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
+    func unsupportedRegexReasonEnum() async throws {
+        let backgroundScript = """
+            browser.test.assertEq(typeof browser.declarativeNetRequest.UnsupportedRegexReason, 'object', 'UnsupportedRegexReason should be an object')
+
+            browser.test.assertEq(browser.declarativeNetRequest.UnsupportedRegexReason.SYNTAX_ERROR, 'syntaxError', 'SYNTAX_ERROR should be defined')
+
+            browser.test.assertDeepEq(Object.keys(browser.declarativeNetRequest.UnsupportedRegexReason).sort(), [ 'SYNTAX_ERROR' ], 'UnsupportedRegexReason should only define the supported values')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
     func blockedLoadTest() async throws {
         var server = try HTTPServer(protocol: .http) {
             Route("/", headerFields: ["Content-Type": "text/html"]) {
@@ -106,12 +168,92 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         }
     }
 
-    // FIXME when webkit.org/b/301720 is resolved.
-    #if ASSERT_ENABLED
-    @Test(.disabled("webkit.org/b/301720"))
-    #else
     @Test
-    #endif
+    func rulesMatchTheURLFragment() async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+            Route("/data.json", headerFields: ["Content-Type": "application/json", "Access-Control-Allow-Origin": "*"]) {
+                "{}"
+            }
+            Route("/ended.json", headerFields: ["Content-Type": "application/json"]) {
+                "{}"
+            }
+        }
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "blockFragments",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ]
+                ]
+            ],
+        ]
+
+        let rules = """
+            [
+                { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "#urlfilter-marker", "resourceTypes": ["xmlhttprequest"] } },
+                { "id": 2, "priority": 1, "action": { "type": "block" }, "condition": { "regexFilter": "#https://tracker\\\\.example/pixel\\\\.png$", "resourceTypes": ["xmlhttprequest"] } },
+                { "id": 3, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "/ended.json|", "resourceTypes": ["xmlhttprequest"] } }
+            ]
+            """
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript, "rules.json": rules])
+            let context = try #require(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            try await webView.loadAndWait(URLRequest(url: configuration.localhostAddress))
+
+            let script = """
+                const outcome = async (path) => {
+                    try {
+                        await fetch(path)
+                        return 'loaded'
+                    } catch {
+                        return 'blocked'
+                    }
+                }
+
+                return {
+                    plain: await outcome('/data.json'),
+                    otherFragment: await outcome('/data.json#unrelated'),
+                    urlFilterFragment: await outcome('/data.json#urlfilter-marker'),
+                    regexFilterFragment: await outcome('/data.json#https://tracker.example/pixel.png'),
+                    endAnchoredWithoutFragment: await outcome('/ended.json')
+                }
+                """
+
+            let outcomes = try #require(try await webView.callAsyncJavaScript(script, contentWorld: .page) as? [String: String])
+
+            #expect(outcomes["plain"] == "loaded")
+            #expect(outcomes["otherFragment"] == "loaded")
+            #expect(outcomes["urlFilterFragment"] == "blocked")
+            #expect(outcomes["regexFilterFragment"] == "blocked")
+            #expect(outcomes["endAnchoredWithoutFragment"] == "blocked")
+        }
+    }
+
+    @Test
     func blockedLoadInPrivateBrowsingTest() async throws {
         var server = try HTTPServer(protocol: .http) {
             Route("/", headerFields: ["Content-Type": "text/html"]) {
@@ -179,6 +321,118 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         }
     }
 
+    private func moduleImportOutcome(
+        path: String,
+        contentType: String,
+        body: String,
+        importAttributeType: String,
+        rules: String
+    ) async throws -> String {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+
+            Route(path, headerFields: ["Content-Type": contentType]) {
+                body
+            }
+        }
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "rules",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ]
+                ]
+            ],
+        ]
+
+        return try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript, "rules.json": rules])
+            let context = try #require(manager.context)
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            let navigationDelegate = TestNavigationDelegate()
+            webView.navigationDelegate = navigationDelegate
+
+            webView.load(URLRequest(url: configuration.localhostAddress))
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            let script = """
+                try {
+                  await import('\(path)', { with: { type: '\(importAttributeType)' } })
+                  return 'loaded'
+                } catch {
+                  return 'blocked'
+                }
+                """
+
+            let outcome = try await webView.callAsyncJavaScript(script, contentWorld: .page)
+            return try #require(outcome as? String)
+        }
+    }
+
+    @Test
+    func textModuleImportMatchesOtherResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"greeting.txt\",\"resourceTypes\":[\"other\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/greeting.txt",
+            contentType: "text/plain",
+            body: "Hello, world!",
+            importAttributeType: "text",
+            rules: rules
+        )
+
+        #expect(outcome == "blocked")
+    }
+
+    @Test
+    func textModuleImportDoesNotMatchScriptResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"greeting.txt\",\"resourceTypes\":[\"script\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/greeting.txt",
+            contentType: "text/plain",
+            body: "Hello, world!",
+            importAttributeType: "text",
+            rules: rules
+        )
+
+        #expect(outcome == "loaded")
+    }
+
+    @Test
+    func jsonModuleImportMatchesScriptResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"settings.json\",\"resourceTypes\":[\"script\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/settings.json",
+            contentType: "application/json",
+            body: "{ \"greeting\": \"Hello, world!\" }",
+            importAttributeType: "json",
+            rules: rules
+        )
+
+        #expect(outcome == "blocked")
+    }
+
     @Test
     func getEnabledRulesets() async throws {
         let backgroundScript = """
@@ -223,6 +477,38 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         let context = try #require(manager.context)
 
         // Grant the declarativeNetRequest permission.
+        context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+        try await manager.run()
+    }
+
+    @Test
+    func updateRulesWithEmptyOptions() async throws {
+        let backgroundScript = """
+            await browser.test.assertSafeResolve(() => browser.declarativeNetRequest.updateDynamicRules({ }))
+            await browser.test.assertSafeResolve(() => browser.declarativeNetRequest.updateSessionRules({ }))
+            await browser.test.assertSafeResolve(() => browser.declarativeNetRequest.updateEnabledRulesets({ }))
+            await browser.test.assertSafeResolve(() => browser.declarativeNetRequest.setExtensionActionOptions({ }))
+
+            browser.test.assertEq((await browser.declarativeNetRequest.getDynamicRules()).length, 0, 'Dynamic rules should be unchanged')
+            browser.test.assertEq((await browser.declarativeNetRequest.getEnabledRulesets()).length, 0, 'Enabled rulesets should be unchanged')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        let context = try #require(manager.context)
+
         context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
 
         try await manager.run()
@@ -297,6 +583,74 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
 
         try await manager.run()
+    }
+
+    @Test
+    func updatedEnabledRulesetsPersistWithDefaultEnabledRulesets() async throws {
+        let backgroundScript = """
+            const enabledRulesets = (await browser.declarativeNetRequest.getEnabledRulesets()).sort()
+
+            if (enabledRulesets.length == 1) {
+              browser.test.assertEq(enabledRulesets[0], 'blockFrame', 'blockFrame should be enabled by default')
+
+              // Only turn on `blockFrame2`, leaving `blockFrame` at its default.
+              await browser.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: ['blockFrame2'] })
+
+              browser.test.sendMessage('Unload extension')
+            } else {
+              browser.test.assertEq(enabledRulesets.length, 2, 'Both rulesets should be enabled after relaunch')
+              browser.test.assertEq(enabledRulesets[0], 'blockFrame', 'blockFrame should still be enabled')
+              browser.test.assertEq(enabledRulesets[1], 'blockFrame2', 'blockFrame2 should still be enabled')
+
+              browser.test.notifyPass()
+            }
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "blockFrame",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ],
+                    [
+                        "id": "blockFrame2",
+                        "enabled": false,
+                        "path": "rules.json",
+                    ],
+                ]
+            ],
+        ]
+
+        let rules =
+            "[ { \"id\" : 1, \"priority\": 1, \"action\" : { \"type\" : \"block\" }, \"condition\" : { \"urlFilter\" : \"frame\" } } ]"
+
+        let manager = parseWebExtension(
+            manifest: declarativeNetRequestManifest,
+            resources: ["background.js": backgroundScript, "rules.json": rules],
+            configuration: ._temporary()
+        )
+        let context = try #require(manager.context)
+
+        // Give the extension a unique identifier so it opts into saving data in the temporary configuration.
+        context.uniqueIdentifier = "org.webkit.test.extension (5E0B6A31)"
+
+        // Grant the declarativeNetRequest permission.
+        context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+        manager.load()
+        try await manager.waitForTestMessage("Unload extension")
+
+        manager.unload()
+        try await manager.loadAndRun()
     }
 
     @Test
@@ -691,6 +1045,56 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func getSessionRuleIds() async throws {
+        let backgroundScript = """
+            let sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ ], 'There should be no session rule identifiers at first')
+
+            await browser.declarativeNetRequest.updateSessionRules({ addRules: [
+                { id: 3, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'baz' } },
+                { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foo' } },
+                { id: 2, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'bar' } }
+            ] })
+
+            await browser.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 10, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'qux' } }] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 2, 3 ], 'Should list every session rule identifier in ascending order, without the dynamic rules')
+
+            let sessionRules = await browser.declarativeNetRequest.getSessionRules()
+            browser.test.assertEq(sessionRules.length, sessionRuleIds.length, 'The identifiers should match the rules')
+
+            await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ 2 ] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 3 ], 'Should not list a removed rule')
+
+            sessionRuleIds = await new Promise(resolve => browser.declarativeNetRequest.getSessionRuleIds(resolve))
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 3 ], 'Should pass the identifiers to a callback')
+
+            await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ 1, 3 ] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ ], 'Should be empty after removing every session rule')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
     func removeSessionRules() async throws {
         let backgroundScript = """
             let sessionRules = await browser.declarativeNetRequest.getSessionRules()
@@ -706,6 +1110,36 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
             await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 2, 3] })
 
             sessionRules = await browser.declarativeNetRequest.getSessionRules({ })
+            browser.test.assertEq(sessionRules.length, 0)
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
+    func removeDuplicatedSessionRuleIDs() async throws {
+        let backgroundScript = """
+            await browser.declarativeNetRequest.updateSessionRules({ addRules: [{ id: 1, priority: 1, action: {type: 'block'}, condition: { urlFilter: 'foo' } }] })
+
+            let sessionRules = await browser.declarativeNetRequest.getSessionRules()
+            browser.test.assertEq(sessionRules.length, 1)
+
+            await browser.test.assertResolves(browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 1] }))
+
+            sessionRules = await browser.declarativeNetRequest.getSessionRules()
             browser.test.assertEq(sessionRules.length, 0)
 
             browser.test.notifyPass()
@@ -874,6 +1308,56 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func getDynamicRuleIds() async throws {
+        let backgroundScript = """
+            let dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ ], 'There should be no dynamic rule identifiers at first')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ addRules: [
+                { id: 3, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'baz' } },
+                { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foo' } },
+                { id: 2, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'bar' } }
+            ] })
+
+            await browser.declarativeNetRequest.updateSessionRules({ addRules: [{ id: 10, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'qux' } }] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 2, 3 ], 'Should list every dynamic rule identifier in ascending order, without the session rules')
+
+            let dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
+            browser.test.assertEq(dynamicRules.length, dynamicRuleIds.length, 'The identifiers should match the rules')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [ 2 ] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 3 ], 'Should not list a removed rule')
+
+            dynamicRuleIds = await new Promise(resolve => browser.declarativeNetRequest.getDynamicRuleIds(resolve))
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 3 ], 'Should pass the identifiers to a callback')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [ 1, 3 ] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ ], 'Should be empty after removing every dynamic rule')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
     func removeDynamicRules() async throws {
         let backgroundScript = """
             let dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
@@ -889,6 +1373,80 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
             await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [1, 2, 3] })
 
             dynamicRules = await browser.declarativeNetRequest.getDynamicRules({ })
+            browser.test.assertEq(dynamicRules.length, 0)
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
+    func removingAllDynamicRulesDoesNotLeakDatabaseConnections() async throws {
+        let backgroundScript = """
+            for (let iteration = 0; iteration < 2; ++iteration) {
+              await browser.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'example.com' } }] })
+              await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [1] })
+            }
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = parseWebExtension(
+            manifest: declarativeNetRequestManifest,
+            resources: ["background.js": backgroundScript],
+            configuration: ._temporary()
+        )
+        let context = try #require(manager.context)
+
+        // Give the extension a unique identifier so it opts into saving data in the temporary configuration.
+        context.uniqueIdentifier = "org.webkit.test.extension (3B7E94C1)"
+
+        // Grant the declarativeNetRequest permission.
+        context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+        manager.load()
+        try await manager.run()
+
+        // Each removal deletes the database and must close its connection. Reloading the rules afterwards can leave
+        // one live connection (the database, -wal and -shm files) open on the recreated database.
+        let openDescriptorPaths = TestWebExtensionManager.pathsOfOpenFiles(containing: context.uniqueIdentifier)
+            .filter { $0.contains("DeclarativeNetRequestRules.db") }
+        #expect(openDescriptorPaths.count <= 3, "Found \(openDescriptorPaths.count) open descriptors for the rules database")
+    }
+
+    @Test
+    func removeDuplicatedDynamicRuleIDs() async throws {
+        let backgroundScript = """
+            await browser.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 1, priority: 1, action: {type: 'block'}, condition: { urlFilter: 'foo' } }] })
+
+            let dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
+            browser.test.assertEq(dynamicRules.length, 1)
+
+            await browser.test.assertResolves(browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [1, 1] }))
+
+            dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
             browser.test.assertEq(dynamicRules.length, 0)
 
             browser.test.notifyPass()
@@ -1604,6 +2162,204 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
 
             try await manager.run()
         }
+    }
+
+    private func queryTransformRedirectRule(id: Int, urlFilter: String, removeParams: [String]) -> [String: Any] {
+        [
+            "id": id,
+            "priority": 1,
+
+            "action": [
+                "type": "redirect",
+                "redirect": [
+                    "transform": [
+                        "queryTransform": [
+                            "removeParams": removeParams
+                        ]
+                    ]
+                ],
+            ],
+
+            "condition": [
+                "urlFilter": urlFilter,
+                "resourceTypes": ["main_frame"],
+            ],
+        ]
+    }
+
+    private func runEqualPriorityRedirectComposition(
+        rules: [[String: Any]],
+        requestQuery: String,
+        expectedQuery: String,
+        unexpectedQuery: String = "?unexpected"
+    ) async throws {
+        let correctPageScript = """
+            <script>
+              browser.test.notifyPass()
+            </script>
+            """
+
+        let incorrectPageScript = """
+            <script>
+              browser.test.notifyFail('Equal-priority redirects should compose into ' + '\(expectedQuery)' + ', but loaded ' + location.search)
+            </script>
+            """
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/\(expectedQuery)", headerFields: ["Content-Type": "text/html"]) {
+                correctPageScript
+            }
+            Route("/\(requestQuery)", headerFields: ["Content-Type": "text/html"]) {
+                incorrectPageScript
+            }
+            Route("/\(unexpectedQuery)", headerFields: ["Content-Type": "text/html"]) {
+                incorrectPageScript
+            }
+        }
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+
+            "name": "Test",
+            "description": "Test",
+            "version": "1",
+
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+
+            "permissions": ["declarativeNetRequestWithHostAccess"],
+            "host_permissions": ["*://localhost/*"],
+
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "redirectRule",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ]
+                ]
+            ],
+        ]
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        try await server.run { configuration in
+            let urlRequest = URLRequest(url: try #require(URL(string: requestQuery, relativeTo: configuration.localhostAddress)))
+
+            let resources: [String: Any] = [
+                "background.js": backgroundScript,
+                "rules.json": rules,
+            ]
+
+            let manager = try loadWebExtension(manifest: manifest, resources: resources)
+            let context = try #require(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: configuration.localhostAddress)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            webView.load(urlRequest)
+
+            try await manager.run()
+        }
+    }
+
+    @Test
+    func equalPriorityQueryTransformRedirectsCompose() async throws {
+        let rules = [
+            queryTransformRedirectRule(id: 1, urlFilter: "localhost", removeParams: ["utm_source"]),
+            queryTransformRedirectRule(id: 2, urlFilter: "from=", removeParams: ["from"]),
+        ]
+
+        try await runEqualPriorityRedirectComposition(rules: rules, requestQuery: "?utm_source=em&from=glia&id=1", expectedQuery: "?id=1")
+    }
+
+    @Test
+    func noOpQueryTransformRedirectDoesNotSuppressEqualPriorityRedirect() async throws {
+        let rules = [
+            queryTransformRedirectRule(id: 1, urlFilter: "localhost", removeParams: ["utm_source"]),
+            queryTransformRedirectRule(id: 2, urlFilter: "af_xp=", removeParams: ["c", "pid"]),
+        ]
+
+        try await runEqualPriorityRedirectComposition(
+            rules: rules,
+            requestQuery: "?utm_source=em&af_xp=1&id=1",
+            expectedQuery: "?af_xp=1&id=1"
+        )
+    }
+
+    @Test
+    func equalPriorityRegexSubstitutionRedirectDoesNotComposeWithQueryTransform() async throws {
+        let regexSubstitutionRule: [String: Any] = [
+            "id": 2,
+            "priority": 1,
+
+            "action": [
+                "type": "redirect",
+                "redirect": [
+                    "regexSubstitution": "\\1"
+                ],
+            ],
+
+            "condition": [
+                "regexFilter": "^(.*)&debug=1$",
+                "resourceTypes": ["main_frame"],
+            ],
+        ]
+
+        let rules = [
+            queryTransformRedirectRule(id: 1, urlFilter: "localhost", removeParams: ["utm_source"]),
+            regexSubstitutionRule,
+        ]
+
+        try await runEqualPriorityRedirectComposition(
+            rules: rules,
+            requestQuery: "?utm_source=em&id=1&debug=1",
+            expectedQuery: "?utm_source=em&id=1",
+            unexpectedQuery: "?id=1"
+        )
+    }
+
+    @Test
+    func equalPriorityAddOrReplaceParamsRedirectDoesNotComposeWithRemoveParams() async throws {
+        let addParamsRule: [String: Any] = [
+            "id": 2,
+            "priority": 1,
+
+            "action": [
+                "type": "redirect",
+                "redirect": [
+                    "transform": [
+                        "queryTransform": [
+                            "addOrReplaceParams": [["key": "ref", "value": "feed"]]
+                        ]
+                    ]
+                ],
+            ],
+
+            "condition": [
+                "urlFilter": "localhost",
+                "resourceTypes": ["main_frame"],
+            ],
+        ]
+
+        let rules = [
+            queryTransformRedirectRule(id: 1, urlFilter: "localhost", removeParams: ["utm_source"]),
+            addParamsRule,
+        ]
+
+        try await runEqualPriorityRedirectComposition(
+            rules: rules,
+            requestQuery: "?utm_source=em&id=1",
+            expectedQuery: "?utm_source=em&id=1&ref=feed",
+            unexpectedQuery: "?id=1&ref=feed"
+        )
     }
 
     @Test
@@ -4009,6 +4765,194 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func matchAllRegexFilterWithRequestDomains() throws {
+        let matchAllRegexFilters = [
+            ".*", "^.*", "^.*$", ".+", "^.+$", "(.*)", "^(.*)$", ".*?",
+            "^https?://.*", "^https?://.*$", "^https?://", "^https?:", "https?://", "^https?://.+", "^https?://.*?",
+            "^(https?)://.*", "^(?:https?)://.*", "^http[s]?://.*",
+            "^[^:]+://.*", "^.*://.*", "^.*://",
+        ]
+
+        for regexFilter in matchAllRegexFilters {
+            let rule: [String: Any] = [
+                "id": 1,
+                "action": ["type": "block"],
+                "condition": [
+                    "regexFilter": regexFilter,
+                    "requestDomains": ["apple.com", "facebook.com"],
+                    "resourceTypes": ["font"],
+                ],
+            ]
+
+            let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(
+                dictionary: rule,
+                rulesetID: "Test Ruleset",
+                errorString: nil
+            )
+            let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+            #expect(convertedRules.count == 2, "regexFilter \(regexFilter)")
+
+            let appleRuleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+                ],
+            ])
+            #expect(convertedRules.first as? NSDictionary == appleRuleConversion as NSDictionary, "regexFilter \(regexFilter)")
+
+            let facebookRuleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?facebook\\.com",
+                ],
+            ])
+            #expect(convertedRules.last as? NSDictionary == facebookRuleConversion as NSDictionary, "regexFilter \(regexFilter)")
+        }
+    }
+
+    @Test
+    func matchAllRegexFilterWithBothDomainLists() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": ["type": "block"],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "excludedRequestDomains": ["support.apple.com"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 2)
+
+        let passRuleConversion = withDebugIdentifiers([
+            "action": [
+                "type": "ignore-following-rules"
+            ],
+            "trigger": [
+                "resource-type": ["font"],
+                "url-filter": "support\\.apple\\.com",
+            ],
+        ])
+        #expect(convertedRules[0] as NSDictionary == passRuleConversion as NSDictionary)
+
+        let blockRuleConversion = withDebugIdentifiers([
+            "action": [
+                "type": "block"
+            ],
+            "trigger": [
+                "resource-type": ["font"],
+                "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+            ],
+        ])
+        #expect(convertedRules[1] as NSDictionary == blockRuleConversion as NSDictionary)
+    }
+
+    @Test
+    func matchAllRegexFilterWithRequestDomainsAndMethods() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": ["type": "block"],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "requestMethods": ["get", "post"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 2)
+
+        for (convertedRule, requestMethod) in zip(convertedRules, ["get", "post"]) {
+            let ruleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "request-method": requestMethod,
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+                ],
+            ])
+            #expect(convertedRule as NSDictionary == ruleConversion as NSDictionary)
+        }
+    }
+
+    @Test
+    func regexSubstitutionKeepsMatchAllRegexFilter() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": [
+                "type": "redirect",
+                "redirect": ["regexSubstitution": "https://mirror.example/\\0"],
+            ],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 1)
+
+        let trigger = try #require(convertedRules.first?["trigger"] as? [String: Any])
+        #expect(trigger["url-filter"] as? String == "^https?://.*")
+    }
+
+    @Test
+    func specificRegexFilterWithRequestDomains() throws {
+        // Content blocker regular expressions cannot be intersected with a domain, so only a regexFilter that
+        // matches every URL can be replaced by the request domains.
+        let specificRegexFilters = [
+            "^https?://.*\\.js", "^https?://ads\\..*", "https?://.*/track", "^.*apple", "ads", "\\.*", "^https?://\\.*", "foo\\.*",
+            "^$", "^https?://$", "^https?:$", "^https://.*", "^http://.*", "^[a-z]+://.*",
+        ]
+
+        for regexFilter in specificRegexFilters {
+            let rule: [String: Any] = [
+                "id": 1,
+                "action": ["type": "block"],
+                "condition": [
+                    "regexFilter": regexFilter,
+                    "requestDomains": ["apple.com"],
+                    "resourceTypes": ["font"],
+                ],
+            ]
+
+            let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(
+                dictionary: rule,
+                rulesetID: "Test Ruleset",
+                errorString: nil
+            )
+            let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+            #expect(convertedRules.count == 1, "regexFilter \(regexFilter)")
+
+            let ruleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": regexFilter,
+                ],
+            ])
+            #expect(convertedRules.first as? NSDictionary == ruleConversion as NSDictionary, "regexFilter \(regexFilter)")
+        }
+    }
+
+    @Test
     func ruleConversionWithInitiatorDomains() throws {
         let rule: [String: Any] = [
             "id": 1,
@@ -4575,6 +5519,7 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
             let correctRuleConversion = withDebugIdentifiers([
                 "action": [
                     "type": "redirect",
+                    "priority": 1,
                     "redirect": expectedRedirect,
                 ],
                 "trigger": [
@@ -4700,6 +5645,7 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         try testModifyHeaders("responseHeaders", [["header": "accept", "operation": "remove", "value": "v1"]], nil, nil)
         try testModifyHeaders("requestHeaders", [["operation": "set", "value": "v1"]], nil, nil)
         try testModifyHeaders("requestHeaders", [["header": "ellie's custom header", "operation": "set", "value": "v1"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "authorization", "operation": "append", "value": "v1"]], nil, nil)
 
         try testModifyHeaders(
             "requestHeaders",
@@ -4721,6 +5667,63 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         )
         try testModifyHeaders(
             "requestHeaders",
+            [["header": "cookie", "operation": "append", "value": "a=1"]],
+            "request-headers",
+            [["header": "cookie", "operation": "append", "value": "a=1"]]
+        )
+        try testModifyHeaders(
+            "requestHeaders",
+            [["header": "authorization", "operation": "set", "value": "v1"]],
+            "request-headers",
+            [["header": "authorization", "operation": "set", "value": "v1"]]
+        )
+        try testModifyHeaders("requestHeaders", [["header": "host", "operation": "set", "value": "example.com"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "Content-Length", "operation": "set", "value": "0"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "Proxy-Authorization", "operation": "set", "value": "v1"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "Transfer-Encoding", "operation": "append", "value": "chunked"]], nil, nil)
+        try testModifyHeaders(
+            "requestHeaders",
+            [["header": "host", "operation": "remove"]],
+            "request-headers",
+            [["header": "host", "operation": "remove"]]
+        )
+        try testModifyHeaders(
+            "responseHeaders",
+            [["header": "content-length", "operation": "set", "value": "0"]],
+            "response-headers",
+            [["header": "content-length", "operation": "set", "value": "0"]]
+        )
+        try testModifyHeaders("requestHeaders", [["header": "connection", "operation": "set", "value": "upgrade"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "accept-encoding", "operation": "set", "value": "*"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "accept-encoding", "operation": "append", "value": "dcb"]], nil, nil)
+        try testModifyHeaders("requestHeaders", [["header": "X-HTTP-Method-Override", "operation": "set", "value": "TRACE"]], nil, nil)
+        try testModifyHeaders("responseHeaders", [["header": "x-test", "operation": "set", "value": "a\r\nb: c"]], nil, nil)
+        try testModifyHeaders(
+            "requestHeaders",
+            [["header": "connection", "operation": "set", "value": "close"]],
+            "request-headers",
+            [["header": "connection", "operation": "set", "value": "close"]]
+        )
+        try testModifyHeaders(
+            "requestHeaders",
+            [["header": "accept-encoding", "operation": "set", "value": "gzip, deflate"]],
+            "request-headers",
+            [["header": "accept-encoding", "operation": "set", "value": "gzip, deflate"]]
+        )
+        try testModifyHeaders(
+            "requestHeaders",
+            [["header": "X-HTTP-Method-Override", "operation": "set", "value": "PUT"]],
+            "request-headers",
+            [["header": "X-HTTP-Method-Override", "operation": "set", "value": "PUT"]]
+        )
+        try testModifyHeaders(
+            "responseHeaders",
+            [["header": "authorization", "operation": "append", "value": "v1"]],
+            "response-headers",
+            [["header": "authorization", "operation": "append", "value": "v1"]]
+        )
+        try testModifyHeaders(
+            "requestHeaders",
             [["header": "accept", "operation": "append", "value": "v1"], ["header": "accept", "operation": "set", "value": "v1"]],
             "request-headers",
             [["header": "accept", "operation": "append", "value": "v1"], ["header": "accept", "operation": "set", "value": "v1"]]
@@ -4731,6 +5734,100 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
             "response-headers",
             [["header": "accept", "operation": "set", "value": "v1"]]
         )
+    }
+
+    @Test
+    func ruleConversionWithModifyHeadersWithCustomHeaderNames() throws {
+        func convertedRule(
+            headerName: String,
+            operation: String = "set",
+            value: String? = "1",
+            headerKey: String = "requestHeaders"
+        ) -> [String: Any]? {
+            var headerInfo: [String: Any] = ["header": headerName, "operation": operation]
+            if let value {
+                headerInfo["value"] = value
+            }
+
+            let rule: [String: Any] = [
+                "id": 10,
+                "priority": 2,
+                "action": [
+                    "type": "modifyHeaders",
+                    headerKey: [headerInfo],
+                ],
+                "condition": [
+                    "urlFilter": "*",
+                    "resourceTypes": ["script"],
+                ],
+            ]
+
+            return unsafe _WKWebExtensionDeclarativeNetRequestRule(
+                dictionary: rule,
+                rulesetID: "Test Ruleset",
+                errorString: nil
+            )?
+            .ruleInWebKitFormat.first
+        }
+
+        #expect(convertedRule(headerName: "X-Custom-Header") != nil)
+        #expect(convertedRule(headerName: "Foo") != nil)
+        #expect(convertedRule(headerName: "X-Custom-Header", operation: "remove", value: nil) != nil)
+        #expect(convertedRule(headerName: "X-Request-Id", operation: "append", headerKey: "responseHeaders") != nil)
+
+        #expect(convertedRule(headerName: "X-Request-Id", operation: "append") == nil)
+        #expect(convertedRule(headerName: "") == nil)
+        #expect(convertedRule(headerName: "Foo:Bar") == nil)
+        #expect(convertedRule(headerName: "X Custom Header") == nil)
+        #expect(convertedRule(headerName: "X-Custom-Header", value: nil) == nil)
+    }
+
+    @Test
+    func translatingRulesDropsOnlyRulesAppendingToUnsupportedRequestHeaders() {
+        let rules: [String: [[String: Any]]] = [
+            "Test Ruleset": [
+                [
+                    "id": 1,
+                    "priority": 1,
+                    "action": ["type": "block"],
+                    "condition": [
+                        "urlFilter": "foo",
+                        "resourceTypes": ["script"],
+                    ],
+                ],
+                [
+                    "id": 2,
+                    "priority": 1,
+                    "action": [
+                        "type": "modifyHeaders",
+                        "requestHeaders": [["header": "authorization", "operation": "append", "value": "Bearer token"]],
+                    ],
+                    "condition": [
+                        "urlFilter": "bar",
+                        "resourceTypes": ["script"],
+                    ],
+                ],
+                [
+                    "id": 3,
+                    "priority": 1,
+                    "action": [
+                        "type": "modifyHeaders",
+                        "responseHeaders": [["header": "authorization", "operation": "append", "value": "Bearer token"]],
+                    ],
+                    "condition": [
+                        "urlFilter": "baz",
+                        "resourceTypes": ["script"],
+                    ],
+                ],
+            ]
+        ]
+
+        var errorStrings: NSArray?
+        let translatedRules = unsafe _WKWebExtensionDeclarativeNetRequestTranslator.translateRules(rules, errorStrings: &errorStrings)
+
+        #expect(translatedRules.count == 2)
+        #expect(errorStrings?.count == 1)
+        #expect((errorStrings?.firstObject as? String)?.contains("Rule with id 2 is invalid") == true)
     }
 
     @Test

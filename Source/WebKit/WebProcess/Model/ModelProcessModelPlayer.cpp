@@ -29,6 +29,7 @@
 
 #if ENABLE(MODEL_PROCESS)
 
+#include "Logging.h"
 #include "ModelProcessModelPlayerManager.h"
 #include "ModelProcessModelPlayerProxy.h"
 #include "ModelProcessModelPlayerProxyMessages.h"
@@ -48,7 +49,24 @@
 #include <WebCore/Settings.h>
 #include <WebCore/TransformationMatrix.h>
 
+#if ENABLE(SPATIAL_PORTAL)
+#include "GraphicsLayerCARemote.h"
+#include "PlatformCALayerRemote.h"
+#include "RemoteImageBufferSetProxy.h"
+#include "RemoteLayerBackingStore.h"
+#if ENABLE(VIDEO)
+#include <WebCore/HTMLVideoElement.h>
+#include <WebCore/HostingContext.h>
+#include <WebCore/Node.h>
+#endif
+#endif
+
 namespace WebKit {
+
+#if ENABLE(SPATIAL_PORTAL)
+static constexpr Seconds portalFrameInterval { 1_s / 60 };
+static constexpr unsigned portalFrameRetryLimit = 60;
+#endif
 
 Ref<ModelProcessModelPlayer> ModelProcessModelPlayer::create(WebCore::ModelPlayerIdentifier identifier, WebPage& page, WebCore::ModelPlayerClient& client)
 {
@@ -59,6 +77,9 @@ ModelProcessModelPlayer::ModelProcessModelPlayer(WebCore::ModelPlayerIdentifier 
     : m_id { identifier }
     , m_page { page }
     , m_client { client }
+#if ENABLE(SPATIAL_PORTAL)
+    , m_portalFrameTimer { RunLoop::mainSingleton(), "ModelProcessModelPlayer::PortalFrameTimer"_s, this, &ModelProcessModelPlayer::portalFrameTimerFired }
+#endif
 {
     RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer spawned id=%" PRIu64, this, m_id.toUInt64());
     send(Messages::ModelProcessModelPlayerProxy::CreateLayer());
@@ -87,7 +108,7 @@ bool ModelProcessModelPlayer::modelProcessEnabled() const
     return strongPage && strongPage->corePage() && strongPage->corePage()->settings().modelElementEnabled() && strongPage->corePage()->settings().modelProcessEnabled();
 }
 
-ModelProcessModelPlayer::NodeAnimationState& ModelProcessModelPlayer::ensureAnimationState(WebCore::NodeIdentifier nodeID)
+ModelProcessModelPlayer::NodeAnimationState& ModelProcessModelPlayer::ensureAnimationState(WebCore::NodeIdentifier nodeID) LIFETIME_BOUND
 {
     return m_animationStates.ensure(nodeID, [] {
         return NodeAnimationState { };
@@ -138,7 +159,7 @@ void ModelProcessModelPlayer::didFinishLoading(WebCore::NodeIdentifier nodeID, c
 
 void ModelProcessModelPlayer::didConvertModelData(Ref<WebCore::SharedBuffer>&& convertedData, const String& convertedMIMEType)
 {
-    RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer didConvertModelData mimeType=%s id=%" PRIu64, this, convertedMIMEType.utf8(), m_id.toUInt64());
+    RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer didConvertModelData mimeType=%s id=%" PRIu64, this, convertedMIMEType, m_id.toUInt64());
     RELEASE_ASSERT(modelProcessEnabled());
 
     protect(client())->didConvertModelData(*this, WTF::move(convertedData), convertedMIMEType);
@@ -171,6 +192,52 @@ void ModelProcessModelPlayer::didUpdatePortalTransform(const WebCore::Transforma
     RELEASE_ASSERT(modelProcessEnabled());
 
     protect(client())->didUpdatePortalTransform(*this, transform);
+}
+
+void ModelProcessModelPlayer::didUpdateAnchoredPortalChildTransforms(Vector<std::pair<WebCore::NodeIdentifier, WebCore::TransformationMatrix>>&& transforms)
+{
+    m_anchoredPortalChildTransforms.clear();
+    for (auto& [rootNodeID, transform] : transforms)
+        m_anchoredPortalChildTransforms.set(rootNodeID, transform);
+
+    if (RefPtr client = m_client)
+        client->didUpdateAnchoredPortalChildTransforms(*this);
+}
+
+void ModelProcessModelPlayer::portalInteractionRegionContextsDidChange(WebPage& page, WebCore::PlatformLayerIdentifier modelLayerIdentifier)
+{
+    if (m_page.get() != &page || m_modelLayerIdentifier != modelLayerIdentifier)
+        return;
+
+    sendPortalInteractionRegionContexts();
+}
+
+void ModelProcessModelPlayer::sendPortalInteractionRegionContexts()
+{
+    RefPtr page = m_page;
+    if (!page || !m_modelLayerIdentifier)
+        return;
+
+    auto contexts = page->portalInteractionRegionContexts(*m_modelLayerIdentifier);
+    if (contexts.isEmpty() && !m_hasSentPortalInteractionRegionContexts)
+        return;
+
+    m_hasSentPortalInteractionRegionContexts = !contexts.isEmpty();
+    send(Messages::ModelProcessModelPlayerProxy::SetPortalInteractionRegionContexts(WTF::move(contexts)));
+}
+
+void ModelProcessModelPlayer::didUpdateDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&& rootNodeIDs)
+{
+    RELEASE_ASSERT(modelProcessEnabled());
+
+    // A child that left the scene after this was sent is already drawn flat again.
+    rootNodeIDs.removeAllMatching([&](auto rootNodeID) {
+        return !m_portalHostedLayers.containsIf([&](auto& layer) {
+            return layer.rootNodeID == rootNodeID;
+        });
+    });
+
+    setDisplayedPortalChildren(WTF::move(rootNodeIDs));
 }
 
 #endif
@@ -236,10 +303,10 @@ void ModelProcessModelPlayer::load(WebCore::NodeIdentifier nodeID, WebCore::Mode
 {
     RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer load model id=%" PRIu64, this, m_id.toUInt64());
 
-    if (!WebCore::MIMETypeRegistry::isUSDMIMEType(model.mimeType())) {
-        RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer::load: Found unexpected model mimetype: %s", this, model.mimeType().utf8());
+    if (!WebCore::MIMETypeRegistry::isSupportedModelMIMEType(model.mimeType())) {
+        RELEASE_LOG(ModelElement, "%p - ModelProcessModelPlayer::load: Found unexpected model mimetype: %s", this, model.mimeType());
         if (RefPtr client = m_client.get())
-            client->logWarning(*this, makeString("Unexpected USDZ MIME type \""_s, model.mimeType(), "\" in <model> element. Expected \"model/vnd.usdz+zip\". Some features of <model> may not work properly. The model may fail to render in a future release."_s));
+            client->logWarning(*this, makeString("Unsupported model MIME type \""_s, model.mimeType(), "\" in <model> element. The model may fail to render."_s));
     }
 
     send(Messages::ModelProcessModelPlayerProxy::LoadModel(nodeID, model, size, isForImmersive));
@@ -312,6 +379,13 @@ void ModelProcessModelPlayer::configureGraphicsLayer(WebCore::GraphicsLayer& gra
     auto layerHostingContextIdentifier = m_layerHostingContextIdentifier;
     if (!layerHostingContextIdentifier)
         return;
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (m_modelLayerIdentifier != modelLayerIdentifier) {
+        m_modelLayerIdentifier = modelLayerIdentifier;
+        sendPortalInteractionRegionContexts();
+    }
+#endif
 
     graphicsLayer.setContentsToModelContext(
         WebCore::ModelContext::create(
@@ -575,6 +649,346 @@ void ModelProcessModelPlayer::setAnchor(WebCore::NodeIdentifier nodeID, std::opt
     send(Messages::ModelProcessModelPlayerProxy::SetAnchor(nodeID, anchorNode, placement));
 }
 
+struct PortalLayerBacking {
+    RefPtr<RemoteImageBufferSetProxy> bufferSet;
+    bool isOpaque { false };
+};
+
+static std::optional<PortalLayerBacking> portalLayerBacking(WebCore::GraphicsLayer* layer)
+{
+    RefPtr graphicsLayer = dynamicDowncast<GraphicsLayerCARemote>(layer);
+    if (!graphicsLayer)
+        return std::nullopt;
+
+    RefPtr platformLayer = dynamicDowncast<PlatformCALayerRemote>(graphicsLayer->platformCALayerIgnoringStructuralLayer());
+    if (!platformLayer)
+        return std::nullopt;
+
+    CheckedPtr backingStore = platformLayer->properties().backingStoreOrProperties.store.get();
+    if (!backingStore || backingStore->type() != RemoteLayerBackingStore::Type::IOSurface)
+        return std::nullopt;
+
+    RefPtr bufferSet = backingStore->bufferSet();
+    if (!bufferSet)
+        return std::nullopt;
+
+    return PortalLayerBacking { WTF::move(bufferSet), backingStore->isOpaque() };
+}
+
+void ModelProcessModelPlayer::configurePortalSelectionLayers(WebCore::GraphicsLayer* selectionLayer, WebCore::GraphicsLayer* selectionMaskLayer)
+{
+    m_portalSelectionLayer = selectionLayer;
+    m_portalSelectionMaskLayer = selectionMaskLayer;
+    if (selectionMaskLayer)
+        selectionMaskLayer->setOpacity(0);
+    updatePortalSelectionMaskState();
+}
+
+void ModelProcessModelPlayer::setSelectedPortalPromotedChild(std::optional<WebCore::NodeIdentifier> rootNodeID)
+{
+    if (m_selectedPortalChildRootNodeID == rootNodeID)
+        return;
+
+    m_selectedPortalChildRootNodeID = rootNodeID;
+    updatePortalSelectionMaskState();
+}
+
+void ModelProcessModelPlayer::setPortalHostedLayerSelections(Vector<WebCore::PortalHostedLayerSelection>&& selections)
+{
+    if (selections.size() > WebCore::maximumPortalHostedLayers)
+        selections.shrink(WebCore::maximumPortalHostedLayers);
+    for (auto& selection : selections) {
+        if (selection.highlightRects.size() > ModelProcessModelPlayerProxy::maximumSelectionHighlightRects)
+            selection.highlightRects.shrink(ModelProcessModelPlayerProxy::maximumSelectionHighlightRects);
+    }
+
+    if (m_portalHostedLayerSelections == selections)
+        return;
+
+    m_portalHostedLayerSelections = selections;
+    send(Messages::ModelProcessModelPlayerProxy::SetPortalHostedLayerSelections(WTF::move(selections)));
+}
+
+void ModelProcessModelPlayer::updatePortalSelectionMaskState()
+{
+    RefPtr selectionLayer = m_portalSelectionLayer;
+    if (!selectionLayer)
+        return;
+
+    RefPtr selectionMaskLayer = m_portalSelectionMaskLayer;
+    bool suppressFlatSelectionVisuals = selectionMaskLayer && m_selectedPortalChildRootNodeID && m_displayedPortalChildren.contains(*m_selectedPortalChildRootNodeID);
+    selectionLayer->setMaskLayer(suppressFlatSelectionVisuals ? WTF::move(selectionMaskLayer) : nullptr);
+}
+
+void ModelProcessModelPlayer::setPortalPromotedChildren(const Vector<WebCore::PortalPromotedChild>& children)
+{
+    m_portalPromotedChildren = children;
+    m_portalFrameRetries = 0;
+    resolvePortalHostedLayers();
+}
+
+void ModelProcessModelPlayer::portalPromotedChildDidPaint()
+{
+    // The paint reaches a front buffer only once its rendering update is flushed, so the fetch waits for a frame.
+    for (auto& state : m_portalHostedLayerContents.values())
+        state.needsUpdate = true;
+
+#if ENABLE(VIDEO)
+    if (m_portalPromotedChildren.containsIf([](auto& child) { return child.kind == WebCore::PortalHostedLayerKind::Video; }))
+        m_portalHostedLayersNeedResolution = true;
+#endif
+
+    m_portalFrameRetries = 0;
+    startPortalFrameTimerIfNeeded();
+}
+
+bool ModelProcessModelPlayer::hostsPortalPromotedChild(WebCore::NodeIdentifier rootNodeID) const
+{
+    return m_displayedPortalChildren.contains(rootNodeID);
+}
+
+void ModelProcessModelPlayer::setPromotedChildAnchor(WebCore::NodeIdentifier rootNodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement)
+{
+    send(Messages::ModelProcessModelPlayerProxy::SetPromotedChildAnchor(rootNodeID, anchorNode, placement));
+}
+
+std::optional<WebCore::TransformationMatrix> ModelProcessModelPlayer::anchoredPromotedChildTransform(WebCore::NodeIdentifier rootNodeID) const
+{
+    if (!m_displayedPortalChildren.contains(rootNodeID))
+        return std::nullopt;
+
+    auto it = m_anchoredPortalChildTransforms.find(rootNodeID);
+    if (it == m_anchoredPortalChildTransforms.end())
+        return std::nullopt;
+    return it->value;
+}
+
+void ModelProcessModelPlayer::resolvePortalHostedLayers()
+{
+    Vector<WebCore::PortalHostedLayer> layers;
+    layers.reserveInitialCapacity(m_portalPromotedChildren.size());
+    Vector<WebCore::NodeIdentifier> unresolvedRoots;
+    for (auto& child : m_portalPromotedChildren) {
+#if ENABLE(VIDEO)
+        if (child.kind == WebCore::PortalHostedLayerKind::Video) {
+            Markable<WebCore::LayerHostingContextIdentifier> videoLayerHostingContextID;
+            if (RefPtr video = dynamicDowncast<WebCore::HTMLVideoElement>(WebCore::Node::fromIdentifier(child.nodeID))) {
+                if (auto contextID = video->layerHostingContext().contextID)
+                    videoLayerHostingContextID = WebCore::LayerHostingContextIdentifier(contextID);
+            } else
+                videoLayerHostingContextID = child.videoLayerHostingContextID;
+            if (!videoLayerHostingContextID) {
+                if (!unresolvedRoots.contains(child.rootNodeID))
+                    unresolvedRoots.append(child.rootNodeID);
+                continue;
+            }
+
+            layers.append({
+                .nodeID = child.nodeID,
+                .rootNodeID = child.rootNodeID,
+                .kind = child.kind,
+                .quadRectInChildSpace = child.quadRectInChildSpace,
+                .childOriginInPortal = child.childOriginInPortal,
+                .childSize = child.childSize,
+                .transform = child.transform,
+                .isOpaque = false,
+                .videoLayerHostingContextID = videoLayerHostingContextID,
+                .cornerRadius = child.cornerRadius,
+            });
+            continue;
+        }
+#endif
+
+        auto backing = portalLayerBacking(child.layer.get());
+        if (!backing) {
+            if (!unresolvedRoots.contains(child.rootNodeID))
+                unresolvedRoots.append(child.rootNodeID);
+            continue;
+        }
+
+        layers.append({
+            .nodeID = child.nodeID,
+            .rootNodeID = child.rootNodeID,
+            .kind = child.kind,
+            .quadRectInChildSpace = child.quadRectInChildSpace,
+            .childOriginInPortal = child.childOriginInPortal,
+            .childSize = child.childSize,
+            .transform = child.transform,
+            .isOpaque = backing->isOpaque,
+            .cornerRadius = child.cornerRadius,
+        });
+    }
+
+    // A child is hosted with all of its layers or not at all, so one with a layer that has no backing store yet stays flat,
+    // except if the child is already displayed in the scene we keep its previous layers in paint order until the new descendant resolves.
+    if (!unresolvedRoots.isEmpty()) {
+        Vector<WebCore::PortalHostedLayer> orderedLayers;
+        orderedLayers.reserveInitialCapacity(m_portalPromotedChildren.size());
+        Vector<WebCore::NodeIdentifier> emittedRoots;
+        for (auto& child : m_portalPromotedChildren) {
+            if (emittedRoots.contains(child.rootNodeID))
+                continue;
+            emittedRoots.append(child.rootNodeID);
+            if (unresolvedRoots.contains(child.rootNodeID)) {
+                if (!m_displayedPortalChildren.contains(child.rootNodeID))
+                    continue;
+                for (auto& previousLayer : m_portalHostedLayers) {
+                    if (previousLayer.rootNodeID == child.rootNodeID)
+                        orderedLayers.append(previousLayer);
+                }
+                continue;
+            }
+            for (auto& layer : layers) {
+                if (layer.rootNodeID == child.rootNodeID)
+                    orderedLayers.append(WTF::move(layer));
+            }
+        }
+        layers = WTF::move(orderedLayers);
+    }
+    m_portalHostedLayersNeedResolution = !unresolvedRoots.isEmpty();
+
+    // So do the children that come after the most layers the model process accepts.
+    if (layers.size() > WebCore::maximumPortalHostedLayers) {
+        auto firstRootOverLimit = layers[WebCore::maximumPortalHostedLayers].rootNodeID;
+        auto firstLayerOfThatRoot = layers.findIf([&](auto& layer) {
+            return layer.rootNodeID == firstRootOverLimit;
+        });
+        layers.shrink(firstLayerOfThatRoot);
+    }
+
+    m_portalHostedLayerContents.removeIf([&](auto& entry) {
+        return !layers.containsIf([&](auto& layer) {
+            return layer.kind != WebCore::PortalHostedLayerKind::Video
+                && PortalHostedLayerKey { layer.nodeID, static_cast<uint8_t>(layer.kind) } == entry.key;
+        });
+    });
+    for (auto& layer : layers) {
+        if (layer.kind != WebCore::PortalHostedLayerKind::Video)
+            m_portalHostedLayerContents.add(PortalHostedLayerKey { layer.nodeID, static_cast<uint8_t>(layer.kind) }, PortalHostedLayerContentsState { });
+    }
+
+    if (layers != m_portalHostedLayers) {
+        // A child that leaves the scene is drawn flat again without waiting for the model process.
+        auto displayedChildren = m_displayedPortalChildren;
+        displayedChildren.removeAllMatching([&](auto rootNodeID) {
+            return !layers.containsIf([&](auto& layer) {
+                return layer.rootNodeID == rootNodeID;
+            });
+        });
+        setDisplayedPortalChildren(WTF::move(displayedChildren));
+
+        m_portalHostedLayers = layers;
+        send(Messages::ModelProcessModelPlayerProxy::SetPortalHostedLayers(WTF::move(layers)));
+    }
+
+    updatePortalHostedLayerContents();
+    startPortalFrameTimerIfNeeded();
+}
+
+void ModelProcessModelPlayer::updatePortalHostedLayerContents()
+{
+    for (auto& child : m_portalPromotedChildren) {
+        if (child.kind == WebCore::PortalHostedLayerKind::Video)
+            continue;
+
+        auto key = PortalHostedLayerKey { child.nodeID, static_cast<uint8_t>(child.kind) };
+        auto it = m_portalHostedLayerContents.find(key);
+        if (it == m_portalHostedLayerContents.end() || !it->value.needsUpdate || it->value.isRequestPending)
+            continue;
+
+        auto backing = portalLayerBacking(child.layer.get());
+        if (!backing)
+            continue;
+
+        it->value.needsUpdate = false;
+        it->value.isRequestPending = true;
+        backing->bufferSet->frontBufferForExternalRead([weakThis = WeakPtr { *this }, nodeID = child.nodeID, kind = child.kind](std::optional<MachSendRight>&& surface) mutable {
+            if (RefPtr protectedThis = weakThis)
+                protectedThis->didFetchPortalHostedLayerContents(nodeID, kind, WTF::move(surface));
+        });
+    }
+}
+
+void ModelProcessModelPlayer::didFetchPortalHostedLayerContents(WebCore::NodeIdentifier nodeID, WebCore::PortalHostedLayerKind kind, std::optional<MachSendRight>&& surface)
+{
+    auto it = m_portalHostedLayerContents.find(PortalHostedLayerKey { nodeID, static_cast<uint8_t>(kind) });
+    if (it == m_portalHostedLayerContents.end())
+        return;
+
+    it->value.isRequestPending = false;
+
+    // Nothing is shared while the buffers are being prepared for display, or before the first paint, so try again later.
+    if (!surface) {
+        it->value.needsUpdate = true;
+        startPortalFrameTimerIfNeeded();
+        return;
+    }
+
+    send(Messages::ModelProcessModelPlayerProxy::SetPortalHostedLayerContents(nodeID, kind, WTF::move(*surface)));
+
+    // A paint during the fetch may not be in the buffer that was sent.
+    if (it->value.needsUpdate)
+        startPortalFrameTimerIfNeeded();
+}
+
+void ModelProcessModelPlayer::setDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&& rootNodeIDs)
+{
+    if (m_displayedPortalChildren == rootNodeIDs)
+        return;
+
+    m_displayedPortalChildren = WTF::move(rootNodeIDs);
+    updatePortalSelectionMaskState();
+
+    if (RefPtr client = m_client)
+        client->didUpdateHostedPortalChildren(*this);
+}
+
+bool ModelProcessModelPlayer::hasPendingPortalWork() const
+{
+    if (m_portalHostedLayersNeedResolution)
+        return true;
+
+    for (auto& state : m_portalHostedLayerContents.values()) {
+        if (state.needsUpdate && !state.isRequestPending)
+            return true;
+    }
+    return false;
+}
+
+void ModelProcessModelPlayer::startPortalFrameTimerIfNeeded()
+{
+    // Promoted children alone are reason enough for one frame, which finds out whether they are animating.
+    if (m_portalFrameTimer.isActive() || m_portalFrameRetries > portalFrameRetryLimit || (m_portalPromotedChildren.isEmpty() && !hasPendingPortalWork()))
+        return;
+
+    m_portalFrameTimer.startRepeating(portalFrameInterval);
+}
+
+void ModelProcessModelPlayer::portalFrameTimerFired()
+{
+    bool isAnimating = false;
+    if (!m_portalPromotedChildren.isEmpty()) {
+        // Animated transforms run in the UI process, so WebCore samples them here and calls back with any that changed.
+        if (RefPtr client = m_client)
+            isAnimating = client->willRenderPortalFrame(*this);
+    }
+
+    if (m_portalHostedLayersNeedResolution)
+        resolvePortalHostedLayers();
+    else
+        updatePortalHostedLayerContents();
+
+    if (isAnimating) {
+        m_portalFrameRetries = 0;
+        return;
+    }
+
+    if (hasPendingPortalWork() && ++m_portalFrameRetries <= portalFrameRetryLimit)
+        return;
+
+    m_portalFrameTimer.stop();
+}
+
 #endif
 
 void ModelProcessModelPlayer::setStageMode(WebCore::StageModeOperation stagemodeOp)
@@ -653,6 +1067,11 @@ void ModelProcessModelPlayer::updateVolumetricPresentationSize(const WebCore::Fl
 void ModelProcessModelPlayer::sceneGraphAsTextForTesting(std::optional<WebCore::NodeIdentifier> rootNode, Vector<std::pair<WebCore::NodeIdentifier, String>>&& modelLabels, const WebCore::ModelSceneGraphAsTextOptions& options, CompletionHandler<void(String&&)>&& completionHandler)
 {
     sendWithAsyncReply(Messages::ModelProcessModelPlayerProxy::SceneGraphAsTextForTesting(rootNode, modelLabels, options), WTF::move(completionHandler));
+}
+
+void ModelProcessModelPlayer::layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::ModelProcessModelPlayerProxy::LayerTreeAsTextForTesting(options), WTF::move(completionHandler));
 }
 
 }

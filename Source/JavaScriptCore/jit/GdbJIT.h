@@ -40,7 +40,7 @@ extern "C" {
 struct JITCodeEntry;
 
 struct GdbJITAddressRegionLess {
-    inline bool LEGACY_NODELETE operator()(const std::span<const uint8_t>& a, const std::span<const uint8_t>& b) const
+    NODELETE inline bool operator()(const std::span<const uint8_t>& a, const std::span<const uint8_t>& b) const
     {
         if (a.data() == b.data()) return a.size() < b.size();
         return a.data() < b.data();
@@ -58,7 +58,7 @@ namespace JSC {
 class GdbJIT {
     WTF_MAKE_TZONE_ALLOCATED(GdbJIT);
     WTF_MAKE_NONCOPYABLE(GdbJIT);
-    friend class LazyNeverDestroyed<GdbJIT>;
+    friend class NeverDestroyed<GdbJIT>;
 public:
     static void log(const UTF8CString& name, MacroAssemblerCodeRef<LinkBufferPtrTag>);
 

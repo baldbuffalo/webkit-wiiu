@@ -26,6 +26,7 @@
 #pragma once
 
 #include "GeolocationIdentifier.h"
+#include <WebCore/AccuracyMode.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/HashMap.h>
 #include <wtf/RefPtr.h>
@@ -50,9 +51,9 @@ public:
     void cancelRequestForGeolocation(WebCore::Geolocation&);
     void revokeAuthorizationToken(const String&);
 
-    void didReceiveGeolocationPermissionDecision(GeolocationIdentifier, const String& authorizationToken);
+    void didReceiveGeolocationPermissionDecision(GeolocationIdentifier, const String& authorizationToken, WebCore::AccuracyMode);
 
-    void LEGACY_NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:

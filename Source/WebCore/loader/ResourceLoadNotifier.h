@@ -29,10 +29,12 @@
 
 #pragma once
 
+#include <WebCore/FetchOptionsDestination.h>
 #include <WebCore/ResourceLoaderIdentifier.h>
 #include <optional>
 #include <wtf/Noncopyable.h>
 #include <wtf/WeakRef.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
@@ -47,6 +49,16 @@ class ResourceRequest;
 class ResourceResponse;
 class SharedBuffer;
 
+enum class LoadWillContinueInAnotherProcess : bool;
+
+// What dispatchWillSendRequest knows about a request that is loaded, from the network or a cache. Requests that are only
+// reported, without being loaded, such as those replayed for a page restored from the back/forward cache or those of a
+// document made from substitute data, have none.
+struct NetworkRequestDetails {
+    FetchOptionsDestination destination { FetchOptionsDestination::EmptyString };
+    String initiatorType;
+};
+
 class ResourceLoadNotifier {
     WTF_MAKE_NONCOPYABLE(ResourceLoadNotifier);
 public:
@@ -58,10 +70,10 @@ public:
     void didReceiveResponse(ResourceLoader&, ResourceLoaderIdentifier, const ResourceResponse&);
     void didReceiveData(ResourceLoader&, ResourceLoaderIdentifier, const SharedBuffer&, int encodedDataLength);
     void didFinishLoad(ResourceLoader&, ResourceLoaderIdentifier, const NetworkLoadMetrics&);
-    void didFailToLoad(ResourceLoader&, ResourceLoaderIdentifier, const ResourceError&);
+    void didFailToLoad(ResourceLoader&, ResourceLoaderIdentifier, const ResourceError&, LoadWillContinueInAnotherProcess);
 
     void assignIdentifierToInitialRequest(ResourceLoaderIdentifier, DocumentLoader*, const ResourceRequest&);
-    void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse, const CachedResource*, ResourceLoader* = nullptr);
+    void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse, const CachedResource*, ResourceLoader* = nullptr, const std::optional<NetworkRequestDetails>& = std::nullopt);
     void dispatchDidReceiveResponse(DocumentLoader*, ResourceLoaderIdentifier, const ResourceResponse&, ResourceLoader* = nullptr);
     void dispatchDidReceiveData(DocumentLoader*, ResourceLoaderIdentifier, const SharedBuffer*, int expectedDataLength, int encodedDataLength);
     void dispatchDidFinishLoading(DocumentLoader*, ResourceLoaderIdentifier, const NetworkLoadMetrics&, ResourceLoader*);

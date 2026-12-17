@@ -44,18 +44,19 @@ class RTCDtlsTransport final : public RefCounted<RTCDtlsTransport>, public Activ
     WTF_MAKE_TZONE_ALLOCATED(RTCDtlsTransport);
 public:
     static Ref<RTCDtlsTransport> create(ScriptExecutionContext&, UniqueRef<RTCDtlsTransportBackend>&&, Ref<RTCIceTransport>&&);
-    ~RTCDtlsTransport();
+    WEBCORE_EXPORT ~RTCDtlsTransport();
 
     // ContextDestructionObserver.
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
-    RTCIceTransport& iceTransport() { return m_iceTransport.get(); }
+    RTCIceTransport& iceTransport() LIFETIME_BOUND { return m_iceTransport.get(); }
     RTCDtlsTransportState state() { return m_state; }
     Vector<Ref<JSC::ArrayBuffer>> getRemoteCertificates();
 
     const RTCDtlsTransportBackend& backend() const LIFETIME_BOUND { return m_backend.get(); }
+    String keyExchangeGroupForTesting() const { return m_backend->keyExchangeGroupForTesting(); }
 
     void close() { stop(); }
 
@@ -64,13 +65,13 @@ private:
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::RTCDtlsTransport; }
-    ScriptExecutionContext* LEGACY_NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }
 
     // ActiveDOMObject
-    void LEGACY_NODELETE stop() final;
-    bool LEGACY_NODELETE virtualHasPendingActivity() const final;
+    NODELETE void stop() final;
+    NODELETE bool virtualHasPendingActivity() const final;
 
     // RTCDtlsTransportBackendClient
     void onStateChanged(RTCDtlsTransportState, Vector<Ref<JSC::ArrayBuffer>>&&) final;

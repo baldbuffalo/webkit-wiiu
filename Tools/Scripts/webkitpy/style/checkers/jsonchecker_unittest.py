@@ -23,6 +23,7 @@
 """Unit test for jsonchecker.py."""
 
 import json
+import os
 import unittest
 from unittest.mock import Mock
 
@@ -482,7 +483,7 @@ class JSONQuirkTableCheckerTest(fake_filesystem_unittest.TestCase):
         '  conditionsRequired: true',
     ])
     BUILD_CONDITIONS = '# Comment.\n\nmac: PLATFORM(MAC)\niOS: PLATFORM(IOS)\n'
-    ENVIRONMENTS = 'enum class URLEnvironment : uint8_t {\n    SmallScreen,\n};\n'
+    ENVIRONMENTS = 'enum class URLEnvironment : uint8_t {\n    SmallScreen,\n};\nclass OSVersionCondition {\n    static constexpr auto osNames = WTF::toArray<std::pair<OS, ASCIILiteral>>({\n        { OS::MacOS, "mac"_s },\n        { OS::IOS, "iOS"_s },\n    });\n};\n'
 
     def setUp(self):
         self.setUpPyfakefs()
@@ -538,8 +539,41 @@ class JSONQuirkTableCheckerTest(fake_filesystem_unittest.TestCase):
         self.assert_yaml_rejected('QuirkBuildConditions.yaml', 'mac: PLATFORM(MAC)\n  iOS: PLATFORM(IOS)\n', 'QuirkBuildConditions.yaml:2: expected "name: condition"')
 
     def test_top_level(self):
-        for table in ([], {'rows': []}, {'quirks': {}}, {'quirks': [], 'extra': 1}):
-            self.assertEqual(self.errors_for(table), ['The top level must be an object whose only key is "quirks", an array of rows.'])
+        for table in ([], {'rows': []}, {'quirks': {}}, {'quirks': [], 'extra': 1}, {'quirks': [], 'constants': []}, {'constants': {}}):
+            self.assertEqual(self.errors_for(table), ['The top level must be an object with a "quirks" array of rows and an optional "constants" object.'])
+
+    def test_constants(self):
+        self.assertEqual(self.errors_for({
+            'constants': {'site': ['*://*.example.com/*'], 'script': 'x'},
+            'quirks': [{'matches': {'constant': 'site'}, 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'script'}}]}],
+        }), [])
+
+        for value in ('', 5, [], ['a', 5], {}):
+            self.assertEqual(self.errors_for({'constants': {'bad': value}, 'quirks': []}), ['constant "bad" must be a non-empty string, a non-empty array of non-empty strings, or a non-empty namespace object.'])
+        self.assertEqual(self.errors_for({'constants': {'outer': {'inner': 5}}, 'quirks': []}), ['constant "outer.inner" must be a non-empty string, a non-empty array of non-empty strings, or a non-empty namespace object.'])
+
+        for constants, path in (({'': 'A'}, ''), ({'a.b': 'A'}, 'a.b'), ({'outer': {'a.b': 'A'}}, 'outer.a.b')):
+            self.assertEqual(self.errors_for({'constants': constants, 'quirks': []}), ['constant "%s" has an empty name or a name containing ".".' % path])
+
+        nested = {'userAgents': {'chrome': {'mac': 'Chrome/1.0'}}, 'sites': {'example': ['*://*.example.com/*']}}
+        self.assertEqual(self.errors_for({
+            'constants': nested,
+            'quirks': [{'matches': {'constant': 'sites.example'}, 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'userAgents.chrome.mac'}}]}],
+        }), [])
+
+        self.assertEqual(self.errors_for({
+            'constants': {'used': 'x', 'unused': 'y', 'outer': {'unused': 'z'}},
+            'quirks': [{'matches': ['*://*.example.com/*'], 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'used'}}]}],
+        }), ['constant "outer.unused" is never used.', 'constant "unused" is never used.'])
+
+        errors = self.errors_for({'constants': nested, 'quirks': [{'matches': ['*://*.example.com/*'], 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'userAgents.chrome'}}]}]})
+        self.assertIn('quirks[0] (*://*.example.com/*).behaviors[0]: "script" refers to "userAgents.chrome", which is a namespace, not a constant.', errors)
+
+        errors = self.errors_for({'constants': nested, 'quirks': [{'matches': ['*://*.example.com/*'], 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'userAgents.chrome.windows'}}]}]})
+        self.assertIn('quirks[0] (*://*.example.com/*).behaviors[0]: "script" refers to an unknown constant "userAgents.chrome.windows".', errors)
+
+        errors = self.errors_for({'constants': {}, 'quirks': [{'matches': ['*://*.example.com/*'], 'behaviors': [{'id': 'ScriptQuirk', 'script': {'constant': 'missing'}}]}]})
+        self.assertIn('quirks[0] (*://*.example.com/*).behaviors[0]: "script" refers to an unknown constant "missing".', errors)
 
     def test_row_structure(self):
         self.assert_row_error('a row must have "matches" or "embeddedMatches"', matches=None)
@@ -558,6 +592,83 @@ class JSONQuirkTableCheckerTest(fake_filesystem_unittest.TestCase):
         self.assert_row_error('"available" must be', available='')
         for available in ('!', '(mac', 'mac)', '()', 'mac iOS', 'mac ! iOS', 'mac & iOS', 'mac &', 'mac |', '!toaster', '(' * 100 + 'mac' + ')' * 100):
             self.assert_row_error('"available" must be', available=available)
+
+    def test_os_names_are_read_from_the_real_header(self):
+        header = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 5, 'Source', 'WebCore', 'page', 'QuirkMatchPattern.h')
+        self.fs.remove_object('/page/QuirkMatchPattern.h')
+        self.fs.add_real_file(os.path.normpath(header), target_path='/page/QuirkMatchPattern.h')
+        for name in ('mac', 'iOS', 'vision', 'appleTV', 'watch'):
+            self.assertEqual(self.errors_for_row(osVersion={name: {'min': '1'}}), [], name)
+
+    def test_os_names_missing_from_the_header(self):
+        self.fs.remove_object('/page/QuirkMatchPattern.h')
+        self.fs.create_file('/page/QuirkMatchPattern.h', contents='enum class URLEnvironment : uint8_t {\n    SmallScreen,\n};\n')
+        self.assertIn('Could not find any OSVersionCondition::osNames entries in QuirkMatchPattern.h; update _read_os_names if their format changed.', self.errors_for_row())
+
+    def test_os_version(self):
+        valid = (
+            {'iOS': {'min': '17'}},
+            {'iOS': {'max': '18.2'}},
+            {'iOS': {'min': '17', 'max': '17'}},
+            {'iOS': {'min': '17.2', 'max': '17'}},
+            {'iOS': {'min': '17.0.1', 'max': '18.2.3'}},
+            {'mac': {'min': '14'}, 'iOS': {'min': '17'}},
+            {'iOS': {'min': '0', 'max': '4294967295'}},
+        )
+        for os_version in valid:
+            self.assertEqual(self.errors_for_row(osVersion=os_version), [], os_version)
+
+        invalid = (
+            '17', '>=17', 17, [], {},
+            {'toasterOS': {'min': '1'}},
+            {'iOS': '17'},
+            {'iOS': {}},
+            {'iOS': {'minimum': '17'}},
+            {'iOS': {'min': 17}},
+            {'iOS': {'min': ''}},
+            {'iOS': {'min': '>=17'}},
+            {'iOS': {'min': ' 17'}},
+            {'iOS': {'min': '17.'}},
+            {'iOS': {'min': '.17'}},
+            {'iOS': {'min': '17..2'}},
+            {'iOS': {'min': '17.2.1.0'}},
+            {'iOS': {'min': '-1'}},
+            {'iOS': {'min': '4294967296'}},
+            {'iOS': {'min': '1' + '0' * 5000}},
+            {'iOS': {'min': '\u0661\u0667'}},
+            {'iOS': {'min': '18', 'max': '17.9'}},
+            {'iOS': {'min': '17.3', 'max': '17.2'}},
+        )
+        for os_version in invalid:
+            self.assert_row_error('"osVersion" must map', osVersion=os_version)
+
+    def test_webkit_version(self):
+        valid = (
+            {'min': '627'},
+            {'max': '627.1.10'},
+            {'min': '627', 'max': '627'},
+            {'min': '627.2', 'max': '627'},
+            {'min': '626.1.15', 'max': '627.1.10'},
+            {'min': '0', 'max': '4294967295'},
+        )
+        for webkit_version in valid:
+            self.assertEqual(self.errors_for_row(webKitVersion=webkit_version), [], webkit_version)
+
+        invalid = (
+            '627', '>=627', 627, [], {},
+            {'minimum': '627'},
+            {'min': 627},
+            {'min': ''},
+            {'min': '>=627'},
+            {'min': '627.'},
+            {'min': '627..1'},
+            {'min': '627.1.10.0'},
+            {'min': '-1'},
+            {'min': '4294967296'},
+            {'min': '628', 'max': '627.9'},
+        )
+        for webkit_version in invalid:
+            self.assert_row_error('"webKitVersion" must be', webKitVersion=webkit_version)
 
     def test_bugs_and_comment(self):
         self.assert_row_error('"bugs" must be', bugs=[])

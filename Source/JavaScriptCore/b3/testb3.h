@@ -53,6 +53,7 @@
 #include "B3Procedure.h"
 #include "B3ReduceStrength.h"
 #include "B3SlotBaseValue.h"
+#include "B3SpecializeSelect.h"
 #include "B3StackmapGenerationParams.h"
 #include "B3SwitchValue.h"
 #include "B3UpsilonValue.h"
@@ -301,6 +302,29 @@ inline void checkDoesNotUseInstruction(Compilation& compilation, const char* tex
             return !contains(disassembly.span(), byteCast<char8_t>(unsafeSpan(text)));
         },
         toUTF8CString("Did not expected to find ", text, " but it's there!"));
+}
+
+// Counts whole mnemonics, so "smull" does not also count "smull2" and "addp" does not count "faddp".
+inline void checkInstructionCount(Compilation& compilation, const char* mnemonic, unsigned expected)
+{
+    checkDisassembly(
+        compilation,
+        [&](UTF8CStringView disassembly) -> bool {
+            auto span = byteCast<char>(disassembly.span());
+            std::string_view haystack { span.data(), span.size() };
+            std::string_view needle { mnemonic };
+            unsigned count = 0;
+            for (size_t position = haystack.find(needle); position != std::string_view::npos; position = haystack.find(needle, position + 1)) {
+                size_t end = position + needle.size();
+                if (position && isASCIIAlphanumeric(haystack[position - 1]))
+                    continue;
+                if (end < haystack.size() && isASCIIAlphanumeric(haystack[end]))
+                    continue;
+                ++count;
+            }
+            return count == expected;
+        },
+        toUTF8CString("Expected ", expected, " occurrences of ", mnemonic));
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -565,6 +589,7 @@ struct TestConfig {
 void run(const TestConfig* filter);
 
 void testBitAndSExt32(int32_t value, int64_t mask);
+void testBitAndSExt32WithOtherUse(int32_t value, int64_t mask);
 void testUbfx32ShiftAnd();
 void testUbfx32AndShift();
 void testUbfx64ShiftAnd();
@@ -661,6 +686,7 @@ void testSelectInt32WithZeroElse();
 void testSelectInt64WithZeroElse();
 void testSelectInt32ImmWithZeroElse();
 void testSelectTestWithZeroElse();
+void testSelectTest64WithLogicalImm();
 void testSelectInvert();
 void testCheckSelect();
 void testCheckSelectCheckSelect();
@@ -668,6 +694,10 @@ void testCheckSelectAndCSE();
 void testCheckSelectAndDeadCheckCSE();
 void testCheckSelectWithPhiBeforeCheck();
 void testCheckSelectWithUpsilonBeforeCheck();
+void testFloatingPointDiamondToSelectDouble();
+void testFloatingPointDiamondToSelectFloat();
+void testFloatingPointDiamondToSelectSameValue();
+void testFloatingPointDiamondToSelectRejected();
 void testPowDoubleByIntegerLoop(double xOperand, int32_t yOperand);
 double b3Pow(double x, int y);
 void testTruncOrHigh();
@@ -719,6 +749,7 @@ void testMoveConstants();
 void testMoveConstantsWithLargeOffsets();
 void testMoveConstantsSIMD();
 void testPCOriginMapDoesntInsertNops();
+void testPCToOriginMapRanges();
 void testBitOrBitOrArgImmImm32(int, int, int c);
 void testBitOrImmBitOrArgImm32(int, int, int c);
 double bitOrDouble(double, double);
@@ -978,6 +1009,7 @@ void testPhiFoldEqualConstantFromBackEdge();
 void testPhiFoldDeadLoopWithStalePredecessor();
 void testPhiFoldInBlockReachedOnlyByRetreatingEdge(bool swapArms);
 void testPhiFoldConstantInBlockReachedOnlyByRetreatingEdge(bool swapArms);
+void testPhiFoldInputFromMergedBlock(bool swapArms);
 void testPhiFoldDeadLoopHeaderEnteredFromRoot();
 void testPhiFoldLoopPhiTrivialAfterLatch();
 void testBranchNotEqualFoldPtr(intptr_t value);
@@ -1311,6 +1343,7 @@ void testDepend32();
 void testDepend64();
 void testWasmBoundsCheck(unsigned offset);
 void testWasmAddress();
+void testWasmAddressWithConstantIndex();
 void testWasmAddressZeroExtendScaledIndex();
 void testWasmAddressZeroExtend32BitShiftWraps();
 void testWasmAddressScaledIndexWithLockedShlChild();
@@ -1499,6 +1532,7 @@ void testSShrCompare64(int64_t);
 
 void testInt52RoundTripUnary(int32_t);
 void testInt52RoundTripBinary();
+void testInt52RoundTripTree();
 void testTruncSShrAddUnalignedConstant();
 void testTruncSShrShlSExt32(int32_t);
 
@@ -1509,9 +1543,9 @@ void testUMulHigh64();
 
 void testMemoryMove();
 void testMemoryMoveConstant();
-void testMemoryFill();
-void testMemoryFillConstant();
-void testGCSafeMemoryMove();
+void testMemoryMoveShort(bool usesSIMD);
+void testMemoryFill(B3::Opcode, bool isGCSafe, bool usesSIMD);
+void testGCSafeMemoryMove(bool usesSIMD);
 
 void testLoadImmutable();
 
@@ -1571,6 +1605,8 @@ void testVectorXorRotateRight64();
 void testVectorXorRotateRight64ShiftKindAndAmount();
 void testVectorXor3();
 void testVectorDotProductSplatOne();
+void testVectorReplaceLaneOfZeroWithLoad();
+void testVectorDotProductSum();
 void testVectorShrZipToExtend();
 void testVectorShrZipToExtendI32();
 void testVectorShrZipToExtendI64();

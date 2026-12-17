@@ -44,7 +44,7 @@
 
 namespace WebCore {
 
-static LayoutUnit LEGACY_NODELETE constrainSizeByMinMax(LayoutUnit size, std::pair<LayoutUnit, LayoutUnit> minMaxSizes)
+NODELETE static LayoutUnit constrainSizeByMinMax(LayoutUnit size, std::pair<LayoutUnit, LayoutUnit> minMaxSizes)
 {
     return std::max(minMaxSizes.first, std::min(size, minMaxSizes.second));
 }
@@ -78,6 +78,8 @@ FlexFormattingContext::Result FlexFormattingContext::layout(FlexLayoutItems& fle
     auto performContentSizing = [&] {
         // 9.3. (#5) Collect the flex items into flex lines.
         flexLines = computeFlexLines(flexItems, flexBaseAndHypotheticalMainSizeList.span());
+        for (auto lineRange : flexLines.ranges)
+            InspectorInstrumentation::flexibleBoxRendererWrappedToNextLine(m_flexBox, lineRange.end());
         // 9.3. (#6) Resolve the flexible lengths to find the used main size of each item.
         flexItemsMainSizeList = computeMainSizeForFlexItems(flexItems, flexLines, flexBaseAndHypotheticalMainSizeList.span());
         layoutFlexItems(flexItems, flexItemsMainSizeList.span());
@@ -158,6 +160,33 @@ std::pair<LayoutUnit, LayoutUnit> FlexFormattingContext::minimumMaximumContentSi
     return { minimumContentSize, maximumContentSize };
 }
 
+LayoutUnit FlexFormattingContext::maximumContentSizeForMultilineColumn(FlexLayoutItems& flexItems, const SizeList& flexItemsMaxContentWidths)
+{
+    ASSERT(integrationUtils().isComputingIntrinsicLogicalWidths() && m_constraints.isColumnFlow && m_constraints.isMultiline);
+    ASSERT(!flexItems.isEmpty() && flexItems.size() == flexItemsMaxContentWidths.size());
+
+    // 9.2 - 9.3 (#5)
+    auto flexBaseAndHypotheticalMainSizeList = computeFlexBaseAndHypotheticalMainSizes(flexItems);
+    auto flexLines = computeFlexLines(flexItems, flexBaseAndHypotheticalMainSizeList.span());
+
+    // 9.4 (#8): baseline alignment needs the baseline-aligned items laid out at their hypothetical sizes.
+    // FIXME: Layout lays them out at their flexed main sizes (9.3 #6), which can move an orthogonal item's baseline.
+    // FIXME: A non-orthogonal item's baseline is synthesized from its border box, which needs no layout.
+    layoutState().setPhase(LayoutPhase::MainAxisItemSizing);
+    for (size_t index = 0; index < flexItems.size(); ++index) {
+        if (flexFormattingUtils().participatesInBaselineAlignment(flexItems[index]))
+            integrationUtils().layoutFlexItemWithMainSize(flexItems[index], flexBaseAndHypotheticalMainSizeList[index].hypotheticalMainSize);
+    }
+    layoutState().setPhase(LayoutPhase::CrossSizing);
+    // Under a cross-axis max-content constraint, an item's hypothetical cross size is its max-content width.
+    auto flexLinesCrossSizeList = crossSizeForFlexLines(flexLines, flexItems, flexItemsMaxContentWidths);
+
+    auto maximumContentSize = LayoutUnit { };
+    for (auto lineCrossSize : flexLinesCrossSizeList)
+        maximumContentSize += lineCrossSize;
+    return maximumContentSize + (flexLinesCrossSizeList.size() - 1) * flexFormattingUtils().computeGap(FlexFormattingUtils::GapType::BetweenLines);
+}
+
 FlexFormattingContext::FlexBaseAndHypotheticalMainSizeList FlexFormattingContext::computeFlexBaseAndHypotheticalMainSizes(FlexLayoutItems& flexItems)
 {
     layoutState().setPhase(LayoutPhase::ComputingFlexBaseSizes);
@@ -210,9 +239,6 @@ FlexFormattingContext::FlexLines FlexFormattingContext::computeFlexLines(const F
         flexLines.hypotheticalMainSizes.append(sumHypotheticalMainSize);
         lineStartIndex = lineEndIndex;
     }
-
-    for (auto lineRange : flexLines.ranges)
-        InspectorInstrumentation::flexibleBoxRendererWrappedToNextLine(m_flexBox, lineRange.end());
 
     return flexLines;
 }
@@ -301,10 +327,14 @@ void FlexFormattingContext::resolveFlexibleLengthsForLineItems(std::span<FlexLay
         }
 
         // Distribute the free space proportional to the flex factors (weighting the shrink factor by the flex base
-        // size). Round each item's share the way RenderBox layout does before adding it to the flex base.
+        // size). Rounding each item's share on its own can make the shares add up to more or less than the free space
+        // (seven flex-grow: 1 items in 55px each round 7.857px up to 7.859375px and overflow by 1/64px), so round the
+        // running total of the shares the way RenderBox layout does and give each item the difference.
         auto usedTotalFlexFactor = 0.0;
         for (auto index : nonFrozenSet)
             usedTotalFlexFactor += shouldUseFlexGrowFactor ? lineItems[index].style().flexGrow().value : lineItems[index].style().flexShrink().value * lineFlexBaseAndHypotheticalMainSizeList[index].flexBase;
+        double accumulatedExtraSpace = 0;
+        auto distributedExtraSpace = LayoutUnit { };
         for (auto index : nonFrozenSet) {
             auto& flexItemStyle = lineItems[index].style();
             double extraSpace = 0;
@@ -313,8 +343,12 @@ void FlexFormattingContext::resolveFlexibleLengthsForLineItems(std::span<FlexLay
             else if (remainingFreeSpace < 0 && !shouldUseFlexGrowFactor && usedTotalFlexFactor > 0 && std::isfinite(usedTotalFlexFactor) && !flexItemStyle.flexShrink().isZero())
                 extraSpace = remainingFreeSpace * flexItemStyle.flexShrink().value * lineFlexBaseAndHypotheticalMainSizeList[index].flexBase / usedTotalFlexFactor;
             auto flexItemSize = lineFlexBaseAndHypotheticalMainSizeList[index].flexBase;
-            if (std::isfinite(extraSpace))
-                flexItemSize += LayoutUnit::fromFloatRound(extraSpace);
+            if (std::isfinite(extraSpace)) {
+                accumulatedExtraSpace += extraSpace;
+                auto roundedAccumulatedExtraSpace = LayoutUnit::fromFloatRound(accumulatedExtraSpace);
+                flexItemSize += roundedAccumulatedExtraSpace - distributedExtraSpace;
+                distributedExtraSpace = roundedAccumulatedExtraSpace;
+            }
             flexItemsMainSizeList[index] = flexItemSize;
         }
 
@@ -441,8 +475,8 @@ FlexFormattingContext::LinesCrossSizeList FlexFormattingContext::crossSizeForFle
             auto& flexLayoutItem = flexItems[flexItemIndex];
 
             LayoutUnit flexItemCrossAxisMarginBoxExtent;
-            auto alignment = flexFormattingUtils().alignmentForFlexItem(flexLayoutItem);
-            if ((alignment == ItemPosition::Baseline || alignment == ItemPosition::LastBaseline) && !flexFormattingUtils().hasAutoMarginsInCrossAxis(flexLayoutItem)) {
+            if (flexFormattingUtils().participatesInBaselineAlignment(flexLayoutItem)) {
+                auto alignment = flexFormattingUtils().alignmentForFlexItem(flexLayoutItem);
                 LayoutUnit ascent = flexFormattingUtils().marginBoxAscentForFlexItem(flexLayoutItem, flexFormattingUtils().crossAxisExtentForFlexItem(flexLayoutItem));
                 LayoutUnit descent = (flexFormattingUtils().crossAxisMarginExtentForFlexItem(flexLayoutItem) + flexFormattingUtils().crossAxisExtentForFlexItem(flexLayoutItem)) - ascent;
                 if (alignment == ItemPosition::Baseline) {
@@ -558,9 +592,10 @@ void FlexFormattingContext::handleCrossAxisAlignmentForFlexLines(const FlexLines
             flexItemsPositionList[flexItemIndex].move(0_lu, lineOffset);
 
         if (distribution == ContentDistribution::Stretch && availableCrossAxisSpace > 0)
-            flexLinesCrossSizeList[lineNumber] += availableCrossAxisSpace / static_cast<unsigned>(numLines);
+            flexLinesCrossSizeList[lineNumber] += FlexFormattingUtils::evenlyDistributedFreeSpace(availableCrossAxisSpace, numLines, lineNumber);
 
-        lineOffset += FlexFormattingUtils::alignContentSpaceBetweenFlexItems(availableCrossAxisSpace, distribution, numLines) + gapBetweenLines;
+        if (lineNumber + 1 < numLines)
+            lineOffset += FlexFormattingUtils::alignContentSpaceBetweenFlexItems(availableCrossAxisSpace, distribution, numLines, lineNumber) + gapBetweenLines;
     }
 }
 
@@ -636,9 +671,9 @@ void FlexFormattingContext::performBaselineAlignment(WTF::Range<size_t> lineRang
     BaselineSharingGroups baselineSharingGroups;
     for (auto itemIndex = lineRange.begin(); itemIndex < lineRange.end(); ++itemIndex) {
         auto& flexLayoutItem = flexItems[itemIndex];
-        auto alignment = flexFormattingUtils().alignmentForFlexItem(flexLayoutItem);
-        if ((alignment != ItemPosition::Baseline && alignment != ItemPosition::LastBaseline) || flexFormattingUtils().hasAutoMarginsInCrossAxis(flexLayoutItem))
+        if (!flexFormattingUtils().participatesInBaselineAlignment(flexLayoutItem))
             continue;
+        auto alignment = flexFormattingUtils().alignmentForFlexItem(flexLayoutItem);
         if (!baselineAlignmentState)
             baselineAlignmentState = BaselineAlignmentState { alignmentContextAxis, m_constraints.style->writingMode() };
         auto baselineSharingGroupIndex = baselineAlignmentState->sharedGroupIndex(flexLayoutItem.style().writingMode(), alignment);
@@ -685,7 +720,7 @@ void FlexFormattingContext::computeFlexItemRects(const FlexLines& flexLines, Fle
     bool shouldFlipMainAxis = !m_constraints.isColumnFlow && !m_constraints.isLeftToRightFlow;
     // column-reverse is flipped about the container's block extent, which is only final now. Note this is a
     // flex-direction reversal only: the writing mode's own block reversal is applied by the renderer
-    // (RenderBox::flipForWritingMode), and isLeftToRightFlow already moved the flow-aware start edge for it, so
+    // (RenderBox::blockStartRelativeToPhysical), and isLeftToRightFlow already moved the flow-aware start edge for it, so
     // mixing the two here would reverse a vertical-rl column twice.
     bool shouldFlipColumnReverse = m_constraints.style->flexDirection() == FlexDirection::ColumnReverse;
     auto columnReverseFlipEdge = mainBorderBoxExtent - m_constraints.mainAxisScrollbarExtent
@@ -733,7 +768,9 @@ LayoutUnit FlexFormattingContext::placeFlexItems(LayoutUnit crossAxisOffset, std
 {
     // 9.5. (#12) Position the items along the main axis: first give any positive free space to main-axis auto
     // margins, then place each item per justify-content (the initial offset plus the spacing between items).
-    LayoutUnit autoMarginOffset = autoMarginOffsetInMainAxis(flexLayoutItems, availableFreeSpace);
+    auto numberOfAutoMargins = numberOfAutoMarginsInMainAxis(flexLayoutItems, availableFreeSpace);
+    auto freeSpaceForAutoMargins = numberOfAutoMargins ? std::exchange(availableFreeSpace, 0_lu) : 0_lu;
+    unsigned autoMarginIndex = 0;
     auto resolvedJustifyContent = m_constraints.style->justifyContent().resolve(FlexFormattingUtils::contentAlignmentNormalBehavior());
     auto justifyContentPosition = FlexFormattingUtils::resolveLeftRightAlignment(resolvedJustifyContent, m_constraints.style, m_constraints.isColumnOrRowReverse);
     auto distribution = resolvedJustifyContent.distribution();
@@ -751,7 +788,7 @@ LayoutUnit FlexFormattingContext::placeFlexItems(LayoutUnit crossAxisOffset, std
     auto gapBetweenItems = flexFormattingUtils().computeGap(FlexFormattingUtils::GapType::BetweenItems);
     for (size_t i = 0; i < flexLayoutItems.size(); ++i) {
         auto& flexLayoutItem = flexLayoutItems[i];
-        integrationUtils().updateAutoMarginsInMainAxis(flexLayoutItem, autoMarginOffset);
+        autoMarginIndex += integrationUtils().updateAutoMarginsInMainAxis(flexLayoutItem, freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex);
 
         mainAxisOffset += flexFormattingUtils().flowAwareMarginStartForFlexItem(flexLayoutItem);
 
@@ -766,7 +803,7 @@ LayoutUnit FlexFormattingContext::placeFlexItems(LayoutUnit crossAxisOffset, std
 
         if (i != flexLayoutItems.size() - 1) {
             // The last item does not get extra space added.
-            mainAxisOffset += FlexFormattingUtils::justifyContentSpaceBetweenFlexItems(availableFreeSpace, distribution, flexLayoutItems.size()) + gapBetweenItems;
+            mainAxisOffset += FlexFormattingUtils::justifyContentSpaceBetweenFlexItems(availableFreeSpace, distribution, flexLayoutItems.size(), i) + gapBetweenItems;
         }
 
         // FIXME: Deal with pagination.
@@ -804,8 +841,8 @@ LayoutUnit FlexFormattingContext::flexBaseSizeForFlexItem(const FlexLayoutItem& 
     if (flexLayoutItem.mainAxisIsInlineAxis && flexBasis.isCalcSize() && flexBasis.isAuto()) {
         auto& mainSize = flexFormattingUtils().preferredMainSizeLengthForFlexItem(flexLayoutItem);
         if (mainSize.isFitContent() || mainSize.isStretch() || mainSize.isPercentOrCalculated()) {
-            if (auto extent = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, mainSize, m_constraints.mainAxisSizeForLengthResolution))
-                return integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis.calcSize(), std::max(0_lu, *extent), m_constraints.mainAxisSizeForLengthResolution);
+            if (auto extent = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, mainSize))
+                return integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis.calcSize(), std::max(0_lu, *extent));
         }
     }
 
@@ -814,7 +851,7 @@ LayoutUnit FlexFormattingContext::flexBaseSizeForFlexItem(const FlexLayoutItem& 
     // A `content` basis is not a value the item can be laid out with, so it is measured as max-content
     // and the calculation is applied to that here.
     if (flexBasis.isCalcSize() && flexBasis.isContent())
-        return integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis.calcSize(), flexBaseSize, m_constraints.mainAxisSizeForLengthResolution);
+        return integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis.calcSize(), flexBaseSize);
 
     return flexBaseSize;
 }
@@ -827,7 +864,7 @@ LayoutUnit FlexFormattingContext::computeFlexBaseSize(const FlexLayoutItem& flex
 
     // A. If the item has a definite used flex basis, that's the flex base size.
     if (integrationUtils().flexItemMainSizeIsDefinite(flexLayoutItem, flexBasis))
-        return std::max(0_lu, integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis, m_constraints.mainAxisSizeForLengthResolution).value());
+        return std::max(0_lu, integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, flexBasis).value());
 
     // B. If the flex item has a preferred aspect ratio, a used flex basis of content, and a definite cross size,
     // the flex base size is calculated from its used cross size and the flex item's aspect ratio.
@@ -892,14 +929,14 @@ std::pair<LayoutUnit, LayoutUnit> FlexFormattingContext::minMaxMainSizesForFlexI
         auto contentBasedMinMainSize = computeContentBasedMinMainSize(flexLayoutItem, maxExtent);
         // The automatic minimum is what an auto basis on the minimum size stands for.
         if (minSize.isCalcSize())
-            contentBasedMinMainSize = integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, minSize.calcSize(), contentBasedMinMainSize, m_constraints.mainAxisSizeForLengthResolution);
+            contentBasedMinMainSize = integrationUtils().resolveCalcSizeMainAxisExtentForFlexItem(flexLayoutItem, minSize.calcSize(), contentBasedMinMainSize);
         return { contentBasedMinMainSize, resolvedMax };
     }
 
-    if (!minSize.isAuto())
+    // "for main-axis scroll containers the automatic minimum size is zero, as usual."
+    if (!minSize.isAuto() || minSize.isCalcSize())
         return { computeUsedNonAutoMinMainSize(flexLayoutItem, minSize), resolvedMax };
 
-    // min:auto on a scroll container — spec says the automatic minimum size is zero.
     return { 0_lu, resolvedMax };
 }
 
@@ -907,7 +944,7 @@ std::optional<LayoutUnit> FlexFormattingContext::computeUsedMaxMainSize(const Fl
 {
     auto& max = flexFormattingUtils().maxMainSizeLengthForFlexItem(flexLayoutItem);
     if (max.isSpecified() || max.isIntrinsicOrStretch())
-        return integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, max, m_constraints.mainAxisSizeForLengthResolution);
+        return integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, max);
     return { };
 }
 
@@ -919,7 +956,7 @@ LayoutUnit FlexFormattingContext::computeUsedNonAutoMinMainSize(const FlexLayout
     // keywords (min-content/max-content/fit-content). On the block axis the intrinsic
     // keywords resolve to the content height, which, unlike the content-based minimum
     // size, the max main size does not clamp.
-    auto minExtent = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, min, m_constraints.mainAxisSizeForLengthResolution).value_or(0_lu);
+    auto minExtent = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, min).value_or(0_lu);
 
     // We must never return a min size smaller than the min preferred size for tables.
     if (flexLayoutItem.isTable() && flexLayoutItem.mainAxisIsInlineAxis)
@@ -938,17 +975,18 @@ LayoutUnit FlexFormattingContext::computeContentBasedMinMainSize(const FlexLayou
     auto& flexItemCrossSizeLength = flexFormattingUtils().preferredCrossSizeLengthForFlexItem(flexLayoutItem);
 
     // Content size suggestion: the min-content size in the main axis, clamped (when the item has a preferred
-    // aspect ratio) through the aspect ratio.
-    bool canComputeSizeThroughAspectRatio = flexFormattingUtils().flexItemHasComputableAspectRatio(flexLayoutItem) && flexItemCrossSizeIsDefinite(flexLayoutItem, flexItemCrossSizeLength);
+    // aspect ratio) through the aspect ratio. With a definite cross size, including a stretched one, a replaced
+    // item's min-content size is that cross size converted through the aspect ratio.
+    bool canComputeSizeThroughAspectRatio = flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(flexLayoutItem);
     if (canComputeSizeThroughAspectRatio)
         contentSize = computeMainSizeFromAspectRatioUsing(flexLayoutItem, flexItemCrossSizeLength);
 
     if (!canComputeSizeThroughAspectRatio || !flexLayoutItem.isReplaced()) {
-        auto minContentSize = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, Style::MinimumSize { CSS::Keyword::MinContent { } }, m_constraints.mainAxisSizeForLengthResolution).value_or(0_lu);
+        auto minContentSize = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, Style::MinimumSize { CSS::Keyword::MinContent { } }).value_or(0_lu);
         contentSize = std::max(contentSize, minContentSize);
     }
 
-    if (FlexFormattingUtils::flexItemHasAspectRatio(flexLayoutItem))
+    if (FlexFormattingUtils::flexItemHasComputableAspectRatio(flexLayoutItem.renderer))
         contentSize = adjustFlexItemSizeForAspectRatioCrossAxisMinAndMax(flexLayoutItem, contentSize);
 
     contentSize = std::max(0_lu, contentSize);
@@ -958,7 +996,7 @@ LayoutUnit FlexFormattingContext::computeContentBasedMinMainSize(const FlexLayou
     // Specified size suggestion: if the item's preferred main size is definite, cap the result by that size.
     auto& mainSize = flexFormattingUtils().preferredMainSizeLengthForFlexItem(flexLayoutItem);
     if (integrationUtils().flexItemMainSizeIsDefinite(flexLayoutItem, mainSize)) {
-        auto resolvedMainSize = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, mainSize, m_constraints.mainAxisSizeForLengthResolution).value_or(0);
+        auto resolvedMainSize = integrationUtils().computeMainAxisExtentForFlexItem(flexLayoutItem, mainSize).value_or(0);
         ASSERT(resolvedMainSize >= 0);
         auto specifiedSize = std::min(resolvedMainSize, maxExtent.value_or(resolvedMainSize));
         return std::min(specifiedSize, contentSize);
@@ -983,28 +1021,47 @@ LayoutUnit FlexFormattingContext::computeMainSizeFromAspectRatioUsing(const Flex
     ASSERT(FlexFormattingUtils::flexItemHasAspectRatio(flexLayoutItem));
     auto flexItemCrossAxisBorderAndPadding = flexLayoutItem.crossAxisBorderAndPadding;
 
+    // A stretch() is the size of the margin box, so its margins come off rather than box-sizing applying.
+    auto stretchFunctionCrossSize = [&](std::optional<LayoutUnit> marginBoxCrossSize) -> std::optional<LayoutUnit> {
+        if (!marginBoxCrossSize)
+            return { };
+        return integrationUtils().adjustBorderBoxCrossSizeForBoxSizing(flexLayoutItem, crossSizeLength, *marginBoxCrossSize);
+    };
+
     // All paths return border-box cross size.
     auto crossSizeOptional = WTF::switchOn(crossSizeLength,
         [&](const SizeType::Fixed& fixedCrossSizeLength) -> std::optional<LayoutUnit> {
             auto value = LayoutUnit { fixedCrossSizeLength.resolveZoom(style->usedZoomForLength()) };
+            if (crossSizeLength.isStretchFunction())
+                return stretchFunctionCrossSize(value);
             if (style->boxSizing() == BoxSizing::ContentBox)
                 value += flexItemCrossAxisBorderAndPadding;
             return value;
         },
         [&](const SizeType::Percentage& percentageCrossSizeLength) -> std::optional<LayoutUnit> {
+            if (crossSizeLength.isStretchFunction()) {
+                return stretchFunctionCrossSize(flexLayoutItem.mainAxisIsInlineAxis
+                    ? integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, crossSizeLength)
+                    : std::optional { Style::evaluate<LayoutUnit>(percentageCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution) });
+            }
             return flexLayoutItem.mainAxisIsInlineAxis
                 ? integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, SizeType { percentageCrossSizeLength })
-                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(Style::evaluate<LayoutUnit>(percentageCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution));
+                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(flexLayoutItem, Style::evaluate<LayoutUnit>(percentageCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution));
         },
         [&](const SizeType::Calc& calcCrossSizeLength) -> std::optional<LayoutUnit> {
+            if (crossSizeLength.isStretchFunction()) {
+                return stretchFunctionCrossSize(flexLayoutItem.mainAxisIsInlineAxis
+                    ? integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, crossSizeLength)
+                    : std::optional { Style::evaluate<LayoutUnit>(calcCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution, style->usedZoomForLength()) });
+            }
             return flexLayoutItem.mainAxisIsInlineAxis
                 ? integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, SizeType { calcCrossSizeLength })
-                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(Style::evaluate<LayoutUnit>(calcCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution, style->usedZoomForLength()));
+                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(flexLayoutItem, Style::evaluate<LayoutUnit>(calcCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution, style->usedZoomForLength()));
         },
         [&](const typename SizeType::CalcSize& calcSizeCrossSizeLength) -> std::optional<LayoutUnit> {
             return flexLayoutItem.mainAxisIsInlineAxis
                 ? integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, SizeType { calcSizeCrossSizeLength })
-                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(Style::evaluate<LayoutUnit>(calcSizeCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution, style->usedZoomForLength()));
+                : integrationUtils().adjustBorderBoxLogicalWidthForBoxSizing(flexLayoutItem, Style::evaluate<LayoutUnit>(calcSizeCrossSizeLength, m_constraints.crossAxisSizeForLengthResolution, style->usedZoomForLength()));
         },
         [&](const CSS::Keyword::Auto&) -> std::optional<LayoutUnit> {
             ASSERT(flexFormattingUtils().hasDefiniteCrossSizeForFlexItem(flexLayoutItem));
@@ -1063,47 +1120,22 @@ LayoutUnit FlexFormattingContext::adjustFlexItemSizeForAspectRatioCrossAxisMinAn
 
 template<typename SizeType> bool FlexFormattingContext::flexItemCrossSizeIsDefinite(const FlexLayoutItem& flexLayoutItem, const SizeType& size)
 {
-    if constexpr (!std::same_as<SizeType, Style::MaximumSize>) {
-        if (size.isAuto())
-            return false;
-    }
-
-    // Stretch is definite in the same cases as percentages, i.e. when the
-    // container's cross size is definite. We use a dummy percentage for stretch
-    // since computePercentageLogicalHeight evaluates the value as a percentage.
-    auto crossSizeIsDefinite = [&](const auto& sizeForPercentageComputation) {
-        if (!flexLayoutItem.mainAxisIsInlineAxis)
-            return true;
-        if (auto isDefinite = integrationUtils().isFlexBoxBlockSizeDefiniteForFlexItem(flexLayoutItem))
-            return *isDefinite;
-        return bool(integrationUtils().computePercentageLogicalHeightForFlexItem(flexLayoutItem, sizeForPercentageComputation));
-    };
-
-    if (size.isPercentOrCalculated())
-        return crossSizeIsDefinite(size);
-
-    if (size.isStretch())
-        return crossSizeIsDefinite(Style::PreferredSize { 0_css_percentage });
-
-    // FIXME: Support other intrinsic sizes (min-content, max-content, fit-content) here.
-    // Requires updating computeMainSizeFromAspectRatioUsing.
-    return size.isFixed();
+    return LayoutIntegration::FlexIntegrationUtils::flexItemCrossSizeIsDefinite(flexLayoutItem.renderer.get(), size, &m_layoutState);
 }
 
 bool FlexFormattingContext::flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(const FlexLayoutItem& flexLayoutItem)
 {
-    return flexFormattingUtils().flexItemHasComputableAspectRatio(flexLayoutItem)
-        && (flexItemCrossSizeIsDefinite(flexLayoutItem, flexFormattingUtils().preferredCrossSizeLengthForFlexItem(flexLayoutItem)) || flexFormattingUtils().hasDefiniteCrossSizeForFlexItem(flexLayoutItem));
+    return LayoutIntegration::FlexIntegrationUtils::flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(flexLayoutItem.renderer.get(), &m_layoutState);
 }
 
-LayoutUnit FlexFormattingContext::autoMarginOffsetInMainAxis(std::span<const FlexLayoutItem> flexLayoutItems, LayoutUnit& availableFreeSpace)
+unsigned FlexFormattingContext::numberOfAutoMarginsInMainAxis(std::span<const FlexLayoutItem> flexLayoutItems, LayoutUnit availableFreeSpace)
 {
     // 9.5. (#12) If the remaining free space is positive and at least one main-axis margin on the line is auto,
     // distribute the free space equally among those auto margins; otherwise they resolve to zero.
     if (availableFreeSpace <= 0_lu)
-        return 0_lu;
+        return 0;
 
-    int numberOfAutoMargins = 0;
+    unsigned numberOfAutoMargins = 0;
     bool isHorizontal = m_constraints.isHorizontalFlow;
     for (auto& flexLayoutItem : flexLayoutItems) {
         auto& flexItemStyle = flexLayoutItem.style();
@@ -1119,12 +1151,7 @@ LayoutUnit FlexFormattingContext::autoMarginOffsetInMainAxis(std::span<const Fle
                 ++numberOfAutoMargins;
         }
     }
-    if (!numberOfAutoMargins)
-        return 0_lu;
-
-    LayoutUnit sizeOfAutoMargin = availableFreeSpace / numberOfAutoMargins;
-    availableFreeSpace = 0_lu;
-    return sizeOfAutoMargin;
+    return numberOfAutoMargins;
 }
 
 LayoutUnit FlexFormattingContext::applyStretchAlignmentToFlexItem(const FlexLayoutItem& flexLayoutItem, LayoutUnit lineCrossAxisExtent, LayoutUnit crossContentExtent)

@@ -418,6 +418,18 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
 
+#define TYPE DisplayVisibility
+#define FOR_EACH(CASE) CASE(Normal) CASE(None)
+DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
+#undef TYPE
+#undef FOR_EACH
+
+#define TYPE ViewTransitionScope
+#define FOR_EACH(CASE) CASE(None) CASE(All)
+DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
+#undef TYPE
+#undef FOR_EACH
+
 #define TYPE BaselineSource
 #define FOR_EACH(CASE) CASE(Auto) CASE(First) CASE(Last)
 DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
@@ -467,6 +479,8 @@ constexpr CSSValueID toCSSValueID(FillBox e)
         return CSSValueID::BorderArea;
     case FillBox::Text:
         return CSSValueID::Text;
+    case FillBox::BorderAreaText:
+        return CSSValueID::Invalid;
     case FillBox::NoClip:
         return CSSValueID::NoClip;
     }
@@ -532,6 +546,12 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 
 #define TYPE BoxSizing
 #define FOR_EACH(CASE) CASE(BorderBox) CASE(ContentBox)
+DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
+#undef TYPE
+#undef FOR_EACH
+
+#define TYPE BorderRadiusPercentageBasis
+#define FOR_EACH(CASE) CASE(Normal) CASE(BlockSize)
 DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
@@ -935,43 +955,51 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
 
-constexpr CSSValueID toCSSValueID(PositionType e)
+constexpr CSSValueID toCSSValueID(Style::PositionType e)
 {
     switch (e) {
-    case PositionType::Static:
+    case Style::PositionType::Static:
         return CSSValueID::Static;
-    case PositionType::Relative:
+    case Style::PositionType::Relative:
         return CSSValueID::Relative;
-    case PositionType::Absolute:
+    case Style::PositionType::Absolute:
         return CSSValueID::Absolute;
-    case PositionType::Fixed:
+    case Style::PositionType::Fixed:
         return CSSValueID::Fixed;
-    case PositionType::Sticky:
+    case Style::PositionType::Sticky:
         return CSSValueID::Sticky;
+#if ENABLE(SPATIAL_PORTAL)
+    case Style::PositionType::SpatialAbsolute:
+        return CSSValueID::SpatialAbsolute;
+#endif
     }
     ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
     return CSSValueID::Invalid;
 }
 
-template<> constexpr PositionType fromCSSValueID(CSSValueID valueID)
+template<> constexpr Style::PositionType fromCSSValueID(CSSValueID valueID)
 {
     switch (valueID) {
     case CSSValueID::Static:
-        return PositionType::Static;
+        return Style::PositionType::Static;
     case CSSValueID::Relative:
-        return PositionType::Relative;
+        return Style::PositionType::Relative;
     case CSSValueID::Absolute:
-        return PositionType::Absolute;
+        return Style::PositionType::Absolute;
     case CSSValueID::Fixed:
-        return PositionType::Fixed;
+        return Style::PositionType::Fixed;
     case CSSValueID::Sticky:
     case CSSValueID::WebkitSticky:
-        return PositionType::Sticky;
+        return Style::PositionType::Sticky;
+#if ENABLE(SPATIAL_PORTAL)
+    case CSSValueID::SpatialAbsolute:
+        return Style::PositionType::SpatialAbsolute;
+#endif
     default:
         break;
     }
     ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
-    return PositionType::Static;
+    return Style::PositionType::Static;
 }
 
 #define TYPE Style::Resize
@@ -1694,7 +1722,7 @@ template<> constexpr WindRule fromCSSValueID(CSSValueID valueID)
 #define TYPE AlignmentBaseline
 #define FOR_EACH(CASE) CASE(AfterEdge) CASE(Alphabetic) CASE(Baseline) \
     CASE(BeforeEdge) CASE(Central) CASE(Hanging) CASE(Ideographic) CASE(Mathematical) \
-    CASE(Middle) CASE(TextAfterEdge) CASE(TextBeforeEdge)
+    CASE(Middle) CASE(TextAfterEdge) CASE(TextBeforeEdge) CASE(TextBottom) CASE(TextTop)
 DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
@@ -1919,7 +1947,8 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 
 #define TYPE DominantBaseline
 #define FOR_EACH(CASE) CASE(Auto) CASE(Central) CASE(Middle) CASE(TextBeforeEdge) \
-    CASE(TextAfterEdge) CASE(Ideographic) CASE(Alphabetic) CASE(Hanging) CASE(Mathematical)
+    CASE(TextAfterEdge) CASE(Ideographic) CASE(Alphabetic) CASE(Hanging) CASE(Mathematical) \
+    CASE(TextBottom) CASE(TextTop)
 DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
@@ -1983,6 +2012,8 @@ constexpr CSSValueID toCSSValueID(CSSBoxType cssBox)
         return CSSValueID::MarginBox;
     case CSSBoxType::BorderBox:
         return CSSValueID::BorderBox;
+    case CSSBoxType::HalfBorderBox:
+        return CSSValueID::HalfBorderBox;
     case CSSBoxType::PaddingBox:
         return CSSValueID::PaddingBox;
     case CSSBoxType::ContentBox:
@@ -2008,6 +2039,8 @@ template<> constexpr CSSBoxType fromCSSValueID(CSSValueID valueID)
         return CSSBoxType::MarginBox;
     case CSSValueID::BorderBox:
         return CSSBoxType::BorderBox;
+    case CSSValueID::HalfBorderBox:
+        return CSSBoxType::HalfBorderBox;
     case CSSValueID::PaddingBox:
         return CSSBoxType::PaddingBox;
     case CSSValueID::ContentBox:

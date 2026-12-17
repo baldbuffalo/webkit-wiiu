@@ -23,7 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-WI.MemoryInstrument = class MemoryInstrument extends WI.Instrument
+WI.MemoryInstrument = class MemoryInstrument extends WI.ProcessSampleInstrument
 {
     // Protected
 
@@ -32,19 +32,13 @@ WI.MemoryInstrument = class MemoryInstrument extends WI.Instrument
         return WI.TimelineRecord.Type.Memory;
     }
 
-    startInstrumentation(initiatedByBackend)
+    get trackingDomain()
     {
-        if (!initiatedByBackend) {
-            let target = WI.assumingMainTarget();
-            target.MemoryAgent.startTracking();
-        }
+        return "Memory";
     }
 
-    stopInstrumentation(initiatedByBackend)
+    startTrackingForTarget(target)
     {
-        if (!initiatedByBackend) {
-            let target = WI.assumingMainTarget();
-            target.MemoryAgent.stopTracking();
-        }
+        target.MemoryAgent.startTracking();
     }
 };

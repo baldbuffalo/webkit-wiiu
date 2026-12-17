@@ -29,7 +29,6 @@
 #include "Document.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementChildIteratorInlines.h"
-#include "EventLoop.h"
 #include "HTMLElement.h"
 #include "HTMLNames.h"
 #include "HTMLOptionElement.h"
@@ -61,26 +60,30 @@ auto HTMLSelectedContentElement::insertionSteps(InsertionType insertionType, Con
     ASSERT(document().settings().htmlEnhancedSelectEnabled());
     ASSERT(!document().settings().mutationEventsEnabled());
 
-    recalculateDisabledness();
+    RefPtr select = updateOwningSelect();
 
-    if (insertionType.connectedToDocument)
+    if (insertionType.connectedToDocument) {
+        if (!m_isDisabled && select)
+            select->queueSelectedContentUpdate();
         return NeedsPostConnectionSteps::Yes;
+    }
     return NeedsPostConnectionSteps::No;
 }
 
 void HTMLSelectedContentElement::postConnectionSteps()
 {
-    if (RefPtr select = m_owningSelect; select && select->hasPendingSelectedContentUpdate())
-        return;
-
-    updateFromSelect();
+    if (RefPtr select = m_owningSelect)
+        select->performPendingSelectedContentUpdate();
 }
 
 void HTMLSelectedContentElement::removingSteps(RemovalType removalType, ContainerNode& oldParentOfRemovedTree)
 {
     HTMLElement::removingSteps(removalType, oldParentOfRemovedTree);
 
-    recalculateDisabledness();
+    bool wasDisabled = m_isDisabled;
+    RefPtr select = updateOwningSelect();
+    if (wasDisabled && !m_isDisabled && select)
+        select->queueSelectedContentUpdate();
 }
 
 void HTMLSelectedContentElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
@@ -89,40 +92,18 @@ void HTMLSelectedContentElement::movingSteps(MovingType movingType, ContainerNod
 
     RefPtr oldSelect = m_owningSelect;
     bool wasDisabled = m_isDisabled;
-    RefPtr select = recalculateDisabledness();
+    RefPtr select = updateOwningSelect();
     if (m_isDisabled || !select || !select->updatesSelectedContent())
         return;
 
     if (!wasDisabled && select == oldSelect)
         return;
 
-    if (m_hasPendingUpdate)
-        return;
-
-    m_hasPendingUpdate = true;
-    Ref document = this->document();
-    protect(document->eventLoop())->queueMicrotask(document->vm(), [weakThis = WeakPtr<HTMLSelectedContentElement, WeakPtrImplWithEventTargetData> { *this }] {
-        if (RefPtr selectedContent = weakThis; selectedContent && selectedContent->m_hasPendingUpdate)
-            selectedContent->updateFromSelect();
-    });
-}
-
-// https://html.spec.whatwg.org/#update-a-selectedcontent
-void HTMLSelectedContentElement::updateFromSelect()
-{
-    m_hasPendingUpdate = false;
-
-    RefPtr select = m_owningSelect;
-    if (m_isDisabled || !select || !select->updatesSelectedContent())
-        return;
-
-    select->updateSelectedContent(*this);
+    select->queueSelectedContentUpdate();
 }
 
 void HTMLSelectedContentElement::updateFromOption(HTMLOptionElement* option)
 {
-    m_hasPendingUpdate = false;
-
     if (option)
         option->cloneIntoSelectedContent(*this);
     else
@@ -131,9 +112,7 @@ void HTMLSelectedContentElement::updateFromOption(HTMLOptionElement* option)
 
 void HTMLSelectedContentElement::updateFromOptions(const Vector<Ref<HTMLOptionElement>>& options)
 {
-    ASSERT(document().settings().htmlEnhancedSelectMultipleSelectedContentEnabled());
-
-    m_hasPendingUpdate = false;
+    ASSERT(document().settings().htmlEnhancedSelectMultipleAndListBoxEnabled());
 
     NodeVector clones;
     for (auto& option : options)
@@ -143,16 +122,16 @@ void HTMLSelectedContentElement::updateFromOptions(const Vector<Ref<HTMLOptionEl
 
 void HTMLSelectedContentElement::updateClonedOptionSelectedStates()
 {
-    ASSERT(document().settings().htmlEnhancedSelectMultipleSelectedContentEnabled());
+    ASSERT(document().settings().htmlEnhancedSelectMultipleAndListBoxEnabled());
 
     for (Ref clone : childrenOfType<HTMLOptionElement>(*this)) {
         if (RefPtr option = clone->selectedContentSource())
-            clone->setSelectedState(option->selected());
+            clone->setSelectedState(option->ownerSelectElement() == m_owningSelect.get() && option->selected());
     }
 }
 
-// https://html.spec.whatwg.org/#recalculate-a-selectedcontent-element's-disabledness
-RefPtr<HTMLSelectElement> HTMLSelectedContentElement::recalculateDisabledness()
+// https://html.spec.whatwg.org/#update-a-selectedcontent-element's-select
+RefPtr<HTMLSelectElement> HTMLSelectedContentElement::updateOwningSelect()
 {
     RefPtr<HTMLSelectElement> nearestAncestorSelect;
     m_isDisabled = false;

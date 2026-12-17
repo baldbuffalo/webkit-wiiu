@@ -86,6 +86,13 @@ typedef NS_ENUM(NSInteger, _WKTextExtractionWordLimitPolicy) {
     _WKTextExtractionWordLimitPolicyDiscretionary,
 } WK_API_AVAILABLE(macos(27.0), ios(27.0), visionos(27.0));
 
+#define WK_TEXT_EXTRACTION_HAS_TEXT_RECOGNITION_POLICY 1
+
+typedef NS_ENUM(NSInteger, _WKTextExtractionTextRecognitionPolicy) {
+    _WKTextExtractionTextRecognitionPolicyAllText,
+    _WKTextExtractionTextRecognitionPolicyTextWithUncertainVisibility,
+} WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 WK_CLASS_AVAILABLE(macos(26.4), ios(26.4), visionos(26.4))
 @interface _WKTextExtractionConfiguration : NSObject
 
@@ -248,6 +255,13 @@ WK_CLASS_AVAILABLE(macos(26.4), ios(26.4), visionos(26.4))
 @property (nonatomic) _WKTextExtractionFilterOptions filterOptions;
 
 /*!
+ Which text `_WKTextExtractionFilterTextRecognition` validates with text recognition. Has no effect unless
+ `filterOptions` includes `_WKTextExtractionFilterTextRecognition`.
+ Defaults to `_WKTextExtractionTextRecognitionPolicyAllText`.
+ */
+@property (nonatomic) _WKTextExtractionTextRecognitionPolicy textRecognitionPolicy WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
+/*!
  Automatically shorten extracted URLs by removing or replacing parts of each URL.
  The default value is `NO`.
  */
@@ -326,7 +340,7 @@ WK_CLASS_AVAILABLE(macos(26.4), ios(26.4), visionos(26.4))
                         the frame hosted by that element is returned; otherwise, the frame
                         containing the node corresponding to this ID is returned.
  */
-- (void)requestFrameInfoForNodeIdentifier:(NSString *)nodeIdentifier completionHandler:(void (^)(WKFrameInfo * _Nullable))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)requestFrameInfoForNodeIdentifier:(NSString *)nodeIdentifier completionHandler:(void (^)(WKFrameInfo * _Nullable))completionHandler WK_API_AVAILABLE(macos(27.3), ios(27.3), visionos(27.3));
 
 @end
 
@@ -359,13 +373,21 @@ NS_REQUIRES_PROPERTY_DEFINITIONS
  A direct handle to the target element.
  When set, this takes precedence over `nodeIdentifier`.
  */
-@property (nonatomic, copy, nullable) WKJSHandle *elementHandle WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+@property (nonatomic, copy, nullable) WKJSHandle *elementHandle WK_API_AVAILABLE(macos(27.3), ios(27.3), visionos(27.3));
 
 @property (nonatomic, copy, nullable) NSString *nodeIdentifier;
 @property (nonatomic, copy, nullable) NSString *text;
 @property (nonatomic) BOOL replaceAll;
 @property (nonatomic) BOOL scrollToVisible;
 @property (nonatomic) CGSize scrollDelta;
+
+/*!
+ How long to keep the mouse button down before releasing it, for `_WKTextExtractionActionClick`.
+ Zero, the default, is an ordinary click. Anything greater presses and holds, and must not exceed 60 seconds.
+ Ignored by every other action.
+ */
+@property (nonatomic) NSTimeInterval duration WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 @property (nonatomic, readonly, strong, nullable) _WKTextExtractionResult *extractionContext;
 
 // Must be within the visible bounds of the web view.

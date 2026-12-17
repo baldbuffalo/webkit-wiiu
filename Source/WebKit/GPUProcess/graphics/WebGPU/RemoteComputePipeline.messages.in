@@ -21,7 +21,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 [
     DispatchedFrom=WebContent,
@@ -30,7 +30,7 @@
 ]
 messages -> RemoteComputePipeline Stream {
     void Destruct()
-    void GetBindGroupLayout(uint32_t index, WebKit::WebGPUIdentifier identifier)
+    void GetBindGroupLayout(uint32_t index, WebKit::WebGPUBindGroupLayoutIdentifier identifier)
     void SetLabel(String label)
 }
 

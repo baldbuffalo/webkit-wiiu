@@ -31,6 +31,7 @@
 #include <WebCore/ContentSecurityPolicyResponseHeaders.h>
 #include <WebCore/CrossOriginEmbedderPolicy.h>
 #include <WebCore/FetchOptions.h>
+#include <WebCore/IPAddressSpace.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
@@ -83,8 +84,9 @@ public:
     const ContentSecurityPolicyResponseHeaders& contentSecurityPolicy() const LIFETIME_BOUND { return m_contentSecurityPolicy; }
     const String& referrerPolicy() const LIFETIME_BOUND { return m_referrerPolicy; }
     const CrossOriginEmbedderPolicy& crossOriginEmbedderPolicy() const LIFETIME_BOUND { return m_crossOriginEmbedderPolicy; }
+    IPAddressSpace ipAddressSpace() const { return m_ipAddressSpace; }
     const URL& url() const LIFETIME_BOUND { return m_url; }
-    const URL& LEGACY_NODELETE responseURL() const;
+    NODELETE const URL& responseURL() const LIFETIME_BOUND;
     ResourceResponse::Source responseSource() const { return m_responseSource; }
     bool isRedirected() const { return m_isRedirected; }
     const CertificateInfo& certificateInfo() const LIFETIME_BOUND { return m_certificateInfo; }
@@ -130,6 +132,7 @@ public:
 
     std::optional<ScriptExecutionContextIdentifier> clientIdentifier() const { return m_clientIdentifier; }
     const String& userAgentForSharedWorker() const LIFETIME_BOUND { return m_userAgentForSharedWorker; }
+    const String& navigatorPlatformForSharedWorker() const LIFETIME_BOUND { return m_navigatorPlatformForSharedWorker; }
 
 private:
     friend class RefCounted<WorkerScriptLoader>;
@@ -154,11 +157,13 @@ private:
     ContentSecurityPolicyResponseHeaders m_contentSecurityPolicy;
     String m_referrerPolicy;
     CrossOriginEmbedderPolicy m_crossOriginEmbedderPolicy;
+    IPAddressSpace m_ipAddressSpace { IPAddressSpace::Public };
     Markable<ResourceLoaderIdentifier> m_identifier;
     bool m_failed { false };
     bool m_finishing { false };
     bool m_isRedirected { false };
     bool m_isCOEPEnabled { false };
+    CredentiallessSupport m_credentiallessSupport { CredentiallessSupport::No };
     IsSecureContext m_isSecureContext { IsSecureContext::No };
     ResourceResponse::Source m_responseSource { ResourceResponse::Source::Unknown };
     ResourceResponse::Tainting m_responseTainting { ResourceResponse::Tainting::Basic };
@@ -170,6 +175,7 @@ private:
     const RefPtr<ServiceWorkerDataManager> m_serviceWorkerDataManager;
     WeakPtr<ScriptExecutionContext> m_context;
     String m_userAgentForSharedWorker;
+    String m_navigatorPlatformForSharedWorker;
     OptionSet<AdvancedPrivacyProtections> m_advancedPrivacyProtections;
     std::optional<bool> m_globalPrivacyControlEnabled;
 };

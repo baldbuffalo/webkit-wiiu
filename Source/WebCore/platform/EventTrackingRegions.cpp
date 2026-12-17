@@ -25,6 +25,8 @@
 
 #include "config.h"
 #include "EventTrackingRegions.h"
+#include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/text/TextStream.h>
 
 #include "EventNames.h"
@@ -159,7 +161,7 @@ void EventTrackingRegions::uniteSynchronousRegion(EventType eventType, const Reg
 void EventTrackingRegions::unite(const EventTrackingRegions& eventTrackingRegions)
 {
     asynchronousDispatchRegion.unite(eventTrackingRegions.asynchronousDispatchRegion);
-    for (auto& slot : eventTrackingRegions.eventSpecificSynchronousDispatchRegions)
+    for (auto& slot : borrow(eventTrackingRegions.eventSpecificSynchronousDispatchRegions))
         uniteSynchronousRegion(slot.key, slot.value);
 }
 
@@ -167,8 +169,10 @@ TextStream& operator<<(TextStream& ts, const EventTrackingRegions& region)
 {
     if (!region.asynchronousDispatchRegion.isEmpty())
         ts << " asynchronousDispatchRegion: " << region.asynchronousDispatchRegion;
-    for (auto& slot : region.eventSpecificSynchronousDispatchRegions)
-        ts << "eventSpecificSynchronousDispatchRegions: eventName: " << EventTrackingRegions::eventName(slot.key) << " eventRect: " << slot.value;
+    auto eventTypes = copyToVector(region.eventSpecificSynchronousDispatchRegions.keys());
+    std::ranges::sort(eventTypes);
+    for (auto eventType : eventTypes)
+        ts << "eventSpecificSynchronousDispatchRegions: eventName: " << EventTrackingRegions::eventName(eventType) << " eventRect: " << region.eventSpecificSynchronousDispatchRegions.get(eventType);
     return ts;
 }
 

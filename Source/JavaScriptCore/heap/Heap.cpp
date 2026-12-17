@@ -70,6 +70,9 @@
 #include "JSWeakMap.h"
 #include "JSWeakObjectRef.h"
 #include "JSWeakSet.h"
+#if ENABLE(WEBASSEMBLY)
+#include "JSWebAssemblySuspendingWrapper.h"
+#endif
 #include "MachineStackMarker.h"
 #include "MarkStackMergingConstraint.h"
 #include "MarkedSpaceInlines.h"
@@ -107,8 +110,8 @@
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/ListDump.h>
 #include <wtf/MemoryFootprint.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RAMSize.h>
-#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SimpleStats.h>
 #include <wtf/SpinBackoff.h>
@@ -134,7 +137,7 @@ static constexpr bool verboseStop = false;
 
 namespace {
 
-static GrowthMode LEGACY_NODELETE growthMode(size_t ramSize)
+NODELETE static GrowthMode growthMode(size_t ramSize)
 {
     // An Aggressive heap uses more memory to go faster.
     // We do this for machines with enough RAM.
@@ -161,7 +164,7 @@ static size_t minHeapSize(HeapType heapType, size_t ramSize)
     }
 }
 
-static size_t LEGACY_NODELETE maxEdenSizeForRateLimiting(GrowthMode growthMode, size_t minBytesPerCycle)
+NODELETE static size_t maxEdenSizeForRateLimiting(GrowthMode growthMode, size_t minBytesPerCycle)
 {
     // Only do rate limiting for Aggressive heaps.
     if (growthMode == GrowthMode::Aggressive)
@@ -213,21 +216,15 @@ static void recordType(TypeCountSet& set, JSCell* cell)
     set.add(typeName);
 }
 
-constexpr bool LEGACY_NODELETE measurePhaseTiming()
+NODELETE constexpr bool measurePhaseTiming()
 {
     return false;
 }
 
-UncheckedKeyHashMap<const char*, GCTypeMap<SimpleStats>>& timingStats()
+HashMap<const char*, GCTypeMap<SimpleStats>>& timingStats()
 {
-    static UncheckedKeyHashMap<const char*, GCTypeMap<SimpleStats>>* result;
-    static std::once_flag once;
-    std::call_once(
-        once,
-        [] {
-            result = new UncheckedKeyHashMap<const char*, GCTypeMap<SimpleStats>>();
-        });
-    return *result;
+    static NeverDestroyed<HashMap<const char*, GCTypeMap<SimpleStats>>> result;
+    return result;
 }
 
 SimpleStats& timingStats(const char* name, CollectionScope scope)
@@ -250,12 +247,12 @@ public:
     {
     }
     
-    void LEGACY_NODELETE setScope(std::optional<CollectionScope> scope)
+    NODELETE void setScope(std::optional<CollectionScope> scope)
     {
         m_scope = scope;
     }
     
-    void LEGACY_NODELETE setScope(JSC::Heap& heap)
+    NODELETE void setScope(JSC::Heap& heap)
     {
         setScope(heap.collectionScope());
     }
@@ -408,9 +405,12 @@ Heap::~Heap()
 
     m_mutatorMarkStack->clear();
 
-    while (WeakBlock* block = m_detachedWeakBlocks.removeHead())
-        WeakBlock::destroy(*this, block);
-    destroyAllPooledWeakBlocks();
+    {
+        Locker locker { m_weakBlockLock };
+        while (WeakBlock* block = m_detachedWeakBlocks.removeHead())
+            WeakBlock::destroy(*this, block);
+        destroyAllPooledWeakBlocks();
+    }
     ASSERT(!m_weakBlockCount);
 }
 
@@ -461,6 +461,7 @@ void Heap::shutDown()
     m_isSafeToCollect = false;
     dataLogIf(Options::logGC(), "disabled collection, ");
 
+    assertIsAccessHolder();
     if (hadJoined) {
         waitForMembershipChange(m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::Leave, this, nullptr }));
         dataLogIf(Options::logGC(), "left the collector, ");
@@ -492,16 +493,40 @@ void Heap::lastChanceToFinalize()
 }
 
 #if ASSERT_ENABLED
-void Heap::assertIsMutatorOrMutatorIsStopped() const
+void Heap::assertIsAccessHolder() const
+{
+    ASSERT(currentThreadIsAccessHolder());
+}
+
+void Heap::assertIsExclusiveAccessHolder() const
+{
+    assertIsAccessHolder();
+    ASSERT(m_accessHolderCount.loadRelaxed() == 1);
+}
+
+void Heap::assertIsExclusiveAccessHolderOrConductorWithWorldStopped() const
 {
     if (worldIsStopped())
-        return;
-    if (auto owner = vm().apiLock().ownerThread())
-        ASSERT(owner->get() == &Thread::currentSingleton());
-    else {
-        // FIXME: It feels like heap access should be tied to holding the API lock.
-        ASSERT(hasAccess());
+        ASSERT(m_collector->currentThreadIsConductor());
+    else
+        assertIsExclusiveAccessHolder();
+}
+
+bool Heap::currentThreadIsAccessHolder() const
+{
+    return !worldIsStopped() && currentThreadAcquiredAccess();
+}
+
+bool Heap::currentThreadAcquiredAccess() const
+{
+    if (!hasAccess())
+        return false;
+    if (vm().apiLock().isWebThreadAware()) {
+        // In iOS's legacy WebKit, the UI thread and WebThread share heap access: one of them acquired it, and whichever
+        // holds the web lock uses it. isMainThread() is true only on the thread holding that lock.
+        return isMainThread();
     }
+    return m_accessHolderThreadUID.loadRelaxed() == Thread::currentSingleton().uid();
 }
 #endif
 
@@ -679,6 +704,79 @@ void Heap::reconcileWeakReferencesInMarkedCells(CellSet& cellSet, CollectionScop
         });
 }
 
+void Heap::reconcileCodeBlockOwnDataInParallel()
+{
+    forEachCodeBlockSpace(
+        [&](auto& space) {
+            m_collector->runTaskInParallel(space.set.template forEachMarkedCellInParallel<SlotVisitor>(
+                [](SlotVisitor&, HeapCell* cell, HeapCell::Kind) {
+                    static_cast<CodeBlock*>(cell)->reconcileOwnDataAtGCEnd();
+                }));
+        });
+}
+
+// Nearly every live FunctionExecutable and SymbolTable has only live referents, so let the marking
+// helpers find the few that do not; reconcileWeakReferencesAtGCEnd() then visits only those serially.
+// An UnlinkedFunctionExecutable touches only itself and its bit in a cell set, so it is reconciled here entirely.
+void Heap::reconcileWeakReferencesInParallel()
+{
+    // FunctionExecutable requires all live instances to be processed, so iterate the whole space rather than a tracking set.
+    m_collector->runTaskInParallel(functionExecutableSpaceAndSet.space.forEachMarkedCellInParallel<SlotVisitor>(
+        [this](SlotVisitor&, HeapCell* cell, HeapCell::Kind) {
+            auto* executable = static_cast<FunctionExecutable*>(cell);
+            if (!executable->hasDeadWeakReferenceAtGCEnd(vm())) {
+                functionExecutableSpaceAndSet.outputConstraintsSet.remove(executable);
+                return;
+            }
+            Locker locker { m_cellsWithDeadWeakReferencesLock };
+            m_functionExecutablesWithDeadWeakReferences.append(executable);
+        }));
+    m_collector->runTaskInParallel(symbolTableSpace.forEachMarkedCellInParallel<SlotVisitor>(
+        [this](SlotVisitor&, HeapCell* cell, HeapCell::Kind) {
+            auto* symbolTable = static_cast<SymbolTable*>(cell);
+            if (!symbolTable->hasDeadWeakReferenceAtGCEnd(vm()))
+                return;
+            Locker locker { m_cellsWithDeadWeakReferencesLock };
+            m_symbolTablesWithDeadWeakReferences.append(symbolTable);
+        }));
+    CollectionScope collectionScope = this->collectionScope().value_or(CollectionScope::Full);
+    m_collector->runTaskInParallel(unlinkedFunctionExecutableSpaceAndSet.set.forEachMarkedCellInParallel<SlotVisitor>(
+        [this, collectionScope](SlotVisitor&, HeapCell* cell, HeapCell::Kind) {
+            static_cast<UnlinkedFunctionExecutable*>(cell)->reconcileWeakReferencesAtGCEnd(vm(), collectionScope);
+        }));
+}
+
+// Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and every compiler
+// thread is suspended at a safepoint, so none holds one. A large batch is a long run of free() calls, so the
+// marking helpers share it.
+void Heap::destroyRetainedStringsInParallel()
+{
+    auto& strings = m_possiblyAccessedStringsFromConcurrentThreadsOrGCOwnedDataScope;
+    if (!strings.isEmpty()) {
+        std::atomic<size_t> nextIndex { 0 };
+        m_collector->runFunctionInParallel(
+            [&](SlotVisitor&) {
+                constexpr size_t chunkSize = 256;
+                size_t size = strings.size();
+                for (;;) {
+                    size_t begin = nextIndex.fetch_add(chunkSize, std::memory_order_relaxed);
+                    if (begin >= size)
+                        return;
+                    size_t end = std::min(begin + chunkSize, size);
+                    for (size_t i = begin; i < end; ++i) {
+                        auto& entry = strings[i];
+                        if (!m_stringsFoundOnStack.contains(entry.first))
+                            entry.second = String();
+                    }
+                }
+            });
+        strings.removeAllMatching([](const auto& entry) {
+            return entry.second.isNull();
+        });
+    }
+    m_stringsFoundOnStack.clear();
+}
+
 // Weak reference reconciliation: settle every untraced pointer against the liveness that
 // marking just established. Must run after marking, because isMarked() only means "dead"
 // once the closure is complete, and before sweeping, because a dying referent may still
@@ -687,11 +785,18 @@ void Heap::reconcileWeakReferencesAtGCEnd()
 {
     CollectionScope collectionScope = this->collectionScope().value_or(CollectionScope::Full);
 
+    Vector<FunctionExecutable*> functionExecutables;
+    Vector<SymbolTable*> symbolTables;
+    {
+        Locker locker { m_cellsWithDeadWeakReferencesLock };
+        functionExecutables = std::exchange(m_functionExecutablesWithDeadWeakReferences, { });
+        symbolTables = std::exchange(m_symbolTablesWithDeadWeakReferences, { });
+    }
+
     {
         // Executables go before CodeBlock, since CodeBlock::reconcileWeakReferencesAtGCEnd looks at the owner executable's installed CodeBlock.
-
-        // FunctionExecutable requires all live instances to be processed, so iterate the whole space rather than a tracking set.
-        reconcileWeakReferencesInMarkedCells<FunctionExecutable>(functionExecutableSpaceAndSet.space, collectionScope);
+        for (auto* executable : functionExecutables)
+            executable->reconcileWeakReferencesAtGCEnd(vm(), collectionScope);
 
         reconcileWeakReferencesInMarkedCells<ProgramExecutable>(programExecutableSpaceAndSet.weakReconciliationSet, collectionScope);
         if (m_evalExecutableSpace)
@@ -700,10 +805,11 @@ void Heap::reconcileWeakReferencesAtGCEnd()
             reconcileWeakReferencesInMarkedCells<ModuleProgramExecutable>(m_moduleProgramExecutableSpace->weakReconciliationSet, collectionScope);
     }
 
-    reconcileWeakReferencesInMarkedCells<SymbolTable>(symbolTableSpace, collectionScope);
+    for (auto* symbolTable : symbolTables)
+        symbolTable->reconcileWeakReferencesAtGCEnd(vm(), collectionScope);
 
     forEachCodeBlockSpace(
-        [&] (auto& space) {
+        [&](auto& space) {
             this->reconcileWeakReferencesInMarkedCells<CodeBlock>(space.set, collectionScope);
         });
     if (collectionScope == CollectionScope::Full) {
@@ -714,7 +820,6 @@ void Heap::reconcileWeakReferencesAtGCEnd()
 #endif
     }
     reconcileWeakReferencesInMarkedCells<StructureRareData>(structureRareDataSpace, collectionScope);
-    reconcileWeakReferencesInMarkedCells<UnlinkedFunctionExecutable>(unlinkedFunctionExecutableSpaceAndSet.set, collectionScope);
     if (m_weakSetSpace)
         reconcileWeakReferencesInMarkedCells<JSWeakSet>(*m_weakSetSpace, collectionScope);
     if (m_weakMapSpace)
@@ -811,7 +916,7 @@ void Heap::beginMarking()
     TimingScope timingScope(*this, "Heap::beginMarking"_s);
     ASSERT(isInPhase(CollectorPhase::Begin));
     ASSERT(m_collectionScope);
-    ASSERT(!m_bytesMarkedThisCycle.load(std::memory_order_relaxed));
+    ASSERT(!m_bytesMarkedThisCycle.load<MemoryOrder::Relaxed>());
     if (*m_collectionScope == CollectionScope::Full)
         m_mutatorMarkStack->clear();
     m_jitStubRoutines->clearMarks();
@@ -910,9 +1015,10 @@ void Heap::endMarking()
     ASSERT(isInPhase(CollectorPhase::End));
     ASSERT(m_objectSpace.isMarking());
 
-    updateOldGenerationCellBytes(m_bytesMarkedThisCycle.exchange(0, std::memory_order_relaxed));
+    updateOldGenerationCellBytes(m_bytesMarkedThisCycle.exchange<MemoryOrder::Relaxed>(0));
 
     m_objectSpace.endMarking();
+    trimPooledWeakBlocksAfterMarking();
     setMutatorShouldBeFenced(Options::forceFencedBarrier());
 
 #if ENABLE(WEBASSEMBLY)
@@ -936,20 +1042,12 @@ void Heap::pruneDeadReferences()
     ASSERT(isInPhase(CollectorPhase::End));
     ASSERT(!m_objectSpace.isMarking());
 
-    // This doesn't necessarily run on this heap's mutator thread. Clear the atom string table so that
-    // destroying an atom string here fails whichever thread it runs on.
-    auto* previous = Thread::currentSingleton().setCurrentAtomStringTable(nullptr);
-    auto scopeExit = makeScopeExit([&] {
-        Thread::currentSingleton().setCurrentAtomStringTable(previous);
-    });
-
     if (vm().typeProfiler())
         vm().typeProfiler()->invalidateTypeSetCache(vm());
 
     cancelDeferredWorkIfNeeded();
     reapWeakHandles();
     reconcileWeakGCHashTables();
-    sweepArrayBuffers();
     snapshotUnswept();
     reconcileWeakReferencesAtGCEnd();
     removeDeadCompilerWorklistEntries();
@@ -1263,7 +1361,12 @@ void Heap::sweepSynchronously()
     }
     m_objectSpace.sweepBlocks();
     m_objectSpace.shrink();
-    destroyAllPooledWeakBlocks();
+    // collectNow() can get here after the mutator, conducting, has already begun the next collection.
+    // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
+    if (!m_objectSpace.isMarking()) {
+        Locker locker { m_weakBlockLock };
+        destroyAllPooledWeakBlocks();
+    }
 #if ENABLE(WEBASSEMBLY)
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
@@ -1284,12 +1387,12 @@ void Heap::collect(Synchronousness synchronousness, GCRequest request)
     if (!m_isSafeToCollect)
         return;
 
+    ASSERT(vm().currentThreadIsHoldingAPILock());
+    assertIsAccessHolder();
+
     // A synchronous request needs a collection that starts after it; an asynchronous one doesn't.
     if (synchronousness == Async && m_collector->isSubsumedByQueuedRequest(request))
         return;
-
-    ASSERT(vm().currentThreadIsHoldingAPILock());
-    RELEASE_ASSERT(vm().atomStringTable() == Thread::currentSingleton().atomStringTable());
 
     stopIfNecessary();
 
@@ -1305,6 +1408,8 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
 
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
+
+    assertIsAccessHolder();
 
     switch (synchronousness) {
     case Async: {
@@ -1363,15 +1468,12 @@ void Heap::checkConn(GCConductor conn)
 
 void Heap::stopThePeriphery()
 {
-    if (m_worldIsStopped) {
-        dataLog("FATAL: world already stopped.\n");
-        RELEASE_ASSERT_NOT_REACHED();
-    }
+    RELEASE_ASSERT(!m_worldIsStopped);
     
-    if (m_mutatorDidRun)
+    if (m_mutatorHadAccessSinceLastStop)
         m_mutatorExecutionVersion++;
     
-    m_mutatorDidRun = false;
+    m_mutatorHadAccessSinceLastStop = false;
 
     m_worldIsStopped = true;
 
@@ -1391,33 +1493,26 @@ void Heap::resumeThePeriphery()
     m_objectSpace.resumeAllocating();
 
     m_barriersExecuted = 0;
-    
-    if (!m_worldIsStopped) {
-        dataLog("Fatal: collector does not believe that the world is stopped.\n");
-        RELEASE_ASSERT_NOT_REACHED();
-    }
+
+    RELEASE_ASSERT(m_worldIsStopped);
     m_worldIsStopped = false;
 }
 
 bool Heap::stopTheMutator()
 {
+    m_collector->assertIsCollectorThread();
     for (;;) {
         unsigned oldState = m_worldState.load();
+        // Only called by the collector thread when it is conducting.
+        RELEASE_ASSERT(!(oldState & mutatorHasConnBit));
+
         if (oldState & stoppedBit) {
             RELEASE_ASSERT(!(oldState & hasAccessBit));
             RELEASE_ASSERT(!(oldState & mutatorWaitingBit));
-            RELEASE_ASSERT(!(oldState & mutatorHasConnBit));
             return true;
-        }
-        
-        if (oldState & mutatorHasConnBit) {
-            RELEASE_ASSERT(!(oldState & hasAccessBit));
-            RELEASE_ASSERT(!(oldState & stoppedBit));
-            return false;
         }
 
         if (!(oldState & hasAccessBit)) {
-            RELEASE_ASSERT(!(oldState & mutatorHasConnBit));
             RELEASE_ASSERT(!(oldState & mutatorWaitingBit));
             // We can stop the world instantly.
             if (m_worldState.compareExchangeWeak(oldState, oldState | stoppedBit))
@@ -1440,23 +1535,16 @@ bool Heap::stopTheMutator()
 
 NEVER_INLINE void Heap::resumeTheMutator()
 {
+    m_collector->assertIsCollectorThread();
     dataLogLnIf(HeapInternal::verbose, "Resuming the mutator.");
     for (;;) {
         unsigned oldState = m_worldState.load();
-        if (!!(oldState & hasAccessBit) != !(oldState & stoppedBit)) {
-            dataLog("Fatal: hasAccess = ", !!(oldState & hasAccessBit), ", stopped = ", !!(oldState & stoppedBit), "\n");
-            RELEASE_ASSERT_NOT_REACHED();
-        }
-        if (oldState & mutatorHasConnBit) {
-            dataLog("Fatal: mutator has the conn.\n");
-            RELEASE_ASSERT_NOT_REACHED();
-        }
-        
-        if (!(oldState & stoppedBit)) {
-            dataLogLnIf(HeapInternal::verbose, "Returning because not stopped.");
-            return;
-        }
-        
+        // Only called by the collector thread when it is conducting, after it stopped the mutator.
+        RELEASE_ASSERT(oldState & stoppedBit, oldState);
+        RELEASE_ASSERT(!(oldState & hasAccessBit), oldState);
+        RELEASE_ASSERT(!(oldState & mutatorHasConnBit), oldState);
+        RELEASE_ASSERT(!(oldState & mutatorWaitingBit), oldState);
+
         if (m_worldState.compareExchangeWeak(oldState, oldState & ~stoppedBit)) {
             dataLogLnIf(HeapInternal::verbose, "CASing and returning.");
             ParkingLot::unparkAll(&m_worldState);
@@ -1470,37 +1558,34 @@ void Heap::stopIfNecessarySlow()
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
-    while (stopIfNecessarySlow(m_worldState.load())) { }
-    
-    RELEASE_ASSERT(m_worldState.load() & hasAccessBit);
-    RELEASE_ASSERT(!(m_worldState.load() & stoppedBit));
-    
-    handleNeedCollectionEpilogue();
-    m_mutatorDidRun = true;
+    assertIsAccessHolder();
+    stopIfNecessarySlow(m_worldState.load());
 }
 
-bool Heap::stopIfNecessarySlow(unsigned oldState)
+void Heap::stopIfNecessarySlow(unsigned oldState)
 {
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
-    RELEASE_ASSERT(oldState & hasAccessBit);
-    RELEASE_ASSERT(!(oldState & stoppedBit));
-    
-    // It's possible for us to wake up with the epilogue already requested but the world not yet
-    // resumed. If that happens, we can't run the epilogue yet.
-    if (handleNeedCollectionEpilogue(oldState))
-        return true;
+    RELEASE_ASSERT(oldState & hasAccessBit, oldState);
+    RELEASE_ASSERT(!(oldState & stoppedBit), oldState);
+    RELEASE_ASSERT(!(oldState & needCollectionEpilogueBit), oldState);
 
     // FIXME: When entering the concurrent phase, we could arrange for this branch not to fire, and then
     // have the SlotVisitor do things to the m_worldState to make this branch fire again. That would
     // prevent us from polling this so much. Ideally, stopIfNecessary would ignore the mutatorHasConnBit
     // and there would be some other bit indicating whether we were in some GC phase other than the
     // NotRunning or Concurrent ones.
-    if (oldState & mutatorHasConnBit)
+    if (oldState & mutatorHasConnBit) {
         collectInMutatorThread();
-    
-    return false;
+
+        // Conducting leaves the mutator with heap access, and resuming the world ran any epilogue.
+        unsigned state = m_worldState.load();
+        RELEASE_ASSERT(state & hasAccessBit, state);
+        RELEASE_ASSERT(!(state & stoppedBit), state);
+        RELEASE_ASSERT(!(state & needCollectionEpilogueBit), state);
+        m_mutatorHadAccessSinceLastStop = true;
+    }
 }
 
 NEVER_INLINE void Heap::collectInMutatorThread()
@@ -1509,40 +1594,28 @@ NEVER_INLINE void Heap::collectInMutatorThread()
     m_collector->collectInMutatorThread(*this);
 }
 
-template<typename Func>
-void Heap::waitForCollector(NOESCAPE const Func& func)
+void Heap::waitForCollector(NOESCAPE const ConstInvocable<bool()> auto& isDone)
 {
     for (;;) {
-        bool done;
-        {
-            Locker locker { *m_collector->m_threadLock };
-            done = func(locker);
-            if (!done) {
-                setMutatorWaiting();
-                
-                // At this point, the collector knows that we intend to wait, and he will clear the
-                // waiting bit and then unparkAll when the GC cycle finishes. Clearing the bit
-                // prevents us from parking except if there is also stop-the-world. Unparking after
-                // clearing means that if the clearing happens after we park, then we will unpark.
-            }
-        }
-        
-        // If we're in a stop-the-world scenario, we need to wait for that even if done is true.
+        // Set the waiting bit before checking, so that if what we wait for completes after the check, the Collector
+        // always sees that we're waiting, and clears the bit and wakes us.
+        setMutatorWaiting();
+        bool done = isDone();
+        if (done)
+            clearMutatorWaiting();
+
+        // We hold access, so the collector cannot stop us. If it handed us the conn, we must run the phase ourselves.
         unsigned oldState = m_worldState.load();
-        if (stopIfNecessarySlow(oldState))
-            continue;
-        
-        m_mutatorDidRun = true;
-        // FIXME: We wouldn't need this if stopIfNecessarySlow() had a mode where it knew to just
-        // do the collection.
+        stopIfNecessarySlow(oldState);
+
+        // Give the conn back so the collector thread can carry the collection forward, since we won't poll while parked.
+        // FIXME: Could conduct the whole collection here instead, since this thread has nothing else to do.
         relinquishConn();
 
-        if (done) {
-            clearMutatorWaiting(); // Clean up just in case.
+        if (done)
             return;
-        }
-        
-        // If mutatorWaitingBit is still set then we want to wait.
+
+        // Park only if the waiting bit is still set. The Collector clears it before unparking, so we cannot miss the unpark.
         ParkingLot::compareAndPark(&m_worldState, oldState | mutatorWaitingBit);
     }
 }
@@ -1551,8 +1624,10 @@ void Heap::acquireAccessSlow()
 {
     for (;;) {
         unsigned oldState = m_worldState.load();
-        RELEASE_ASSERT(!(oldState & hasAccessBit));
-        
+        RELEASE_ASSERT(!(oldState & hasAccessBit), oldState);
+        RELEASE_ASSERT(!(oldState & mutatorHasConnBit), oldState);
+        RELEASE_ASSERT(!(oldState & mutatorWaitingBit), oldState);
+
         if (oldState & stoppedBit) {
             if (HeapInternal::verboseStop) {
                 dataLogLn("Stopping in acquireAccess!");
@@ -1566,8 +1641,9 @@ void Heap::acquireAccessSlow()
         RELEASE_ASSERT(!(oldState & stoppedBit));
         unsigned newState = oldState | hasAccessBit;
         if (m_worldState.compareExchangeWeak(oldState, newState)) {
+            noteAccessAcquired();
+            assertIsAccessHolder();
             handleNeedCollectionEpilogue();
-            m_mutatorDidRun = true;
             stopIfNecessary();
             return;
         }
@@ -1578,20 +1654,13 @@ void Heap::releaseAccessSlow()
 {
     for (;;) {
         unsigned oldState = m_worldState.load();
-        if (!(oldState & hasAccessBit)) {
-            dataLog("FATAL: Attempting to release access but the mutator does not have access.\n");
-            RELEASE_ASSERT_NOT_REACHED();
-        }
-        if (oldState & stoppedBit) {
-            dataLog("FATAL: Attempting to release access but the mutator is stopped.\n");
-            RELEASE_ASSERT_NOT_REACHED();
-        }
-        
-        if (handleNeedCollectionEpilogue(oldState))
-            continue;
-        
+        RELEASE_ASSERT(oldState & hasAccessBit, oldState);
+        RELEASE_ASSERT(!(oldState & stoppedBit), oldState);
+        RELEASE_ASSERT(!(oldState & mutatorWaitingBit), oldState);
+        RELEASE_ASSERT(!(oldState & needCollectionEpilogueBit), oldState);
+
         unsigned newState = oldState & ~(hasAccessBit | mutatorHasConnBit);
-        
+
         if ((oldState & mutatorHasConnBit)
             && m_collector->m_nextPhase != m_collector->m_currentPhase) {
             // This means that the collector thread had given us the conn so that we would do something
@@ -1627,15 +1696,10 @@ bool Heap::relinquishConn(unsigned oldState)
 void Heap::finishRelinquishingConn()
 {
     dataLogLnIf(HeapInternal::verbose, "Relinquished the conn.");
-    
+
     sanitizeStackForVM(vm());
-    
-    Locker locker { *m_collector->m_threadLock };
-    if (m_collector->hasWorkWithLock()) {
-        RELEASE_ASSERT(!m_collector->m_threadShouldStop);
-        m_collector->m_threadCondition->notifyOne(locker);
-    }
-    ParkingLot::unparkAll(&m_worldState);
+
+    m_collector->didRelinquishConn();
 }
 
 void Heap::relinquishConn()
@@ -1643,6 +1707,9 @@ void Heap::relinquishConn()
     while (relinquishConn(m_worldState.load())) { }
 }
 
+// The epilogue clears VM caches that hold cells marking did not keep alive, so a mutator runs it before returning from
+// the heap. It also finishes the collection's own bookkeeping, which the heap's next collection would overwrite, so it
+// must run before the next collection begins.
 NEVER_INLINE bool Heap::handleNeedCollectionEpilogue(unsigned oldState)
 {
     RELEASE_ASSERT(oldState & hasAccessBit);
@@ -1652,8 +1719,7 @@ NEVER_INLINE bool Heap::handleNeedCollectionEpilogue(unsigned oldState)
         return false;
     if (m_worldState.compareExchangeWeak(oldState, oldState & ~needCollectionEpilogueBit)) {
         runCollectionEpilogue();
-        // Wake up anyone waiting for us to run the epilogue. Note that they may have woken up already, in
-        // which case they would be waiting for us to release heap access.
+        // Wake the collector thread if it is waiting for the epilogue to run.
         ParkingLot::unparkAll(&m_worldState);
         return true;
     }
@@ -1667,19 +1733,23 @@ void Heap::handleNeedCollectionEpilogue()
 
 void Heap::setNeedCollectionEpilogue()
 {
-    m_worldState.exchangeOr(needCollectionEpilogueBit);
-    ParkingLot::unparkAll(&m_worldState);
+    unsigned oldState = m_worldState.exchangeOr(needCollectionEpilogueBit);
+    // Only End sets this, once per collection, while the mutator is stopped or conducting.
+    ASSERT(isInPhase(CollectorPhase::End));
+    RELEASE_ASSERT(!(oldState & needCollectionEpilogueBit), oldState);
+    RELEASE_ASSERT((oldState & stoppedBit) || (oldState & mutatorHasConnBit), oldState);
     m_stopIfNecessaryTimer->scheduleSoon();
 }
 
 void Heap::waitWhileNeedCollectionEpilogue()
 {
+    m_collector->assertIsCollectorThread();
     for (;;) {
         unsigned oldState = m_worldState.load();
         if (!(oldState & needCollectionEpilogueBit)) {
-            // This means that either there was no epilogue request or the main thread will run it
-            // with heap access, so a subsequent call to stopTheWorld() will return only when
-            // the epilogue finishes.
+            // The mutator clears the bit just before running the epilogue, so the epilogue may still be running.
+            // Returning is still safe: the mutator holds access while it runs, so stopTheMutator() hands it the conn
+            // instead of stopping it, and the mutator conducts only once the epilogue has finished.
             return;
         }
         ParkingLot::compareAndPark(&m_worldState, oldState);
@@ -1688,12 +1758,20 @@ void Heap::waitWhileNeedCollectionEpilogue()
 
 void Heap::setMutatorWaiting()
 {
-    m_worldState.exchangeOr(mutatorWaitingBit);
+    unsigned oldState = m_worldState.exchangeOr(mutatorWaitingBit);
+    RELEASE_ASSERT(oldState & hasAccessBit, oldState);
+    RELEASE_ASSERT(!(oldState & stoppedBit), oldState);
 }
 
 void Heap::clearMutatorWaiting()
 {
-    m_worldState.exchangeAnd(~mutatorWaitingBit);
+    // The waiter, or the conductor serving it.
+    ASSERT(currentThreadIsAccessHolder() || m_collector->currentThreadIsConductor());
+    unsigned oldState = m_worldState.exchangeAnd(~mutatorWaitingBit);
+    if (oldState & mutatorWaitingBit) {
+        RELEASE_ASSERT(oldState & hasAccessBit, oldState);
+        RELEASE_ASSERT(!(oldState & stoppedBit), oldState);
+    }
 }
 
 void Heap::runCollectionEpilogue()
@@ -1724,21 +1802,20 @@ void Heap::runCollectionEpilogue()
         vm().stringReplaceCache.clear();
     }
     vm().keyAtomStringCache.clear();
+    vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
     vm().jsonCache().clearJSStrings();
 
-    // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
-    // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.
-    m_possiblyAccessedStringsFromConcurrentThreadsOrGCOwnedDataScope.removeAllMatching([&](const auto& iter) {
-        return !m_stringsFoundOnStack.contains(iter.first);
-    });
-    m_stringsFoundOnStack.clear();
-
     vm().immutableButterflyToStringCache.clear();
     
-    for (const GCCompletionCallback& callback : m_gcCompletionCallbacks)
+    // A callback may add or remove callbacks, so index into the vector rather than iterating it.
+    for (size_t i = 0; i < m_gcCompletionCallbacks.size();) {
+        GCCompletionCallback callback = m_gcCompletionCallbacks[i];
         callback.run(vm());
+        if (i < m_gcCompletionCallbacks.size() && m_gcCompletionCallbacks[i] == callback)
+            ++i;
+    }
     
     if (shouldSweepSynchronously())
         sweepSynchronously();
@@ -1751,26 +1828,23 @@ void Heap::runCollectionEpilogue()
 
 void Heap::waitForMembershipChange(Collector::MembershipChange::Ticket ticket)
 {
-    waitForCollector(
-        [&](const AbstractLocker&) WTF_REQUIRES_LOCK(*m_collector->m_threadLock) -> bool {
-            return m_collector->hasAppliedMembershipChangeWithLock(ticket);
-        });
+    waitForCollector([&] {
+        return m_collector->hasAppliedMembershipChange(ticket);
+    });
 }
 
 void Heap::waitForCollection(GCRequest::Ticket ticket)
 {
-    waitForCollector(
-        [&](const AbstractLocker&) WTF_REQUIRES_LOCK(*m_collector->m_threadLock) -> bool {
-            return m_collector->hasServedTicketWithLock(ticket);
-        });
+    waitForCollector([&] {
+        return m_collector->hasServedTicket(ticket);
+    });
 }
 
 void Heap::waitForAllCollections()
 {
-    waitForCollector(
-        [&](const AbstractLocker&) WTF_REQUIRES_LOCK(*m_collector->m_threadLock) -> bool {
-            return !m_collector->hasPendingGCRequestWithLock();
-        });
+    waitForCollector([&] {
+        return !m_collector->hasPendingGCRequest();
+    });
 }
 
 void Heap::sweepEagerlyInEpilogue()
@@ -1859,9 +1933,18 @@ void Heap::reconcileWeakGCHashTables()
     });
 }
 
-void Heap::sweepArrayBuffers()
+void Heap::sweepArrayBuffersInParallel()
 {
-    m_arrayBuffers.sweep(vm(), collectionScope().value_or(CollectionScope::Full));
+    m_arrayBuffers.sweepInParallel(
+        vm(),
+        collectionScope().value_or(CollectionScope::Full),
+        [](ArrayBuffer* buffer) {
+            if (!buffer->canBeDeletedOnAnotherThread())
+                return false;
+            ASSERT(!buffer->refCount());
+            delete buffer;
+            return true;
+        });
 }
 
 void Heap::snapshotUnswept()
@@ -2071,20 +2154,18 @@ void Heap::addFinalizer(JSCell* cell, LambdaFinalizer function)
     WeakSet::allocate(cell, &m_lambdaFinalizerOwner, function.leak()); // Balanced by LambdaFinalizerOwner::finalize().
 }
 
-void Heap::CFinalizerOwner::finalize(Handle<Unknown> handle, void* context)
+WeakHandleOwner::FinalizeResult Heap::CFinalizerOwner::finalize(Handle<Unknown> handle, void* context)
 {
-    HandleSlot slot = handle.slot();
     CFinalizer finalizer = std::bit_cast<CFinalizer>(context);
-    finalizer(slot->asCell());
-    WeakSet::deallocate(WeakImpl::asWeakImpl(slot));
+    finalizer(handle.get().asCell());
+    return FinalizeResult::DeallocateImpl;
 }
 
-void Heap::LambdaFinalizerOwner::finalize(Handle<Unknown> handle, void* context)
+WeakHandleOwner::FinalizeResult Heap::LambdaFinalizerOwner::finalize(Handle<Unknown> handle, void* context)
 {
     auto finalizer = WTF::adopt(static_cast<LambdaFinalizer::Impl*>(context));
-    HandleSlot slot = handle.slot();
-    finalizer(slot->asCell());
-    WeakSet::deallocate(WeakImpl::asWeakImpl(slot));
+    finalizer(handle.get().asCell());
+    return FinalizeResult::DeallocateImpl;
 }
 
 void Heap::collectNowFullIfNotDoneRecently(Synchronousness synchronousness)
@@ -2125,35 +2206,56 @@ bool Heap::shouldSweepSynchronously()
     return overCriticalMemoryThreshold() || Options::sweepSynchronously() || VM::isInMiniMode();
 }
 
-void Heap::addDetachedWeakBlock(WeakBlock* block)
+void Heap::addDetachedWeakBlock(Locker<Lock>& locker, WeakBlock* block)
 {
     RELEASE_ASSERT(!block->next() && !block->prev());
     ASSERT(&block->heap() == this);
-    block->setDetached();
+    block->setDetached(locker);
     m_detachedWeakBlocks.append(block);
 }
 
-void Heap::releaseDetachedWeakBlock(WeakBlock* block)
+void Heap::releaseDetachedWeakBlock(Locker<Lock>& locker, WeakBlock* block, IsConcurrent isConcurrent)
 {
     ASSERT(&block->heap() == this);
     m_detachedWeakBlocks.remove(block);
-    returnWeakBlockToPool(block);
+    returnWeakBlockToPool(locker, block, isConcurrent);
 }
 
-void Heap::returnWeakBlockToPool(WeakBlock* block)
+void Heap::returnWeakBlockToPool(Locker<Lock>& locker, WeakBlock* block, IsConcurrent isConcurrent)
 {
-    RELEASE_ASSERT(!block->next() && !block->prev());
     ASSERT(&block->heap() == this);
     ASSERT(block->isEmpty());
 
-    if (m_pooledWeakBlockCount >= maxPooledWeakBlocks()) {
-        WeakBlock::destroy(*this, block);
-        return;
-    }
+    addWeakBlockToPool(locker, block);
 
-    block->setPooled();
+    // Destroying a block updates the mutator's block accounting, so a concurrent caller can leave the
+    // pool over its limit for the mutator to trim here. Concurrent markers read Weak<>s without a lock
+    // (e.g. SlotVisitor::append(const Weak<T>&)), so one may still hold a WeakImpl* into a pooled
+    // block; trimPooledWeakBlocksAfterMarking() trims once they have stopped.
+    if (isConcurrent == IsConcurrent::No && !m_objectSpace.isMarking())
+        trimWeakBlockPool();
+}
+
+void Heap::trimWeakBlockPool()
+{
+    unsigned maxPooled = maxPooledWeakBlocks();
+    while (m_pooledWeakBlockCount > maxPooled)
+        WeakBlock::destroy(*this, takeWeakBlockFromPool());
+}
+
+void Heap::addWeakBlockToPool(Locker<Lock>& locker, WeakBlock* block)
+{
+    RELEASE_ASSERT(!block->next() && !block->prev());
+    block->setPooled(locker);
     m_pooledWeakBlocks.push(block);
     ++m_pooledWeakBlockCount;
+}
+
+void Heap::trimPooledWeakBlocksAfterMarking()
+{
+    ASSERT(isInPhase(CollectorPhase::End));
+    Locker locker { m_weakBlockLock };
+    trimWeakBlockPool();
 }
 
 unsigned Heap::maxPooledWeakBlocks()
@@ -2256,6 +2358,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
 
     if (!m_isSafeToCollect)
         return;
+    assertIsAccessHolder();
 
     switch (mutatorState()) {
     case MutatorState::Running:
@@ -2388,7 +2491,7 @@ void Heap::didFreeBlock(size_t capacity)
 #if ENABLE(SAMPLING_PROFILER)
 constexpr bool samplingProfilerSupported = true;
 template<typename Visitor>
-static ALWAYS_INLINE void visitSamplingProfiler(VM& vm, Visitor& visitor)
+static ALWAYS_INLINE void visitSamplingProfiler(VM& vm, Visitor& visitor) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole)
 {
     SamplingProfiler* samplingProfiler = vm.samplingProfiler();
     if (samplingProfiler) [[unlikely]] {
@@ -2401,7 +2504,7 @@ static ALWAYS_INLINE void visitSamplingProfiler(VM& vm, Visitor& visitor)
 };
 #else
 constexpr bool samplingProfilerSupported = false;
-static UNUSED_FUNCTION void visitSamplingProfiler(VM&, AbstractSlotVisitor&) { };
+static UNUSED_FUNCTION void visitSamplingProfiler(VM&, AbstractSlotVisitor&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole) { };
 #endif
 
 Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
@@ -2422,6 +2525,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 return;
             
             TimingScope preConvergenceTimingScope(*this, "Constraint: conservative scan"_s);
+            m_collector->assertIsMarkerWithWorldStopped();
             m_objectSpace.prepareForConservativeScan();
             m_jitStubRoutines->prepareForConservativeScan();
 
@@ -2431,7 +2535,6 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 // If we tried to scan while not under a safepoint we could stop a thread that's in the process of calling
                 // one of the callees we are looking for.
                 // FIXME: Should we have two constraints for this? One for concurrent and one under safepoint at the bitter end.
-                ASSERT(worldIsStopped());
                 ConservativeRoots conservativeRoots(*this);
 
                 gatherStackRoots(conservativeRoots);
@@ -2463,6 +2566,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "Msr"_s, "Misc Small Roots"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             VM& vm = this->vm();
 #if JSC_OBJC_API_ENABLED
             {
@@ -2507,6 +2611,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "Sh"_s, "Strong Handles"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongHandles);
             m_strongSet.visitAggregate(visitor);
             vm().visitAggregate(visitor);
@@ -2518,6 +2623,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "D"_s, "Debugger"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Debugger);
 
             VM& vm = this->vm();
@@ -2537,6 +2643,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "Ws"_s, "Weak Sets"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakSets);
             RefPtr<SharedTask<void(decltype(visitor)&)>> task = m_objectSpace.forEachWeakInParallel<decltype(visitor)>(visitor);
             visitor.addParallelConstraintTask(WTF::move(task));
@@ -2548,6 +2655,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "O"_s, "Output"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             auto callOutputConstraint = [] (auto& visitor, HeapCell* heapCell, HeapCell::Kind) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
                 JSCell* cell = static_cast<JSCell*>(heapCell);
@@ -2591,13 +2699,15 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             IsoSubspace* subspace = m_pinballCompletionSpace.get();
             if (!subspace)
                 return;
-            ASSERT(worldIsStopped());
+            m_collector->assertIsMarkerWithWorldStopped();
             // ConservativeRoots gathering requires an up-to-date precise allocations snapshot.
             m_objectSpace.prepareForConservativeScan();
             // FIXME: Add a second CellState for PinballCompletion so we can skip
             // pinballs whose conservative roots have already been gathered this cycle.
             ConservativeRoots conservativeRoots(*this);
             subspace->forEachMarkedCell([&](HeapCell* cell, HeapCell::Kind) {
+                // For thread-safety analysis, which does not carry the capability asserted above into this lambda.
+                m_collector->assertIsMarkerWithWorldStopped();
                 auto* pinball = uncheckedDowncast<PinballCompletion>(static_cast<JSCell*>(cell));
                 pinball->gatherConservativeRoots(conservativeRoots);
             });
@@ -2614,6 +2724,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
         constraints.append(makeUnique<SimpleMarkingConstraint>(
             "Jw"_s, "JIT Worklist"_s,
             MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+                m_collector->assertIsMarkerWithWorldStopped();
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::JITWorkList);
 
                 ASSERT_IMPLIES(vm().numberOfActiveJITPlans(), m_collector->m_isCompilerThreadsSuspended);
@@ -2639,6 +2750,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "Cb"_s, "CodeBlocks"_s,
         MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+            m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::CodeBlocks);
             iterateExecutingAndCompilingCodeBlocksWithoutHoldingLocks(visitor,
                 [&] (CodeBlock* codeBlock) {
@@ -2663,6 +2775,7 @@ void Heap::addMarkingConstraint(std::unique_ptr<MarkingConstraint> constraint)
     if (!Options::useGC()) [[unlikely]]
         return;
     ASSERT(m_isSafeToCollect);
+    assertIsAccessHolder();
     waitForMembershipChange(m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::AddConstraint, this, WTF::move(constraint) }));
 }
 
@@ -2694,6 +2807,7 @@ void Heap::preventCollection() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     if (!m_isSafeToCollect)
         return;
+    assertIsAccessHolder();
     
     // Stops the collectContinuously thread from starting a collection. Unlocked by allowCollection(),
     // see PreventCollectionScope.
@@ -2871,6 +2985,10 @@ void Heap::releaseUnmarkedWasmCallees()
     // Realistically, this is probably not needed, since we're essentially guarenteed to make a syscall
     // that will syncronize the instruction cache during GC. That said, this happens so infrequently it's
     // better to just have the code be clear.
+    //
+    // Note that this fence only covers callsites that were already repatched but might not be visible
+    // here yet. It does not keep live Callee from holding a not yet repatched direct call to
+    // the code about to freed.
     if (!wasmCalleesToRelease.isEmpty())
         WTF::crossModifyingCodeFence();
 

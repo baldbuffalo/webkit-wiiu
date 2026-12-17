@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUBindGroupEntry.h"
 #include "WebGPUIdentifier.h"
@@ -36,10 +36,10 @@
 namespace WebKit::WebGPU {
 
 struct BindGroupDescriptor : public ObjectDescriptorBase {
-    WebGPUIdentifier bindGroupLayout;
+    WebGPUBindGroupLayoutIdentifier bindGroupLayout;
     Vector<BindGroupEntry> entries;
 };
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

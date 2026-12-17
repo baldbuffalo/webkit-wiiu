@@ -25,13 +25,12 @@
 
 #pragma once
 
-#include <wtf/CheckedPtr.h>
-#include <wtf/text/SymbolRegistry.h>
 #include <wtf/text/UniquedStringImpl.h>
 
 namespace WTF {
 
 class RegisteredSymbolImpl;
+class SymbolRegistry;
 
 // SymbolImpl is used to represent the symbol string impl.
 // It is uniqued string impl, but is not registered in Atomic String tables, so it's not atomic.
@@ -48,11 +47,9 @@ public:
     bool isRegistered() const { return m_flags & s_flagIsRegistered; }
     bool isPrivate() const { return m_flags & s_flagIsPrivate; }
 
-    SymbolRegistry* symbolRegistry() const;
-
     RegisteredSymbolImpl* asRegisteredSymbolImpl();
 
-    WTF_EXPORT_PRIVATE static Ref<SymbolImpl> LEGACY_NODELETE createNullSymbol();
+    NODELETE WTF_EXPORT_PRIVATE static Ref<SymbolImpl> createNullSymbol();
     WTF_EXPORT_PRIVATE static Ref<SymbolImpl> create(StringImpl& rep);
 
     class StaticSymbolImpl final : private StringImplShape {
@@ -71,7 +68,7 @@ public:
     };
 
 protected:
-    WTF_EXPORT_PRIVATE static unsigned LEGACY_NODELETE nextHashForSymbol();
+    NODELETE WTF_EXPORT_PRIVATE static unsigned nextHashForSymbol();
 
     friend class StringImpl;
 
@@ -85,7 +82,7 @@ protected:
     SUPPRESS_UNCOUNTED_MEMBER StringImpl* m_owner;
     unsigned m_hashForSymbolShiftedWithFlagCount;
     Flags m_flags { s_flagDefault };
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 static_assert(sizeof(SymbolImpl) == sizeof(SymbolImpl::StaticSymbolImpl));
 
 inline constexpr SymbolImpl::StaticSymbolImpl::StaticSymbolImpl(ASCIILiteral literal, Flags flags)
@@ -110,7 +107,7 @@ public:
 private:
     PrivateSymbolImpl(std::span<const Latin1Character>, Ref<StringImpl>&&);
     PrivateSymbolImpl(std::span<const char16_t>, Ref<StringImpl>&&);
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 class RegisteredSymbolImpl final : public SymbolImpl {
 private:
@@ -118,17 +115,11 @@ private:
     friend class SymbolImpl;
     friend class SymbolRegistry;
 
-    SymbolRegistry* symbolRegistry() const LIFETIME_BOUND { return m_symbolRegistry.get(); }
-    void clearSymbolRegistry() { m_symbolRegistry = nullptr; }
+    static Ref<RegisteredSymbolImpl> create(StringImpl& rep, unsigned hash, Flags = s_flagIsRegistered);
 
-    static Ref<RegisteredSymbolImpl> create(StringImpl& rep, SymbolRegistry&);
-    static Ref<RegisteredSymbolImpl> createPrivate(StringImpl& rep, SymbolRegistry&);
-
-    RegisteredSymbolImpl(std::span<const Latin1Character>, Ref<StringImpl>&&, SymbolRegistry&, Flags = s_flagIsRegistered);
-    RegisteredSymbolImpl(std::span<const char16_t>, Ref<StringImpl>&&, SymbolRegistry&, Flags = s_flagIsRegistered);
-
-    CheckedPtr<SymbolRegistry> m_symbolRegistry;
-};
+    RegisteredSymbolImpl(std::span<const Latin1Character>, Ref<StringImpl>&&, Flags = s_flagIsRegistered);
+    RegisteredSymbolImpl(std::span<const char16_t>, Ref<StringImpl>&&, Flags = s_flagIsRegistered);
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 } // namespace WTF
 
@@ -138,6 +129,7 @@ SPECIALIZE_TYPE_TRAITS_END()
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WTF::RegisteredSymbolImpl)
     static bool isType(const WTF::SymbolImpl& symbol) { return symbol.isRegistered(); }
+    static bool isType(const WTF::StringImpl& impl) { return impl.isSymbol() && uncheckedDowncast<WTF::SymbolImpl>(impl).isRegistered(); }
 SPECIALIZE_TYPE_TRAITS_END()
 
 namespace WTF {
@@ -156,16 +148,9 @@ inline unsigned StringImpl::existingSymbolAwareHash() const
     return existingHash();
 }
 
-inline SymbolRegistry* SymbolImpl::symbolRegistry() const
-{
-    if (isRegistered())
-        return uncheckedDowncast<RegisteredSymbolImpl>(this)->symbolRegistry();
-    return nullptr;
-}
-
 inline RegisteredSymbolImpl* SymbolImpl::asRegisteredSymbolImpl()
 {
-    ASSERT(isRegistered());
+    RELEASE_ASSERT(isRegistered());
     return uncheckedDowncast<RegisteredSymbolImpl>(this);
 }
 

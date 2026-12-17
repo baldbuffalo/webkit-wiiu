@@ -33,6 +33,7 @@
 #include <JavaScriptCore/StrongInlines.h>
 #include <JavaScriptCore/Weak.h>
 #include <JavaScriptCore/WeakInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Ref.h>
@@ -47,7 +48,7 @@ namespace JSC::Bindings {
 
 using RootObjectSet = HashSet<RootObject*>;
 
-static RootObjectSet& LEGACY_NODELETE rootObjectSet()
+NODELETE static RootObjectSet& rootObjectSet()
 {
     static NeverDestroyed<RootObjectSet> staticRootObjectSet;
     return staticRootObjectSet;
@@ -106,7 +107,7 @@ void RootObject::invalidate()
     {
         // Get the objects from the keys; the values might be nulled.
         // Safe because finalized runtime objects are removed from m_runtimeObjects by RootObject::finalize.
-        for (RuntimeObject* runtimeObject : m_runtimeObjects.keys())
+        for (RuntimeObject* runtimeObject : borrow(m_runtimeObjects).keys())
             runtimeObject->invalidate();
 
         m_runtimeObjects.clear();
@@ -194,7 +195,7 @@ void RootObject::removeRuntimeObject(RuntimeObject* object)
     weakRemove(m_runtimeObjects, object, object);
 }
 
-void RootObject::finalize(JSC::Handle<JSC::Unknown> handle, void*)
+JSC::WeakHandleOwner::FinalizeResult RootObject::finalize(JSC::Handle<JSC::Unknown> handle, void*)
 {
     // Cannot call jsCast() during weak reference finalization.
     SUPPRESS_MEMORY_UNSAFE_CAST auto* object = static_cast<RuntimeObject*>(handle.slot()->asCell());
@@ -202,6 +203,7 @@ void RootObject::finalize(JSC::Handle<JSC::Unknown> handle, void*)
     Ref<RootObject> protectedThis(*this);
     object->invalidate();
     weakRemove(m_runtimeObjects, object, object);
+    return FinalizeResult::KeepImpl;
 }
 
 } // namespace JSC::Bindings

@@ -40,6 +40,7 @@
 #include <WebCore/PublicSuffixStore.h>
 #include <WebCore/ReferrerPolicy.h>
 #include <WebCore/ResourceRequest.h>
+#include <WebCore/ResourceResponse.h>
 #include <WebCore/ShouldTreatAsContinuingLoad.h>
 #include <WebCore/SubstituteData.h>
 #include <wtf/MonotonicTime.h>
@@ -61,6 +62,7 @@ struct LoadParameters {
     std::optional<WebCore::FrameIdentifier> frameIdentifier;
 
     WebCore::ResourceRequest request;
+    WebCore::ResourceResponse redirectResponseForInspector;
     SandboxExtension::Handle sandboxExtensionHandle;
 
     RefPtr<WebCore::SharedBuffer> data;
@@ -70,6 +72,8 @@ struct LoadParameters {
     String baseURLString;
     String unreachableURLString;
     String provisionalLoadErrorURLString;
+    RefPtr<FrameState> provisionalLoadErrorHistoryItem;
+    std::optional<WebCore::FrameLoadType> provisionalLoadErrorLoadType;
 
     std::optional<WebsitePoliciesData> websitePolicies;
     std::optional<FrameInfoData> originatingFrame;
@@ -79,6 +83,7 @@ struct LoadParameters {
     UserData userData;
     WebCore::LockHistory lockHistory { WebCore::LockHistory::No };
     WebCore::LockBackForwardList lockBackForwardList { WebCore::LockBackForwardList::No };
+    RefPtr<FrameState> currentHistoryItemForReattach;
     WebCore::NavigationHistoryBehavior navigationHistoryBehavior { WebCore::NavigationHistoryBehavior::Auto };
     WebCore::ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded { WebCore::ReplaceIfNotCompletelyLoaded::No };
     WebCore::SubstituteData::SessionHistoryVisibility sessionHistoryVisibility { WebCore::SubstituteData::SessionHistoryVisibility::Visible };
@@ -96,11 +101,13 @@ struct LoadParameters {
 #endif
     bool isRequestFromClientOrUserInput { false };
     bool hasCrossOriginRedirect { false };
+    WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL { WebCore::AllowFragmentNavigationToCurrentURL::No };
     bool hadUserGesture { false };
     WebCore::NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior { WebCore::NavigationUpgradeToHTTPSBehavior::BasedOnPolicy };
     bool isHandledByAboutSchemeHandler { false };
     bool isHistoryItemNavigation { false };
     bool shouldConsiderEnhancedSecurityForInsecureResponse { false };
+    bool contentExtensionsDisabledByReload { false };
 
     std::optional<OptionSet<WebCore::AdvancedPrivacyProtections>> advancedPrivacyProtections;
     uint64_t requiredCookiesVersion { 0 };

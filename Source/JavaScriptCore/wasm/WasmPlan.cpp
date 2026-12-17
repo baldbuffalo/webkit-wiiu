@@ -37,7 +37,7 @@
 #include <wtf/StringPrintStream.h>
 #include <wtf/SystemTracing.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmPlanInternal {
 static constexpr bool verbose = false;
@@ -72,6 +72,13 @@ bool Plan::addCompletionTaskIfNecessary(VM& vm, CompletionTask&& task)
         return true;
     }
     return false;
+}
+
+void Plan::runSynchronously()
+{
+    while (hasWork())
+        work();
+    waitForCompletion();
 }
 
 void Plan::waitForCompletion()
@@ -175,6 +182,6 @@ void Plan::endCompilerSignpost(const Callee& callee) const
     endCompilerSignpost(callee.compilationMode(), callee.index());
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

@@ -45,6 +45,7 @@
 #import "TextCheckingHelper.h"
 #import "TextDecorationPainter.h"
 #import "TextIterator.h"
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -168,7 +169,7 @@ bool AccessibilityObject::caretBrowsingEnabled() const
 
 void AccessibilityObject::setCaretBrowsingEnabled(bool on)
 {
-    auto* frame = this->frame();
+    RefPtr frame = this->frame();
     if (!frame)
         return;
     frame->settings().setCaretBrowsingEnabled(on);
@@ -426,8 +427,8 @@ static void attributedStringSetCompositionAttributes(NSMutableAttributedString *
     auto scope = makeRangeSelectingNodeContents(node);
     auto textRange = characterRange(scope, textSimpleRange);
 
-    auto& annotations = editor->customCompositionAnnotations();
-    if (auto it = annotations.find(NSTextCompletionAttributeName); it != annotations.end()) {
+    Borrow annotations { editor->customCompositionAnnotations() };
+    if (auto it = annotations->find(NSTextCompletionAttributeName); it != annotations->end()) {
         for (auto& annotationRange : it->value) {
             auto intersectionRange = NSIntersectionRange(textRange, annotationRange);
             if (intersectionRange.length) {
@@ -458,6 +459,9 @@ void attributedStringSetSpelling(NSMutableAttributedString *attrString, Node& no
     Ref document = node.document();
     RefPtr frame = document->frame();
     Ref editor = document->editor();
+    if (!editor->isSpellCheckingEnabledFor(&node))
+        return;
+
     if (unifiedTextCheckerEnabled(frame)) {
         // Check the spelling directly since document->markersForNode() does not store the misspelled marking when the cursor is in a word.
         auto* checker = editor->textChecker();
@@ -526,7 +530,8 @@ void AXRemoteFrame::initializePlatformElementWithRemoteToken(AccessibilityRemote
     RetainPtr wrapper = this->wrapper();
     if ([wrapper respondsToSelector:@selector(accessibilitySetPresenterProcessIdentifier:)])
         [(id)wrapper.get() accessibilitySetPresenterProcessIdentifier:processIdentifier];
-    m_remoteFramePlatformElement = adoptNS([[NSAccessibilityRemoteUIElement alloc] initWithRemoteToken:WTF::toNSData(token.bytes.span()).get()]);
+    // A failed bind yields an empty token. Drop the element rather than keep one bound to a process that may no longer host the frame.
+    m_remoteFramePlatformElement = token.bytes.isEmpty() ? nullptr : adoptNS([[NSAccessibilityRemoteUIElement alloc] initWithRemoteToken:WTF::toNSData(token.bytes.span()).get()]);
 
     if (CheckedPtr cache = axObjectCache())
         cache->onRemoteFrameInitialized(*this);

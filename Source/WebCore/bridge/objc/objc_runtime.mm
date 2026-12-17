@@ -42,8 +42,7 @@
 
 using namespace WebCore;
 
-namespace JSC {
-namespace Bindings {
+namespace JSC::Bindings {
 
 static JSC_DECLARE_HOST_FUNCTION(convertObjCFallbackObjectToPrimitive);
 
@@ -233,15 +232,14 @@ void ObjcFallbackObjectImp::finishCreation(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
-    putDirect(vm, vm.propertyNames->toPrimitiveSymbol,
+    putDirect(vm, JSC::Identifiers::toPrimitiveSymbol(),
         JSFunction::create(vm, globalObject, 0, "[Symbol.toPrimitive]"_s, convertObjCFallbackObjectToPrimitive, ImplementationVisibility::Public),
         static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 bool ObjcFallbackObjectImp::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
-    VM& vm = globalObject->vm();
-    if (propertyName.uid() == vm.propertyNames->toPrimitiveSymbol.impl())
+    if (propertyName.uid() == JSC::Identifiers::toPrimitiveSymbol().impl())
         return JSObject::getOwnPropertySlot(object, globalObject, propertyName, slot);
     // keep the prototype from getting called instead of just returning false
     slot.setUndefined();
@@ -337,5 +335,4 @@ JSC::GCClient::IsoSubspace* ObjcFallbackObjectImp::subspaceForImpl(JSC::VM& vm)
     return &downcast<JSVMClientData>(vm.clientData)->objcFallbackObjectImpSpace();
 }
 
-} // namespace Bindings
-} // namespace JSC
+} // namespace JSC::Bindings

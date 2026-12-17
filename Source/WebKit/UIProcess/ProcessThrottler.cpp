@@ -59,8 +59,9 @@ class ProcessThrottler::ProcessAssertionCache final : public CanMakeCheckedPtr<P
     WTF_MAKE_TZONE_ALLOCATED(ProcessThrottler::ProcessAssertionCache);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ProcessAssertionCache);
 public:
-    void add(Ref<ProcessAssertion>&& assertion)
+    void add(Ref<ProcessAssertion>&& assertionMoveIn)
     {
+        Ref assertion = WTF::move(assertionMoveIn);
         if (!m_isEnabled)
             return;
 
@@ -98,7 +99,7 @@ private:
             return adoptRef(*new CachedAssertion(cache, WTF::move(assertion)));
         }
 
-        bool LEGACY_NODELETE isValid() const { return m_assertion->isValid(); }
+        NODELETE bool isValid() const { return m_assertion->isValid(); }
         Ref<ProcessAssertion> release() { return m_assertion.releaseNonNull(); }
 
     private:
@@ -121,7 +122,7 @@ private:
         RunLoop::Timer m_expirationTimer;
     };
 
-    HashMap<ProcessAssertionType, Ref<CachedAssertion>, IntHash<ProcessAssertionType>, WTF::StrongEnumHashTraits<ProcessAssertionType>> m_entries;
+    HashMap<ProcessAssertionType, Ref<CachedAssertion>, IntHash<ProcessAssertionType>> m_entries;
     bool m_isEnabled { true };
 };
 
@@ -132,7 +133,7 @@ namespace WebKit {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ProcessThrottler::ProcessAssertionCache);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ProcessThrottler::ProcessAssertionCache::CachedAssertion);
 
-static uint64_t LEGACY_NODELETE generatePrepareToSuspendRequestID()
+NODELETE static uint64_t generatePrepareToSuspendRequestID()
 {
     static uint64_t prepareToSuspendRequestID = 0;
     return ++prepareToSuspendRequestID;
@@ -150,7 +151,7 @@ ProcessThrottler::ProcessThrottler(AuxiliaryProcessProxy& process, bool shouldTa
 
 ProcessThrottler::~ProcessThrottler()
 {
-    invalidateAllActivities();
+    invalidateAllActivities(ShouldNotifyProcess::No);
 }
 
 NEVER_INLINE static void crashDueToApplicationCallingMainThreadOnlyWebKitAPIFromBackgroundThread()
@@ -185,7 +186,7 @@ bool ProcessThrottler::addActivity(Activity& activity)
 
     if (!m_allowsActivities) {
         if (!activity.isQuietActivity())
-            PROCESSTHROTTLER_RELEASE_LOG("addActivity: not allowed to add %s activity %s", activity.isForeground() ? "foreground" : "background", activity.name().characters());
+            PROCESSTHROTTLER_RELEASE_LOG("addActivity: not allowed to add %s activity %s", activity.isForeground() ? "foreground" : "background", activity.name());
         return false;
     }
 
@@ -202,8 +203,8 @@ void ProcessThrottler::removeActivity(Activity& activity)
     assertIfCalledFromBackgroundThread();
 
     if (!m_allowsActivities) {
-        ASSERT(m_foregroundActivities.isEmptyIgnoringNullReferences());
-        ASSERT(m_backgroundActivities.isEmptyIgnoringNullReferences());
+        ASSERT(m_foregroundActivities.computeIsEmpty());
+        ASSERT(m_backgroundActivities.computeIsEmpty());
         return;
     }
 
@@ -219,16 +220,24 @@ void ProcessThrottler::removeActivity(Activity& activity)
     updateThrottleStateIfNeeded({ });
 }
 
-void ProcessThrottler::invalidateAllActivities()
+void ProcessThrottler::invalidateAllActivities(ShouldNotifyProcess shouldNotifyProcess)
 {
     assertIfCalledFromBackgroundThread();
 
     PROCESSTHROTTLER_RELEASE_LOG("invalidateAllActivities: BEGIN (foregroundActivityCount: %u, backgroundActivityCount: %u)", m_foregroundActivities.computeSize(), m_backgroundActivities.computeSize());
-    while (!m_foregroundActivities.isEmptyIgnoringNullReferences())
+    bool didInvalidateActivity = false;
+    while (!m_foregroundActivities.computeIsEmpty()) {
+        didInvalidateActivity = true;
         Ref { *m_foregroundActivities.begin() }->invalidate(ProcessThrottlerActivity::ForceEnableActivityLogging::Yes);
-    while (!m_backgroundActivities.isEmptyIgnoringNullReferences())
+    }
+    while (!m_backgroundActivities.computeIsEmpty()) {
+        didInvalidateActivity = true;
         Ref { *m_backgroundActivities.begin() }->invalidate(ProcessThrottlerActivity::ForceEnableActivityLogging::Yes);
+    }
     PROCESSTHROTTLER_RELEASE_LOG("invalidateAllActivities: END");
+
+    if (didInvalidateActivity && shouldNotifyProcess == ShouldNotifyProcess::Yes)
+        protect(m_process)->didInvalidateAllActivities();
 }
 
 void ProcessThrottler::invalidateAllActivitiesAndDropAssertion()
@@ -242,9 +251,9 @@ void ProcessThrottler::invalidateAllActivitiesAndDropAssertion()
 
 ProcessThrottleState ProcessThrottler::expectedThrottleState()
 {
-    if (!m_foregroundActivities.isEmptyIgnoringNullReferences())
+    if (!const_cast<const WeakHashSet<Activity>&>(m_foregroundActivities).computeIsEmpty())
         return ProcessThrottleState::Foreground;
-    if (!m_backgroundActivities.isEmptyIgnoringNullReferences())
+    if (!const_cast<const WeakHashSet<Activity>&>(m_backgroundActivities).computeIsEmpty())
         return ProcessThrottleState::Background;
     return ProcessThrottleState::Suspended;
 }
@@ -515,8 +524,8 @@ void ProcessThrottler::setAllowsActivities(bool allow)
         invalidateAllActivities();
     }
 
-    ASSERT(m_foregroundActivities.isEmptyIgnoringNullReferences());
-    ASSERT(m_backgroundActivities.isEmptyIgnoringNullReferences());
+    ASSERT(m_foregroundActivities.computeIsEmpty());
+    ASSERT(m_backgroundActivities.computeIsEmpty());
     m_allowsActivities = allow;
 }
 
@@ -533,6 +542,9 @@ void ProcessThrottler::setShouldBackgroundActivitiesUseIdleJetsamBand(bool shoul
 
 void ProcessThrottler::setShouldTakeNearSuspendedAssertion(bool shouldTakeNearSuspendedAssertion)
 {
+    if (m_shouldTakeNearSuspendedAssertion == shouldTakeNearSuspendedAssertion)
+        return;
+
     m_shouldTakeNearSuspendedAssertion = shouldTakeNearSuspendedAssertion;
     if (shouldTakeNearSuspendedAssertion) {
         if (!m_assertion && m_isConnectedToProcess) {
@@ -557,8 +569,14 @@ void ProcessThrottler::setShouldDropNearSuspendedAssertionAfterDelay(bool should
     if (shouldDropAfterDelay) {
         if (isHoldingNearSuspendedAssertion())
             m_dropNearSuspendedAssertionTimer.startOneShot(removeAllAssertionsTimeout);
-    } else
-        m_dropNearSuspendedAssertionTimer.stop();
+        return;
+    }
+
+    m_dropNearSuspendedAssertionTimer.stop();
+    if (m_shouldTakeNearSuspendedAssertion && !m_assertion && m_isConnectedToProcess && m_state == ProcessThrottleState::Suspended) {
+        PROCESSTHROTTLER_RELEASE_LOG("setShouldDropNearSuspendedAssertionAfterDelay: Taking near-suspended assertion");
+        setThrottleState(ProcessThrottleState::Suspended);
+    }
 }
 
 void ProcessThrottler::prepareToDropLastAssertionTimeoutTimerFired()
@@ -616,10 +634,7 @@ void ProcessThrottlerTimedActivity::setActivity(RefPtr<ProcessThrottlerTimedActi
 void ProcessThrottlerTimedActivity::activityTimedOut()
 {
     RELEASE_LOG(ProcessSuspension, "%p - ProcessThrottlerTimedActivity::activityTimedOut: %" PUBLIC_LOG_STRING " (timeout: %.f sec)", this, m_activity ? m_activity->name().characters() : "null", m_timeout.seconds());
-    // Use std::exchange to make sure that m_activity is in a good state when the underlying
-    // ProcessThrottlerActivity gets destroyed. This is important as destroying the activity runs code
-    // that may use / modify m_activity.
-    std::exchange(m_activity, nullptr);
+    m_activity = nullptr;
 }
 
 void ProcessThrottlerTimedActivity::updateTimer()
@@ -653,14 +668,14 @@ ProcessThrottlerActivity::ProcessThrottlerActivity(ProcessThrottler& throttler, 
     , m_type(type)
     , m_isQuietActivity(isQuiet)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     if (!throttler.addActivity(*this)) {
         m_throttler = nullptr;
         return;
     }
     if (!isQuietActivity()) {
         PROCESSTHROTTLER_ACTIVITY_RELEASE_LOG("Activity: Starting %" PUBLIC_LOG_STRING " activity / '%" PUBLIC_LOG_STRING "'",
-            type == ProcessThrottlerActivityType::Foreground ? "foreground" : "background", m_name.characters());
+            type == ProcessThrottlerActivityType::Foreground ? "foreground" : "background", m_name);
     }
 }
 
@@ -673,7 +688,7 @@ void ProcessThrottlerActivity::invalidate(ForceEnableActivityLogging forceEnable
 
     if (!isQuietActivity() || forceEnableActivityLogging == ForceEnableActivityLogging::Yes) {
         PROCESSTHROTTLER_ACTIVITY_RELEASE_LOG("invalidate: Ending %" PUBLIC_LOG_STRING " activity / '%" PUBLIC_LOG_STRING "'",
-            m_type == ProcessThrottlerActivityType::Foreground ? "foreground" : "background", m_name.characters());
+            m_type == ProcessThrottlerActivityType::Foreground ? "foreground" : "background", m_name);
     }
     throttler->removeActivity(*this);
     m_throttler = nullptr;
@@ -684,7 +699,7 @@ void ProcessThrottlerActivity::invalidate(ForceEnableActivityLogging forceEnable
 template <typename T>
 static void logActivityNames(WTF::TextStream& ts, ASCIILiteral description, const T& activities, bool& didLog)
 {
-    if (activities.isEmptyIgnoringNullReferences())
+    if (activities.computeIsEmpty())
         return;
 
     ts << (didLog ? ", "_s : ""_s) << description << ": "_s;

@@ -27,7 +27,9 @@
 
 #include "APIObject.h"
 #include "GeolocationIdentifier.h"
+#include <WebCore/AccuracyMode.h>
 #include <WebCore/RegistrableDomain.h>
+#include <optional>
 #include <wtf/Function.h>
 #include <wtf/WeakPtr.h>
 
@@ -43,12 +45,12 @@ public:
         return adoptRef(*new GeolocationPermissionRequestProxy(manager, geolocationID, process, WTF::move(registrableDomain)));
     }
 
-    void allow();
+    void allow(WebCore::AccuracyMode);
     void deny();
 
-    void LEGACY_NODELETE invalidate();
+    NODELETE void invalidate();
 
-    WebProcessProxy* LEGACY_NODELETE process() const;
+    NODELETE WebProcessProxy* process() const;
     const WebCore::RegistrableDomain& registrableDomain() const LIFETIME_BOUND { return m_registrableDomain; }
 
 private:
@@ -62,20 +64,20 @@ private:
 
 class GeolocationPermissionRequest : public API::ObjectImpl<API::Object::Type::GeolocationPermissionRequest> {
 public:
-    static Ref<GeolocationPermissionRequest> create(Function<void(bool)>&& completionHandler)
+    static Ref<GeolocationPermissionRequest> create(Function<void(std::optional<WebCore::AccuracyMode>)>&& completionHandler)
     {
         return adoptRef(*new GeolocationPermissionRequest(WTF::move(completionHandler)));
     }
     
-    void allow() { m_completionHandler(true); }
-    void deny() { m_completionHandler(false); }
+    void allow(WebCore::AccuracyMode grantedAccuracyMode = WebCore::AccuracyMode::Precise) { m_completionHandler(grantedAccuracyMode); }
+    void deny() { m_completionHandler(std::nullopt); }
 
 private:
-    GeolocationPermissionRequest(Function<void(bool)>&& completionHandler)
+    GeolocationPermissionRequest(Function<void(std::optional<WebCore::AccuracyMode>)>&& completionHandler)
         : m_completionHandler(WTF::move(completionHandler))
     { }
     
-    Function<void(bool)> m_completionHandler;
+    Function<void(std::optional<WebCore::AccuracyMode>)> m_completionHandler;
 };
 
 } // namespace WebKit

@@ -36,8 +36,8 @@
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/text/UTF8CStringView.h>
 
-// Same as gstinfo.h, but with the arguments converted by WTF_LOG_PRINTF_ARGS() so that call sites can pass a CString directly.
-// The identifier of GST_CAT_LEVEL_LOG_ID() is converted with logPrintfType() for the same reason.
+// Same as gstinfo.h, but with the arguments converted by WTF_LOG_PRINTF_ARGS() so that call sites can pass a string or a CString
+// directly. The identifier of GST_CAT_LEVEL_LOG_ID() is converted the same way.
 #ifndef GST_DISABLE_GST_DEBUG
 #undef GST_CAT_LEVEL_LOG
 #define GST_CAT_LEVEL_LOG(cat, level, object, format, ...) G_STMT_START { \
@@ -49,18 +49,18 @@
 #undef GST_CAT_LEVEL_LOG_ID
 #define GST_CAT_LEVEL_LOG_ID(cat, level, id, format, ...) G_STMT_START { \
     if (G_UNLIKELY(((level) <= GST_LEVEL_MAX) && ((level) <= _gst_debug_min))) \
-        gst_debug_log_id((cat), (level), __FILE__, GST_FUNCTION, __LINE__, WTF::logPrintfType(id), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
+        gst_debug_log_id((cat), (level), __FILE__, GST_FUNCTION, __LINE__, WTF_PRINTF_ARGUMENT(id), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
 } G_STMT_END
 #endif
 
 // For call sites that log on behalf of another location, so cannot use the GST_* macros above. The file,
-// function and identifier are converted with logPrintfType(), so either a typed string or __FILE__ works.
+// function and identifier are converted like the other arguments, so either a string or __FILE__ works.
 #define SAFE_GST_DEBUG_LOG(cat, level, file, function, line, object, format, ...) \
-    gst_debug_log((cat), (level), WTF::logPrintfType(file), WTF::logPrintfType(function), (line), (GObject*)(object), format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
+    gst_debug_log((cat), (level), WTF_PRINTF_ARGUMENT(file), WTF_PRINTF_ARGUMENT(function), (line), (GObject*)(object), format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
 
 #if GST_CHECK_VERSION(1, 22, 0)
 #define SAFE_GST_DEBUG_LOG_ID_LITERAL(cat, level, file, function, line, id, message) \
-    gst_debug_log_id_literal((cat), (level), WTF::logPrintfType(file), WTF::logPrintfType(function), (line), WTF::logPrintfType(id), WTF::logPrintfType(message))
+    gst_debug_log_id_literal((cat), (level), WTF_PRINTF_ARGUMENT(file), WTF_PRINTF_ARGUMENT(function), (line), WTF_PRINTF_ARGUMENT(id), WTF_PRINTF_ARGUMENT(message))
 #endif
 #endif
 
@@ -80,7 +80,7 @@ struct PlatformVideoColorSpace;
 using TrackID = uint64_t;
 
 template<typename MappedArg>
-using TrackIDHashMap = HashMap<TrackID, MappedArg, WTF::IntHash<TrackID>, WTF::UnsignedWithZeroKeyHashTraits<TrackID>>;
+using TrackIDHashMap = HashMap<TrackID, MappedArg>;
 
 #if !GST_CHECK_VERSION(1, 27, 90)
 inline bool gst_check_version(guint major, guint minor, guint micro)
@@ -125,7 +125,6 @@ bool doCapsHaveType(const GstCaps*, ASCIILiteral);
 bool areEncryptedCaps(const GstCaps*);
 Vector<String> extractGStreamerOptionsFromCommandLine();
 void setGStreamerOptionsFromUIProcess(Vector<String>&&);
-bool ensureGStreamerInitializedNonWebProcess();
 bool ensureGStreamerInitialized();
 void registerWebKitGStreamerElements();
 void registerWebKitGStreamerVideoEncoder();
@@ -289,7 +288,7 @@ private:
 
     GstVideoFrame m_frame;
     GstVideoAlignment m_alignment;
-    std::array<size_t, GST_VIDEO_MAX_PLANES> m_planeSizes { };
+    std::array<size_t, GST_VIDEO_MAX_PLANES> m_planeHeights { };
 #if USE(GSTREAMER_GL)
     bool m_needsCPUSync { false };
 #endif
@@ -306,7 +305,7 @@ public:
     GstAudioBuffer* get();
     GstAudioInfo* info();
 
-    template<typename T> Vector<std::span<T>> samples(size_t offset) const;
+    template<typename T> Vector<Vector<T>> samples(size_t frameOffset) const;
 
     explicit operator bool() const { return m_isValid; }
 
@@ -326,6 +325,16 @@ bool gstElementFactoryEquals(GstElement*, ASCIILiteral name);
 
 GstElement* createAutoAudioSink(const String& role);
 GstElement* createPlatformAudioSink(const String& role, const String& deviceId = { }, const GRefPtr<GstDevice>& = { });
+
+#if ENABLE(MEDIA_STREAM)
+// Resolves an audio output device ID ("default" or an existing persistent ID)
+// to its actual persistent ID and matching GstDevice.
+std::pair<String, GRefPtr<GstDevice>> gstResolveAudioOutputDevice(const String& deviceId);
+// Reconfigures an existing audio sink element (recursing into bins)
+// to use the given GstDevice as its output audio device.
+// Returns true if the sink was correctly reconfigured.
+bool gstApplyAudioSinkDevice(GstElement* audioSink, const GRefPtr<GstDevice>&, const String& deviceId);
+#endif
 
 bool webkitGstSetElementStateSynchronously(GstElement*, GstState, NOESCAPE const Function<bool(GstMessage*)>& = [](GstMessage*) -> bool {
     return true;
@@ -385,6 +394,9 @@ bool gstObjectHasProperty(GstElement*, ASCIILiteral name);
 bool gstObjectHasProperty(GstPad*, ASCIILiteral name);
 
 bool gstElementMatchesFactoryAndHasProperty(GstElement*, ASCIILiteral factoryNamePattern, ASCIILiteral propertyName);
+
+// Descends into nested bins and returns the sink found there, or the innermost bin when it has no sink.
+GRefPtr<GstElement> gstElementFindInnermostSink(GstElement*);
 
 GRefPtr<GstBuffer> wrapSpanData(const std::span<const uint8_t>&);
 GRefPtr<GstBuffer> wrapSharedBuffer(Ref<SharedBuffer>&&);

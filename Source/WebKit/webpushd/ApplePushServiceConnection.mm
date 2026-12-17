@@ -28,6 +28,7 @@
 
 #if HAVE(APPLE_PUSH_SERVICE_URL_TOKEN_SUPPORT)
 
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/WeakPtr.h>
@@ -51,7 +52,7 @@
 - (void)connection:(APSConnection *)connection didReceivePublicToken:(NSData *)publicToken
 {
     UNUSED_PARAM(connection);
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     if (RefPtr connection = _connection.get(); connection && publicToken.length)
         connection->didReceivePublicToken(makeVector(publicToken));
@@ -60,7 +61,7 @@
 - (void)connection:(APSConnection *)connection didReceiveIncomingMessage:(APSIncomingMessage *)message
 {
     UNUSED_PARAM(connection);
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     if (RefPtr connection = _connection.get())
         connection->didReceivePushMessage(retainPtr(message.topic).get(), retainPtr(message.userInfo).get());
@@ -72,7 +73,7 @@ namespace WebPushD {
 
 ApplePushServiceConnection::ApplePushServiceConnection(const String& incomingPushServiceName)
 {
-    lazyInitialize(m_connection, adoptNS([[APSConnection alloc] initWithEnvironmentName:APSEnvironmentProduction namedDelegatePort:incomingPushServiceName.createNSString().get() queue:mainDispatchQueueSingleton()]));
+    lazyInitialize(m_connection, adoptNS([[APSConnection alloc] initWithEnvironmentName:PAL::APSEnvironmentProduction namedDelegatePort:incomingPushServiceName.createNSString().get() queue:mainDispatchQueueSingleton()]));
     RetainPtr delegate = adoptNS([[_WKAPSConnectionDelegate alloc] initWithConnection:this]);
     lazyInitialize(m_delegate, RetainPtr { delegate });
     [m_connection setDelegate:delegate.get()];
@@ -90,7 +91,7 @@ static RetainPtr<APSURLTokenInfo> makeTokenInfo(const String& topic, const Vecto
 
 void ApplePushServiceConnection::subscribe(const String& topic, const Vector<uint8_t>& vapidPublicKey, SubscribeHandler&& subscribeHandler)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     // Stash the completion handler away and look it up by id so that we can ensure it gets destructed on the main thread. If we move the handler and capture it in the Obj-C block, it might get destructed on a secondary thread since this completion block moves between different dispatch queues in the APS implementation.
     auto identifier = ++m_handlerIdentifier;
@@ -108,7 +109,7 @@ void ApplePushServiceConnection::subscribe(const String& topic, const Vector<uin
 
 void ApplePushServiceConnection::unsubscribe(const String& topic, const Vector<uint8_t>& vapidPublicKey, UnsubscribeHandler&& unsubscribeHandler)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     // See subscribe for why we stash the handler into a map.
     auto identifier = ++m_handlerIdentifier;

@@ -60,8 +60,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ExecutionHandler);
 
@@ -515,7 +514,7 @@ bool ExecutionHandler::stepAtBytecode(Locker<Lock>& locker, DebugState* state)
         setStepBreakpoint(currentPC + 1);
         break;
     case End:
-        if (currentPC != stopData.callee->bytecodeEnd()) {
+        if (currentPC + 1 != stopData.callee->bytecodeEnd()) {
             setStepBreakpoint(currentPC + 1);
             break;
         }
@@ -613,7 +612,7 @@ void ExecutionHandler::setStepIntoBreakpointForThrow(VM& throwVM)
         RefPtr catchCallee = downcast<IPIntCallee>(wasmCallee.get());
         ASSERT(std::holds_alternative<uintptr_t>(throwVM.targetInterpreterPCForThrow));
         uintptr_t handlerOffset = std::get<uintptr_t>(throwVM.targetInterpreterPCForThrow);
-        const uint8_t* handlerPC = catchCallee->bytecode() + handlerOffset;
+        const uint8_t* handlerPC = catchCallee->bytecodeStart() + handlerOffset;
 
         if (m_breakpointManager->originalOpcodeAt(handlerPC) == Wasm::OpType::TryTable && throwVM.targetInterpreterMetadataPCForThrow) {
             const uint8_t* metadataPtr = catchCallee->metadata() + throwVM.targetInterpreterMetadataPCForThrow;
@@ -633,7 +632,7 @@ void ExecutionHandler::setStepIntoBreakpointForThrow(VM& throwVM)
 template<DebugStopReason reason>
 void ExecutionHandler::setOneTimeBreakpointAtEntry(IPIntCallee* callee, const ModuleInformation& owner)
 {
-    m_breakpointManager->setOneTimeBreakpoint<reason>(owner, const_cast<uint8_t*>(callee->bytecode()));
+    m_breakpointManager->setOneTimeBreakpoint<reason>(owner, const_cast<uint8_t*>(callee->firstOpcode()));
 }
 
 bool ExecutionHandler::requireModuleAddress(VirtualAddress address)
@@ -772,7 +771,7 @@ void ExecutionHandler::handleThreadStopInfo(StringView packet)
     sendStopReplyForThread(locker, *vmId);
 }
 
-static uint64_t LEGACY_NODELETE getStopPC(const DebugState& state)
+NODELETE static uint64_t getStopPC(const DebugState& state)
 {
     if (state.isStoppedAtSystemCall())
         return VirtualAddress(VirtualAddress::INVALID_BASE).value();
@@ -941,7 +940,7 @@ void ExecutionHandler::sendReplyImpl(AbstractLocker&, StringView reply) WTF_REQU
     }
 #endif
 
-    auto packetData = packet.utf8();
+    auto packetData = makeUTF8CString(packet);
     auto packetBytes = packetData.span();
     int sent = static_cast<int>(send(m_debugServer.m_clientSocket, packetBytes.data(), packetBytes.size(), 0));
     if (sent < 0)
@@ -1024,8 +1023,7 @@ String ExecutionHandler::callStackStringFor(uint64_t vmId)
     return toNativeEndianHex(pc);
 }
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

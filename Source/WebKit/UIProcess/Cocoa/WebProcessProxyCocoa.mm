@@ -28,9 +28,7 @@
 #include <WebCore/ServiceWorkerTypes.h>
 
 #import "AccessibilitySupportSPI.h"
-#import "CodeSigning.h"
 #import "CoreIPCAuditToken.h"
-#import "DefaultWebBrowserChecks.h"
 #import "Logging.h"
 #import "MemoryFootprintMonitor.h"
 #import "SandboxUtilities.h"
@@ -47,6 +45,7 @@
 #import <pal/Logging.h>
 #import <pal/spi/ios/MobileGestaltSPI.h>
 #import <sys/sysctl.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/Scope.h>
@@ -89,6 +88,10 @@
 #import "TCCSoftLink.h"
 #endif
 
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebProcessProxyCocoaAdditionsBefore.mm>)
+#import <WebKitAdditions/WebProcessProxyCocoaAdditionsBefore.mm>
+#endif
+
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, connection())
 #define MESSAGE_CHECK_URL(url) MESSAGE_CHECK_BASE(checkURLReceivedFromWebProcess(url), connection())
 
@@ -112,9 +115,9 @@ const MemoryCompactLookupOnlyRobinHoodHashSet<String>& WebProcessProxy::platform
     return platformPathsWithAssumedReadAccess;
 }
 
-static Vector<String>& LEGACY_NODELETE mediaTypeCache()
+NODELETE static Vector<String>& mediaTypeCache()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     static NeverDestroyed<Vector<String>> typeCache;
     return typeCache;
 }
@@ -219,14 +222,47 @@ void WebProcessProxy::unblockAccessibilityServerIfNeeded()
 }
 
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-void WebProcessProxy::isAXAuthenticated(CoreIPCAuditToken&& auditToken, CompletionHandler<void(bool)>&& completionHandler)
+// The decision is opaque to WebKit: web content processes hand it to HIServices, so WebKitAdditions defines its values.
+static uint32_t axAuthenticationDecision(bool allowed)
 {
-    if (processPool().allowAXAuthenticationForTesting()) {
-        completionHandler(true);
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    return axAuthenticationDecisionForAllowedAdditions(allowed);
+#else
+    return allowed;
+#endif
+}
+
+void WebProcessProxy::requestAXAuthenticationDecision(CoreIPCAuditToken&& requester, CompletionHandler<void(uint32_t)>&& completionHandler)
+{
+    switch (processPool().axAuthenticationTestingMode()) {
+    case WebProcessPool::AXAuthenticationTestingMode::Default:
+        break;
+    case WebProcessPool::AXAuthenticationTestingMode::Allow:
+        completionHandler(axAuthenticationDecision(true));
+        return;
+    case WebProcessPool::AXAuthenticationTestingMode::Deny:
+        completionHandler(axAuthenticationDecision(false));
         return;
     }
-    auto authenticated = TCCAccessCheckAuditToken(get_TCC_kTCCServiceAccessibilitySingleton(), auditToken.auditToken(), nullptr);
-    completionHandler(authenticated);
+
+    // The requester's audit token comes from the web content process, which mustn't be able to grant itself access.
+    auto requesterPID = pidFromAuditToken(requester.auditToken());
+    if (!requesterPID || requesterPID == processID()) {
+        completionHandler(axAuthenticationDecision(false));
+        return;
+    }
+
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    if (auto server = auditToken()) {
+        if (auto decision = axAuthenticationDecisionForRequesterAdditions(requester.auditToken(), *server)) {
+            completionHandler(*decision);
+            return;
+        }
+    }
+#endif
+
+    bool authenticated = TCCAccessCheckAuditToken(get_TCC_kTCCServiceAccessibilitySingleton(), requester.auditToken(), nullptr);
+    completionHandler(axAuthenticationDecision(authenticated));
 }
 #endif
 
@@ -234,7 +270,7 @@ void WebProcessProxy::isAXAuthenticated(CoreIPCAuditToken&& auditToken, Completi
 void WebProcessProxy::hardwareConsoleStateChanged()
 {
     m_isConnectedToHardwareConsole = WindowServerConnection::singleton().hardwareConsoleState() == WindowServerConnection::HardwareConsoleState::Connected;
-    for (const auto& page : m_pageMap.values())
+    for (const auto& page : borrow(m_pageMap).values())
         page->activityStateDidChange(WebCore::ActivityState::IsConnectedToHardwareConsole);
 }
 #endif
@@ -256,36 +292,6 @@ void WebProcessProxy::sendAudioComponentRegistrations()
 }
 #endif
 
-bool WebProcessProxy::messageSourceIsValidWebContentProcess()
-{
-    if (!hasConnection()) {
-        ASSERT_NOT_REACHED();
-        return false;
-    }
-
-#if USE(APPLE_INTERNAL_SDK)
-#if PLATFORM(IOS) || PLATFORM(VISION)
-    // FIXME(rdar://80908833): On iOS, we can only perform the below checks for platform binaries until rdar://80908833 is fixed.
-    if (!currentProcessIsPlatformBinary())
-        return true;
-#endif
-
-    // WebKitTestRunner does not pass the isPlatformBinary check, we should return early in this case.
-    if (isRunningTest(applicationBundleIdentifier()))
-        return true;
-
-    // Confirm that the connection is from a WebContent process:
-    auto [signingIdentifier, isPlatformBinary] = codeSigningIdentifierAndPlatformBinaryStatus(connection().xpcConnection());
-
-    if (!isPlatformBinary || !signingIdentifier.startsWith("com.apple.WebKit.WebContent"_s)) {
-        RELEASE_LOG_ERROR(Process, "Process is not an entitled WebContent process.");
-        return false;
-    }
-#endif
-
-    return true;
-}
-
 std::optional<audit_token_t> WebProcessProxy::auditToken() const
 {
     if (!hasConnection())
@@ -303,18 +309,11 @@ std::optional<Vector<SandboxExtension::Handle>> WebProcessProxy::fontdMachExtens
 }
 #endif // !ENABLE(REMOVE_XPC_AND_MACH_SANDBOX_EXTENSIONS_IN_WEBCONTENT)
 
-#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebProcessProxyCocoaAdditions.mm>)
-#import <WebKitAdditions/WebProcessProxyCocoaAdditions.mm>
-#else
-bool WebProcessProxy::shouldDisableJITCage() const
-{
-    return false;
-}
-#endif
-
 #if ENABLE(REMOTE_INSPECTOR)
-void WebProcessProxy::createServiceWorkerDebuggable(WebCore::ServiceWorkerIdentifier identifier, URL&& url, WebCore::ServiceWorkerIsInspectable isInspectable, CompletionHandler<void(bool shouldWaitForAutoInspection)>&& completionHandler)
+void WebProcessProxy::createServiceWorkerDebuggable(WebCore::ServiceWorkerIdentifier identifier, IPC::Untrusted<URL>&& untrustedURL, WebCore::ServiceWorkerIsInspectable isInspectable, CompletionHandler<void(bool shouldWaitForAutoInspection)>&& completionHandler)
 {
+    auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     MESSAGE_CHECK_URL(url);
     RELEASE_LOG(Inspector, "WebProcessProxy::createServiceWorkerDebuggable");
     if (!shouldEnableRemoteInspector()) {
@@ -327,7 +326,7 @@ void WebProcessProxy::createServiceWorkerDebuggable(WebCore::ServiceWorkerIdenti
 
 #if ENABLE(WK_WEB_EXTENSIONS)
     // Set the nameOverride from the extension context's inspection name so the correct name appears for the debuggable before it gets sent to clients.
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (RefPtr webExtensionController = page->webExtensionController()) {
             if (RefPtr extensionContext = webExtensionController->extensionContext(url)) {
                 serviceWorkerDebuggableProxy->setNameOverride(extensionContext->backgroundWebViewInspectionName());

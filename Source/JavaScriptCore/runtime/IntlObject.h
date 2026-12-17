@@ -105,7 +105,7 @@ inline const LocaleSet& intlDurationFormatAvailableLocales() { return intlAvaila
 using CalendarID = unsigned;
 JS_EXPORT_PRIVATE const Vector<String>& intlAvailableCalendars();
 
-JS_EXPORT_PRIVATE const UncheckedKeyHashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalendarIndex();
+JS_EXPORT_PRIVATE const HashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalendarIndex();
 
 extern CalendarID JS_EXPORT_PRIVATE iso8601CalendarIDStorage;
 CalendarID JS_EXPORT_PRIVATE iso8601CalendarIDSlow();
@@ -157,9 +157,9 @@ FOR_EACH_CACHED_CALENDAR_ID(DECLARE_CALENDAR_ID)
 JS_EXPORT_PRIVATE std::optional<TimeZoneID> intlResolveTimeZoneID(StringView);
 
 // Same lookup as intlResolveTimeZoneID, but additionally returns the
-// case-normalized accepted identifier (the [[Identifier]] in spec terms — for
+// case-normalized accepted identifier (the [[Identifier]] in spec terms -- for
 // Backward links such as "Asia/Calcutta" this is "Asia/Calcutta", not the
-// primary "Asia/Kolkata"). The identifier is an immortal static string.
+// primary "Asia/Kolkata").
 struct AvailableNamedTimeZone {
     TimeZoneID id;
     String identifier;
@@ -180,7 +180,7 @@ String intlStringOption(JSGlobalObject*, JSObject* options, PropertyName, std::i
 unsigned intlNumberOption(JSGlobalObject*, JSObject* options, PropertyName, unsigned minimum, unsigned maximum, unsigned fallback);
 unsigned intlDefaultNumberOption(JSGlobalObject*, JSValue, PropertyName, unsigned minimum, unsigned maximum, unsigned fallback);
 Vector<char, 32> localeIDBufferForLanguageTagWithNullTerminator(const ASCIICString&);
-String languageTagForLocaleID(const char*, bool isImmortal = false);
+String languageTagForLocaleID(const char*);
 Vector<String> canonicalizeLocaleList(JSGlobalObject*, JSValue locales);
 
 using ResolveLocaleOptions = std::array<std::optional<String>, numberOfRelevantExtensionKeys>;
@@ -205,16 +205,16 @@ Vector<char, 32> canonicalizeUnicodeExtensionsAfterICULocaleCanonicalization(Vec
 
 bool isUnicodeLocaleIdentifierType(StringView);
 
-bool LEGACY_NODELETE isUnicodeLanguageSubtag(StringView);
-bool LEGACY_NODELETE isUnicodeScriptSubtag(StringView);
-bool LEGACY_NODELETE isUnicodeRegionSubtag(StringView);
-bool LEGACY_NODELETE isUnicodeVariantSubtag(StringView);
+NODELETE bool isUnicodeLanguageSubtag(StringView);
+NODELETE bool isUnicodeScriptSubtag(StringView);
+NODELETE bool isUnicodeRegionSubtag(StringView);
+NODELETE bool isUnicodeVariantSubtag(StringView);
 bool isUnicodeLanguageId(StringView);
 JS_EXPORT_PRIVATE bool isStructurallyValidLanguageTag(StringView);
 String canonicalizeUnicodeLocaleID(const ASCIICString& languageTag);
 JS_EXPORT_PRIVATE String canonicalizeUnicodeLocaleID(const StringView);
 
-bool LEGACY_NODELETE isWellFormedCurrencyCode(StringView);
+NODELETE bool isWellFormedCurrencyCode(StringView);
 
 std::optional<Vector<char, 32>> canonicalizeLocaleIDWithoutNullTerminator(const char* localeID);
 

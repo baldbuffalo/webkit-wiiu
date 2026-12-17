@@ -164,7 +164,7 @@ public:
     JSFunction* jsWrapper(JSGlobalObject*) const;
 
     Wasm::WasmBuiltinCallee* callee() const { return m_callee.get(); }
-    const Wasm::Name* wasmName() const { return m_wasmName; }
+    const String* wasmName() const { return m_wasmName; }
     RefPtr<Wasm::NameSection> nameSection() const { return m_nameSection; };
 
 private:
@@ -175,7 +175,7 @@ private:
     CodePtr<WasmEntryPtrTag> m_wasmTrampoline;
     NativeFunction m_jsHostFunction;
     // The following are set by WasmBuiltinSet::finalizeCreation()
-    const Wasm::Name* m_wasmName;
+    const String* m_wasmName;
     RefPtr<Wasm::NameSection> m_nameSection;
     RefPtr<Wasm::WasmBuiltinCallee> m_callee;
 };
@@ -217,7 +217,7 @@ private:
 
     ASCIILiteral m_qualifiedName;
     Vector<WebAssemblyBuiltin> m_builtins;
-    UncheckedKeyHashMap<String, WebAssemblyBuiltin*> m_builtinsByName;
+    HashMap<String, WebAssemblyBuiltin*> m_builtinsByName;
     // Simulates a name section of a module so builtin callees have a name to report in a stack dump.
     Ref<Wasm::NameSection> m_nameSection;
 };

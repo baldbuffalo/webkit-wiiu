@@ -270,10 +270,6 @@ OPENSSL_timeval ssl_ctx_get_current_time(const SSLContext *ctx) {
 #endif
 }
 
-void SSL_CTX_set_handoff_mode(SSL_CTX *ctx, bool on) {
-  FromOpaque(ctx)->handoff = on;
-}
-
 static bool ssl_can_renegotiate(const SSLImpl *ssl) {
   if (ssl->server || SSL_is_dtls(ssl)) {
     return false;
@@ -314,14 +310,6 @@ static void ssl_maybe_shed_handshake_config(SSLImpl *ssl) {
   }
 
   ssl->config.reset();
-}
-
-void SSL_set_handoff_mode(SSL *ssl, bool on) {
-  auto *ssl_impl = FromOpaque(ssl);
-  if (!ssl_impl->config) {
-    return;
-  }
-  ssl_impl->config->handoff = on;
 }
 
 bool SSL_get_traffic_secrets(const SSL *ssl,
@@ -381,11 +369,9 @@ bssl::SSLContext::SSLContext(const SSL_METHOD *ssl_method)
       signed_cert_timestamps_enabled(false),
       channel_id_enabled(false),
       grease_enabled(false),
-      grease_sigalgs_enabled(false),
       permute_extensions(false),
       allow_unknown_alpn_protos(false),
       false_start_allowed_without_alpn(false),
-      handoff(false),
       enable_early_data(false),
       resumption_across_names_enabled(false) {
   CRYPTO_new_ex_data(&ex_data);
@@ -451,6 +437,13 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
 int SSL_CTX_up_ref(SSL_CTX *ctx) {
   FromOpaque(ctx)->UpRefInternal();
   return 1;
+}
+
+SSL_CTX *SSL_CTX_dup_ref(const SSL_CTX *ctx) {
+  if (ctx == nullptr) {
+    return nullptr;
+  }
+  return FromOpaque(ctx)->DupRefInternal();
 }
 
 void SSL_CTX_free(SSL_CTX *ctx) {
@@ -559,7 +552,6 @@ SSL *SSL_new(SSL_CTX *ctx) {
   ssl->config->signed_cert_timestamps_enabled =
       ctx_impl->signed_cert_timestamps_enabled;
   ssl->config->ocsp_stapling_enabled = ctx_impl->ocsp_stapling_enabled;
-  ssl->config->handoff = ctx_impl->handoff;
   ssl->quic_method = ctx_impl->quic_method;
 
   if (!ssl->method->ssl_new(ssl.get()) ||
@@ -578,7 +570,6 @@ SSL_CONFIG::SSL_CONFIG(SSLImpl *ssl_arg)
       ocsp_stapling_enabled(false),
       channel_id_enabled(false),
       retain_only_sha256_of_client_certs(false),
-      handoff(false),
       shed_handshake_config(false),
       jdk11_workaround(false),
       quic_use_legacy_codepoint(false),
@@ -1243,8 +1234,6 @@ int SSL_get_error(const SSL *ssl, int ret_code) {
   switch (ssl_impl->s3->rwstate) {
     case SSL_ERROR_PENDING_SESSION:
     case SSL_ERROR_PENDING_CERTIFICATE:
-    case SSL_ERROR_HANDOFF:
-    case SSL_ERROR_HANDBACK:
     case SSL_ERROR_WANT_X509_LOOKUP:
     case SSL_ERROR_WANT_PRIVATE_KEY_OPERATION:
     case SSL_ERROR_PENDING_TICKET:
@@ -1331,10 +1320,6 @@ const char *SSL_error_description(int err) {
       return "EARLY_DATA_REJECTED";
     case SSL_ERROR_WANT_CERTIFICATE_VERIFY:
       return "WANT_CERTIFICATE_VERIFY";
-    case SSL_ERROR_HANDOFF:
-      return "HANDOFF";
-    case SSL_ERROR_HANDBACK:
-      return "HANDBACK";
     case SSL_ERROR_WANT_RENEGOTIATE:
       return "WANT_RENEGOTIATE";
     case SSL_ERROR_HANDSHAKE_HINTS_READY:
@@ -2630,7 +2615,7 @@ int SSL_enable_tls_channel_id(SSL *ssl) {
   return 1;
 }
 
-int SSL_CTX_set1_tls_channel_id(SSL_CTX *ctx, EVP_PKEY *private_key) {
+int SSL_CTX_set1_tls_channel_id(SSL_CTX *ctx, const EVP_PKEY *private_key) {
   if (EVP_PKEY_get_ec_curve_nid(private_key) != NID_X9_62_prime256v1) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_CHANNEL_ID_NOT_P256);
     return 0;
@@ -2640,7 +2625,7 @@ int SSL_CTX_set1_tls_channel_id(SSL_CTX *ctx, EVP_PKEY *private_key) {
   return 1;
 }
 
-int SSL_set1_tls_channel_id(SSL *ssl, EVP_PKEY *private_key) {
+int SSL_set1_tls_channel_id(SSL *ssl, const EVP_PKEY *private_key) {
   auto *ssl_impl = FromOpaque(ssl);
   if (!ssl_impl->config) {
     return 0;
@@ -2775,7 +2760,7 @@ int SSL_get_shutdown(const SSL *ssl) {
 
 SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl) { return FromOpaque(ssl)->ctx.get(); }
 
-SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx) {
+SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, const SSL_CTX *ctx) {
   auto *ssl_impl = FromOpaque(ssl);
   if (!ssl_impl->config) {
     return nullptr;
@@ -3324,10 +3309,6 @@ void SSL_CTX_set_grease_enabled(SSL_CTX *ctx, int enabled) {
   FromOpaque(ctx)->grease_enabled = !!enabled;
 }
 
-void SSL_CTX_set_grease_sigalgs_enabled(SSL_CTX *ctx, int enabled) {
-  FromOpaque(ctx)->grease_sigalgs_enabled = !!enabled;
-}
-
 void SSL_CTX_set_permute_extensions(SSL_CTX *ctx, int enabled) {
   FromOpaque(ctx)->permute_extensions = !!enabled;
 }
@@ -3675,6 +3656,8 @@ static const uint32_t kGroupsFlags[] = {
 };
 
 // Prefer post-quantum groups equally if the client supports them.
+// TODO(crbug.com/550356540): This option is no longer needed for configuring
+// groups, but is retained here to avoid changing behavior for TLS 1.2 ciphers.
 static const uint32_t kOptions = SSL_OP_CIPHER_SERVER_PREFERENCE;
 
 static const uint16_t kSigAlgs[] = {
@@ -3836,6 +3819,8 @@ namespace cnsa1_202603 {
 static const uint16_t kGroups[] = {SSL_GROUP_MLKEM1024, SSL_GROUP_SECP384R1};
 
 // Prefer ML-KEM-1024 if the client supports it.
+// TODO(crbug.com/550356540): This option is no longer needed for configuring
+// groups, but is retained here to avoid changing behavior for TLS 1.2 ciphers.
 static const uint32_t kOptions = SSL_OP_CIPHER_SERVER_PREFERENCE;
 
 static const uint16_t kSigAlgs[] = {

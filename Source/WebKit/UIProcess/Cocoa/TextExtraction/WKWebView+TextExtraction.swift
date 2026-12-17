@@ -40,6 +40,9 @@ import WebKit_Private
 @_spi(UIIntelligenceSupport) public import AppKit
 #endif
 
+#if hasAttribute(diagnose)
+@diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses 5-argument init for macOS 26 compatibility")
+#endif
 private func createEditable(for editable: WKTextExtractionEditable?) -> IntelligenceElement.Text.Editable? {
     guard let editable else {
         return nil
@@ -115,6 +118,20 @@ extension WKWebView {
         collector.collect(.remote(context))
     }
 
+    #if canImport(UIIntelligenceSupport.Radar194851838)
+    static func origin(of url: URL) -> IntelligenceElement.WebContent.Origin? {
+        let defaultPorts = ["http": 80, "https": 443, "ws": 80, "wss": 443]
+        guard let scheme = url.scheme?.lowercased(), let defaultPort = defaultPorts[scheme],
+            let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty
+        else {
+            return nil
+        }
+        let nonDefaultPort = url.port.flatMap { $0 == defaultPort ? nil : UInt16(exactly: $0) }
+        let bracketedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return IntelligenceElement.WebContent.Origin(scheme: scheme, host: bracketedHost, port: nonDefaultPort)
+    }
+    #endif
+
     // swift-format-ignore: NoLeadingUnderscores
     open override func _intelligenceCollectRemoteContent(
         in visibleRect: CGRect,
@@ -135,13 +152,27 @@ extension WKWebView {
             let contextMenuSource = _activeContextMenuTargetNodeIdentifier.map {
                 ContextMenuSource(nodeIdentifier: $0, remoteContextWrapper: remoteContextWrapper)
             }
+            var elements: [IntelligenceElement] = []
             if let rootItem = await _requestTextExtraction(configuration) {
-                let rootElement = createIntelligenceElement(
-                    item: rootItem,
-                    contextMenuSource: contextMenuSource
-                )
-                collector.collect(rootElement)
+                elements.append(createIntelligenceElement(item: rootItem, contextMenuSource: contextMenuSource))
             }
+
+            #if canImport(UIIntelligenceSupport.Radar194851838)
+            let committedURL: URL? = _committedURL
+            collector.collect(
+                IntelligenceElement(
+                    boundingBox: CGRect(origin: .zero, size: bounds.size),
+                    content: .webContent(
+                        IntelligenceElement.WebContent(origin: committedURL.flatMap(Self.origin(of:)))
+                    ),
+                    subelements: elements
+                )
+            )
+            #else
+            for element in elements {
+                collector.collect(element)
+            }
+            #endif
 
             coordinator.finishCollection(collector)
         }

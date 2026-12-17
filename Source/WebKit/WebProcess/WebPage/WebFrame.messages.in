@@ -29,9 +29,13 @@ messages -> WebFrame {
     CreateProvisionalFrame(struct WebKit::ProvisionalFrameCreationParameters creationParameters)
     DestroyProvisionalFrame();
     StopLoadingDueToProcessSwap(WebCore::NavigationIdentifier navigationID)
+    StopAllLoadersFromParentFrame(enum:bool WebCore::ClearProvisionalItem clearProvisionalItem)
     UpdateSandboxFlags(WebCore::SandboxFlags sandboxFlags)
+    DidAddHistoryItemToBackForwardItem(WebCore::BackForwardFrameItemIdentifier frameItemID, WebCore::BackForwardItemIdentifier itemID)
     FindFocusableElementDescendingIntoRemoteFrame(enum:uint8_t WebCore::FocusDirection direction, struct WebCore::FocusEventData focusEventData, enum:bool WebCore::ShouldFocusElement shouldFocusElement) -> (enum:bool WebCore::FoundElementInRemoteFrame foundElement)
-    FindFocusableElementContinuingFromFrame(enum:uint8_t WebCore::FocusDirection direction, WebCore::FrameIdentifier frameIdentifer, struct WebCore::FocusEventData focusEventData, enum:bool WebCore::ShouldFocusElement shouldFocusElement)
+    FindFocusableElementContinuingFromFrame(enum:uint8_t WebCore::FocusDirection direction, WebCore::FrameIdentifier frameIdentifer, struct WebCore::FocusEventData focusEventData, enum:bool WebCore::ShouldFocusElement shouldFocusElement) -> ()
+    ScrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier childFrameID, WebCore::IntRect rectInChildFrameView, struct WebCore::ScrollRectToVisibleOptions options)
+    ScrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(WebCore::FrameIdentifier childFrameID, WebCore::IntRect rectInChildFrameView, struct WebCore::ScrollRectToVisibleOptions options) -> ()
     TakeSnapshotOfNode(WebCore::JSHandleIdentifier identifier) -> (std::optional<WebCore::ShareableBitmapHandle> snapshot);
 
     ConnectInspector(Inspector::FrontendChannel::ConnectionType connectionType)
@@ -47,6 +51,7 @@ messages -> WebFrame {
     RequestContainerJSHandleForExtractedText(struct WebCore::TextExtraction::ExtractedText text) -> (struct std::optional<WebKit::JSHandleInfo> handle)
     RequestContainerJSHandleForSearchTexts(Vector<String> texts, std::optional<WebCore::NodeIdentifier> fallbackNodeIdentifier) -> (struct std::optional<WebKit::JSHandleInfo> handle)
     RequestContentFrameIdentifierForNode(WebCore::NodeIdentifier nodeIdentifier) -> (std::optional<WebCore::FrameIdentifier> frameIdentifier)
+    RequestJSHandlesForOutOfFlowElements(struct WebKit::ContentWorldData world) -> (Vector<WebKit::JSHandleInfo> handles)
     FindFirstConnectedNode(Vector<WebCore::NodeIdentifier> candidates) -> (std::optional<WebCore::NodeIdentifier> nodeIdentifier)
 
     # Element targeting support

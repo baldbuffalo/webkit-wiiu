@@ -147,8 +147,12 @@ bool XPCServiceInitializerDelegate::getExtraInitializationData(HashMap<String, S
         extraInitializationData.add("enable-lockdown-mode"_s, isLockdownModeEnabled);
     else {
         auto enableEnhancedSecurity = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-enhanced-security"_s);
-        if (!enableEnhancedSecurity.isEmpty())
+        if (!enableEnhancedSecurity.isEmpty()) {
             extraInitializationData.add("enable-enhanced-security"_s, enableEnhancedSecurity);
+            auto enableEnhancedSecurityBaselineJIT = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-enhanced-security-baseline-jit"_s);
+            if (!enableEnhancedSecurityBaselineJIT.isEmpty())
+                extraInitializationData.add("enable-enhanced-security-baseline-jit"_s, enableEnhancedSecurityBaselineJIT);
+        }
     }
 
     if (!isClientSandboxed()) {
@@ -199,37 +203,46 @@ void setOSTransaction(OSObjectPtr<os_transaction_t>&& transaction)
 }
 #endif
 
-void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLockdownMode, EnableEnhancedSecurity enableEnhancedSecurity, bool isWebContentProcess)
+void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLockdownMode, EnableEnhancedSecurity enableEnhancedSecurity, EnableEnhancedSecurityBaselineJIT enableEnhancedSecurityBaselineJIT, bool isWebContentProcess)
 {
     RELEASE_ASSERT(!g_jscConfig.initializeHasBeenCalled);
 
     if (xpc_dictionary_get_bool(initializerMessage, "configure-jsc-for-testing"))
         JSC::Config::configureForTesting();
-    if (enableLockdownMode == EnableLockdownMode::Yes) {
-        RELEASE_ASSERT(enableEnhancedSecurity == EnableEnhancedSecurity::No);
+
+    // JSC::Options::initialize runs its customization callback only on the first
+    // call, so every option has to be predetermined and set in a single call.
+    bool lockdownMode = enableLockdownMode == EnableLockdownMode::Yes;
+    // Recognize the Enhanced Security binary itself, so it never gets the full JIT if launched without enable-enhanced-security.
+    bool enhancedSecurity = enableEnhancedSecurity == EnableEnhancedSecurity::Yes
+        || WTF::processHasEntitlement("com.apple.private.webkit.enhanced-security"_s)
+        || StringView::fromLatin1(getprogname()).startsWith("com.apple.WebKit.WebContent.EnhancedSecurity"_s);
+    bool disableJIT = xpc_dictionary_get_bool(initializerMessage, "disable-jit");
+    bool enhancedSecurityBaselineJIT = enhancedSecurity && !disableJIT && enableEnhancedSecurityBaselineJIT == EnableEnhancedSecurityBaselineJIT::Yes
+        && JSC::ExecutableAllocator::isJITAllowedForProcess();
+    if (enhancedSecurity && !enhancedSecurityBaselineJIT)
+        disableJIT = true;
+
+    auto preset = JSC::Options::Preset::Default;
+    if (lockdownMode) {
+        RELEASE_ASSERT(!enhancedSecurity);
+        preset = JSC::Options::Preset::LockdownMode;
         JSC::Options::machExceptionHandlerSandboxPolicy = JSC::Options::SandboxPolicy::Block;
-        JSC::Options::initialize([] {
+    } else if (enhancedSecurity)
+        preset = JSC::Options::Preset::EnhancedSecurity;
+
+    disableJIT = disableJIT || JSC::Options::presetDisablesJIT(preset);
+    if (preset == JSC::Options::Preset::Default && !disableJIT)
+        return;
+
+    bool didCustomizeOptions = false;
+    JSC::Options::initialize([&] {
+        didCustomizeOptions = true;
+        if (disableJIT)
             JSC::ExecutableAllocator::disableJIT();
-            JSC::Options::useGenerationalGC() = false;
-            JSC::Options::useConcurrentGC() = false;
-            JSC::Options::useLLIntICs() = false;
-            JSC::Options::useWasm() = false;
-            JSC::Options::useZombieMode() = true;
-            JSC::Options::allowDoubleShape() = false;
-            JSC::Options::alwaysHaveABadTime() = true;
-        });
-    } else if (xpc_dictionary_get_bool(initializerMessage, "disable-jit") || enableEnhancedSecurity == EnableEnhancedSecurity::Yes) {
-        JSC::Options::initialize([] {
-            JSC::ExecutableAllocator::disableJIT();
-            JSC::Options::allowSharedArrayBuffer() = false;
-        });
-    }
-    // FIXME (276012): Remove this XPC bootstrap message when it's no longer necessary. See rdar://130669638 for more context.
-    if (xpc_dictionary_get_bool(initializerMessage, "disable-jit-cage")) {
-        JSC::Options::initialize([] {
-            JSC::Options::useJITCage() = false;
-        });
-    }
+        JSC::Options::applyPreset(preset);
+    });
+    RELEASE_ASSERT(didCustomizeOptions);
 }
 
 void disableJSC(NOESCAPE WTF::CompletionHandler<void(void)>&& beforeFinalizeHandler)

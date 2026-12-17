@@ -32,7 +32,6 @@
 #import "WebExtensionAPIKeys.h"
 #import "WebExtensionAPINamespace.h"
 #import "WebExtensionAPIWebNavigation.h"
-#import "WebExtensionContext.h"
 #import "WebExtensionContextMessages.h"
 #import "WebExtensionFrameIdentifier.h"
 #import "WebExtensionFrameParameters.h"
@@ -59,13 +58,13 @@ static NSDictionary *toWebAPI(WebExtensionFrameParameters frameInfo)
 
     result[errorOccurredKey] = @(frameInfo.errorOccurred);
     result[parentFrameIdKey] = @(toWebAPI(frameInfo.parentFrameIdentifier));
-    result[urlKey] = frameInfo.url && !frameInfo.url.value().isNull() ? frameInfo.url.value().string().createNSString().get() : emptyURLValue;
+    result[urlKey] = frameInfo.url && !frameInfo.url.value().isNull() ? createNSString(frameInfo.url.value().string()).get() : emptyURLValue;
 
     if (frameInfo.frameIdentifier)
         result[frameIdKey] = @(toWebAPI(frameInfo.frameIdentifier.value()));
 
     if (frameInfo.documentIdentifier)
-        result[documentIdKey] = frameInfo.documentIdentifier.value().toString().createNSString().get();
+        result[documentIdKey] = createNSString(frameInfo.documentIdentifier.value().toString()).get();
 
     return [result copy];
 }
@@ -139,7 +138,7 @@ void WebExtensionAPIWebNavigation::getFrame(NSDictionary *details, Ref<WebExtens
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onBeforeNavigate()
+WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onBeforeNavigate() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation/onBeforeNavigate
 
@@ -149,7 +148,7 @@ WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onBeforeNavigat
     return *m_onBeforeNavigateEvent;
 }
 
-WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCommitted()
+WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCommitted() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation/onCommitted
 
@@ -159,7 +158,7 @@ WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCommitted()
     return *m_onCommittedEvent;
 }
 
-WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onDOMContentLoaded()
+WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onDOMContentLoaded() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation/onDOMContentLoaded
 
@@ -169,7 +168,7 @@ WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onDOMContentLoa
     return *m_onDOMContentLoadedEvent;
 }
 
-WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCompleted()
+WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCompleted() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation/onCompleted
 
@@ -179,7 +178,7 @@ WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onCompleted()
     return *m_onCompletedEvent;
 }
 
-WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onErrorOccurred()
+WebExtensionAPIWebNavigationEvent& WebExtensionAPIWebNavigation::onErrorOccurred() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation/onErrorOccurred
 
@@ -199,7 +198,7 @@ void WebExtensionContextProxy::dispatchWebNavigationEvent(WebExtensionEventListe
     auto& parentFrameID = frameParameters.parentFrameIdentifier;
 
     NSMutableDictionary *navigationDetails = [@{
-        urlKey: frameURL.string().createNSString().get(),
+        urlKey: createNSString(frameURL.string()).get(),
         tabIdKey: @(toWebAPI(tabID)),
         frameIdKey: @(toWebAPI(frameID)),
         parentFrameIdKey: @(toWebAPI(parentFrameID)),
@@ -207,7 +206,7 @@ void WebExtensionContextProxy::dispatchWebNavigationEvent(WebExtensionEventListe
     } mutableCopy];
 
     if (frameParameters.documentIdentifier)
-        navigationDetails[documentIdKey] = frameParameters.documentIdentifier.value().toString().createNSString().get();
+        navigationDetails[documentIdKey] = createNSString(frameParameters.documentIdentifier.value().toString()).get();
 
     enumerateNamespaceObjects([&](auto& namespaceObject) {
         Ref webNavigationObject = namespaceObject.webNavigation();

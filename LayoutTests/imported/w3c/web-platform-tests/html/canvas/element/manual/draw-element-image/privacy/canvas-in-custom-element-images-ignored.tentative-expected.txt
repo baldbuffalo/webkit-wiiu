@@ -1,0 +1,3 @@
+
+PASS Canvas in a custom element image privacy test
+

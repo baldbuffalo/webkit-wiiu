@@ -34,7 +34,6 @@
 #include "CanvasImageSource+Usability.h"
 #include "ContainerNodeInlines.h"
 #include "ContextDestructionObserverInlines.h"
-#include "EventLoop.h"
 #include "ExceptionCode.h"
 #include "ExceptionOr.h"
 #include "FileReaderLoader.h"
@@ -61,6 +60,7 @@
 #include "ScriptExecutionContextInlines.h"
 #include "ScriptWrappableInlines.h"
 #include "SharedBuffer.h"
+#include "TaskSource.h"
 #include "TypedArrayPixelBuffer.h"
 #include "WebCodecsVideoFrame.h"
 #include "WorkerClient.h"
@@ -128,7 +128,7 @@ size_t DetachedImageBitmap::memoryCost() const
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ImageBitmap);
 
-static inline RenderingMode LEGACY_NODELETE bufferRenderingMode(ScriptExecutionContext& scriptExecutionContext)
+NODELETE static inline RenderingMode bufferRenderingMode(ScriptExecutionContext& scriptExecutionContext)
 {
 #if USE(CA) || USE(SKIA)
     static RenderingMode defaultRenderingMode = RenderingMode::Accelerated;
@@ -209,7 +209,7 @@ static PixelFormat imageBufferPixelFormat(const ColorSpace& colorSpace)
     return PixelFormat::BGRA8;
 }
 
-static AllowExtendedColorSpace LEGACY_NODELETE allowExtendedColorSpace(const ImageData& imageData)
+NODELETE static AllowExtendedColorSpace allowExtendedColorSpace(const ImageData& imageData)
 {
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
     if (imageData.pixelFormat() == ImageDataPixelFormat::RgbaFloat16)
@@ -358,7 +358,7 @@ static IntSize outputSizeForSourceRectangle(IntRect sourceRectangle, ImageBitmap
     return { outputWidth, outputHeight };
 }
 
-static InterpolationQuality LEGACY_NODELETE interpolationQualityForResizeQuality(ImageBitmapOptions::ResizeQuality resizeQuality)
+NODELETE static InterpolationQuality interpolationQualityForResizeQuality(ImageBitmapOptions::ResizeQuality resizeQuality)
 {
     switch (resizeQuality) {
     case ImageBitmapOptions::ResizeQuality::Pixelated:
@@ -374,7 +374,7 @@ static InterpolationQuality LEGACY_NODELETE interpolationQualityForResizeQuality
     return InterpolationQuality::Low;
 }
 
-static AlphaPremultiplication LEGACY_NODELETE alphaPremultiplicationForPremultiplyAlpha(ImageBitmapOptions::PremultiplyAlpha premultiplyAlpha)
+NODELETE static AlphaPremultiplication alphaPremultiplicationForPremultiplyAlpha(ImageBitmapOptions::PremultiplyAlpha premultiplyAlpha)
 {
     // The default is to premultiply - this is the least surprising behavior.
     if (premultiplyAlpha == ImageBitmapOptions::PremultiplyAlpha::None)
@@ -505,8 +505,7 @@ RefPtr<ImageBuffer> ImageBitmap::unpremultipliedImageBuffer(ScriptExecutionConte
         auto buffer = createBuffer();
         if (!buffer)
             return nullptr;
-        Ref channelBitmap = BitmapImage::create(channelImage.releaseNonNull());
-        buffer->context().drawBitmapImage(channelBitmap.get(), FloatRect { FloatPoint(), outputSize }, sourceRectangle, { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation) });
+        buffer->context().drawNativeImage(*channelImage, FloatRect { { }, outputSize }, sourceRectangle, { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation) });
 
         // Buffer is opaque so unpremultiplied is free
         return buffer->getPixelBuffer({ AlphaPremultiplication::Unpremultiplied, decoded.format, colorSpace }, { { }, outputIntSize });
@@ -594,8 +593,9 @@ Ref<ImageBitmap> ImageBitmap::createBlankImageBuffer(ScriptExecutionContext& scr
 
 // 13. Return output.
 
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<HTMLImageElement>&& imageElement, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<HTMLImageElement>&& imageElementMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref imageElement = WTF::move(imageElementMoveIn);
     // Check the usability of the image argument. If this throws an exception or returns bad,
     // then return a promise rejected with an "InvalidStateError" DOMException.
     if (!isUsable(imageElement.get())) {
@@ -603,11 +603,12 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
         return;
     }
 
-    createCompletionHandler(scriptExecutionContext, protect(imageElement->cachedImage()).get(), WTF::move(options), rect, WTF::move(completionHandler));
+    createCompletionHandler(scriptExecutionContext, protect(imageElement->cachedImage()).get(), imageElement->renditionOptionsForSourceImage(), WTF::move(options), rect, WTF::move(completionHandler));
 }
 
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<SVGImageElement>&& imageElement, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<SVGImageElement>&& imageElementMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref imageElement = WTF::move(imageElementMoveIn);
     // Check the usability of the image argument. If this throws an exception or returns bad,
     // then return a promise rejected with an "InvalidStateError" DOMException.
     if (!isUsable(imageElement.get())) {
@@ -615,10 +616,10 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
         return;
     }
 
-    createCompletionHandler(scriptExecutionContext, protect(imageElement->cachedImage()).get(), WTF::move(options), rect, WTF::move(completionHandler));
+    createCompletionHandler(scriptExecutionContext, protect(imageElement->cachedImage()).get(), imageElement->renditionOptionsForSourceImage(), WTF::move(options), rect, WTF::move(completionHandler));
 }
 
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, CachedImage* cachedImage, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, CachedImage* cachedImage, ImageRenditionOptions&& rendition, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
     // 2. If image is not completely available, then return a promise rejected with
     // an "InvalidStateError" DOMException and abort these steps.
@@ -710,11 +711,18 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
         }
         auto concreteSize = ConcreteObjectSize::fixed(imageSize);
         FloatRect destRect(FloatPoint(), outputSize);
-        ImageDrawingOptions drawingOptions { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation), drawsHDRContent, scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No };
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        drawingOptions = { drawingOptions, InvertContent::No };
+        ImageDrawDescriptor descriptor {
+            concreteSize,
+            WTF::move(rendition),
+            interpolationQualityForResizeQuality(options.resizeQuality),
+            options.resolvedImageOrientation(orientation),
+            drawsHDRContent,
+            scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
+#if ENABLE(ADAPTIVE_DARK_MODE)
+            InvertContent::No,
 #endif
-        bitmapData->context().drawImage(*sourceImage, concreteSize, destRect, sourceRect, drawingOptions);
+        };
+        sourceImage->draw(bitmapData->context(), descriptor, destRect, sourceRect);
     }
 
     auto imageBitmap = create(bitmapData.releaseNonNull(), originClean, premultiplyAlpha, false, bufferAlphaFormat);
@@ -727,19 +735,20 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
 
 void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<HTMLCanvasElement>&& canvasElement, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
-    createCompletionHandler(scriptExecutionContext, canvasElement.get(), WTF::move(options), WTF::move(rect), WTF::move(completionHandler));
+    createCompletionHandler(scriptExecutionContext, Ref { WTF::move(canvasElement) }.get(), WTF::move(options), WTF::move(rect), WTF::move(completionHandler));
 }
 
 #if ENABLE(OFFSCREEN_CANVAS)
 void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<OffscreenCanvas>&& canvasElement, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
-    createCompletionHandler(scriptExecutionContext, canvasElement.get(), WTF::move(options), WTF::move(rect), WTF::move(completionHandler));
+    createCompletionHandler(scriptExecutionContext, Ref { WTF::move(canvasElement) }.get(), WTF::move(options), WTF::move(rect), WTF::move(completionHandler));
 }
 #endif
 
 #if ENABLE(WEB_CODECS)
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<WebCodecsVideoFrame>&& videoFrame, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<WebCodecsVideoFrame>&& videoFrameMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref videoFrame = WTF::move(videoFrameMoveIn);
     // Check the usability of the image argument. If this throws an exception or returns bad,
     // then return a promise rejected with an "InvalidStateError" DOMException.
     if (!isUsable(videoFrame.get())) {
@@ -765,6 +774,7 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
     }
 
     auto outputSize = outputSizeForSourceRectangle(sourceRectangle.returnValue(), options);
+    internalFrame = videoFrame->internalFrameForRendering(scriptExecutionContext);
     auto drawsHDRContent = usesITUR2100TF(internalFrame->colorSpace()) ? DrawsHDRContent::Yes : DrawsHDRContent::No;
     auto bitmapData = createImageBuffer(scriptExecutionContext, outputSize, bufferRenderingMode(scriptExecutionContext), ColorSpace::SRGB(), 1, drawsHDRContent);
 
@@ -775,7 +785,7 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
     }
 
     FloatRect destRect(FloatPoint(), outputSize);
-    bitmapData->context().drawVideoFrame(*internalFrame, destRect, ShouldDiscardAlpha::Yes, { drawsHDRContent });
+    bitmapData->context().drawVideoFrame(*internalFrame, destRect, ShouldDiscardAlpha::Yes, { internalFrame->orientation(), drawsHDRContent });
 
     auto imageBitmap = create(bitmapData.releaseNonNull(), originClean);
     completionHandler(WTF::move(imageBitmap));
@@ -838,8 +848,9 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
 }
 
 #if ENABLE(VIDEO)
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<HTMLVideoElement>&& video, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<HTMLVideoElement>&& videoMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref video = WTF::move(videoMoveIn);
     // https://html.spec.whatwg.org/multipage/#dom-createimagebitmap
     // WHATWG HTML 2102913b313078cd8eeac7e81e6a8756cbd3e773
     // Steps 3-7.
@@ -920,8 +931,9 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext&, Ref<CSSStyleI
     completionHandler(Exception { ExceptionCode::InvalidStateError, "Not implemented"_s });
 }
 
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<ImageBitmap>&& existingImageBitmap, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<ImageBitmap>&& existingImageBitmapMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref existingImageBitmap = WTF::move(existingImageBitmapMoveIn);
     // Check the usability of the image argument. If this throws an exception or returns bad,
     // then return a promise rejected with an "InvalidStateError" DOMException.
     if (!isUsable(existingImageBitmap.get()) || !existingImageBitmap->buffer()) {
@@ -945,14 +957,14 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
         return;
     }
 
-    RefPtr imageForRender = BitmapImage::create(protect(existingImageBitmap->buffer())->copyNativeImage());
+    RefPtr imageForRender = protect(existingImageBitmap->buffer())->copyNativeImage();
     if (!imageForRender) {
         completionHandler(createBlankImageBuffer(scriptExecutionContext, existingImageBitmap->originClean()));
         return;
     }
 
     FloatRect destRect(FloatPoint(), outputSize);
-    bitmapData->context().drawBitmapImage(*imageForRender, destRect, sourceRectangle.releaseReturnValue(), { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(ImageOrientation::Orientation::None) });
+    bitmapData->context().drawNativeImage(*imageForRender, destRect, sourceRectangle.releaseReturnValue(), { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(ImageOrientation::Orientation::None) });
 
     const bool originClean = existingImageBitmap->originClean();
     bool forciblyPremultiplyAlpha = false;
@@ -976,29 +988,29 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
 
 class ImageBitmapImageObserver final : public ImageObserver {
 public:
-    static Ref<ImageBitmapImageObserver> create(String mimeType, long long expectedContentLength, const URL& sourceUrl)
+    static Ref<ImageBitmapImageObserver> create(String&& mimeType, long long expectedContentLength, const URL& sourceURL)
     {
-        return adoptRef(*new ImageBitmapImageObserver(mimeType, expectedContentLength, sourceUrl));
+        return adoptRef(*new ImageBitmapImageObserver(WTF::move(mimeType), expectedContentLength, sourceURL));
     }
 
-    URL LEGACY_NODELETE sourceUrl() const override { return m_sourceUrl; }
-    String LEGACY_NODELETE mimeType() const override { return m_mimeType; }
-    long long LEGACY_NODELETE expectedContentLength() const override { return m_expectedContentLength; }
+    NODELETE URL sourceUrl() const override { return m_sourceUrl; }
+    NODELETE String mimeType() const override { return m_mimeType; }
+    NODELETE long long expectedContentLength() const override { return m_expectedContentLength; }
 
-    void LEGACY_NODELETE decodedSizeChanged(const Image&, long long) override { }
+    NODELETE void decodedSizeChanged(const Image&, long long) override { }
 
-    void LEGACY_NODELETE didDraw(const Image&) override { }
+    NODELETE void didDraw(const Image&) override { }
 
-    void LEGACY_NODELETE imageFrameAvailable(const Image&, ImageAnimatingState, const IntRect* = nullptr, DecodingStatus = DecodingStatus::Invalid) override { }
-    void LEGACY_NODELETE changedInRect(const Image&, const IntRect* = nullptr) override { }
-    void LEGACY_NODELETE imageContentChanged(const Image&) override { }
-    void LEGACY_NODELETE scheduleRenderingUpdate(const Image&) override { }
+    NODELETE void imageFrameAvailable(const Image&, ImageAnimatingState, const IntRect* = nullptr, DecodingStatus = DecodingStatus::Invalid) override { }
+    NODELETE void changedInRect(const Image&, const IntRect* = nullptr) override { }
+    NODELETE void imageContentChanged(const Image&) override { }
+    NODELETE void scheduleRenderingUpdate(const Image&) override { }
 
 private:
-    ImageBitmapImageObserver(String mimeType, long long expectedContentLength, const URL& sourceUrl)
-        : m_mimeType(mimeType)
+    ImageBitmapImageObserver(String&& mimeType, long long expectedContentLength, const URL& sourceURL)
+        : m_mimeType(WTF::move(mimeType))
         , m_expectedContentLength(expectedContentLength)
-        , m_sourceUrl(sourceUrl)
+        , m_sourceUrl(sourceURL)
     { }
 
     String m_mimeType;
@@ -1009,7 +1021,7 @@ private:
 class PendingImageBitmap final : public RefCounted<PendingImageBitmap>, public ActiveDOMObject, public FileReaderLoaderClient {
     WTF_MAKE_TZONE_ALLOCATED(PendingImageBitmap);
 public:
-    void LEGACY_NODELETE ref() const final { RefCounted::ref(); }
+    NODELETE void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(FileReaderLoaderClient);
 
@@ -1051,8 +1063,8 @@ private:
     void stop() final { m_pendingActivity = nullptr; }
 
     // FileReaderLoaderClient
-    void LEGACY_NODELETE didStartLoading() final { }
-    void LEGACY_NODELETE didReceiveData() final { }
+    NODELETE void didStartLoading() final { }
+    NODELETE void didReceiveData() final { }
     void didFinishLoading() final
     {
         createImageBitmapAndCallCompletionHandlerSoon(m_blobLoader->arrayBufferResult());
@@ -1065,7 +1077,7 @@ private:
     void createImageBitmapAndCallCompletionHandlerSoon(RefPtr<ArrayBuffer>&& arrayBuffer)
     {
         m_arrayBufferToProcess = WTF::move(arrayBuffer);
-        protect(protect(scriptExecutionContext())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
+        protect(scriptExecutionContext())->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->createImageBitmapAndCallCompletionHandler();
         });
@@ -1080,7 +1092,7 @@ private:
             return;
         }
 
-        ImageBitmap::createFromBuffer(protect(*scriptExecutionContext()), m_arrayBufferToProcess.releaseNonNull(), m_blob->type(), m_blob->size(), m_blobLoader->url(), WTF::move(m_options), WTF::move(m_rect), WTF::move(m_completionHandler));
+        ImageBitmap::createFromBuffer(protect(*scriptExecutionContext()), m_arrayBufferToProcess.releaseNonNull(), String { m_blob->type() }, m_blob->size(), m_blobLoader->url(), WTF::move(m_options), WTF::move(m_rect), WTF::move(m_completionHandler));
     }
 
     const Ref<FileReaderLoader> m_blobLoader;
@@ -1094,15 +1106,16 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PendingImageBitmap);
 
-void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContext, Ref<ArrayBuffer>&& arrayBuffer, String mimeType, long long expectedContentLength, const URL& sourceURL, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContext, Ref<ArrayBuffer>&& arrayBufferMoveIn, String&& mimeType, long long expectedContentLength, const URL& sourceURL, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref arrayBuffer = WTF::move(arrayBufferMoveIn);
     if (!arrayBuffer->byteLength()) {
         completionHandler(Exception { ExceptionCode::InvalidStateError, "Cannot create an ImageBitmap from an empty buffer"_s });
         return;
     }
 
     auto sharedBuffer = SharedBuffer::create(arrayBuffer->span());
-    auto observer = ImageBitmapImageObserver::create(mimeType, expectedContentLength, sourceURL);
+    auto observer = ImageBitmapImageObserver::create(WTF::move(mimeType), expectedContentLength, sourceURL);
     auto image = BitmapImage::create(observer.ptr());
     auto result = image->setData(sharedBuffer.copyRef(), true);
     if (result != EncodedDataStatus::Complete || !image->hasSomethingToDraw()) {
@@ -1136,7 +1149,15 @@ void ImageBitmap::createFromBuffer(ScriptExecutionContext& scriptExecutionContex
             return;
         }
         FloatRect destRect(FloatPoint(), outputSize);
-        bitmapData->context().drawBitmapImage(image, destRect, sourceRect, { interpolationQualityForResizeQuality(options.resizeQuality), options.resolvedImageOrientation(orientation), drawsHDRContent, scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No });
+        ImageDrawDescriptor descriptor {
+            ConcreteObjectSize::fixed(image->size()),
+            ImageRenditionOptions::withoutURL("createImageBitmap() was given a Blob, which has no URL"_s),
+            interpolationQualityForResizeQuality(options.resizeQuality),
+            options.resolvedImageOrientation(orientation),
+            drawsHDRContent,
+            scriptExecutionContext.settingsValues().hdrAcceleratedApplyGainMapEnabled ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No
+        };
+        image->draw(bitmapData->context(), descriptor, destRect, sourceRect);
     }
 
     auto imageBitmap = create(bitmapData.releaseNonNull(), originClean, premultiplyAlpha, false, bufferAlphaFormat);
@@ -1150,8 +1171,9 @@ void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutio
     PendingImageBitmap::fetch(scriptExecutionContext, WTF::move(blob), WTF::move(options), WTF::move(rect), WTF::move(completionHandler));
 }
 
-void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<ImageData>&& imageData, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
+void ImageBitmap::createCompletionHandler(ScriptExecutionContext& scriptExecutionContext, Ref<ImageData>&& imageDataMoveIn, ImageBitmapOptions&& options, std::optional<IntRect> rect, ImageBitmapCompletionHandler&& completionHandler)
 {
+    const Ref imageData = WTF::move(imageDataMoveIn);
     // 6.1. Let buffer be image's data attribute value's [[ViewedArrayBuffer]]
     //      internal slot.
     // 6.2. If IsDetachedBuffer(buffer) is true, then return p rejected with an

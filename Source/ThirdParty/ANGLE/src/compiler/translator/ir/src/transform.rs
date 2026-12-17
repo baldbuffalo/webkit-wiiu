@@ -10,7 +10,9 @@ pub mod dead_code_eliminate;
 pub mod dealias;
 pub mod emulate_instanced_multiview;
 pub mod emulate_multi_draw;
+pub mod ensure_loop_forward_progress;
 pub mod expand_fragment_outputs_to_vec4;
+pub mod gather_default_uniforms;
 pub mod initialize_uninitialized_variables;
 pub mod localized_workarounds;
 pub mod monomorphize_unsupported_functions;
@@ -22,26 +24,36 @@ pub mod rewrite_struct_samplers;
 pub mod scalarize_vec_and_mat_constructor_args;
 pub mod sort_uniforms;
 
+#[cfg(any(angle_enable_glsl, angle_enable_hlsl))]
+pub mod rewrite_texel_fetch_offset;
+
 // Transformations that only a single code generator uses.
 #[cfg(angle_enable_essl)]
 pub mod essl {}
 #[cfg(angle_enable_glsl)]
-pub mod glsl {}
+pub mod glsl {
+    pub mod pass1;
+}
 #[cfg(any(angle_enable_essl, angle_enable_glsl))]
 pub mod glsl_common {}
 #[cfg(angle_enable_hlsl)]
-pub mod hlsl {}
-#[cfg(angle_enable_msl)]
-pub mod msl {
-    pub mod ensure_loop_forward_progress;
+pub mod hlsl {
+    pub mod pass1;
 }
+#[cfg(angle_enable_msl)]
+pub mod msl {}
 #[cfg(angle_enable_spirv)]
 pub mod spirv {
     pub mod pass1;
     mod vertex_instance_id;
 }
 #[cfg(angle_enable_wgsl)]
-pub mod wgsl {}
+pub mod wgsl {
+    pub mod apply_driver_uniforms;
+    pub mod emulate_mutable_function_parameters;
+    pub mod rewrite_uniform_layouts;
+    pub mod rewrite_unsupported_operations;
+}
 
 // Helper macro to run a transformation and automatically validate the IR afterwards
 macro_rules! run {

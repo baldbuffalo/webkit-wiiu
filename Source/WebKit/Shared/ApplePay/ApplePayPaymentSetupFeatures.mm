@@ -38,18 +38,20 @@
 
 namespace WebKit {
 
-static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<Ref<WebCore::ApplePaySetupFeature>>&& features)
+static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<Ref<WebCore::ApplePaySetupFeature>>&& featuresMoveIn)
 {
+    const auto features = WTF::move(featuresMoveIn);
     RetainPtr platformFeatures = adoptNS([[NSMutableArray alloc] initWithCapacity:features.size()]);
-    for (auto& feature : borrow(features))
+    for (auto& feature : features)
         [platformFeatures addObject:RetainPtr { feature->platformFeature() }.get()];
     return platformFeatures;
 }
 
-static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<RetainPtr<PKPaymentSetupFeature>>&& features)
+static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<RetainPtr<PKPaymentSetupFeature>>&& featuresMoveIn)
 {
+    const auto features = WTF::move(featuresMoveIn);
     RetainPtr platformFeatures = adoptNS([[NSMutableArray alloc] initWithCapacity:features.size()]);
-    for (auto& feature : borrow(features))
+    for (auto& feature : features)
         [platformFeatures addObject:feature.get()];
     return platformFeatures;
 }
@@ -71,10 +73,8 @@ PaymentSetupFeatures::PaymentSetupFeatures(RetainPtr<NSArray>&& platformFeatures
 
 PaymentSetupFeatures::operator Vector<Ref<WebCore::ApplePaySetupFeature>>() const
 {
-    Vector<Ref<WebCore::ApplePaySetupFeature>> features;
-    features.reserveInitialCapacity([m_platformFeatures count]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL PKPaymentSetupFeature *platformFeature in m_platformFeatures.get()) {
+    Vector<Ref<WebCore::ApplePaySetupFeature>> features(ReserveCapacityTag { }, [m_platformFeatures count]);
+    for (PKPaymentSetupFeature *platformFeature in m_platformFeatures.get()) {
         if (WebCore::ApplePaySetupFeature::supportsFeature(platformFeature))
             features.append(WebCore::ApplePaySetupFeature::create(platformFeature));
     }
@@ -84,8 +84,7 @@ PaymentSetupFeatures::operator Vector<Ref<WebCore::ApplePaySetupFeature>>() cons
 Vector<RetainPtr<PKPaymentSetupFeature>> PaymentSetupFeatures::serializableFeatures() const
 {
     Vector<RetainPtr<PKPaymentSetupFeature>> result;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL PKPaymentSetupFeature *feature in m_platformFeatures.get())
+    for (PKPaymentSetupFeature *feature in m_platformFeatures.get())
         result.append(feature);
     return result;
 }

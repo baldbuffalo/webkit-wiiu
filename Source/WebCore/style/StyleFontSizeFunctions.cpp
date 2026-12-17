@@ -32,15 +32,11 @@
 #include "CSSValueKeywords.h"
 #include "DocumentSettingsValues.h"
 #include "DocumentView.h"
-#include "FontMetrics.h"
-#include "FontSizeAdjust.h"
 #include "FrameDestructionObserverInlines.h"
 #include "LocalFrame.h"
 #include "StyleComputedStyle+GettersInlines.h"
 
-namespace WebCore {
-
-namespace Style {
+namespace WebCore::Style {
 
 float usedFontSizeFromComputedSize(float computedSize, bool isAbsoluteSize, float zoomFactor, MinimumFontSizeRule minimumSizeRule, const SettingsValues& settings)
 {
@@ -90,15 +86,19 @@ float usedFontSizeFromComputedSize(float computedSize, bool isAbsoluteSize, floa
     return std::min(maximumAllowedFontSize, zoomedSize);
 }
 
+float textZoomFactorForFontSize(const ComputedStyle& style, const Document& document)
+{
+    auto* frame = document.frame();
+    if (!frame || style.textZoom() == TextZoom::Reset)
+        return 1.0f;
+    return frame->textZoomFactor();
+}
+
 UsedFontSize usedFontSizeFromComputedSize(float computedSize, bool isAbsoluteSize, bool useSVGZoomRules, const ComputedStyle& style, const Document& document)
 {
     float zoomFactor = 1.0f;
-    if (!useSVGZoomRules) {
-        zoomFactor = style.usedZoom();
-        auto* frame = document.frame();
-        if (frame && style.textZoom() != TextZoom::Reset)
-            zoomFactor *= frame->textZoomFactor();
-    }
+    if (!useSVGZoomRules)
+        zoomFactor = style.usedZoom() * textZoomFactorForFontSize(style, document);
     return { usedFontSizeFromComputedSize(computedSize, isAbsoluteSize, zoomFactor, useSVGZoomRules ? MinimumFontSizeRule::None : MinimumFontSizeRule::AbsoluteAndRelative, document.settingsValues()), zoomFactor };
 }
 
@@ -180,7 +180,7 @@ float fontSizeForKeyword(CSSValueID keyword, bool shouldUseFixedDefaultSize, con
 }
 
 template<typename T, std::size_t Extent>
-static int LEGACY_NODELETE findNearestLegacyFontSize(int pixelFontSize, std::span<const T, Extent> table, int multiplier)
+NODELETE static int findNearestLegacyFontSize(int pixelFontSize, std::span<const T, Extent> table, int multiplier)
 {
     // Ignore table[0] because xx-small does not correspond to any legacy font size.
     for (size_t i = 1; i < table.size() - 1; ++i) {
@@ -202,36 +202,4 @@ int legacyFontSizeForPixelSize(int pixelFontSize, bool shouldUseFixedDefaultSize
     return findNearestLegacyFontSize(pixelFontSize, std::span { fontSizeFactors }, mediumSize);
 }
 
-static float LEGACY_NODELETE adjustedFontSize(float size, float sizeAdjust, float metricValue)
-{
-    ASSERT(sizeAdjust > 0);
-    if (!size)
-        return 0;
-
-    float aspectValue = metricValue / size;
-    return size * (sizeAdjust / aspectValue);
-}
-
-float adjustedFontSize(float size, const WebCore::FontSizeAdjust& sizeAdjust, const FontMetrics& metrics)
-{
-    // FIXME: The behavior for missing metrics has yet to be defined.
-    // https://github.com/w3c/csswg-drafts/issues/6384
-    switch (sizeAdjust.metric) {
-    case WebCore::FontSizeAdjust::Metric::CapHeight:
-        return metrics.capHeight() ? adjustedFontSize(size, *sizeAdjust.value, *metrics.capHeight()) : size;
-    case WebCore::FontSizeAdjust::Metric::ChWidth:
-        return metrics.zeroWidth() ? adjustedFontSize(size, *sizeAdjust.value, *metrics.zeroWidth()) : size;
-    // FIXME: Are ic-height and ic-width the same? Gecko treats them the same.
-    case WebCore::FontSizeAdjust::Metric::IcWidth:
-    case WebCore::FontSizeAdjust::Metric::IcHeight:
-        return metrics.ideogramWidth() ? adjustedFontSize(size, *sizeAdjust.value, *metrics.ideogramWidth()) : size;
-    case WebCore::FontSizeAdjust::Metric::ExHeight:
-    default:
-        return metrics.xHeight() ? adjustedFontSize(size, *sizeAdjust.value, *metrics.xHeight()) : size;
-    }
-
-    ASSERT_NOT_REACHED();
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -68,7 +68,7 @@ EnhancedSecuritySitesPersistence::EnhancedSecuritySitesPersistence(const String&
 
 EnhancedSecuritySitesPersistence::~EnhancedSecuritySitesPersistence()
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (m_sqliteDB)
         closeDatabase();
@@ -76,7 +76,7 @@ EnhancedSecuritySitesPersistence::~EnhancedSecuritySitesPersistence()
 
 void EnhancedSecuritySitesPersistence::reportSQLError(ASCIILiteral method, ASCIILiteral action)
 {
-    RELEASE_LOG_ERROR(EnhancedSecurity, "EnhancedSecuritySitesPersistence::%" PUBLIC_LOG_STRING ": Failed to %" PUBLIC_LOG_STRING " (%d) - %" PUBLIC_LOG_STRING, method.characters(), action.characters(), m_sqliteDB->lastError(), m_sqliteDB->lastErrorMsg());
+    RELEASE_LOG_ERROR(EnhancedSecurity, "EnhancedSecuritySitesPersistence::%" PUBLIC_LOG_STRING ": Failed to %" PUBLIC_LOG_STRING " (%d) - %" PUBLIC_LOG_STRING, method, action, m_sqliteDB->lastError(), m_sqliteDB->lastErrorMsg());
 }
 
 static String databasePath(const String& directoryPath)
@@ -103,10 +103,10 @@ WebCore::SQLiteStatementAutoResetScope EnhancedSecuritySitesPersistence::cachedS
 
 bool EnhancedSecuritySitesPersistence::openDatabase(const String& directoryPath)
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
     ASSERT(!directoryPath.isEmpty());
 
-    FileSystem::makeAllDirectories(directoryPath);
+    FileSystem::makeAllDirectories(directoryPath.impl());
 
     m_sqliteDB = makeUnique<WebCore::SQLiteDatabase>();
 
@@ -131,14 +131,14 @@ bool EnhancedSecuritySitesPersistence::openDatabase(const String& directoryPath)
         if (!checkedDB->executeCommand(createSitesTableSQL))
             return reportErrorAndCloseDatabase("create `sites` table"_s);
 
-        ENHANCEDSECURITY_RELEASE_LOG("%s: Table %" PUBLIC_LOG_STRING " created", __FUNCTION__, sitesTableName.characters());
+        ENHANCEDSECURITY_RELEASE_LOG("%s: Table %" PUBLIC_LOG_STRING " created", __FUNCTION__, sitesTableName);
     }
 
     if (!checkedDB->indexExists(enhancedSecurityStateIndexName)) {
         if (!checkedDB->executeCommand(createEnhancedSecurityStateIndexSQL))
             return reportErrorAndCloseDatabase("create `enhanced_security_state` index on `sites` table"_s);
 
-        ENHANCEDSECURITY_RELEASE_LOG("%s: Index %" PUBLIC_LOG_STRING " created", __FUNCTION__, enhancedSecurityStateIndexName.characters());
+        ENHANCEDSECURITY_RELEASE_LOG("%s: Index %" PUBLIC_LOG_STRING " created", __FUNCTION__, enhancedSecurityStateIndexName);
     }
 
     {
@@ -196,7 +196,7 @@ void EnhancedSecuritySitesPersistence::deleteSite(const WebCore::RegistrableDoma
 
 void EnhancedSecuritySitesPersistence::deleteSites(const Vector<WebCore::RegistrableDomain>& sites)
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (!isDatabaseOpen()) {
         RELEASE_LOG_ERROR(EnhancedSecurity, "%s: Attempted operation on closed database.", __FUNCTION__);
@@ -209,7 +209,7 @@ void EnhancedSecuritySitesPersistence::deleteSites(const Vector<WebCore::Registr
 
 void EnhancedSecuritySitesPersistence::deleteAllSites()
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (!isDatabaseOpen()) {
         RELEASE_LOG_ERROR(EnhancedSecurity, "%s: Delete all attempted on closed database, trying file deletion instead.", __FUNCTION__);
@@ -223,7 +223,7 @@ void EnhancedSecuritySitesPersistence::deleteAllSites()
 
 HashSet<WebCore::RegistrableDomain> EnhancedSecuritySitesPersistence::enhancedSecurityOnlyDomains()
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (!isDatabaseOpen()) {
         RELEASE_LOG_ERROR(EnhancedSecurity, "%s: Attempted operation on closed database.", __FUNCTION__);
@@ -247,7 +247,7 @@ HashSet<WebCore::RegistrableDomain> EnhancedSecuritySitesPersistence::enhancedSe
 
 HashSet<WebCore::RegistrableDomain> EnhancedSecuritySitesPersistence::allEnhancedSecuritySites()
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (!isDatabaseOpen()) {
         RELEASE_LOG_ERROR(EnhancedSecurity, "%s: Attempted operation on closed database.", __FUNCTION__);
@@ -271,7 +271,7 @@ HashSet<WebCore::RegistrableDomain> EnhancedSecuritySitesPersistence::allEnhance
 
 void EnhancedSecuritySitesPersistence::trackEnhancedSecurityForDomain(WebCore::RegistrableDomain&& site, EnhancedSecurity reason)
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     if (!isDatabaseOpen()) {
         RELEASE_LOG_ERROR(EnhancedSecurity, "%s: Attempted operation on closed database.", __FUNCTION__);
@@ -305,7 +305,7 @@ void EnhancedSecuritySitesPersistence::trackEnhancedSecurityForDomain(WebCore::R
 
 void EnhancedSecuritySitesPersistence::closeDatabase()
 {
-    ASSERT(!isMainRunLoop());
+    assertIsCurrent(m_ownerQueue);
 
     m_insertSiteSQLStatement = nullptr;
     m_selectSpecificSiteSQLStatement = nullptr;

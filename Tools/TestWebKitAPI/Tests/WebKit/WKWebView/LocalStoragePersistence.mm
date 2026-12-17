@@ -41,6 +41,7 @@
 #import <WebKit/_WKProcessPoolConfiguration.h>
 #import <WebKit/_WKUserStyleSheet.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
+#import <wtf/BlockPtr.h>
 #import <wtf/FileSystem.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/text/WTFString.h>
@@ -62,7 +63,7 @@ static RetainPtr<WKWebView> localStorageCreatedWebView;
 @end
 
 @interface LocalStorageNavigationDelegate : NSObject <WKNavigationDelegate, WKUIDelegate> {
-    @public void (^decidePolicyForNavigationActionHandler)(WKNavigationAction *, WKWebpagePreferences *, void (^)(WKNavigationActionPolicy, WKWebpagePreferences *));
+    @public BlockPtr<void(WKNavigationAction *, WKWebpagePreferences *, void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))> decidePolicyForNavigationActionHandler;
 }
 @end
 
@@ -77,8 +78,8 @@ static RetainPtr<WKWebView> localStorageCreatedWebView;
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction preferences:(WKWebpagePreferences *)preferences decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler
 {
-    if (decidePolicyForNavigationActionHandler)
-        decidePolicyForNavigationActionHandler(navigationAction, preferences, decisionHandler);
+    if (auto handler = decidePolicyForNavigationActionHandler)
+        handler(navigationAction, preferences, decisionHandler);
     else
         decisionHandler(WKNavigationActionPolicyAllow, preferences);
 }
@@ -544,7 +545,7 @@ TEST(WebKit, LocalStorageCorruptedDatabase)
     NSString* content = @"This is a string";
     NSData* data = [content dataUsingEncoding:NSUTF8StringEncoding];
     [fileManager createFileAtPath:localStorageFile.path contents:data attributes: nil];
-    uint64_t fileSize = FileSystem::fileSize(localStorageFile.path).value_or(std::numeric_limits<uint64_t>::max());
+    uint64_t fileSize = FileSystem::fileSize(StringImpl::create(localStorageFile.path).get()).value_or(std::numeric_limits<uint64_t>::max());
     EXPECT_EQ(16U, fileSize);
 
     NSString *htmlString = @"<script> \

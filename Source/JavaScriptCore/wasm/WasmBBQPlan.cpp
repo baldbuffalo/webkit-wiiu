@@ -45,7 +45,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmBBQPlanInternal {
 static constexpr bool verbose = false;
@@ -66,12 +66,7 @@ BBQPlan::BBQPlan(VM& vm, Ref<ModuleInformation>&& moduleInformation, FunctionCod
 
 FunctionAllowlist& BBQPlan::ensureGlobalBBQAllowlist()
 {
-    static LazyNeverDestroyed<FunctionAllowlist> bbqAllowlist;
-    static std::once_flag initializeAllowlistFlag;
-    std::call_once(initializeAllowlistFlag, [] {
-        const char8_t* functionAllowlistFile = Options::bbqAllowlist();
-        bbqAllowlist.construct(functionAllowlistFile);
-    });
+    static NeverDestroyed<FunctionAllowlist> bbqAllowlist(Options::bbqAllowlist());
     return bbqAllowlist;
 }
 
@@ -116,7 +111,7 @@ void BBQPlan::work()
 
     bool alreadyDumped = dumpDisassembly(context, linkBuffer, signature, functionIndexSpace);
     function->entrypoint.compilation = makeUnique<Compilation>(
-        FINALIZE_CODE_IF((!alreadyDumped && shouldDumpDisassemblyFor(CompilationMode::BBQMode)), linkBuffer, JITCompilationPtrTag, nullptr, "BBQ functionIndexSpace:(", functionIndexSpace, "),sig:(", signature.toString().ascii().data(), "),name:(", callee->nameWithHash().ascii().data(), "),wasmSize:(", m_moduleInformation->functionWasmSizeImportSpace(functionIndexSpace), ")"),
+        FINALIZE_CODE_IF((!alreadyDumped && shouldDumpDisassemblyFor(CompilationMode::BBQMode)), linkBuffer, JITCompilationPtrTag, nullptr, "BBQ functionIndexSpace:(", functionIndexSpace, "),sig:(", makeUTF8CString(signature.toString()), "),name:(", makeUTF8CString(callee->nameWithHash()), "),wasmSize:(", m_moduleInformation->functionWasmSizeImportSpace(functionIndexSpace), ")"),
         WTF::move(context.wasmEntrypointByproducts));
 
     CodePtr<WasmEntryPtrTag> entrypoint;
@@ -142,7 +137,8 @@ void BBQPlan::work()
         deferredFlushes.flush();
         {
             Locker locker { m_profiledCallee->tierUpCounter().m_lock };
-            m_profiledCallee->tierUpCounter().setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::Compiled);
+            ASSERT(m_profiledCallee->tierUpCounter().compilationStatus(mode()) == IPIntTierUpCounter::CompilationStatus::Compiling);
+            m_profiledCallee->tierUpCounter().setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::Idle);
         }
     }
 
@@ -186,10 +182,9 @@ void BBQPlan::fail(String&& errorMessage, CompilationError error)
     {
         Locker locker { m_profiledCallee->tierUpCounter().m_lock };
         m_profiledCallee->tierUpCounter().setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::Failed);
-        m_profiledCallee->tierUpCounter().setCompilationError(mode(), error);
     }
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_BBQJIT)

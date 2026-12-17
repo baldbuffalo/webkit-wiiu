@@ -54,16 +54,34 @@ RemoteAnimationStack::RemoteAnimationStack(RemoteAnimations&& animations, WebCor
 
     for (auto& animation : m_animations) {
         auto& properties = animation->animatedProperties();
-        affectsFilter = affectsFilter || properties.containsAny({ WebCore::AcceleratedEffectProperty::Filter, WebCore::AcceleratedEffectProperty::BackdropFilter });
+        m_filtersAffectBackdrop = m_filtersAffectBackdrop || properties.contains(WebCore::AcceleratedEffectProperty::BackdropFilter);
+        affectsFilter = affectsFilter || m_filtersAffectBackdrop || properties.contains(WebCore::AcceleratedEffectProperty::Filter);
         affectsOpacity = affectsOpacity || properties.contains(WebCore::AcceleratedEffectProperty::Opacity);
-        affectsTransform = affectsTransform || properties.containsAny(WebCore::transformRelatedAcceleratedProperties);
+        auto animationAffectsTransform = properties.containsAny(WebCore::transformRelatedAcceleratedProperties);
+        affectsTransform = affectsTransform || animationAffectsTransform;
         m_hasProgressBasedAnimations = m_hasProgressBasedAnimations || animation->timeline().isProgressBased();
         m_hasTimeBasedAnimations = m_hasTimeBasedAnimations || animation->timeline().isMonotonic();
-        if (affectsFilter && affectsOpacity && affectsTransform && m_hasProgressBasedAnimations && m_hasTimeBasedAnimations)
+        m_hasTimeBasedTransformAnimations = m_hasTimeBasedTransformAnimations || (animationAffectsTransform && animation->timeline().isMonotonic());
+        if (affectsFilter && affectsOpacity && affectsTransform && m_hasProgressBasedAnimations && m_hasTimeBasedAnimations && m_hasTimeBasedTransformAnimations)
             break;
     }
 
     ASSERT(affectsFilter || affectsOpacity || affectsTransform);
+
+#if ASSERT_ENABLED
+    if (affectsFilter) {
+        // We are not supposed to have an effect stack in the remote layer tree affecting both `filter` and `backdrop-filter`.
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=329905
+        bool hasAnimationTargetingFilter = false;
+        bool hasAnimationTargetingBackdropFilter = false;
+        for (auto& animation : m_animations) {
+            auto& properties = animation->animatedProperties();
+            hasAnimationTargetingFilter = hasAnimationTargetingFilter || properties.contains(WebCore::AcceleratedEffectProperty::Filter);
+            hasAnimationTargetingBackdropFilter = hasAnimationTargetingBackdropFilter || properties.contains(WebCore::AcceleratedEffectProperty::BackdropFilter);
+        }
+        ASSERT(hasAnimationTargetingFilter != hasAnimationTargetingBackdropFilter);
+    }
+#endif
 
     if (affectsFilter)
         m_affectedLayerProperties.add(LayerProperty::Filter);
@@ -107,7 +125,7 @@ const WebCore::FilterOperations* RemoteAnimationStack::longestFilterList() const
     }
 
     if (longestFilterList) {
-        auto& baseFilter = m_baseValues.filter;
+        auto& baseFilter = m_filtersAffectBackdrop ? m_baseValues.backdropFilter : m_baseValues.filter;
         if (longestFilterList->size() < baseFilter.size())
             longestFilterList = &baseFilter;
     }
@@ -149,16 +167,25 @@ void RemoteAnimationStack::initEffectsFromMainThread(PlatformLayer *layer)
 
     m_presentationModifierGroup = [CAPresentationModifierGroup groupWithCapacity:numberOfPresentationModifiers];
 
+    // By default the render server continuously monitors a presentation group for flushed changes.
+    // We disable this behavior putting us in charge of calling -flushWithTransaction to explicitly
+    // inform the render server a change happened. This helps with performance when a layer is covered
+    // by another opaque layer.
+    [m_presentationModifierGroup setUpdatesAsynchronously:NO];
+
     if (canonicalFilters) {
-        WebCore::PlatformCAFilters::presentationModifiers(computedValues.filter, canonicalFilters, m_filterPresentationModifiers, m_presentationModifierGroup);
+        auto& filter = m_filtersAffectBackdrop ? computedValues.backdropFilter : computedValues.filter;
+        WebCore::PlatformCAFilters::presentationModifiers(filter, canonicalFilters, m_filterPresentationModifiers, m_presentationModifierGroup);
         for (auto& filterPresentationModifier : borrow(m_filterPresentationModifiers))
             [layer addPresentationModifier:filterPresentationModifier.second.get()];
+        m_lastAppliedFilter = filter;
     }
 
     if (m_affectedLayerProperties.contains(LayerProperty::Opacity)) {
         RetainPtr opacity = @(computedValues.opacity.value);
         m_opacityPresentationModifier = adoptNS([[CAPresentationModifier alloc] initWithKeyPath:@"opacity" initialValue:opacity.get() additive:NO group:m_presentationModifierGroup.get()]);
         [layer addPresentationModifier:m_opacityPresentationModifier.get()];
+        m_lastAppliedOpacity = computedValues.opacity.value;
     }
 
     if (m_affectedLayerProperties.contains(LayerProperty::Transform)) {
@@ -166,40 +193,55 @@ void RemoteAnimationStack::initEffectsFromMainThread(PlatformLayer *layer)
         RetainPtr transform = [NSValue valueWithCATransform3D:computedTransform];
         m_transformPresentationModifier = adoptNS([[CAPresentationModifier alloc] initWithKeyPath:@"transform" initialValue:transform.get() additive:NO group:m_presentationModifierGroup.get()]);
         [layer addPresentationModifier:m_transformPresentationModifier.get()];
+        m_lastAppliedTransform = WTF::move(computedTransform);
     }
 
     [m_presentationModifierGroup flushWithTransaction];
 }
 
-void RemoteAnimationStack::applyEffects() const
+auto RemoteAnimationStack::applyEffects() -> ValuesChanged
 {
+    auto changed = ValuesChanged::No;
     if (!m_presentationModifierGroup)
-        return;
+        return changed;
 
     auto computedValues = computeValues();
 
-    if (!m_filterPresentationModifiers.isEmpty())
-        WebCore::PlatformCAFilters::updatePresentationModifiers(computedValues.filter, m_filterPresentationModifiers);
+    if (!m_filterPresentationModifiers.isEmpty()) {
+        auto& filter = m_filtersAffectBackdrop ? computedValues.backdropFilter : computedValues.filter;
+        if (m_lastAppliedFilter != filter) {
+            WebCore::PlatformCAFilters::updatePresentationModifiers(filter, m_filterPresentationModifiers);
+            m_lastAppliedFilter = filter;
+            changed = ValuesChanged::Yes;
+        }
+    }
 
     if (m_opacityPresentationModifier) {
         // Setting 0.f here may result in a stale value for the CAPresentationModifier.
         // FIXME: rdar://188819673.
-        if (!computedValues.opacity.value)
-            computedValues.opacity.value = std::numeric_limits<float>::min();
-        RetainPtr opacity = @(computedValues.opacity.value);
-        [m_opacityPresentationModifier setValue:opacity.get()];
+        auto opacity = computedValues.opacity.value ? computedValues.opacity.value : std::numeric_limits<float>::min();
+        if (m_lastAppliedOpacity != opacity) {
+            RetainPtr opacityValue = @(opacity);
+            [m_opacityPresentationModifier setValue:opacityValue.get()];
+            m_lastAppliedOpacity = opacity;
+            changed = ValuesChanged::Yes;
+        }
     }
 
     if (m_transformPresentationModifier) {
         auto computedTransform = computedValues.computedTransformationMatrix(m_bounds);
-        RetainPtr transform = [NSValue valueWithCATransform3D:computedTransform];
-        [m_transformPresentationModifier setValue:transform.get()];
+        if (m_lastAppliedTransform != computedTransform) {
+            RetainPtr transform = [NSValue valueWithCATransform3D:computedTransform];
+            [m_transformPresentationModifier setValue:transform.get()];
+            m_lastAppliedTransform = WTF::move(computedTransform);
+            changed = ValuesChanged::Yes;
+        }
     }
 
-    if (isMainRunLoop())
+    if (changed == ValuesChanged::Yes)
         [m_presentationModifierGroup flushWithTransaction];
-    else
-        [m_presentationModifierGroup flush];
+
+    return changed;
 }
 #endif
 
@@ -208,14 +250,17 @@ void RemoteAnimationStack::applyEffectsFromMainThread(PlatformLayer *layer, bool
     auto computedValues = computeValues();
 
     if (m_affectedLayerProperties.contains(LayerProperty::Filter))
-        WebCore::PlatformCAFilters::setFiltersOnLayer(layer, computedValues.filter, backdropRootIsOpaque);
+        WebCore::PlatformCAFilters::setFiltersOnLayer(layer, m_filtersAffectBackdrop ? computedValues.backdropFilter : computedValues.filter, backdropRootIsOpaque);
 
-    if (m_affectedLayerProperties.contains(LayerProperty::Opacity))
+    // We compare against the layer's current value rather than the last value we applied since
+    // a remote layer tree commit may have reset the property to an updated base value.
+    if (m_affectedLayerProperties.contains(LayerProperty::Opacity) && [layer opacity] != computedValues.opacity.value)
         [layer setOpacity:computedValues.opacity.value];
 
     if (m_affectedLayerProperties.contains(LayerProperty::Transform)) {
-        auto computedTransform = computedValues.computedTransformationMatrix(m_bounds);
-        [layer setTransform:computedTransform];
+        CATransform3D computedTransform = computedValues.computedTransformationMatrix(m_bounds);
+        if (!CATransform3DEqualToTransform([layer transform], computedTransform))
+            [layer setTransform:computedTransform];
     }
 }
 
@@ -225,6 +270,56 @@ WebCore::AcceleratedEffectValues RemoteAnimationStack::computeValues() const
     for (auto& animation : borrow(m_animations))
         animation->apply(values);
     return values;
+}
+
+auto RemoteAnimationStack::timeBasedTransformMotion(const WebCore::FloatPoint& anchorPoint) const -> std::optional<TimeBasedTransformMotion>
+{
+    if (!m_hasTimeBasedTransformAnimations)
+        return std::nullopt;
+
+    // Rather than estimating the speed from the values applied for successive display refreshes, which
+    // depends on how often the display refreshes, we determine how much the transform changes over a
+    // short interval. Each animation changing values continuously is sampled over such an interval within
+    // its current iteration, while other animations are evaluated at the current time for both samples so
+    // that they don't contribute to the speed. We pick 8ms because it's close to the duration of one frame
+    // when updating animations at 120Hz. For animations changing values in discrete steps we use the number
+    // of steps per second to determine an adequate frame rate instead.
+    static constexpr auto samplingIntervalDuration = 8_ms;
+    TimeBasedTransformMotion motion;
+    auto intervalStartValues = m_baseValues;
+    auto intervalEndValues = m_baseValues;
+    for (auto& animation : borrow(m_animations)) {
+        auto changes = animation->transformRelatedValueChanges(samplingIntervalDuration);
+        if (changes.stepsPerSecond)
+            motion.stepsPerSecond = std::max(motion.stepsPerSecond, *changes.stepsPerSecond);
+        auto intervalStartOffset = changes.samplingIntervalOffset.value_or(0_s);
+        auto intervalEndOffset = changes.samplingIntervalOffset ? intervalStartOffset + samplingIntervalDuration : 0_s;
+        animation->apply(intervalStartValues, intervalStartOffset);
+        animation->apply(intervalEndValues, intervalEndOffset);
+    }
+
+    auto intervalStartTransform = intervalStartValues.computedTransformationMatrix(m_bounds);
+    auto intervalEndTransform = intervalEndValues.computedTransformationMatrix(m_bounds);
+    if (intervalStartTransform == intervalEndTransform)
+        return motion;
+
+    // The transform is applied about the layer's anchor point, so express the layer corners relative
+    // to it. Translations, scales and rotations all move the corners, and the corner furthest from
+    // the anchor point moves fastest for scales and rotations.
+    Vector<WebCore::FloatPoint> corners = {
+        { },
+        { m_bounds.width(), 0 },
+        { 0, m_bounds.height() },
+        { m_bounds.width(), m_bounds.height() }
+    };
+    double maximumDistance = 0;
+    for (auto corner : corners) {
+        auto point = corner - toFloatSize(anchorPoint);
+        auto distance = (intervalEndTransform.mapPoint(point) - intervalStartTransform.mapPoint(point)).diagonalLength();
+        maximumDistance = std::max<double>(maximumDistance, distance);
+    }
+    motion.speed = maximumDistance / samplingIntervalDuration.seconds();
+    return motion;
 }
 
 void RemoteAnimationStack::clear(PlatformLayer *layer)
@@ -246,6 +341,9 @@ void RemoteAnimationStack::clear(PlatformLayer *layer)
     m_opacityPresentationModifier = nil;
     m_transformPresentationModifier = nil;
     m_presentationModifierGroup = nil;
+    m_lastAppliedOpacity = std::nullopt;
+    m_lastAppliedTransform = std::nullopt;
+    m_lastAppliedFilter = std::nullopt;
 #endif
 }
 
@@ -270,6 +368,10 @@ Ref<JSON::Object> RemoteAnimationStack::toJSONForTesting() const
     Ref object = JSON::Object::create();
     object->setArray("animations"_s, WTF::move(convertedAnimations));
     object->setObject("baseValues"_s, WebKit::toJSONForTesting(m_baseValues, animatedProperties));
+#if PLATFORM(MAC)
+    if (m_lastAppliedOpacity)
+        object->setDouble("appliedOpacity"_s, *m_lastAppliedOpacity);
+#endif
     return object;
 }
 

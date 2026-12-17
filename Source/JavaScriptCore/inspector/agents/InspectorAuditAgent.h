@@ -57,12 +57,12 @@ public:
     Protocol::ErrorStringOr<std::tuple<Ref<Protocol::Runtime::RemoteObject>, std::optional<bool> /* wasThrown */>> run(const String& test, std::optional<Protocol::Runtime::ExecutionContextId>&&) final;
     Protocol::ErrorStringOr<void> teardown() final;
 
-    bool LEGACY_NODELETE hasActiveAudit() const;
+    NODELETE bool hasActiveAudit() const;
 
 protected:
     InspectorAuditAgent(AgentContext&);
 
-    InjectedScriptManager& injectedScriptManager() { return m_injectedScriptManager; }
+    InjectedScriptManager& injectedScriptManager() LIFETIME_BOUND { return m_injectedScriptManager; }
 
     virtual InjectedScript injectedScriptForEval(Protocol::ErrorString&, std::optional<Protocol::Runtime::ExecutionContextId>&&) = 0;
 

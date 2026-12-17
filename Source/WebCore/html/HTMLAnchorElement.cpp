@@ -309,21 +309,6 @@ AtomString HTMLAnchorElement::target() const
     return attributeWithoutSynchronization(targetAttr);
 }
 
-String HTMLAnchorElement::origin() const
-{
-    auto url = href();
-    if (!url.isValid())
-        return emptyString();
-    return SecurityOrigin::create(url)->toString();
-}
-
-void HTMLAnchorElement::setProtocol(StringView value)
-{
-    if (auto url = href(); !url.isValid())
-        return;
-    URLDecomposition::setProtocol(value);
-}
-
 String HTMLAnchorElement::text()
 {
     return textContent();
@@ -368,11 +353,11 @@ bool HTMLAnchorElement::isSystemPreviewLink()
 
 std::optional<URL> HTMLAnchorElement::attributionDestinationURLForPCM() const
 {
-    URL destinationURL { attributeWithoutSynchronization(attributiondestinationAttr) };
+    URL destinationURL { attributeWithoutSynchronization(attributiondestinationAttr).impl() };
     if (destinationURL.isValid() && destinationURL.protocolIsInHTTPFamily())
         return destinationURL;
 
-    protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
+    protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
     return std::nullopt;
 }
 
@@ -384,7 +369,7 @@ std::optional<RegistrableDomain> HTMLAnchorElement::mainDocumentRegistrableDomai
             return RegistrableDomain(mainFrameURL);
     }
 
-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
+    document->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
     return std::nullopt;
 }
 
@@ -396,7 +381,7 @@ std::optional<PCM::EphemeralNonce> HTMLAnchorElement::attributionSourceNonceForP
 
     auto ephemeralNonce = PCM::EphemeralNonce { attributionSourceNonceAttr };
     if (!ephemeralNonce.isValid()) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributionsourcenonce was not valid."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributionsourcenonce was not valid."_s);
         return std::nullopt;
     }
 
@@ -429,7 +414,7 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
         return std::nullopt;
 
 #if PLATFORM(COCOA)
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 #else
     String bundleID;
 #endif
@@ -469,41 +454,41 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
     auto attributionDestinationAttr = attributeWithoutSynchronization(attributiondestinationAttr);
 
     if (!hasAttributionSourceIDAttr || !hasAttributionDestinationAttr || attributionSourceIDAttr.isEmpty() || attributionDestinationAttr.isEmpty()) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Both attributionsourceid and attributiondestination need to be set for Private Click Measurement to work."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Both attributionsourceid and attributiondestination need to be set for Private Click Measurement to work."_s);
         return std::nullopt;
     }
 
     auto attributionSourceID = parseHTMLNonNegativeInteger(attributionSourceIDAttr);
     if (!attributionSourceID) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributionsourceid is not a non-negative integer which is required for Private Click Measurement."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributionsourceid is not a non-negative integer which is required for Private Click Measurement."_s);
         return std::nullopt;
     }
     
     if (attributionSourceID.value() > std::numeric_limits<uint8_t>::max()) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, makeString("attributionsourceid must have a non-negative value less than or equal to "_s, std::numeric_limits<uint8_t>::max(), " for Private Click Measurement."_s));
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, makeString("attributionsourceid must have a non-negative value less than or equal to "_s, std::numeric_limits<uint8_t>::max(), " for Private Click Measurement."_s));
         return std::nullopt;
     }
 
-    URL destinationURL { attributionDestinationAttr };
+    URL destinationURL { attributionDestinationAttr.impl() };
     if (!destinationURL.isValid() || !destinationURL.protocolIsInHTTPFamily()) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
         return std::nullopt;
     }
 
     auto& mainURL = page->mainFrameURL();
     if (mainURL.isEmpty()) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
         return std::nullopt;
     }
 
     RegistrableDomain mainDocumentRegistrableDomain = RegistrableDomain { mainURL };
     if (mainDocumentRegistrableDomain.matches(destinationURL)) {
-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination can not be the same site as the current website."_s);
+        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination can not be the same site as the current website."_s);
         return std::nullopt;
     }
 
 #if PLATFORM(COCOA)
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 #else
     String bundleID;
 #endif
@@ -540,6 +525,11 @@ void HTMLAnchorElement::handleClick(Event& event)
     appendServerMapMousePosition(url, event);
     URL completedURL = document->encodingParseURL(url.toString());
 
+#if ENABLE(DATA_DETECTION) && PLATFORM(MAC)
+    if (DataDetection::handleClickOnDataDetectorLink(*this, event))
+        return;
+#endif
+
 #if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
     if (DataDetection::canPresentDataDetectorsUIForElement(*this)) {
         if (RefPtr page = document->page()) {
@@ -560,7 +550,7 @@ void HTMLAnchorElement::handleClick(Event& event)
         systemPreviewInfo.element.documentIdentifier = document->identifier();
         systemPreviewInfo.element.webPageIdentifier = document->pageID();
         if (RefPtr child = firstElementChild())
-            systemPreviewInfo.previewRect = child->boundsInRootViewSpace();
+            systemPreviewInfo.previewRect = child->boundsInMainFrameViewSpace();
 
         if (RefPtr page = document->page())
             page->beginSystemPreview(completedURL, document->topOrigin().data(), WTF::move(systemPreviewInfo), [keepBlobAlive = URLKeepingBlobAlive(completedURL, document->topOrigin().data())] { });
@@ -645,7 +635,7 @@ bool HTMLAnchorElement::hasActivationBehavior() const
     return isLink();
 }
 
-static auto& LEGACY_NODELETE rootEditableElementMap()
+NODELETE static auto& rootEditableElementMap()
 {
     static NeverDestroyed<WeakHashMap<HTMLAnchorElement, WeakPtr<Element, WeakPtrImplWithEventTargetData>, WeakPtrImplWithEventTargetData>> map;
     return map.get();

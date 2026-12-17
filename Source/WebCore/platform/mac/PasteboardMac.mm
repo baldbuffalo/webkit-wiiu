@@ -30,8 +30,6 @@
 
 #import "CommonAtomStrings.h"
 #import "DragData.h"
-#import "Image.h"
-#import "ImageAdapter.h"
 #import "LegacyNSPasteboardTypes.h"
 #import "LoaderNSURLExtras.h"
 #import "MIMETypeRegistry.h"
@@ -288,7 +286,7 @@ void Pasteboard::write(PasteboardImage&& pasteboardImage)
         types.append(UTTypeWebArchive.identifier);
     }
 
-    m_changeCount = writeURLForTypes(types, m_pasteboardName, pasteboardImage.url, context());
+    m_changeCount = platformStrategies()->pasteboardStrategy()->setTypesForImageCopy(types, pasteboardImage.resourceData, pasteboardImage.resourceUTI, m_pasteboardName, context());
     m_changeCount = platformStrategies()->pasteboardStrategy()->setBufferForType(tiffData.get(), legacyTIFFPasteboardTypeSingleton(), m_pasteboardName, context());
     if (auto archiveData = pasteboardImage.dataInWebArchiveFormat) {
         m_changeCount = platformStrategies()->pasteboardStrategy()->setBufferForType(archiveData.get(), WebArchivePboardType, m_pasteboardName, context());
@@ -533,13 +531,15 @@ void Pasteboard::read(PasteboardWebContentReader& reader, WebContentReadingPolic
         return;
 
     using ImageReadingInfo = std::tuple<String, ASCIILiteral>;
-    const std::array<ImageReadingInfo, 6> imageTypesToRead { {
+    const std::array<ImageReadingInfo, 8> imageTypesToRead { {
         { String(legacyTIFFPasteboardTypeSingleton()), "image/tiff"_s },
         { String(NSPasteboardTypeTIFF), "image/tiff"_s },
         { String(legacyPDFPasteboardTypeSingleton()), "application/pdf"_s },
         { String(NSPasteboardTypePDF), "application/pdf"_s },
         { String(UTTypePNG.identifier), "image/png"_s },
-        { String(UTTypeJPEG.identifier), "image/jpeg"_s }
+        { String(UTTypeJPEG.identifier), "image/jpeg"_s },
+        { String(UTTypeHEIC.identifier), "image/heic"_s },
+        { String(UTTypeHEIF.identifier), "image/heif"_s },
     } };
 
     auto tryToReadImage = [&] (const String& pasteboardType, ASCIILiteral mimeType) {
@@ -556,7 +556,7 @@ void Pasteboard::read(PasteboardWebContentReader& reader, WebContentReadingPolic
         return reader.readImage(buffer.releaseNonNull(), mimeType);
     };
 
-    Vector<ImageReadingInfo, 6> transcodedImageTypesToRead;
+    Vector<ImageReadingInfo, imageTypesToRead.size()> transcodedImageTypesToRead;
     for (auto& [pasteboardType, mimeType] : imageTypesToRead) {
         if (!nonTranscodedTypes.contains(pasteboardType)) {
             transcodedImageTypesToRead.append({ pasteboardType, mimeType });
@@ -805,7 +805,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     ASSERT(error == kCGErrorSuccess);
 }
 
-void Pasteboard::setDragImage(DragImage image, const IntPoint& location)
+void Pasteboard::setDragImage(DragImage&& image, const IntPoint& location)
 {
     // Don't allow setting the drag image if someone kept a pasteboard and is trying to set the image too late.
     if (m_changeCount != platformStrategies()->pasteboardStrategy()->changeCount(m_pasteboardName, context()))
@@ -815,7 +815,7 @@ void Pasteboard::setDragImage(DragImage image, const IntPoint& location)
     // Instead we must drop down to the CoreGraphics API.
 
     // FIXME: Do we still need this now Dashboard is gone?
-    setDragImageImpl(image.get().get(), location);
+    setDragImageImpl(image.platformImage().get(), location);
 
     // Hack: We must post an event to wake up the NSDragManager, which is sitting in a nextEvent call
     // up the stack from us because the CoreFoundation drag manager does not use the run loop by itself.

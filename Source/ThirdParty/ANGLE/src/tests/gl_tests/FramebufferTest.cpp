@@ -7,10 +7,6 @@
 //   Various tests related for Frambuffers.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
 #include <array>
 
 #include "common/mathutil.h"
@@ -570,6 +566,286 @@ TEST_P(FramebufferFormatsTest, RGB8Renderbuffer)
     glClearColor(1, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+}
+
+// Tests of color buffers whose format has no alpha, which backends may store in formats with alpha.
+class FramebufferFormatsWithoutAlphaTest : public ANGLETest<>
+{
+  protected:
+    FramebufferFormatsWithoutAlphaTest()
+    {
+        setWindowWidth(16);
+        setWindowHeight(16);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+// Test that draws into color buffers whose format has no alpha don't change the alpha that they
+// read, which is 1 (OpenGL ES 3.0 section 4.1), also with blends that read the destination alpha.
+TEST_P(FramebufferFormatsWithoutAlphaTest, DrawsDontWriteAlpha)
+{
+    const bool isES3           = getClientMajorVersion() >= 3;
+    const bool hasRG           = isES3 || IsGLExtensionEnabled("GL_EXT_texture_rg");
+    const bool hasHalfFloatTex = isES3 || IsGLExtensionEnabled("GL_OES_texture_half_float");
+    const bool hasHalfFloatRT  = IsGLExtensionEnabled("GL_EXT_color_buffer_half_float");
+    const bool hasFloatRT      = IsGLExtensionEnabled("GL_EXT_color_buffer_float");
+    const GLenum halfFloatType = isES3 ? GL_HALF_FLOAT : GL_HALF_FLOAT_OES;
+    const GLenum rg8Format     = isES3 ? GL_RG8 : GL_RG;
+    const GLenum r8Format      = isES3 ? GL_R8 : GL_RED;
+    const GLenum rgb16fFormat  = isES3 ? GL_RGB16F : GL_RGB;
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+    glUseProgram(program);
+    const GLint colorLocation = glGetUniformLocation(program, essl1_shaders::ColorUniform());
+    ASSERT_NE(colorLocation, -1);
+
+    struct ColorBuffer
+    {
+        const char *name;
+        // Whether the color buffer is a renderbuffer, else a texture.
+        bool isRenderbuffer;
+        GLenum internalFormat;
+        // The format and the type of glTexImage2D() for a texture.
+        GLenum format;
+        GLenum type;
+        // Whether the context supports the format.
+        bool supported;
+        // Whether the format is color-renderable in all contexts that support it. If not, the
+        // format is tested only if the framebuffer is complete.
+        bool alwaysRenderable;
+        bool isFloat;
+    };
+    const ColorBuffer colorBuffers[] = {
+        {"RGB, UNSIGNED_BYTE texture", false, GL_RGB, GL_RGB, GL_UNSIGNED_BYTE, true, true, false},
+        {"RGB, UNSIGNED_SHORT_5_6_5 texture", false, GL_RGB, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, true,
+         true, false},
+        {"RGB8 texture", false, GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, isES3, true, false},
+        {"RGB565 texture", false, GL_RGB565, GL_RGB, GL_UNSIGNED_BYTE, isES3, true, false},
+        {"RG8 texture", false, rg8Format, GL_RG, GL_UNSIGNED_BYTE, hasRG, true, false},
+        {"R8 texture", false, r8Format, GL_RED, GL_UNSIGNED_BYTE, hasRG, true, false},
+        {"RGB half-float texture", false, rgb16fFormat, GL_RGB, halfFloatType,
+         hasHalfFloatTex && hasHalfFloatRT, false, true},
+        {"RG16F texture", false, GL_RG16F, GL_RG, GL_HALF_FLOAT,
+         isES3 && (hasHalfFloatRT || hasFloatRT), false, true},
+        {"R11F_G11F_B10F texture", false, GL_R11F_G11F_B10F, GL_RGB, GL_HALF_FLOAT,
+         isES3 && hasFloatRT, true, true},
+        {"RGB565 renderbuffer", true, GL_RGB565, GL_NONE, GL_NONE, true, true, false},
+        {"RGB8 renderbuffer", true, GL_RGB8, GL_NONE, GL_NONE,
+         isES3 || IsGLExtensionEnabled("GL_OES_rgb8_rgba8"), true, false},
+        {"RG8 renderbuffer", true, GL_RG8, GL_NONE, GL_NONE, hasRG, true, false},
+        {"R8 renderbuffer", true, GL_R8, GL_NONE, GL_NONE, hasRG, true, false},
+        {"RGB16F renderbuffer", true, GL_RGB16F, GL_NONE, GL_NONE, hasHalfFloatRT, false, true},
+        {"R11F_G11F_B10F renderbuffer", true, GL_R11F_G11F_B10F, GL_NONE, GL_NONE,
+         isES3 && hasFloatRT, true, true},
+    };
+
+    for (const ColorBuffer &colorBuffer : colorBuffers)
+    {
+        if (!colorBuffer.supported)
+        {
+            continue;
+        }
+        SCOPED_TRACE(colorBuffer.name);
+
+        GLTexture texture;
+        GLRenderbuffer renderbuffer;
+        GLFramebuffer framebuffer;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        if (colorBuffer.isRenderbuffer)
+        {
+            glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+            glRenderbufferStorage(GL_RENDERBUFFER, colorBuffer.internalFormat, 1, 1);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                      renderbuffer);
+        }
+        else
+        {
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, colorBuffer.internalFormat, 1, 1, 0, colorBuffer.format,
+                         colorBuffer.type, nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        }
+        if (!colorBuffer.alwaysRenderable &&
+            (glGetError() != GL_NO_ERROR ||
+             glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE))
+        {
+            continue;
+        }
+        ASSERT_GL_NO_ERROR();
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        // The components that the format doesn't have read 0, except alpha, which reads 1.
+        GLint redBits = 0, greenBits = 0, blueBits = 0;
+        glGetIntegerv(GL_RED_BITS, &redBits);
+        glGetIntegerv(GL_GREEN_BITS, &greenBits);
+        glGetIntegerv(GL_BLUE_BITS, &blueBits);
+        auto expectPixel = [&](float r, float g, float b) {
+            const float expectedR = redBits > 0 ? r : 0.0f;
+            const float expectedG = greenBits > 0 ? g : 0.0f;
+            const float expectedB = blueBits > 0 ? b : 0.0f;
+            if (colorBuffer.isFloat)
+            {
+                EXPECT_PIXEL_COLOR32F_NEAR(0, 0, GLColor32F(expectedR, expectedG, expectedB, 1.0f),
+                                           0.01f);
+            }
+            else
+            {
+                EXPECT_PIXEL_COLOR_NEAR(
+                    0, 0, GLColor(angle::Vector4(expectedR, expectedG, expectedB, 1.0f)), 1);
+            }
+        };
+
+        glDisable(GL_BLEND);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        expectPixel(0.0f, 0.0f, 0.0f);
+
+        // A draw of alpha 0.25.
+        glUniform4f(colorLocation, 1.0f, 0.0f, 1.0f, 0.25f);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+        expectPixel(1.0f, 0.0f, 1.0f);
+
+        // The destination alpha is 1, so the blend replaces the color with the source color.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA);
+        glUniform4f(colorLocation, 0.0f, 1.0f, 0.0f, 0.5f);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+        expectPixel(0.0f, 1.0f, 0.0f);
+
+        // The factor min(As, 1 - Ad) of GL_SRC_ALPHA_SATURATE is 0, so the blend keeps the color.
+        glBlendFunc(GL_SRC_ALPHA_SATURATE, GL_ONE);
+        glUniform4f(colorLocation, 1.0f, 0.0f, 1.0f, 0.5f);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+        expectPixel(0.0f, 1.0f, 0.0f);
+        glDisable(GL_BLEND);
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that draws into multiple color buffers write the alpha of those whose format has alpha,
+// but not of those whose format has no alpha, which reads 1 (OpenGL ES 3.0 section 4.1).
+TEST_P(FramebufferFormatsWithoutAlphaTest, DrawsDontWriteAlphaMultipleDrawBuffers)
+{
+    const bool isES3 = getClientMajorVersion() >= 3;
+    ANGLE_SKIP_TEST_IF(!isES3 && !EnsureGLExtensionEnabled("GL_EXT_draw_buffers"));
+    GLint maxDrawBuffers = 0;
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxDrawBuffers < 3);
+
+    constexpr char kES2FS[] = R"(#extension GL_EXT_draw_buffers : require
+precision mediump float;
+uniform vec4 color;
+void main()
+{
+    gl_FragData[0] = color;
+    gl_FragData[1] = color;
+    gl_FragData[2] = color;
+})";
+    constexpr char kES3FS[] = R"(#version 300 es
+precision mediump float;
+uniform vec4 color;
+layout(location = 0) out vec4 color0;
+layout(location = 1) out vec4 color1;
+layout(location = 2) out vec4 color2;
+void main()
+{
+    color0 = color;
+    color1 = color;
+    color2 = color;
+})";
+    ANGLE_GL_PROGRAM(program, isES3 ? essl3_shaders::vs::Simple() : essl1_shaders::vs::Simple(),
+                     isES3 ? kES3FS : kES2FS);
+    glUseProgram(program);
+    const GLint colorLocation = glGetUniformLocation(program, "color");
+    ASSERT_NE(colorLocation, -1);
+
+    // Color buffers of RGB, RGBA and RGB 565. In OpenGL ES 2.0, the color attachments must have
+    // the same number of bitplanes (OpenGL ES 2.0 section 4.4.5), so they are RGB 565, RGBA 4444
+    // and RGB 565.
+    struct ColorBuffer
+    {
+        GLenum internalFormat;
+        GLenum format;
+        GLenum type;
+        bool hasAlpha;
+    };
+    const ColorBuffer kES3ColorBuffers[3] = {
+        {GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, false},
+        {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, true},
+        {GL_RGB565, GL_RGB, GL_UNSIGNED_BYTE, false},
+    };
+    const ColorBuffer kES2ColorBuffers[3] = {
+        {GL_RGB, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, false},
+        {GL_RGBA, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, true},
+        {GL_RGB, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, false},
+    };
+    const ColorBuffer *colorBuffers = isES3 ? kES3ColorBuffers : kES2ColorBuffers;
+    GLTexture textures[3];
+    GLFramebuffer readFramebuffers[3];
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    for (GLuint i = 0; i < 3; ++i)
+    {
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, colorBuffers[i].internalFormat, 1, 1, 0,
+                     colorBuffers[i].format, colorBuffers[i].type, nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, textures[i],
+                               0);
+    }
+    constexpr GLenum kDrawBuffers[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                                       GL_COLOR_ATTACHMENT2};
+    if (isES3)
+    {
+        glDrawBuffers(3, kDrawBuffers);
+    }
+    else
+    {
+        glDrawBuffersEXT(3, kDrawBuffers);
+    }
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    // Each color buffer is read through a framebuffer of its own.
+    for (GLuint i = 0; i < 3; ++i)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, readFramebuffers[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    }
+    auto expectPixels = [&](const GLColor &withAlpha, const GLColor &withoutAlpha) {
+        for (GLuint i = 0; i < 3; ++i)
+        {
+            SCOPED_TRACE(testing::Message() << "color attachment " << i);
+            glBindFramebuffer(GL_FRAMEBUFFER, readFramebuffers[i]);
+            const GLColor &expected = colorBuffers[i].hasAlpha ? withAlpha : withoutAlpha;
+            EXPECT_PIXEL_COLOR_NEAR(0, 0, expected, 1);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    };
+
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    expectPixels(GLColor::transparentBlack, GLColor::black);
+
+    // A draw of alpha 0.2, which 4 bits represent exactly.
+    glUniform4f(colorLocation, 1.0f, 0.0f, 1.0f, 0.2f);
+    drawQuad(program, isES3 ? essl3_shaders::PositionAttrib() : essl1_shaders::PositionAttrib(),
+             0.5f);
+    expectPixels(GLColor(255, 0, 255, 51), GLColor::magenta);
+
+    // The blend multiplies the source color by the destination alpha, which is 1 in the color
+    // buffers without alpha.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_DST_ALPHA, GL_ZERO);
+    glUniform4f(colorLocation, 0.0f, 1.0f, 0.0f, 1.0f);
+    drawQuad(program, isES3 ? essl3_shaders::PositionAttrib() : essl1_shaders::PositionAttrib(),
+             0.5f);
+    glDisable(GL_BLEND);
+    expectPixels(GLColor(0, 51, 0, 51), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 class FramebufferTest_ES3 : public ANGLETest<>
@@ -1370,7 +1646,186 @@ TEST_P(FramebufferTest_ES3, AttachmentWith3DLayers)
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texA, 0);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texB, 0, 0);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    EXPECT_GL_NO_ERROR();
+}
+
+// Check that attachments with the same width and height but different 3D texture depth (layer
+// counts) are complete.
+TEST_P(FramebufferTest_ES3, AttachmentsWithDifferentDepths)
+{
+    GLTexture tex2D;
+    glBindTexture(GL_TEXTURE_2D, tex2D);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLTexture tex2DArray;
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tex2DArray);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 4, 4, /*depth=*/2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLTexture tex3DA;
+    glBindTexture(GL_TEXTURE_3D, tex3DA);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 4, 4, /*depth=*/1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLTexture tex3DB;
+    glBindTexture(GL_TEXTURE_3D, tex3DB);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 4, 4, /*depth=*/2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+
+    // Two 3D textures with different z-depths (1 vs. 2) have matching 2D slice dimensions (4x4).
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex3DA, 0, 0);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, tex3DB, 0, 0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    // A 2D texture (depth 1) and a 2D array texture (depth 2) also have matching 2D dimensions.
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex2D, 0);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, tex2DArray, 0, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_GL_NO_ERROR();
+}
+
+// Verify that attempting to render to a framebuffer with mixed 2D and 3D color attachments (which
+// is unsupported on D3D11 because OMSetRenderTargets requires all bound views to have the same
+// resource dimension) does not corrupt the previously bound framebuffer's render target.
+TEST_P(FramebufferTest_ES3, Mixed2DAnd3DColorAttachmentsDoNotCorruptPreviousFramebuffer)
+{
+    constexpr GLsizei kSize = 4;
+
+    // Bind firstFbo first and clear it to green so its render target is active on the GPU.
+    GLTexture firstTex;
+    glBindTexture(GL_TEXTURE_2D, firstTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer firstFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, firstFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, firstTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glViewport(0, 0, kSize, kSize);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // Switch to a different framebuffer (mixedColorFbo) with a 2D color attachment and a 3D color
+    // attachment, and draw red to it.
+    GLTexture tex2D;
+    glBindTexture(GL_TEXTURE_2D, tex2D);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLTexture tex3D;
+    glBindTexture(GL_TEXTURE_3D, tex3D);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLFramebuffer mixedColorFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, mixedColorFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex2D, 0);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, tex3D, 0, 0);
+    const GLenum drawBuffers[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, drawBuffers);
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+layout(location = 0) out vec4 out0;
+layout(location = 1) out vec4 out1;
+void main()
+{
+    out0 = vec4(1.0, 0.0, 0.0, 1.0);
+    out1 = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(mrtRedProgram, essl3_shaders::vs::Simple(), kFS);
+
+    const GLenum mixedColorStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    EXPECT_TRUE(mixedColorStatus == GL_FRAMEBUFFER_COMPLETE ||
+                mixedColorStatus == GL_FRAMEBUFFER_UNSUPPORTED);
+    drawQuad(mrtRedProgram, essl3_shaders::PositionAttrib(), 0.5f);
+    if (mixedColorStatus == GL_FRAMEBUFFER_COMPLETE)
+    {
+        // On backends that support mixed 2D/3D attachments, mixedColorFbo should now be red.
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    }
+    else
+    {
+        // On backends where mixed 2D/3D attachments are unsupported (D3D11), the draw must be
+        // rejected with GL_INVALID_FRAMEBUFFER_OPERATION.
+        EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
+    }
+
+    // In either case, drawing while mixedColorFbo was bound must not have overwritten firstFbo,
+    // which must still be green.
+    glBindFramebuffer(GL_FRAMEBUFFER, firstFbo);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    EXPECT_GL_NO_ERROR();
+}
+
+// Verify that attempting to render to a framebuffer with a 3D color attachment and a 2D depth
+// renderbuffer attachment (which is unsupported on D3D11 because OMSetRenderTargets requires the
+// depth/stencil view to have the same resource dimension as the render target views) does not
+// corrupt the previously bound framebuffer's render target.
+TEST_P(FramebufferTest_ES3, Mixed3DColorAndDepthAttachmentsDoNotCorruptPreviousFramebuffer)
+{
+    constexpr GLsizei kSize = 4;
+
+    // Bind firstFbo first and clear it to green so its render target is active on the GPU.
+    GLTexture firstTex;
+    glBindTexture(GL_TEXTURE_2D, firstTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer firstFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, firstFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, firstTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glViewport(0, 0, kSize, kSize);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // Switch to a different framebuffer (mixedDepthFbo) with a 3D color attachment and a 2D depth
+    // renderbuffer attachment, and draw red to it.
+    GLTexture tex3D;
+    glBindTexture(GL_TEXTURE_3D, tex3D);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLRenderbuffer depthRbo;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthRbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, kSize, kSize);
+
+    GLFramebuffer mixedDepthFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, mixedDepthFbo);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex3D, 0, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthRbo);
+
+    ANGLE_GL_PROGRAM(redProgram, essl3_shaders::vs::Simple(), essl3_shaders::fs::Red());
+
+    const GLenum mixedDepthStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    EXPECT_TRUE(mixedDepthStatus == GL_FRAMEBUFFER_COMPLETE ||
+                mixedDepthStatus == GL_FRAMEBUFFER_UNSUPPORTED);
+    drawQuad(redProgram, essl3_shaders::PositionAttrib(), 0.5f);
+    if (mixedDepthStatus == GL_FRAMEBUFFER_COMPLETE)
+    {
+        // On backends that support 3D color + 2D depth attachments, mixedDepthFbo should now be
+        // red.
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    }
+    else
+    {
+        // On backends where 3D color + 2D depth attachments are unsupported (D3D11), the draw must
+        // be rejected with GL_INVALID_FRAMEBUFFER_OPERATION.
+        EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
+    }
+
+    // In either case, drawing while mixedDepthFbo was bound must not have overwritten firstFbo,
+    // which must still be green.
+    glBindFramebuffer(GL_FRAMEBUFFER, firstFbo);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
     EXPECT_GL_NO_ERROR();
 }
 
@@ -3988,9 +4443,9 @@ TEST_P(FramebufferTest_ES31, BasicDrawToYFlippedFBO)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Remove the flag so that glReadPixels do not implicitly use that.
@@ -4022,9 +4477,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlit)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -4068,9 +4523,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitInto3DTexture)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.  Use a 3D texture.
@@ -4115,9 +4570,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitIntoMixedTextures)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.  Use a 3D texture for some
@@ -4186,9 +4641,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitIntoMixedTexturesAfterFin
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Close the render pass.  In the Vulkan backend, this disallows directly resolving into the
@@ -4266,9 +4721,9 @@ TEST_P(FramebufferTest_ES31_MSAA, MultisampleResolveWithBlitIntoMixedTextures)
     constexpr uint32_t kDepth     = 16;
     constexpr uint32_t kBlitSlice = 11;
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.  Use a 3D texture for some
@@ -4925,9 +5380,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitDifferentFormats)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5110,9 +5565,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitDifferentReadDrawBuffers)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5187,9 +5642,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveIntoMipMapWithBlit)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5390,9 +5845,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitThenDraw)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5518,9 +5973,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitThenDrawThenResolveAgain)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5581,9 +6036,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitThenDrawThenResolveAgainT
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create another FBO to resolve the multisample buffer into.
@@ -5661,9 +6116,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveWithBlitNonZeroLevel)
                            0);
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     // Create a resolve FBO and texture. The multisample buffer will be resolved into level 1 of the
@@ -6393,7 +6848,7 @@ TEST_P(FramebufferTest_ES31, ClearWithColorMasksRGB5A1)
     std::vector<uint8_t> epsilon = {0, 0, 0, 0};
     for (int i = 0; i < 4; ++i)
     {
-        glGetIntegerv(GL_RED_BITS + i, bits.data() + i);
+        glGetIntegerv(GL_RED_BITS + i, &bits[i]);
         epsilon[i] =
             std::min(255u, static_cast<unsigned int>(
                                ceil(1.0 + 255.0 * (1.0 / pow(2.0, static_cast<double>(bits[i]))))));
@@ -6475,7 +6930,7 @@ void clearColorMorePrecisionThanFBOFormatNoDithering(const GLint &fboInternalFor
     std::vector<uint8_t> epsilon = {0, 0, 0, 0};
     for (int i = 0; i < 4; ++i)
     {
-        glGetIntegerv(GL_RED_BITS + i, bits.data() + i);
+        glGetIntegerv(GL_RED_BITS + i, &bits[i]);
         epsilon[i] =
             std::min(255u, static_cast<unsigned int>(
                                ceil(1.0 + 255.0 * (1.0 / pow(2.0, static_cast<double>(bits[i]))))));
@@ -7532,6 +7987,159 @@ TEST_P(FramebufferTest, BindAndDrawDifferentSizedFBOs)
 
     // 7. Verify FBO 1 is entirely blue
     EXPECT_PIXEL_RECT_EQ(0, 0, kLargeWidth, kLargeHeight, GLColor::blue);
+}
+
+// Test that GL_FRAMEBUFFER_FLIP_Y_MESA makes glReadPixels read the rows of the attachment from the
+// top: the bottom row of the window coordinates is the last row of the texture image.
+TEST_P(FramebufferTest, ReadPixelsFromYFlippedFramebuffer)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_MESA_framebuffer_flip_y"));
+
+    constexpr GLsizei kWidth          = 4;
+    constexpr GLsizei kHeight         = 4;
+    const GLColor kRowColors[kHeight] = {GLColor::red, GLColor::green, GLColor::blue,
+                                         GLColor::yellow};
+    std::vector<GLColor> textureData;
+    for (GLsizei y = 0; y < kHeight; ++y)
+    {
+        textureData.insert(textureData.end(), kWidth, kRowColors[y]);
+    }
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 textureData.data());
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 1);
+    ASSERT_GL_NO_ERROR();
+    for (GLsizei y = 0; y < kHeight; ++y)
+    {
+        EXPECT_PIXEL_RECT_EQ(0, y, kWidth, 1, kRowColors[kHeight - 1 - y]);
+    }
+
+    // A read of several rows returns them from the bottom row of the read area up.
+    std::vector<GLColor> pixels(kWidth * 2);
+    glReadPixels(0, 1, kWidth, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    ASSERT_GL_NO_ERROR();
+    EXPECT_EQ(pixels[0], kRowColors[2]);
+    EXPECT_EQ(pixels[kWidth], kRowColors[1]);
+
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 0);
+    ASSERT_GL_NO_ERROR();
+    for (GLsizei y = 0; y < kHeight; ++y)
+    {
+        EXPECT_PIXEL_RECT_EQ(0, y, kWidth, 1, kRowColors[y]);
+    }
+}
+
+// Test that draws to a framebuffer with GL_FRAMEBUFFER_FLIP_Y_MESA map the window coordinates to
+// the attachment with the y-axis inverted: the viewport, gl_FragCoord and the facing of the
+// triangles follow the flip, also when it changes while the framebuffer is bound.
+TEST_P(FramebufferTest, DrawToYFlippedFramebuffer)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_MESA_framebuffer_flip_y"));
+
+    constexpr GLsizei kSize = 16;
+
+    constexpr char kFragCoordFS[] = R"(precision mediump float;
+void main()
+{
+    gl_FragColor = gl_FragCoord.y < 8.0 ? vec4(1, 0, 0, 1) : vec4(0, 1, 0, 1);
+})";
+    ANGLE_GL_PROGRAM(fragCoordProgram, essl1_shaders::vs::Simple(), kFragCoordFS);
+    ANGLE_GL_PROGRAM(blueProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Blue());
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glViewport(0, 0, kSize, kSize);
+
+    // A draw before the flip, so that the flip changes the state of the bound draw framebuffer.
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    drawQuad(fragCoordProgram, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize / 2, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, kSize / 2, kSize, kSize / 2, GLColor::green);
+
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 1);
+    ASSERT_GL_NO_ERROR();
+
+    // gl_FragCoord is in window coordinates, and the quad faces the same way with the flip.
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(fragCoordProgram, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize / 2, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, kSize / 2, kSize, kSize / 2, GLColor::green);
+
+    // The viewport is in window coordinates: the bottom quarter.
+    glViewport(0, 0, kSize, kSize / 4);
+    drawQuad(blueProgram, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize / 4, GLColor::blue);
+    EXPECT_PIXEL_RECT_EQ(0, kSize / 4, kSize, kSize / 4, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, kSize / 2, kSize, kSize / 2, GLColor::green);
+
+    // Without the flip, the attachment has the rows in the reverse order.
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 0);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize / 2, GLColor::green);
+    EXPECT_PIXEL_RECT_EQ(0, kSize / 2, kSize, kSize / 4, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, 3 * kSize / 4, kSize, kSize / 4, GLColor::blue);
+}
+
+// Test that the scissor of a clear of a framebuffer with GL_FRAMEBUFFER_FLIP_Y_MESA is in window
+// coordinates (OpenGL ES 3.0 section 4.1.2), which are y-inverted in the attachment.
+TEST_P(FramebufferTest, ScissoredClearOfYFlippedFramebuffer)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_MESA_framebuffer_flip_y"));
+
+    constexpr GLsizei kWidth  = 16;
+    constexpr GLsizei kHeight = 16;
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 1);
+    ASSERT_GL_NO_ERROR();
+
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    // The bottom quarter and the left half of the window coordinates.
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, kWidth, kHeight / 4);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(0, kHeight / 4, kWidth / 2, 3 * kHeight / 4);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    ASSERT_GL_NO_ERROR();
+
+    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight / 4, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, kHeight / 4, kWidth / 2, 3 * kHeight / 4, GLColor::green);
+    EXPECT_PIXEL_RECT_EQ(kWidth / 2, kHeight / 4, kWidth / 2, 3 * kHeight / 4, GLColor::blue);
+
+    // Without the flip, the attachment has the rows in the reverse order.
+    glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 0);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 3 * kHeight / 4, kWidth, kHeight / 4, GLColor::red);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth / 2, 3 * kHeight / 4, GLColor::green);
+    EXPECT_PIXEL_RECT_EQ(kWidth / 2, 0, kWidth / 2, 3 * kHeight / 4, GLColor::blue);
 }
 
 // Test FBOs with same attachments. Destroy one framebuffer should not affect the other framebuffer
@@ -8735,9 +9343,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveMultipleTimes)
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFBO1);
@@ -8923,9 +9531,9 @@ TEST_P(FramebufferTest_ES31, MultisampleResolveMultipleTimesWithDrawInBetween)
     ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
-    ANGLE_GL_PROGRAM(gradientProgram, essl31_shaders::vs::Passthrough(),
-                     essl31_shaders::fs::RedGreenGradient());
-    drawQuad(gradientProgram, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    ANGLE_GL_PROGRAM(gradientProgram, essl1_shaders::vs::Passthrough(),
+                     essl1_shaders::fs::RedGreenGradient());
+    drawQuad(gradientProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     ASSERT_GL_NO_ERROR();
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFBO1);
@@ -9180,7 +9788,7 @@ void main()
 
         if (invalidate == Invalidate::AfterEachResolve)
         {
-            glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, discards + 1);
+            glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &discards[1]);
         }
         else if (invalidate == Invalidate::AllAtEnd)
         {
@@ -10995,6 +11603,205 @@ TEST_P(FramebufferTest_ES3FBOReattachmentWorkaround, TexImage2DToTexStorage2DUnb
     runTexImage2DToTexStorage2DTest(false);
 }
 
+// Covers the ensurePreviousFramebufferNotDeleted workaround: some drivers keep an internal
+// reference to the most recently bound complete framebuffer, so deleting a framebuffer that is
+// no longer bound must leave the context fully usable.
+class FramebufferPreviousFramebufferNotDeletedTest : public ANGLETest<>
+{
+  protected:
+    FramebufferPreviousFramebufferNotDeletedTest()
+    {
+        setWindowWidth(64);
+        setWindowHeight(64);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+
+    void testSetUp() override
+    {
+        mColorProgram =
+            CompileProgram(essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+        ASSERT_NE(0u, mColorProgram);
+        mColorUniformLocation = glGetUniformLocation(mColorProgram, essl1_shaders::ColorUniform());
+        ASSERT_NE(-1, mColorUniformLocation);
+    }
+
+    void testTearDown() override
+    {
+        if (mColorProgram != 0)
+        {
+            glDeleteProgram(mColorProgram);
+        }
+    }
+
+    void drawColorQuad(const GLColor &color)
+    {
+        glUseProgram(mColorProgram);
+        Vector4 colorF = color.toNormalizedVector();
+        glUniform4fv(mColorUniformLocation, 1, colorF.data());
+        drawQuad(mColorProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    }
+
+    // Attaches a new kSize x kSize RGBA texture as the color attachment of the currently bound
+    // framebuffer.
+    void attachColorTexture(GLuint texture)
+    {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    }
+
+    static constexpr GLsizei kSize = 16;
+
+    GLuint mColorProgram        = 0;
+    GLint mColorUniformLocation = -1;
+};
+
+// Test that deleting a framebuffer that was previously bound and rendered to, but is no longer
+// bound, does not disturb rendering to the currently bound framebuffer or the default
+// framebuffer.
+TEST_P(FramebufferPreviousFramebufferNotDeletedTest, DrawAfterDeletingPreviouslyBoundFramebuffer)
+{
+    // Create framebuffer A and render to it.
+    GLuint framebufferA = 0;
+    glGenFramebuffers(1, &framebufferA);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebufferA);
+    GLTexture textureA;
+    attachColorTexture(textureA);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawColorQuad(GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    // Switch to framebuffer B and render to it, making A the previously bound framebuffer.
+    GLFramebuffer framebufferB;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebufferB);
+    GLTexture textureB;
+    attachColorTexture(textureB);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawColorQuad(GLColor::green);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // Delete A while it is not bound.
+    glDeleteFramebuffers(1, &framebufferA);
+    ASSERT_GL_NO_ERROR();
+
+    // Rendering to B must still work.
+    drawColorQuad(GLColor::blue);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+
+    // The default framebuffer must still work.
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    drawColorQuad(GLColor::yellow);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that deleting the currently bound framebuffer reverts to the default framebuffer and
+// rendering continues to work.
+TEST_P(FramebufferPreviousFramebufferNotDeletedTest, DeleteCurrentlyBoundFramebuffer)
+{
+    GLuint framebuffer = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLTexture texture;
+    attachColorTexture(texture);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawColorQuad(GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    // Deleting the bound framebuffer rebinds the default framebuffer.
+    glDeleteFramebuffers(1, &framebuffer);
+    ASSERT_GL_NO_ERROR();
+
+    GLint binding = -1;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+    EXPECT_EQ(0, binding);
+
+    drawColorQuad(GLColor::green);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that deleting a framebuffer that was previously bound for reading, but is no longer
+// bound, does not disturb reads from the currently bound read framebuffer.
+TEST_P(FramebufferPreviousFramebufferNotDeletedTest, DeletePreviouslyBoundReadFramebuffer)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3);
+
+    // Create framebuffer A and render to it.
+    GLuint framebufferA = 0;
+    glGenFramebuffers(1, &framebufferA);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebufferA);
+    GLTexture textureA;
+    attachColorTexture(textureA);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawColorQuad(GLColor::red);
+
+    // Create framebuffer B and render to it.
+    GLFramebuffer framebufferB;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebufferB);
+    GLTexture textureB;
+    attachColorTexture(textureB);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawColorQuad(GLColor::green);
+
+    // Read from A, then move the read binding back to B, making A previously bound for reading.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebufferA);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebufferB);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // Delete A while it is not bound to either binding point.
+    glDeleteFramebuffers(1, &framebufferA);
+    ASSERT_GL_NO_ERROR();
+
+    // Reads and draws must still work.
+    drawColorQuad(GLColor::blue);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that repeatedly switching framebuffers and deleting the previously bound one keeps
+// rendering correctly, including when the last framebuffer is deleted while bound.
+TEST_P(FramebufferPreviousFramebufferNotDeletedTest, RepeatedSwitchAndDeletePrevious)
+{
+    constexpr int kRounds = 6;
+
+    std::array<GLTexture, kRounds> textures;
+    GLuint previousFramebuffer = 0;
+    for (int i = 0; i < kRounds; ++i)
+    {
+        GLuint framebuffer = 0;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        attachColorTexture(textures[i]);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        const GLColor color = (i % 2 == 0) ? GLColor::red : GLColor::green;
+        drawColorQuad(color);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, color);
+
+        if (previousFramebuffer != 0)
+        {
+            // The framebuffer bound in the previous round is no longer bound.
+            glDeleteFramebuffers(1, &previousFramebuffer);
+            ASSERT_GL_NO_ERROR();
+        }
+        previousFramebuffer = framebuffer;
+    }
+
+    // Delete the last framebuffer while it is still bound.
+    glDeleteFramebuffers(1, &previousFramebuffer);
+    ASSERT_GL_NO_ERROR();
+
+    drawColorQuad(GLColor::blue);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
+}
+
 ANGLE_INSTANTIATE_TEST_ES2_AND(AddMockTextureNoRenderTargetTest,
                                ES2_D3D11().enable(Feature::AddMockTextureNoRenderTarget));
 
@@ -11004,6 +11811,7 @@ ANGLE_INSTANTIATE_TEST_ES2_AND(FramebufferExtensionsTest,
                                ES2_VULKAN().disable(Feature::PreferDynamicRendering));
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(FramebufferFormatsTest,
                                        ES2_VULKAN().disable(Feature::PreferDynamicRendering));
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(FramebufferFormatsWithoutAlphaTest, ES3_WEBGPU());
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(FramebufferTest_ES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(FramebufferTest_ES3,
@@ -11048,3 +11856,609 @@ ANGLE_INSTANTIATE_TEST_ES31_AND(FramebufferTest_ES31_MSAA,
                                 ES31_VULKAN().enable(Feature::EmulatedPrerotation90),
                                 ES31_VULKAN().enable(Feature::EmulatedPrerotation180),
                                 ES31_VULKAN().enable(Feature::EmulatedPrerotation270));
+
+class FramebufferTest_RecreateFboOnAttachmentRespecification : public ANGLETest<>
+{
+  protected:
+    FramebufferTest_RecreateFboOnAttachmentRespecification()
+    {
+        setWindowWidth(128);
+        setWindowHeight(128);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+// Verify that respecifying attachments on an already-synced FBO recreates the native FBO and
+// renders cleanly with recreateFboOnAttachmentRespecification enabled. Crashes on
+// PowerVR devices without the recreateFboOnAttachmentRespecification workaround enabled.
+TEST_P(FramebufferTest_RecreateFboOnAttachmentRespecification, RespecifyCollidingAttachments)
+{
+    GLint maxColorAttachments = 0;
+    GLint maxDrawBuffers      = 0;
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &maxColorAttachments);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxColorAttachments < 8 || maxDrawBuffers < 8);
+
+    constexpr char kVS[]      = R"(#version 300 es
+void main() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);
+})";
+    constexpr char kFSFloat[] = R"(#version 300 es
+precision highp float;
+uniform vec4 uc;
+layout(location = 0) out vec4 o0;
+void main() {
+    o0 = uc;
+})";
+    constexpr char kFSUint[]  = R"(#version 300 es
+precision highp int;
+uniform uvec4 uc;
+layout(location = 0) out uvec4 o0;
+void main() {
+    o0 = uc;
+})";
+
+    ANGLE_GL_PROGRAM(progFloat, kVS, kFSFloat);
+    ANGLE_GL_PROGRAM(progUint, kVS, kFSUint);
+
+    auto attachStorageTex = [](GLenum internalFormat, GLenum attachmentPoint, GLTexture &tex) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, 16, 16);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachmentPoint, GL_TEXTURE_2D, tex, 0);
+    };
+
+    // Same-FBO respecification with colliding layouts CA -> CB (Carrier 1 ch=C).
+    constexpr std::array<GLenum, 6> layoutCA = {GL_RG32UI, GL_RG32UI, GL_RGBA16UI,
+                                                GL_R8UI,   GL_R32UI,  GL_RG8UI};
+    constexpr std::array<GLenum, 7> layoutCB = {GL_R32UI, GL_RGBA16UI, GL_RG32UI, GL_R16UI,
+                                                GL_RGBA8, GL_RGBA32UI, GL_R16UI};
+
+    GLFramebuffer fboRespec;
+    GLTexture texC0Float;
+    std::array<GLTexture, 6> texCADisabled;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboRespec);
+    attachStorageTex(GL_RGBA8, GL_COLOR_ATTACHMENT0, texC0Float);
+    for (size_t i = 0; i < layoutCA.size(); ++i)
+    {
+        attachStorageTex(layoutCA[i], static_cast<GLenum>(GL_COLOR_ATTACHMENT1 + i),
+                         texCADisabled[i]);
+    }
+    const GLenum drawBuf0 = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &drawBuf0);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+    glViewport(0, 0, 16, 16);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glUseProgram(progFloat);
+    glUniform4f(glGetUniformLocation(progFloat, "uc"), 1.0f, 0.0f, 0.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+
+    GLTexture texC0Uint;
+    std::array<GLTexture, 7> texCBDisabled;
+    attachStorageTex(GL_RGBA32UI, GL_COLOR_ATTACHMENT0, texC0Uint);
+    for (size_t i = 0; i < layoutCB.size(); ++i)
+    {
+        attachStorageTex(layoutCB[i], static_cast<GLenum>(GL_COLOR_ATTACHMENT1 + i),
+                         texCBDisabled[i]);
+    }
+    glDrawBuffers(1, &drawBuf0);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+    const GLuint clearVals[4] = {7u, 7u, 7u, 7u};
+    glClearBufferuiv(GL_COLOR, 0, clearVals);
+    glUseProgram(progUint);
+    glUniform4ui(glGetUniformLocation(progUint, "uc"), 0x11u, 0x22u, 0x33u, 0x44u);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    EXPECT_PIXEL_RECT32UI_EQ(0, 0, 1, 1, GLColor32UI(0x11u, 0x22u, 0x33u, 0x44u));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Verify drawing across FBOs with colliding MRT hashes caused by disabled draw buffers (and reading
+// back disabled attachments via glReadBuffer) renders cleanly with
+// recreateFboOnAttachmentRespecification enabled. Crashes on PowerVR devices without the
+// recreateFboOnAttachmentRespecification workaround enabled.
+TEST_P(FramebufferTest_RecreateFboOnAttachmentRespecification,
+       DisabledDrawBufferCollidingAttachments)
+{
+    GLint maxColorAttachments = 0;
+    GLint maxDrawBuffers      = 0;
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &maxColorAttachments);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxColorAttachments < 8 || maxDrawBuffers < 8);
+
+    constexpr char kVS[]      = R"(#version 300 es
+void main() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);
+})";
+    constexpr char kFSFloat[] = R"(#version 300 es
+precision highp float;
+uniform vec4 uc;
+layout(location = 0) out vec4 o0;
+void main() {
+    o0 = uc;
+})";
+
+    ANGLE_GL_PROGRAM(progFloat1, kVS, kFSFloat);
+    ANGLE_GL_PROGRAM(progFloat2, kVS, kFSFloat);
+
+    auto attachStorageTex = [](GLenum internalFormat, GLenum attachmentPoint, GLTexture &tex) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, 16, 16);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachmentPoint, GL_TEXTURE_2D, tex, 0);
+    };
+
+    // Colliding disabled draw-buffer layouts A and B (Carrier 1 ch=A, hash = 0xbcc863eb).
+    constexpr std::array<GLenum, 6> layoutA = {GL_R32UI,    GL_RG32UI,   GL_RG32UI,
+                                               GL_RGBA32UI, GL_RGBA16UI, GL_RG32UI};
+    constexpr std::array<GLenum, 7> layoutB = {GL_R8,      GL_R32UI, GL_RG8UI,  GL_R32UI,
+                                               GL_RGBA8UI, GL_R32UI, GL_RGBA8UI};
+
+    GLFramebuffer fboA;
+    GLTexture texA0;
+    std::array<GLTexture, 6> texADisabled;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboA);
+    attachStorageTex(GL_RGBA8, GL_COLOR_ATTACHMENT0, texA0);
+    for (size_t i = 0; i < layoutA.size(); ++i)
+    {
+        attachStorageTex(layoutA[i], static_cast<GLenum>(GL_COLOR_ATTACHMENT1 + i),
+                         texADisabled[i]);
+    }
+    const GLenum drawBuf0 = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &drawBuf0);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+    glViewport(0, 0, 16, 16);
+    glUseProgram(progFloat1);
+    glUniform4f(glGetUniformLocation(progFloat1, "uc"), 0.0f, 1.0f, 0.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    GLFramebuffer fboB;
+    GLTexture texB0;
+    std::array<GLTexture, 7> texBDisabled;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
+    attachStorageTex(GL_RGBA8, GL_COLOR_ATTACHMENT0, texB0);
+    for (size_t i = 0; i < layoutB.size(); ++i)
+    {
+        attachStorageTex(layoutB[i], static_cast<GLenum>(GL_COLOR_ATTACHMENT1 + i),
+                         texBDisabled[i]);
+    }
+    glDrawBuffers(1, &drawBuf0);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+    glUseProgram(progFloat2);
+    glUniform4f(glGetUniformLocation(progFloat2, "uc"), 0.0f, 0.0f, 1.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
+}
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(
+    FramebufferTest_RecreateFboOnAttachmentRespecification);
+ANGLE_INSTANTIATE_TEST_ES3_AND(
+    FramebufferTest_RecreateFboOnAttachmentRespecification,
+    ES3_OPENGL().enable(Feature::RecreateFboOnAttachmentRespecification),
+    ES3_OPENGLES().enable(Feature::RecreateFboOnAttachmentRespecification));
+
+class LargeRenderbufferTest : public ANGLETest<>
+{
+  protected:
+    LargeRenderbufferTest()
+    {
+        setWindowWidth(16);
+        setWindowHeight(16);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+// Test allocating a 16384x16384 RGBA32F renderbuffer (4 GiB) whose 32-bit byte size wraps to 0 on
+// some drivers. Either GL_OUT_OF_MEMORY / GL_INVALID_OPERATION (from ANGLE's maxTextureBytes limit)
+// is generated, or the renderbuffer can be rendered to.
+TEST_P(LargeRenderbufferTest, RGBA32F16384)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_color_buffer_float"));
+
+    constexpr GLsizei kSize   = 16384;
+    GLint maxRenderbufferSize = 0;
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbufferSize);
+    ANGLE_SKIP_TEST_IF(maxRenderbufferSize < kSize);
+
+    GLRenderbuffer rb;
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA32F, kSize, kSize);
+    GLenum err = glGetError();
+    if (err == GL_OUT_OF_MEMORY || err == GL_INVALID_OPERATION)
+    {
+        return;
+    }
+    ASSERT_GLENUM_EQ(GL_NO_ERROR, err);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    constexpr GLsizei kDrawSize = 16;
+    glViewport(0, 0, kDrawSize, kDrawSize);
+    glScissor(0, 0, kDrawSize, kDrawSize);
+    glEnable(GL_SCISSOR_TEST);
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    err = glGetError();
+    if (err == GL_OUT_OF_MEMORY)
+    {
+        return;
+    }
+    ASSERT_GLENUM_EQ(GL_NO_ERROR, err);
+    EXPECT_PIXEL_32F_EQ(0, 0, 0.0f, 1.0f, 0.0f, 1.0f);
+}
+
+// Test allocating a 16385x16385 DEPTH_COMPONENT24 renderbuffer whose power-of-two-rounded 32-bit
+// byte size wraps to 0 on some drivers. Either GL_OUT_OF_MEMORY / GL_INVALID_OPERATION (from
+// ANGLE's maxTextureBytes limit on backends with a 1 GiB cap) is generated, or the renderbuffer
+// can be rendered to as a depth target.
+TEST_P(LargeRenderbufferTest, DepthComponent24NPOT16385)
+{
+    constexpr GLsizei kSize   = 16385;
+    GLint maxRenderbufferSize = 0;
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbufferSize);
+    ANGLE_SKIP_TEST_IF(maxRenderbufferSize < kSize);
+
+    GLRenderbuffer depthRb;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthRb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, kSize, kSize);
+    GLenum err = glGetError();
+    if (err == GL_OUT_OF_MEMORY || err == GL_INVALID_OPERATION)
+    {
+        return;
+    }
+    ASSERT_GLENUM_EQ(GL_NO_ERROR, err);
+    ASSERT_FALSE(
+        getEGLWindow()->isFeatureEnabled(Feature::RejectRenderbufferStorageWrappingDriverSize));
+
+    constexpr GLsizei kDrawSize = 16;
+    GLRenderbuffer colorRb;
+    glBindRenderbuffer(GL_RENDERBUFFER, colorRb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kDrawSize, kDrawSize);
+    ASSERT_GL_NO_ERROR();
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colorRb);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthRb);
+    ASSERT_GL_NO_ERROR();
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glViewport(0, 0, kDrawSize, kDrawSize);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(0.5f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+
+    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), -0.5f);
+
+    ANGLE_GL_PROGRAM(blueProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Blue());
+    drawQuad(blueProgram, essl1_shaders::PositionAttrib(), 0.5f);
+
+    err = glGetError();
+    if (err == GL_OUT_OF_MEMORY)
+    {
+        return;
+    }
+    ASSERT_GLENUM_EQ(GL_NO_ERROR, err);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+}
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(LargeRenderbufferTest);
+ANGLE_INSTANTIATE_TEST_ES3_AND(
+    LargeRenderbufferTest,
+    ES3_OPENGL().enable(Feature::RejectRenderbufferStorageWrappingDriverSize),
+    ES3_OPENGLES().enable(Feature::RejectRenderbufferStorageWrappingDriverSize));
+
+class FlushBeforeDrawFboChangeTest : public ANGLETest<>
+{
+  protected:
+    FlushBeforeDrawFboChangeTest()
+    {
+        setWindowWidth(8);
+        setWindowHeight(8);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+// Verify chained MRT draws where the second framebuffer has four color attachments plus depth and
+// samples a rendered color attachment from a three-color plus combined depth-stencil framebuffer
+// without an explicit client flush between passes.
+TEST_P(FlushBeforeDrawFboChangeTest, SampledMultiAttachmentTransition)
+{
+    GLint maxColorAttachments = 0;
+    GLint maxDrawBuffers      = 0;
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &maxColorAttachments);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxColorAttachments < 4 || maxDrawBuffers < 4);
+
+    constexpr GLsizei kSize   = 8;
+    constexpr char kVS[]      = R"(#version 300 es
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
+                  (gl_VertexID == 2) ? 3.0 : -1.0);
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+    constexpr char kFSPrime[] = R"(#version 300 es
+precision highp float;
+layout(location = 0) out vec4 c0;
+layout(location = 1) out vec4 c1;
+layout(location = 2) out vec4 c2;
+void main() {
+    c0 = vec4(1.0, 0.0, 0.0, 1.0);
+    c1 = vec4(0.0, 1.0, 0.0, 1.0);
+    c2 = vec4(0.0, 0.0, 1.0, 1.0);
+})";
+    constexpr char kFSNext[]  = R"(#version 300 es
+precision highp float;
+uniform sampler2D sourceTex;
+layout(location = 0) out vec4 c0;
+layout(location = 1) out vec4 c1;
+layout(location = 2) out vec4 c2;
+layout(location = 3) out vec4 c3;
+void main() {
+    vec4 s = texelFetch(sourceTex, ivec2(gl_FragCoord.xy), 0);
+    c0 = vec4(s.r, 1.0, 0.0, 1.0);
+    c1 = vec4(0.0, 1.0, 1.0, 1.0);
+    c2 = vec4(1.0, 0.0, 1.0, 1.0);
+    c3 = vec4(1.0, 1.0, 1.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(primeProg, kVS, kFSPrime);
+    ANGLE_GL_PROGRAM(nextProg, kVS, kFSNext);
+
+    GLFramebuffer fboB;
+    std::array<GLTexture, 4> colorsB;
+    GLTexture depthB;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
+    for (size_t i = 0; i < colorsB.size(); ++i)
+    {
+        glBindTexture(GL_TEXTURE_2D, colorsB[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
+                               GL_TEXTURE_2D, colorsB[i], 0);
+    }
+    glBindTexture(GL_TEXTURE_2D, depthB);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kSize, kSize, 0, GL_DEPTH_COMPONENT,
+                 GL_UNSIGNED_INT, nullptr);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthB, 0);
+    constexpr std::array<GLenum, 4> kDrawBufs4 = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                                                  GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+    glDrawBuffers(static_cast<GLsizei>(kDrawBufs4.size()), kDrawBufs4.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    GLFramebuffer fboA;
+    std::array<GLTexture, 3> colorsA;
+    GLTexture depthStencilA;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboA);
+    for (size_t i = 0; i < colorsA.size(); ++i)
+    {
+        glBindTexture(GL_TEXTURE_2D, colorsA[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
+                               GL_TEXTURE_2D, colorsA[i], 0);
+    }
+    glBindTexture(GL_TEXTURE_2D, depthStencilA);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, kSize, kSize, 0, GL_DEPTH_STENCIL,
+                 GL_UNSIGNED_INT_24_8, nullptr);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                           depthStencilA, 0);
+    constexpr std::array<GLenum, 3> kDrawBufs3 = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                                                  GL_COLOR_ATTACHMENT2};
+    glDrawBuffers(static_cast<GLsizei>(kDrawBufs3.size()), kDrawBufs3.data());
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    GLVertexArray vao;
+    glBindVertexArray(vao);
+    glViewport(0, 0, kSize, kSize);
+
+    glUseProgram(primeProg);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ASSERT_GL_NO_ERROR();
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
+    glDrawBuffers(static_cast<GLsizei>(kDrawBufs4.size()), kDrawBufs4.data());
+    glUseProgram(nextProg);
+    GLint sourceLoc = glGetUniformLocation(nextProg, "sourceTex");
+    ASSERT_NE(-1, sourceLoc);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, colorsA[0]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glUniform1i(sourceLoc, 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ASSERT_GL_NO_ERROR();
+
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    glReadBuffer(GL_COLOR_ATTACHMENT1);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::cyan);
+    glReadBuffer(GL_COLOR_ATTACHMENT2);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::magenta);
+    glReadBuffer(GL_COLOR_ATTACHMENT3);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
+}
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(FlushBeforeDrawFboChangeTest);
+ANGLE_INSTANTIATE_TEST_ES3_AND(FlushBeforeDrawFboChangeTest,
+                               ES3_OPENGL().enable(Feature::FlushBeforeDrawFramebufferChange),
+                               ES3_OPENGLES().enable(Feature::FlushBeforeDrawFramebufferChange));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(FramebufferPreviousFramebufferNotDeletedTest);
+ANGLE_INSTANTIATE_TEST(FramebufferPreviousFramebufferNotDeletedTest,
+                       ES2_OPENGL().enable(Feature::EnsurePreviousFramebufferNotDeleted),
+                       ES2_OPENGLES().enable(Feature::EnsurePreviousFramebufferNotDeleted),
+                       ES3_OPENGL().enable(Feature::EnsurePreviousFramebufferNotDeleted),
+                       ES3_OPENGLES().enable(Feature::EnsurePreviousFramebufferNotDeleted));
+
+// Tests changing the attachments of a framebuffer that is bound to GL_FRAMEBUFFER, and so is both
+// the read and the draw framebuffer, then reading from it before drawing into it.
+class FramebufferAttachmentChangeTest : public ANGLETest<>
+{
+  protected:
+    static constexpr GLsizei kSize = 8;
+
+    FramebufferAttachmentChangeTest()
+    {
+        setWindowWidth(kSize);
+        setWindowHeight(kSize);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+};
+
+// Tests that a draw after a change of the format of the color attachment, which glReadPixels then
+// syncs, draws into the attachment of the new format.
+TEST_P(FramebufferAttachmentChangeTest, ColorFormatChangeSyncedByRead)
+{
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+    glUseProgram(program);
+    const GLint colorLocation = glGetUniformLocation(program, essl1_shaders::ColorUniform());
+    ASSERT_NE(-1, colorLocation);
+
+    GLRenderbuffer rgba;
+    glBindRenderbuffer(GL_RENDERBUFFER, rgba);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kSize, kSize);
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rgba);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    glViewport(0, 0, kSize, kSize);
+    glUniform4f(colorLocation, 0, 1, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
+
+    GLRenderbuffer red;
+    glBindRenderbuffer(GL_RENDERBUFFER, red);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_R8, kSize, kSize);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, red);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    GLColor pixel;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    ASSERT_GL_NO_ERROR();
+
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform4f(colorLocation, 1, 1, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
+}
+
+// Tests that a draw after a change of the format of the depth attachment, which glReadPixels then
+// syncs, draws with the depth attachment of the new format.
+TEST_P(FramebufferAttachmentChangeTest, DepthFormatChangeSyncedByRead)
+{
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+    glUseProgram(program);
+    const GLint colorLocation = glGetUniformLocation(program, essl1_shaders::ColorUniform());
+    ASSERT_NE(-1, colorLocation);
+
+    GLRenderbuffer color;
+    glBindRenderbuffer(GL_RENDERBUFFER, color);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kSize, kSize);
+    GLRenderbuffer depth16;
+    glBindRenderbuffer(GL_RENDERBUFFER, depth16);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, kSize, kSize);
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth16);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    glViewport(0, 0, kSize, kSize);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glClearDepthf(1);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glUniform4f(colorLocation, 0, 1, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
+
+    GLRenderbuffer depth32F;
+    glBindRenderbuffer(GL_RENDERBUFFER, depth32F);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, kSize, kSize);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth32F);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    GLColor pixel;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    ASSERT_GL_NO_ERROR();
+
+    // Red passes the depth test against the cleared depth, then blue fails it against red's.
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUniform4f(colorLocation, 1, 0, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    glUniform4f(colorLocation, 0, 0, 1, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
+}
+
+// Tests that a draw after a change of the color attachment from a 4x to a single-sampled one, which
+// glReadPixels then syncs, draws into the single-sampled attachment.
+TEST_P(FramebufferAttachmentChangeTest, SampleCountChangeSyncedByRead)
+{
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+    glUseProgram(program);
+    const GLint colorLocation = glGetUniformLocation(program, essl1_shaders::ColorUniform());
+    ASSERT_NE(-1, colorLocation);
+
+    GLRenderbuffer multisampled;
+    glBindRenderbuffer(GL_RENDERBUFFER, multisampled);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, kSize, kSize);
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, multisampled);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    glViewport(0, 0, kSize, kSize);
+    glUniform4f(colorLocation, 0, 1, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    ASSERT_GL_NO_ERROR();
+
+    GLRenderbuffer singleSampled;
+    glBindRenderbuffer(GL_RENDERBUFFER, singleSampled);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kSize, kSize);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, singleSampled);
+    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    GLColor pixel;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    ASSERT_GL_NO_ERROR();
+
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform4f(colorLocation, 1, 0, 0, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.0f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
+}
+
+ANGLE_INSTANTIATE_TEST_ES3_AND(FramebufferAttachmentChangeTest, ES3_WEBGPU());

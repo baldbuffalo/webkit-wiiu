@@ -191,9 +191,9 @@ RefPtr<OpaqueJSString> UIScriptControllerCocoa::caLayerTreeAsText() const
     return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _caLayerTreeAsText]));
 }
 
-RefPtr<OpaqueJSString> UIScriptControllerCocoa::caLayerTreeAsTextForLayerWithID(uint64_t layerID) const
+RefPtr<OpaqueJSString> UIScriptControllerCocoa::caLayerTreeAsTextForLayerWithID(uint64_t layerID, unsigned options) const
 {
-    return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _caLayerTreeAsTextForLayerWithID:layerID]));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _caLayerTreeAsTextForLayerWithID:layerID options:static_cast<_WKCALayerTreeAsTextOptions>(options)]));
 }
 
 JSObjectRef UIScriptControllerCocoa::propertiesOfLayerWithID(uint64_t layerID) const
@@ -713,6 +713,11 @@ RefPtr<OpaqueJSString> UIScriptControllerCocoa::animationStackForLayerWithID(uin
 RefPtr<OpaqueJSString> UIScriptControllerCocoa::progressBasedTimelinesForScrollingNodeID(unsigned long long scrollingNodeID, unsigned long long processID) const
 {
     return adoptRef(JSStringCreateWithCFString((CFStringRef) [webView() _progressBasedTimelinesForScrollingNodeID:scrollingNodeID processID:processID]));
+}
+
+bool UIScriptControllerCocoa::schedulesUpdatesForMonotonicAnimations() const
+{
+    return [webView() _schedulesUpdatesForMonotonicAnimations];
 }
 #endif
 

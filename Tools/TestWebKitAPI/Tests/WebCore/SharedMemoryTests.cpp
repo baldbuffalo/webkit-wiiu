@@ -26,11 +26,14 @@
 #include "config.h"
 
 #include "Helpers/Test.h"
+#include <WebCore/SharedBuffer.h>
 #include <WebCore/SharedMemory.h>
 #include <limits>
 
 #if PLATFORM(COCOA)
 #include <mach/mach.h>
+#include <mach/vm_purgable.h>
+#include <wtf/spi/cocoa/MachVMSPI.h>
 #endif
 
 namespace WebCore {
@@ -85,7 +88,7 @@ static void fillTestPattern(std::span<uint8_t> data, size_t seed)
     data[mid] = seed + 99;
 }
 
-static void expectTestPattern(std::span<uint8_t> data, size_t seed)
+static void expectTestPattern(std::span<const uint8_t> data, size_t seed)
 {
     for (size_t i = 0; i < 5 && i < data.size(); ++i)
         EXPECT_EQ(data[i], static_cast<uint8_t>(seed + i));
@@ -332,6 +335,321 @@ TEST_P(SharedMemoryFromMemoryTest, CreateCOWFromMemory)
     }
 }
 #endif // OS(DARWIN)
+
+#if HAVE(SAFE_MEMORY_TRANSFER)
+static constexpr size_t transferSize = 16 * KB;
+
+static std::optional<SharedMemory::Handle> createDonatedHandle(uint8_t seed, int purgeableState = VM_PURGABLE_NONVOLATILE)
+{
+    RefPtr source = SharedMemory::allocate(transferSize);
+    if (!source)
+        return std::nullopt;
+    fillTestPattern(source->mutableSpan(), seed);
+    int state = purgeableState;
+    if (vm_purgable_control(mach_task_self(), reinterpret_cast<vm_address_t>(source->span().data()), VM_PURGABLE_SET_STATE, &state) != KERN_SUCCESS)
+        return std::nullopt;
+    return source->createHandle(SharedMemory::Protection::ReadOnly);
+}
+
+TEST(SharedMemoryTransfer, ExclusiveAfterDonation)
+{
+    auto handle = createDonatedHandle(1);
+    ASSERT_TRUE(handle.has_value());
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 1);
+
+    Ref buffer = received->createIsolatedSharedBuffer(transferSize);
+    EXPECT_EQ(buffer->span().data(), received->span().data());
+}
+
+TEST(SharedMemoryTransfer, NotExclusiveWhenMappedWithoutTransfer)
+{
+    auto handle = createDonatedHandle(1);
+    ASSERT_TRUE(handle.has_value());
+
+    RefPtr received = SharedMemory::map(WTF::move(*handle), SharedMemory::Protection::ReadOnly);
+    ASSERT_NOT_NULL(received);
+    handle = std::nullopt;
+    EXPECT_FALSE(received->isExclusive());
+}
+
+TEST(SharedMemoryTransfer, NotExclusiveWhenSenderKeepsMapping)
+{
+    RefPtr source = SharedMemory::allocate(transferSize);
+    ASSERT_NOT_NULL(source);
+    fillTestPattern(source->mutableSpan(), 2);
+    auto handle = source->createHandle(SharedMemory::Protection::ReadOnly);
+    ASSERT_TRUE(handle.has_value());
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_FALSE(received->isExclusive());
+
+    Ref buffer = received->createIsolatedSharedBuffer(transferSize);
+    EXPECT_NE(buffer->span().data(), received->span().data());
+    expectTestPattern(buffer->span(), 2);
+}
+
+TEST(SharedMemoryTransfer, NotExclusiveWhenSenderKeepsSendRight)
+{
+    auto handle = createDonatedHandle(3);
+    ASSERT_TRUE(handle.has_value());
+    SharedMemory::Handle retainedHandle { *handle };
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_FALSE(received->isExclusive());
+}
+
+TEST(SharedMemoryTransfer, NotExclusiveWhenPurgeable)
+{
+    for (int purgeableState : { VM_PURGABLE_VOLATILE, VM_PURGABLE_EMPTY }) {
+        auto handle = createDonatedHandle(4, purgeableState);
+        ASSERT_TRUE(handle.has_value());
+
+        RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+        ASSERT_NOT_NULL(received);
+        EXPECT_FALSE(received->isExclusive()) << "purgeable state " << purgeableState;
+
+        Ref buffer = received->createIsolatedSharedBuffer(transferSize);
+        EXPECT_NE(buffer->span().data(), received->span().data());
+    }
+}
+
+TEST(SharedMemoryTransfer, SubrangeOfPurgeableObject)
+{
+    for (int purgeableState : { VM_PURGABLE_NONVOLATILE, VM_PURGABLE_VOLATILE }) {
+        std::optional<SharedMemory::Handle> handle;
+        {
+            RefPtr source = SharedMemory::allocate(4 * vm_page_size);
+            ASSERT_NOT_NULL(source);
+            fillTestPattern(source->mutableSpan(), 6);
+            int state = purgeableState;
+            ASSERT_EQ(vm_purgable_control(mach_task_self(), reinterpret_cast<vm_address_t>(source->span().data()), VM_PURGABLE_SET_STATE, &state), KERN_SUCCESS);
+            handle = SharedMemory::Handle::createVMShare(source->span().subspan(vm_page_size, 2 * vm_page_size), SharedMemory::Protection::ReadOnly);
+            ASSERT_TRUE(handle.has_value());
+        }
+
+        RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+        ASSERT_NOT_NULL(received);
+        EXPECT_EQ(received->isExclusive(), purgeableState == VM_PURGABLE_NONVOLATILE) << "purgeable state " << purgeableState;
+    }
+}
+
+TEST(SharedMemoryTransfer, ExclusiveAfterForwarding)
+{
+    auto handle = createDonatedHandle(5);
+    ASSERT_TRUE(handle.has_value());
+
+    RefPtr firstHop = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(firstHop);
+    EXPECT_TRUE(firstHop->isExclusive());
+
+    auto forwardedHandle = firstHop->createHandle(SharedMemory::Protection::ReadOnly);
+    ASSERT_TRUE(forwardedHandle.has_value());
+    EXPECT_FALSE(firstHop->isExclusive());
+    firstHop = nullptr;
+
+    RefPtr secondHop = SharedMemory::mapTransfer(WTF::move(*forwardedHandle));
+    ASSERT_NOT_NULL(secondHop);
+    EXPECT_TRUE(secondHop->isExclusive());
+    expectTestPattern(secondHop->span(), 5);
+}
+
+TEST(SharedMemoryTransfer, ExclusiveAfterSenderSetsLedger)
+{
+    auto handle = createDonatedHandle(10);
+    ASSERT_TRUE(handle.has_value());
+    handle->takeOwnershipOfMemory(MemoryLedger::Media);
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 10);
+}
+
+static bool isInReadOnlyMapping(std::span<const uint8_t> data)
+{
+    auto start = reinterpret_cast<mach_vm_address_t>(data.data());
+    mach_vm_address_t regionStart = start;
+    mach_vm_size_t regionSize = 0;
+    vm_region_basic_info_data_64_t info { };
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (mach_vm_region(mach_task_self(), &regionStart, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS)
+        return false;
+    return regionStart <= start && start + data.size() <= regionStart + regionSize && info.max_protection == VM_PROT_READ;
+}
+
+TEST(SharedMemoryTransfer, FromIPCDataWrapsDonatedMemory)
+{
+    auto handle = createDonatedHandle(7);
+    ASSERT_TRUE(handle.has_value());
+
+    auto buffer = FragmentedSharedBuffer::fromIPCData(FragmentedSharedBuffer::IPCData { WTF::move(handle) });
+    ASSERT_TRUE(buffer.has_value());
+    Ref contiguous = (*buffer)->makeContiguous();
+    EXPECT_TRUE(isInReadOnlyMapping(contiguous->span()));
+    expectTestPattern(contiguous->span(), 7);
+}
+
+TEST(SharedMemoryTransfer, FromIPCDataCopiesWhenSenderKeepsMapping)
+{
+    RefPtr source = SharedMemory::allocate(transferSize);
+    ASSERT_NOT_NULL(source);
+    fillTestPattern(source->mutableSpan(), 8);
+    auto handle = source->createHandle(SharedMemory::Protection::ReadOnly);
+    ASSERT_TRUE(handle.has_value());
+
+    auto buffer = FragmentedSharedBuffer::fromIPCData(FragmentedSharedBuffer::IPCData { WTF::move(handle) });
+    ASSERT_TRUE(buffer.has_value());
+    Ref contiguous = (*buffer)->makeContiguous();
+    EXPECT_FALSE(isInReadOnlyMapping(contiguous->span()));
+    expectTestPattern(contiguous->span(), 8);
+}
+
+TEST(SharedMemoryTransfer, FromIPCDataCopiesVolatileMemory)
+{
+    auto handle = createDonatedHandle(9, VM_PURGABLE_VOLATILE);
+    ASSERT_TRUE(handle.has_value());
+
+    auto buffer = FragmentedSharedBuffer::fromIPCData(FragmentedSharedBuffer::IPCData { WTF::move(handle) });
+    ASSERT_TRUE(buffer.has_value());
+    Ref contiguous = (*buffer)->makeContiguous();
+    EXPECT_FALSE(isInReadOnlyMapping(contiguous->span()));
+}
+
+static Ref<SharedMemory> allocateTestPattern(uint8_t seed, size_t size = transferSize)
+{
+    RefPtr memory = SharedMemory::allocate(size);
+    RELEASE_ASSERT(memory);
+    fillTestPattern(memory->mutableSpan(), seed);
+    return memory.releaseNonNull();
+}
+
+static std::optional<unsigned> vmObjectIdentifier(std::span<const uint8_t> data)
+{
+    mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(data.data());
+    mach_vm_size_t size = 0;
+    uint32_t depth = 0;
+    vm_region_submap_short_info_data_64_t info { };
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &address, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS)
+        return { };
+    return info.object_id;
+}
+
+struct SharedMemoryBackedBuffer {
+    RefPtr<FragmentedSharedBuffer> buffer;
+    std::optional<unsigned> sourceObject;
+};
+
+static SharedMemoryBackedBuffer createSharedMemoryBuffer(uint8_t seed, size_t size, std::optional<MemoryLedger> ledger = { })
+{
+    Ref memory = allocateTestPattern(seed);
+    return { memory->createSharedBuffer(size, ledger), vmObjectIdentifier(memory->span()) };
+}
+
+TEST(SharedMemoryTransfer, TryDonateMakesReceiverExclusive)
+{
+    RefPtr<SharedMemory> memory = allocateTestPattern(11);
+    auto handle = SharedMemory::tryDonate(memory, { });
+    ASSERT_TRUE(handle.has_value());
+    EXPECT_NULL(memory);
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 11);
+}
+
+TEST(SharedMemoryTransfer, TryDonateDeclinesWhenMemoryRetained)
+{
+    Ref retained = allocateTestPattern(12);
+    RefPtr<SharedMemory> memory = retained.ptr();
+    EXPECT_FALSE(SharedMemory::tryDonate(memory, { }).has_value());
+    EXPECT_TRUE(memory == retained.ptr());
+    expectTestPattern(retained->span(), 12);
+}
+
+TEST(SharedMemoryTransfer, TryDonateWithLedgerMakesReceiverExclusive)
+{
+    RefPtr<SharedMemory> memory = allocateTestPattern(13);
+    auto handle = SharedMemory::tryDonate(memory, MemoryLedger::Media);
+    ASSERT_TRUE(handle.has_value());
+    EXPECT_NULL(memory);
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 13);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDonatesSharedMemoryBuffer)
+{
+    auto [buffer, sourceObject] = createSharedMemoryBuffer(14, transferSize, MemoryLedger::Media);
+    ASSERT_TRUE(sourceObject.has_value());
+
+    auto data = FragmentedSharedBuffer::takeIPCData(buffer);
+    ASSERT_TRUE(data.has_value());
+    EXPECT_NULL(buffer);
+
+    auto received = FragmentedSharedBuffer::fromIPCData(WTF::move(*data));
+    ASSERT_TRUE(received.has_value());
+    Ref contiguous = (*received)->makeContiguous();
+    EXPECT_TRUE(isInReadOnlyMapping(contiguous->span()));
+    EXPECT_EQ(vmObjectIdentifier(contiguous->span()), sourceObject);
+    expectTestPattern(contiguous->span(), 14);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesWhenBufferRetained)
+{
+    RefPtr buffer = createSharedMemoryBuffer(15, transferSize).buffer;
+    Ref retained = *buffer;
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    EXPECT_TRUE(buffer == retained.ptr());
+    expectTestPattern(retained->makeContiguous()->span(), 15);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesWhenMemoryRetained)
+{
+    Ref memory = allocateTestPattern(16);
+    RefPtr<FragmentedSharedBuffer> buffer = memory->createSharedBuffer(transferSize);
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+    expectTestPattern(buffer->makeContiguous()->span(), 16);
+    expectTestPattern(memory->span(), 16);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesPartialSharedMemoryBuffer)
+{
+    RefPtr buffer = createSharedMemoryBuffer(17, transferSize - 1).buffer;
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+    EXPECT_EQ(buffer->size(), transferSize - 1);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesBufferSmallerThanAPage)
+{
+    static constexpr size_t smallSize = 1024;
+    RefPtr<FragmentedSharedBuffer> buffer = allocateTestPattern(18, smallSize)->createSharedBuffer(smallSize);
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+
+    auto received = FragmentedSharedBuffer::fromIPCData(buffer->toIPCData());
+    ASSERT_TRUE(received.has_value());
+    Ref contiguous = (*received)->makeContiguous();
+    EXPECT_EQ(contiguous->size(), smallSize);
+    expectTestPattern(contiguous->span(), 18);
+}
+#endif // HAVE(SAFE_MEMORY_TRANSFER)
 
 #if PLATFORM(COCOA)
 #define ANY_MEMORY_SOURCE testing::Values(MemorySource::Malloc, MemorySource::SharedMemory, MemorySource::ExplicitMapping)

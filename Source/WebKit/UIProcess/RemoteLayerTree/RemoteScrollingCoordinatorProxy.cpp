@@ -39,6 +39,7 @@
 #include "WebPageProxy.h"
 #include "WebProcessProxy.h"
 #include <WebCore/PerformanceLoggingClient.h>
+#include <WebCore/ScrollingStateScrollingNode.h>
 #include <WebCore/ScrollingStateTree.h>
 #include <WebCore/ScrollingTreeFrameScrollingNode.h>
 #include <WebCore/ScrollingTreeOverflowScrollProxyNode.h>
@@ -66,6 +67,12 @@ RemoteScrollingCoordinatorProxy::~RemoteScrollingCoordinatorProxy()
     m_scrollingTree->invalidate();
 }
 
+void RemoteScrollingCoordinatorProxy::invalidate()
+{
+    m_isInvalidated = true;
+    m_scrollingTree->invalidate();
+}
+
 WebPageProxy& RemoteScrollingCoordinatorProxy::webPageProxy() const
 {
     return m_webPageProxy.get();
@@ -73,11 +80,16 @@ WebPageProxy& RemoteScrollingCoordinatorProxy::webPageProxy() const
 
 std::optional<ScrollingNodeID> RemoteScrollingCoordinatorProxy::rootScrollingNodeID() const
 {
-    // FIXME: Locking
-    if (!m_scrollingTree->rootNode())
+    // FIXME: Locking.
+    // The scrolling thread replaces the root in commitTreeState(), so read it once. Calling
+    // rootNode() twice can see a node on the first read and nothing on the second. Taking
+    // the tree lock here isn't an option, since scrollingTreeNodeRequestsScroll() calls
+    // this with it already held.
+    RefPtr rootNode = m_scrollingTree->rootNode();
+    if (!rootNode)
         return std::nullopt;
 
-    return m_scrollingTree->rootNode()->scrollingNodeID();
+    return rootNode->scrollingNodeID();
 }
 
 const RemoteLayerTreeHost* RemoteScrollingCoordinatorProxy::layerTreeHost() const
@@ -93,6 +105,16 @@ ScrollRequestData RemoteScrollingCoordinatorProxy::commitScrollingTreeState(IPC:
     m_scrollRequestData.clear();
 
     auto stateTree = WTF::move(const_cast<RemoteScrollingCoordinatorTransaction&>(transaction).scrollingStateTree());
+
+    if (auto frameID = transaction.rootFrameIdentifier(); identifier && frameID && m_framesAwaitingFullScrollingTreeCommit.contains(*frameID)) {
+        if (!transaction.isFullCommit() && !stateTree->hasNewRootStateNode()) {
+            respondToScrollRequestsInDiscardedCommit(*stateTree, *frameID);
+            if (transaction.clearScrollLatching())
+                m_scrollingTree->clearLatchedNode();
+            return { };
+        }
+        m_framesAwaitingFullScrollingTreeCommit.remove(*frameID);
+    }
 
     if (stateTree->hasChangedProperties()) {
         auto* layerTreeHost = this->layerTreeHost();
@@ -114,6 +136,32 @@ ScrollRequestData RemoteScrollingCoordinatorProxy::commitScrollingTreeState(IPC:
         m_scrollingTree->clearLatchedNode();
 
     return std::exchange(m_scrollRequestData, { });
+}
+
+void RemoteScrollingCoordinatorProxy::respondToScrollRequestsInDiscardedCommit(const ScrollingStateTree& stateTree, FrameIdentifier frameID)
+{
+    Ref webPageProxy = m_webPageProxy;
+    for (auto& node : stateTree.nodeMap().values()) {
+        RefPtr scrollingNode = dynamicDowncast<ScrollingStateScrollingNode>(node);
+        if (!scrollingNode || !scrollingNode->hasChangedProperty(ScrollingStateNode::Property::RequestedScrollPosition))
+            continue;
+
+        for (auto& request : scrollingNode->requestedScrollData()) {
+            if (!request.identifier)
+                continue;
+
+            bool firesScrollEnd = request.requestType != ScrollRequestType::CancelAnimatedScroll && !isAnimatedUpdate(request.requestType);
+            webPageProxy->sendScrollUpdateForNode(frameID, ScrollUpdate {
+                .nodeID = scrollingNode->scrollingNodeID(),
+                .shouldFireScrollEnd = firesScrollEnd ? ShouldFireScrollEnd::Yes : ShouldFireScrollEnd::No,
+                .data = ScrollRequestResponseData {
+                    .requestType = request.requestType,
+                    .responseIdentifier = request.identifier,
+                    .wasDiscarded = true,
+                },
+            }, false);
+        }
+    }
 }
 
 void RemoteScrollingCoordinatorProxy::establishLayerTreeScrollingRelations(IPC::Connection& connection)
@@ -186,9 +234,10 @@ void RemoteScrollingCoordinatorProxy::adjustMainFrameDelegatedScrollPosition(Scr
         case ScrollRequestType::DeltaUpdate:
         case ScrollRequestType::AnimatedDeltaUpdate:
         case ScrollRequestType::ImplicitDeltaUpdate: {
+            auto interruptScrollAnimation = request.requestType == ScrollRequestType::PositionUpdate || request.requestType == ScrollRequestType::DeltaUpdate ? InterruptScrollAnimation::ProgrammaticAnimationsOnly : InterruptScrollAnimation::No;
             scrollPosition = request.destinationPosition(scrollPosition);
             LOG_WITH_STREAM(Scrolling, stream << "RemoteScrollingCoordinatorProxy::adjustViewScrollPosition requesting scroll to " << scrollPosition << " animated " << isAnimatedUpdate(request.requestType));
-            protect(webPageProxy())->requestScroll(scrollPosition, scrollOrigin(), isAnimatedUpdate(request.requestType) ? ScrollIsAnimated::Yes : ScrollIsAnimated::No, InterruptScrollAnimation::No);
+            protect(webPageProxy())->requestScroll(scrollPosition, scrollOrigin(), isAnimatedUpdate(request.requestType) ? ScrollIsAnimated::Yes : ScrollIsAnimated::No, interruptScrollAnimation);
             break;
         }
         case ScrollRequestType::CancelAnimatedScroll:
@@ -273,14 +322,19 @@ bool RemoteScrollingCoordinatorProxy::isPointInScrollbar(FloatPoint p)
     return m_scrollingTree->isPointInScrollbar(p);
 }
 
-void RemoteScrollingCoordinatorProxy::viewportChangedViaDelegatedScrolling(const FloatPoint& scrollPosition, const FloatRect& layoutViewport, double scale)
+void RemoteScrollingCoordinatorProxy::viewportChangedViaDelegatedScrolling(const FloatPoint& scrollPosition, const FloatRect& layoutViewport, double scale, DeferViewportConstrainedLayerRepositioning deferViewportConstrainedLayerRepositioning)
 {
-    m_scrollingTree->mainFrameViewportChangedViaDelegatedScrolling(scrollPosition, layoutViewport, scale);
+    m_scrollingTree->mainFrameViewportChangedViaDelegatedScrolling(scrollPosition, layoutViewport, scale, deferViewportConstrainedLayerRepositioning);
 }
 
 void RemoteScrollingCoordinatorProxy::applyScrollingTreeLayerPositionsAfterCommit()
 {
     m_scrollingTree->applyLayerPositions();
+}
+
+Lock& RemoteScrollingCoordinatorProxy::scrollingTreeLock() const
+{
+    return m_scrollingTree->treeLock();
 }
 
 void RemoteScrollingCoordinatorProxy::currentSnapPointIndicesDidChange(WebCore::ScrollingNodeID nodeID, std::optional<unsigned> horizontal, std::optional<unsigned> vertical)
@@ -292,6 +346,9 @@ void RemoteScrollingCoordinatorProxy::sendScrollingTreeNodeUpdate()
 {
     Ref webPageProxy = m_webPageProxy.get();
     if (webPageProxy->scrollingUpdatesDisabledForTesting())
+        return;
+
+    if (m_isInvalidated)
         return;
 
     bool mainFrameScrollPositionChanged = false;
@@ -358,8 +415,8 @@ void RemoteScrollingCoordinatorProxy::receivedLastScrollingTreeNodeUpdateReply()
         return;
 
     RunLoop::mainSingleton().dispatch([weakThis = WeakPtr { *this }]() {
-        if (CheckedPtr checkedThis = weakThis)
-            checkedThis->sendScrollingTreeNodeUpdate();
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->sendScrollingTreeNodeUpdate();
     });
 }
 
@@ -608,7 +665,15 @@ void RemoteScrollingCoordinatorProxy::scrollingTreeNodeScrollbarVisibilityDidCha
 
 void RemoteScrollingCoordinatorProxy::requestFullScrollingTreeCommitForFrame(WebCore::FrameIdentifier frameID)
 {
+    // A frame can have both an attached subtree and a queued one dropped for the same process.
+    if (!m_framesAwaitingFullScrollingTreeCommit.add(frameID).isNewEntry)
+        return;
     protect(webPageProxy())->sendToProcessContainingFrame(frameID, Messages::RemoteScrollingCoordinator::RequestFullScrollingTreeCommit(frameID));
+}
+
+void RemoteScrollingCoordinatorProxy::removeHostedSubtreesFromProcess(WebCore::ProcessIdentifier processIdentifier)
+{
+    m_scrollingTree->removeHostedSubtreesFromProcess(processIdentifier);
 }
 
 void RemoteScrollingCoordinatorProxy::scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(WebCore::ScrollingNodeID nodeID, ScrollbarOrientation orientation, int minimumThumbLength)

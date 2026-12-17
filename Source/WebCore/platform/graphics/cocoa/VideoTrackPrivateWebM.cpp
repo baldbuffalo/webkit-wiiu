@@ -50,8 +50,9 @@ VideoTrackPrivateWebM::VideoTrackPrivateWebM(webm::TrackEntry&& trackEntry)
     updateConfiguration();
 }
 
-void VideoTrackPrivateWebM::setFormatDescription(Ref<VideoInfo>&& formatDescription)
+void VideoTrackPrivateWebM::setFormatDescription(Ref<VideoInfo>&& formatDescriptionMoveIn)
 {
+    Ref formatDescription = WTF::move(formatDescriptionMoveIn);
     if (m_formatDescription && *m_formatDescription == formatDescription)
         return;
     m_formatDescription = WTF::move(formatDescription);
@@ -155,6 +156,11 @@ uint32_t VideoTrackPrivateWebM::height() const
         return video.pixel_height.value();
 
     return 0;
+}
+
+bool VideoTrackPrivateWebM::hasAlpha() const
+{
+    return m_track.video.is_present() && m_track.video.value().alpha_mode.value();
 }
 
 double VideoTrackPrivateWebM::framerate() const

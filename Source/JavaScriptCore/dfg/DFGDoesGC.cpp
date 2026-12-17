@@ -32,7 +32,7 @@
 #include "DFGGraph.h"
 #include "DFGNode.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool doesGC(Graph& graph, Node* node)
 {
@@ -86,6 +86,7 @@ bool doesGC(Graph& graph, Node* node)
     case ArithNegate:
     case ArithIMul:
     case ArithAbs:
+    case ArithSign:
     case ArithMin:
     case ArithMax:
     case ArithPow:
@@ -201,8 +202,6 @@ bool doesGC(Graph& graph, Node* node)
     case GetUndetachedTypeArrayLength:
     case GetTypedArrayLengthAsInt52:
     case GetVectorLength:
-    case StringCharCodeAt:
-    case StringCodePointAt:
     case GetTypedArrayByteOffset:
     case GetTypedArrayByteOffsetAsInt52:
     case GetPrototypeOf:
@@ -303,6 +302,7 @@ bool doesGC(Graph& graph, Node* node)
     case CallForwardVarargs:
     case CallObjectConstructor:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CheckTierUpAndOSREnter:
     case CheckTierUpAtReturn:
     case CheckTierUpInLoop:
@@ -351,6 +351,8 @@ bool doesGC(Graph& graph, Node* node)
     case InstanceOfCustom:
     case VarargsLength:
     case LoadVarargs:
+    case VarargsLengthWithSpread:
+    case LoadVarargsWithSpread:
     case NumberToStringWithRadix:
     case NumberToStringWithValidRadixConstant:
     case ProfileType:
@@ -441,6 +443,7 @@ bool doesGC(Graph& graph, Node* node)
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case NewSymbol:
     case MakeRope:
     case MakeAtomString:
@@ -451,6 +454,7 @@ bool doesGC(Graph& graph, Node* node)
     case NewBoundFunction:
     case NewTypedArray:
     case NewTypedArrayBuffer:
+    case GetTypedArrayBuffer:
     case ThrowStaticError:
     case GetPropertyEnumerator:
     case EnumeratorInByVal:
@@ -619,6 +623,8 @@ bool doesGC(Graph& graph, Node* node)
         return true;
 
     case ResolveRope:
+    case StringCharCodeAt:
+    case StringCodePointAt:
         return true;
 
     case ExtractFromTuple:
@@ -717,6 +723,6 @@ bool doesGC(Graph& graph, Node* node)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

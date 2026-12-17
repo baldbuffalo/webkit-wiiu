@@ -82,6 +82,8 @@ public:
     void finishUpdating();
     void updateMainResource();
 
+    void receivedTemporaryFileURL(URL&&);
+
     bool hasClient(PreviewConverterClient&) const;
     void addClient(PreviewConverterClient&);
     void removeClient(PreviewConverterClient&);
@@ -105,8 +107,9 @@ private:
     void replayToClient(PreviewConverterClient&);
 
     void platformAppend(const SharedBufferDataView&);
-    void platformFailedAppending();
-    void platformFinishedAppending();
+    void platformFailedUpdating();
+    void platformFinishedUpdating();
+    void platformReceivedTemporaryFileURL(URL&&);
     void platformUnlockWithPassword(const String&);
 
     // PreviewPlatformDelegate
@@ -134,7 +137,11 @@ private:
 #if USE(QUICK_LOOK)
     const RetainPtr<WebPreviewConverterDelegate> m_platformDelegate;
     RetainPtr<QLPreviewConverter> m_platformConverter;
+#if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
+    URL m_temporaryFileURL;
+    bool m_convertFromURL { true };
 #endif
+#endif // USE(QUICK_LOOK)
 };
 
 } // namespace WebCore

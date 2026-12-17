@@ -34,7 +34,7 @@ import re
 import socket
 import sys
 
-from Shared.steps import ShellMixin, SetBuildSummary, InstallSwiftToolchain, InstallMetalToolchain, cmake_tools_path, SCAN_BUILD_PATH, SWIFT_TOOLCHAIN_NAME, SWIFT_TOOLCHAIN_BUNDLE_IDENTIFIER, USER_TOOLCHAINS_DIR, needs_swift_toolchain_setup
+from Shared.steps import ShellMixin, SetBuildSummary, InstallSwiftToolchain, InstallMetalToolchain, cmake_tools_path, FAILED_RESULTS_UPLOAD_MESSAGE, SCAN_BUILD_PATH, SWIFT_TOOLCHAIN_NAME, SWIFT_TOOLCHAIN_BUNDLE_IDENTIFIER, USER_TOOLCHAINS_DIR, needs_swift_toolchain_setup
 from Shared import generate_s3_url
 
 if sys.version_info < (3, 9):  # noqa: UP036
@@ -65,6 +65,28 @@ HASH_LENGTH_TO_DISPLAY = 8
 SCAN_BUILD_OUTPUT_DIR = 'scan-build-output'
 SAFER_CPP_ARCHIVE_DIR = 'smart-pointer-result-archive'
 SWIFT_DIR = 'swift-project/swift'
+RESULTS_ROOT = 'public_html/results'
+
+IDENTIFIER_RE = re.compile(r'\d+(?:\.\d+)?@[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*')
+GIT_HASH_RE = re.compile(r'[0-9a-f]{7,40}')
+
+
+def is_valid_revision(revision):
+    if not isinstance(revision, str):
+        return False
+    if GIT_HASH_RE.fullmatch(revision):
+        return True
+    if not IDENTIFIER_RE.fullmatch(revision):
+        return False
+    return not any(component in ('.', '..') for component in revision.split('@', 1)[1].split('/'))
+
+
+def is_inside_results_root(path):
+    if not path or os.path.islink(path):
+        return False
+    root = os.path.realpath(RESULTS_ROOT)
+    resolved = os.path.realpath(path)
+    return resolved != root and os.path.commonpath([root, resolved]) == root
 
 DNS_NAME = CURRENT_HOSTNAME
 if DNS_NAME in BUILD_WEBKIT_HOSTNAMES:
@@ -142,6 +164,7 @@ class ParseByLineLogObserver(logobserver.LineConsumerLogObserver):
 
 
 class TestWithFailureCount(shell.Test):
+    logEnviron = False
     failedTestsFormatString = "%d test%s failed"
 
     def countFailures(self):
@@ -298,6 +321,7 @@ class CheckOutSpecificRevision(shell.ShellCommand):
 
 class KillOldProcesses(shell.Compile):
     name = "kill-old-processes"
+    logEnviron = False
     description = ["killing old processes"]
     descriptionDone = ["killed old processes"]
     command = ["python3", "Tools/CISupport/kill-old-processes", "buildbot"]
@@ -305,6 +329,7 @@ class KillOldProcesses(shell.Compile):
 
 class TriggerCrashLogSubmission(shell.Compile):
     name = "trigger-crash-log-submission"
+    logEnviron = False
     description = ["triggering crash log submission"]
     descriptionDone = ["triggered crash log submission"]
     command = ["python3", "Tools/CISupport/trigger-crash-log-submission"]
@@ -312,6 +337,7 @@ class TriggerCrashLogSubmission(shell.Compile):
 
 class WaitForCrashCollection(shell.Compile):
     name = "wait-for-crash-collection"
+    logEnviron = False
     description = ["waiting for crash collection to quiesce"]
     descriptionDone = ["crash collection has quiesced"]
     command = ["python3", "Tools/CISupport/wait-for-crash-collection", "--timeout", str(5 * 60)]
@@ -319,6 +345,7 @@ class WaitForCrashCollection(shell.Compile):
 
 class CleanBuildIfScheduled(shell.Compile):
     name = "delete-WebKitBuild-directory"
+    logEnviron = False
     description = ["deleting WebKitBuild directory"]
     descriptionDone = ["deleted WebKitBuild directory"]
     command = ["python3", "Tools/CISupport/clean-build", WithProperties("--platform=%(fullPlatform)s"), WithProperties("--%(configuration)s")]
@@ -332,6 +359,7 @@ class CleanBuildIfScheduled(shell.Compile):
 
 class DeleteStaleBuildFiles(shell.Compile):
     name = "delete-stale-build-files"
+    logEnviron = False
     description = ["deleting stale build files"]
     descriptionDone = ["deleted stale build files"]
     command = ["python3", "Tools/CISupport/delete-stale-build-files", WithProperties("--platform=%(fullPlatform)s"), WithProperties("--%(configuration)s")]
@@ -345,6 +373,7 @@ class DeleteStaleBuildFiles(shell.Compile):
 
 class InstallGtkDependencies(shell.ShellCommand, CustomFlagsMixin):
     name = "jhbuild"
+    logEnviron = False
     description = ["updating gtk dependencies"]
     descriptionDone = ["updated gtk dependencies"]
     command = ["perl", "Tools/Scripts/update-webkitgtk-libs", WithProperties("--%(configuration)s")]
@@ -357,6 +386,7 @@ class InstallGtkDependencies(shell.ShellCommand, CustomFlagsMixin):
 
 class InstallWpeDependencies(shell.ShellCommand, CustomFlagsMixin):
     name = "jhbuild"
+    logEnviron = False
     description = ["updating wpe dependencies"]
     descriptionDone = ["updated wpe dependencies"]
     command = ["perl", "Tools/Scripts/update-webkitwpe-libs", WithProperties("--%(configuration)s")]
@@ -367,11 +397,26 @@ class InstallWpeDependencies(shell.ShellCommand, CustomFlagsMixin):
         return super().run()
 
 
+class InstallAndroidDependencies(shell.ShellCommand):
+    name = "update-android-dependencies"
+    logEnviron = False
+    description = ["updating android dependencies"]
+    descriptionDone = ["updated android dependencies"]
+    command = ["python3", "Tools/Scripts/update-webkit-android-libs", WithProperties("--architecture=%(architecture)s")]
+    haltOnFailure = True
+
+    def __init__(self, *args, **kwargs):
+        if 'timeout' not in kwargs:
+            kwargs['timeout'] = 60 * 60
+        super().__init__(*args, **kwargs)
+
+
 class CompileWebKit(shell.Compile, CustomFlagsMixin, ShellMixin, AddToLogMixin):
     build_command = ["perl", "Tools/Scripts/build-webkit", "--no-fatal-warnings"]
     filter_command = ['perl', 'Tools/Scripts/filter-build-webkit', '-logfile', 'build-log.txt']
     APPLE_PLATFORMS = ('mac', 'ios', 'visionos', 'tvos', 'watchos')
     name = "compile-webkit"
+    logEnviron = False
     description = ["compiling"]
     descriptionDone = ["compiled"]
     warningPattern = ".*arning: .*"
@@ -428,6 +473,8 @@ class CompileWebKit(shell.Compile, CustomFlagsMixin, ShellMixin, AddToLogMixin):
                     build_command += ['CLANG_DEBUG_INFORMATION_LEVEL=\\$\\(WK_OVERRIDE_DEBUG_INFORMATION_LEVEL:default=line-tables-only\\)']
                 if deployment_target and platform == 'mac':
                     build_command += [f'MACOSX_DEPLOYMENT_TARGET={deployment_target}']
+        elif platform == 'win' and buildOnly:
+            build_command += ['--cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON']
 
         build_command += self.customBuildFlag(platform, self.getProperty('fullPlatform'))
 
@@ -536,6 +583,7 @@ class CompileJSCOnly(CompileWebKit):
 
 class InstallBuiltProduct(shell.ShellCommand):
     name = 'install-built-product'
+    logEnviron = False
     description = ['Installing Built Product']
     descriptionDone = ['Installed Built Product']
     command = ["python3", "Tools/Scripts/install-built-product",
@@ -546,6 +594,7 @@ class ArchiveBuiltProduct(shell.ShellCommand, CustomFlagsMixin):
     command = ["python3", "Tools/CISupport/built-product-archive",
                WithProperties("--platform=%(fullPlatform)s"), WithProperties("--%(configuration)s")]
     name = "archive-built-product"
+    logEnviron = False
     description = ["archiving built product"]
     descriptionDone = ["archived built product"]
     haltOnFailure = True
@@ -568,6 +617,7 @@ class UploadBuiltProductViaSftp(shell.ShellCommand):
                "--remote-file", WithProperties("%(archive_revision)s.zip"),
                WithProperties("WebKitBuild/%(configuration)s.zip")]
     name = "upload-built-product-via-sftp"
+    logEnviron = False
     description = ["uploading built product via sftp"]
     descriptionDone = ["uploaded built product via sftp"]
     haltOnFailure = True
@@ -579,6 +629,7 @@ class UploadMiniBrowserBundleViaSftp(shell.ShellCommand):
                "--remote-file", WithProperties("MiniBrowser_%(fullPlatform)s_%(archive_revision)s.tar.xz"),
                WithProperties("WebKitBuild/MiniBrowser_%(fullPlatform)s_%(configuration)s.tar.xz")]
     name = "upload-minibrowser-bundle-via-sftp"
+    logEnviron = False
     description = ["uploading minibrowser bundle via sftp"]
     descriptionDone = ["uploaded minibrowser bundle via sftp"]
     haltOnFailure = False
@@ -590,6 +641,7 @@ class UploadJSCBundleViaSftp(shell.ShellCommand):
                "--remote-file", WithProperties("%(archive_revision)s.zip"),
                WithProperties("WebKitBuild/jsc_%(fullPlatform)s_%(configuration)s.zip")]
     name = "upload-jsc-bundle-via-sftp"
+    logEnviron = False
     description = ["uploading jsc bundle via sftp"]
     descriptionDone = ["uploaded jsc bundle via sftp"]
     haltOnFailure = False
@@ -600,6 +652,7 @@ class GenerateJSCBundle(shell.ShellCommand):
                "--bundle=jsc", "--syslibs=bundle-all", WithProperties("--platform=%(fullPlatform)s"),
                WithProperties("--%(configuration)s"), WithProperties("--revision=%(archive_revision)s")]
     name = "generate-jsc-bundle"
+    logEnviron = False
     description = ["generating jsc bundle"]
     descriptionDone = ["generated jsc bundle"]
     haltOnFailure = False
@@ -617,6 +670,7 @@ class GenerateMiniBrowserBundle(shell.ShellCommand):
                "--bundle=MiniBrowser", "--syslibs=bundle-all", "--compression=tar.xz", "--compression-level=9",
                WithProperties("--revision=%(archive_revision)s"), "--builder-name", WithProperties("%(buildername)s")]
     name = "generate-minibrowser-bundle"
+    logEnviron = False
     description = ["generating minibrowser bundle"]
     descriptionDone = ["generated minibrowser bundle"]
     haltOnFailure = False
@@ -633,6 +687,7 @@ class TestMiniBrowserBundle(shell.ShellCommand, ShellMixin):
     command = ["Tools/Scripts/test-bundle", WithProperties("--platform=%(fullPlatform)s"), "--bundle-type=universal",
                WithProperties("WebKitBuild/MiniBrowser_%(fullPlatform)s_%(configuration)s.tar.xz")]
     name = "test-minibrowser-bundle"
+    logEnviron = False
     description = ["testing minibrowser bundle"]
     descriptionDone = ["tested minibrowser bundle"]
     haltOnFailure = False
@@ -685,6 +740,7 @@ class ExtractBuiltProduct(shell.ShellCommand):
     command = ["python3", "Tools/CISupport/built-product-archive",
                WithProperties("--platform=%(fullPlatform)s"), WithProperties("--%(configuration)s"), "extract"]
     name = "extract-built-product"
+    logEnviron = False
     description = ["extracting built product"]
     descriptionDone = ["extracted built product"]
     haltOnFailure = True
@@ -717,6 +773,7 @@ class DownloadBuiltProduct(shell.ShellCommand):
         WithProperties(S3URL + S3_BUCKET + "/%(fullPlatform)s-%(archForUpload)s-%(configuration)s/%(archive_revision)s.zip"),
     ]
     name = "download-built-product"
+    logEnviron = False
     description = ["downloading built product"]
     descriptionDone = ["downloaded built product"]
     haltOnFailure = True
@@ -908,6 +965,7 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
     name = "layout-test"
     description = ["layout-tests running"]
     descriptionDone = ["layout-tests"]
+    summaryPrefix = "Layout Tests"
     resultDirectory = "layout-test-results"
     command = ["python3", "Tools/Scripts/run-webkit-tests",
                "--no-build",
@@ -930,7 +988,15 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
         ('missing results', re.compile(r'Regressions: Unexpected missing results\s+\((\d+)\)')),
         ('failures', re.compile(r'Regressions: Unexpected.+\((\d+)\)')),
     ]
+    singularNames = {
+        'flakes': 'flake',
+        'new passes': 'new pass',
+        'missing results': 'missing result',
+        'failures': 'failure',
+    }
+    warningResultNames = ['flakes', 'new passes', 'missing results']
     cancelled_due_to_huge_logs = False
+    failed_results_upload = False
     line_count = 0
 
     def __init__(self, *args, **kwargs):
@@ -944,6 +1010,7 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
         self.addLogObserver('stdio', self.log_observer)
         self.incorrectLayoutLines = []
         self.testFailures = {}
+        self.failed_results_upload = False
 
         platform = self.getProperty('platform')
         self.appendCustomTestingFlags(platform, self.getProperty('device_model'))
@@ -986,6 +1053,10 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
             self.incorrectLayoutLines.append(self._strip_python_logging_prefix(line))
             return
 
+        if FAILED_RESULTS_UPLOAD_MESSAGE in line:
+            self.failed_results_upload = True
+            return
+
         for name, expression in self.expressions:
             match = expression.search(line)
             if match:
@@ -993,7 +1064,9 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
 
     def processTestFailures(self):
         for name, result in self.testFailures.items():
-            self.incorrectLayoutLines.append(str(result) + ' ' + name)
+            self.incorrectLayoutLines.append(f'{result} {self.singularNames[name] if result == 1 else name}')
+        if self.failed_results_upload:
+            self.incorrectLayoutLines.append('results upload failed')
 
     def evaluateCommand(self, cmd):
         self.processTestFailures()
@@ -1019,11 +1092,12 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
                 if line.find('were new') >= 0 or line.find('was new') >= 0 or line.find(' leak') >= 0:
                     return WARNINGS
 
-            for line in self.incorrectLayoutLines:
-                if line.find('flakes') >= 0 or line.find('new passes') >= 0 or line.find('missing results') >= 0:
-                    result = WARNINGS
-                else:
+            if len(self.incorrectLayoutLines) > len(self.testFailures):
+                return FAILURE
+            for name in self.testFailures:
+                if name not in self.warningResultNames:
                     return FAILURE
+            result = WARNINGS
 
         # Return code from Tools/Scripts/layout_tests/run_webkit_tests.py.
         # This means that an exception was raised when running run-webkit-tests and
@@ -1039,7 +1113,7 @@ class RunWebKitTests(shell.Test, CustomFlagsMixin, ShellMixin):
         if self.cancelled_due_to_huge_logs:
             return {'step': MSG_FOR_EXCESSIVE_LOGS, 'build': MSG_FOR_EXCESSIVE_LOGS}
         if self.results != SUCCESS and self.incorrectLayoutLines:
-            return {'step': ' '.join(self.incorrectLayoutLines)}
+            return {'step': f"{self.summaryPrefix}: {' '.join(self.incorrectLayoutLines)}"}
         return super().getResultSummary()
 
     def handleExcessiveLogging(self):
@@ -1055,6 +1129,7 @@ class RunDashboardTests(RunWebKitTests):
     name = "dashboard-tests"
     description = ["dashboard-tests running"]
     descriptionDone = ["dashboard-tests"]
+    summaryPrefix = "Dashboard Tests"
     resultDirectory = os.path.join(RunWebKitTests.resultDirectory, "dashboard-layout-test-results")
 
     def run(self):
@@ -1067,6 +1142,7 @@ class RunWorldLeaksTests(RunWebKitTests):
     name = "world-leaks-tests"
     description = ["world-leaks-tests running"]
     descriptionDone = ["world-leaks-tests"]
+    summaryPrefix = "World Leaks Tests"
     resultDirectory = os.path.join(RunWebKitTests.resultDirectory, "world-leaks-layout-test-results")
     command = ["python3", "Tools/Scripts/run-webkit-tests",
                "--no-build",
@@ -1362,6 +1438,7 @@ class Run32bitJSCTests(TestWithFailureCount):
 
 class RunBindingsTests(shell.Test):
     name = "bindings-generation-tests"
+    logEnviron = False
     description = ["bindings-tests running"]
     descriptionDone = ["bindings-tests"]
     command = ["python3", "Tools/Scripts/run-bindings-tests"]
@@ -1369,6 +1446,7 @@ class RunBindingsTests(shell.Test):
 
 class RunBuiltinsTests(shell.Test):
     name = "builtins-generator-tests"
+    logEnviron = False
     description = ["builtins-generator-tests running"]
     descriptionDone = ["builtins-generator-tests"]
     command = ["python3", "Tools/Scripts/run-builtins-generator-tests"]
@@ -1377,6 +1455,7 @@ class RunBuiltinsTests(shell.Test):
 class RunMVTTests(shell.Test):
     command = ["Tools/Scripts/run-mvt-tests", WithProperties("--%(configuration)s"), WithProperties("--%(fullPlatform)s")]
     name = "MVT-tests"
+    logEnviron = False
     description = ["MVT tests running"]
     descriptionDone = ["MVT tests"]
 
@@ -1399,16 +1478,31 @@ class RunWebDriverTests(shell.Test, CustomFlagsMixin, ShellMixin):
     description = ["webdriver-tests running"]
     descriptionDone = ["webdriver-tests"]
     jsonFileName = "webdriver_tests.json"
-    command = ["python3", "Tools/Scripts/run-webdriver-tests", "--verbose", f"--json-output={jsonFileName}", WithProperties("--%(configuration)s")]
+    command = [
+        "python3",
+        "Tools/Scripts/run-webdriver-tests",
+        "--verbose",
+        f"--json-output={jsonFileName}",
+        WithProperties("--%(configuration)s"),
+        "--buildbot-master", DNS_NAME,
+        "--builder-name", WithProperties("%(buildername)s"),
+        "--build-number", WithProperties("%(buildnumber)s"),
+        "--buildbot-worker", WithProperties("%(workername)s"),
+        "--report", RESULTS_WEBKIT_URL,
+    ]
     logfiles = {"json": jsonFileName}
 
     def __init__(self, **kwargs):
+        # Logging the environment would expose RESULTS_SERVER_API_KEY.
+        kwargs['logEnviron'] = False
         kwargs['timeout'] = 90 * 60
         kwargs['maxTime'] = 3 * 60 * 60
+        kwargs['sigtermTime'] = 30
         super().__init__(**kwargs)
 
     @defer.inlineCallbacks
     def run(self):
+        self.env[RESULTS_SERVER_API_KEY] = os.getenv(RESULTS_SERVER_API_KEY)
         additionalArguments = self.getProperty('additionalArguments')
         if additionalArguments:
             self.command += additionalArguments
@@ -1435,6 +1529,7 @@ class RunWebDriverTests(shell.Test, CustomFlagsMixin, ShellMixin):
         foundNewPasses = re.findall(r"Expected to .+, but passed \((\d+)\)", logText, re.MULTILINE)
         if foundNewPasses:
             self.newPassesCount = int(foundNewPasses[0])
+        self.failedResultsUpload = FAILED_RESULTS_UPLOAD_MESSAGE in logText
 
         steps_to_add = [
             GenerateS3URL(
@@ -1475,6 +1570,8 @@ class RunWebDriverTests(shell.Test, CustomFlagsMixin, ShellMixin):
             if self.newPassesCount:
                 suffix = "" if self.newPassesCount == 1 else "es"
                 summaries.append(f"{self.newPassesCount} new pass{suffix}")
+            if self.failedResultsUpload:
+                summaries.append('results upload failed')
 
             if len(summaries) >= 2:
                 last = summaries.pop()
@@ -1483,7 +1580,8 @@ class RunWebDriverTests(shell.Test, CustomFlagsMixin, ShellMixin):
                 summary = summaries[0]
 
             if summary:
-                result = {'step': "WebDriver Tests: " + summary}
+                summary = f'WebDriver Tests: {summary}'
+                result = {'step': summary}
                 if shouldReportBuild:
                     result['build'] = summary
 
@@ -1492,6 +1590,8 @@ class RunWebDriverTests(shell.Test, CustomFlagsMixin, ShellMixin):
 
 
 class RunWebKit1Tests(RunWebKitTests):
+    summaryPrefix = "WebKit1 Layout Tests"
+
     def run(self):
         self.command += ["--dump-render-tree"]
         self.setProperty('use-dump-render-tree', True)
@@ -1502,6 +1602,7 @@ class RunWebKit1LeakTests(RunWebKit1Tests):
     want_stdout = False
     want_stderr = False
     warnOnWarnings = True
+    summaryPrefix = "WebKit1 Leak Tests"
 
     def run(self):
         self.command += ["--leaks", "--result-report-flavor", "Leaks"]
@@ -1510,6 +1611,7 @@ class RunWebKit1LeakTests(RunWebKit1Tests):
 
 class RunAndUploadPerfTests(shell.Test):
     name = "perf-test"
+    logEnviron = False
     description = ["perf-tests running"]
     descriptionDone = ["perf-tests"]
     command = ["python3", "Tools/Scripts/run-perf-tests",
@@ -1558,6 +1660,7 @@ class RunAndUploadPerfTests(shell.Test):
 
 class RunBenchmarkTests(shell.Test):
     name = "benchmark-test"
+    logEnviron = False
     description = ["benchmark tests running"]
     descriptionDone = ["benchmark tests"]
     command = ["python3", "Tools/Scripts/browserperfdash-benchmark", "--plans-from-config",
@@ -1591,6 +1694,7 @@ class ArchiveTestResults(shell.ShellCommand):
     command = ["python3", "Tools/CISupport/test-result-archive",
                WithProperties("--platform=%(platform)s"), WithProperties("--%(configuration)s"), "archive"]
     name = "archive-test-results"
+    logEnviron = False
     description = ["archiving test results"]
     descriptionDone = ["archived test results"]
     haltOnFailure = True
@@ -1613,12 +1717,15 @@ class UploadFileToS3(shell.ShellCommand):
     descriptionDone = name
     haltOnFailure = True
     flunkOnFailure = True
+    MAX_ATTEMPTS = 3
 
-    def __init__(self, file, links=None, content_type=None, **kwargs):
+    def __init__(self, file, links=None, content_type=None, attempt=1, **kwargs):
         super().__init__(timeout=31 * 60, logEnviron=False, **kwargs)
         self.file = file
         self.links = links or dict()
         self.content_type = content_type
+        self.attempt = attempt
+        self.retrying = False
 
     def getLastBuildStepByName(self, name):
         for step in reversed(self.build.executedSteps):
@@ -1652,14 +1759,38 @@ class UploadFileToS3(shell.ShellCommand):
                     continue
                 step.addURL(message, self.build.s3_archives[-1])
 
+        if rc == FAILURE and self.attempt < self.MAX_ATTEMPTS:
+            generate_step = self.getLastBuildStepByName(GenerateS3URL.name)
+            if generate_step:
+                # The presigned URL can expire mid-upload, so each attempt needs a freshly generated one.
+                self.build.addStepsAfterCurrentStep([
+                    GenerateS3URL(
+                        generate_step.identifier,
+                        extension=generate_step.extension,
+                        additions=generate_step.additions,
+                        content_type=generate_step.content_type,
+                        minified=generate_step.minified,
+                    ), UploadFileToS3(
+                        self.file,
+                        links=self.links,
+                        content_type=self.content_type,
+                        attempt=self.attempt + 1,
+                    )
+                ])
+                self.retrying = True
+                rc = WARNINGS
+
         return defer.returnValue(rc)
 
     def doStepIf(self, step):
         return CURRENT_HOSTNAME in BUILD_WEBKIT_HOSTNAMES + TESTING_ENVIRONMENT_HOSTNAMES
 
     def getResultSummary(self):
+        file = f"{self.file} ({', '.join(self.links)})" if self.links else self.file
+        if self.retrying:
+            return {'step': f'Failed to upload {file} to S3 (attempt {self.attempt} of {self.MAX_ATTEMPTS}), retrying'}
         if self.results == FAILURE:
-            return {'step': f'Failed to upload {self.file} to S3. Please inform an admin.'}
+            return {'step': f'Failed to upload {file} to S3. Please inform an admin.'}
         if self.results == SKIPPED:
             return {'step': 'Skipped upload to S3'}
         if self.results in [SUCCESS, WARNINGS]:
@@ -1720,6 +1851,7 @@ class ArchiveStaticAnalyzerResults(shell.ShellCommand):
     command = ["Tools/Scripts/generate-static-analysis-archive", "--id-string", WithProperties("Build #%(buildnumber)s"),
                "--output-root", SCAN_BUILD_OUTPUT_DIR, "--destination", "/tmp/static-analysis.zip"]
     name = "archive-static-analyzer-results"
+    logEnviron = False
     description = ["archiving static analyzer results"]
     descriptionDone = ["archived static analyzer results"]
     haltOnFailure = True
@@ -1733,6 +1865,7 @@ class UploadStaticAnalyzerResults(UploadTestResults):
 
 class ScanBuild(steps.ShellSequence, ShellMixin):
     name = "scan-build"
+    logEnviron = False
     description = ["scanning with static analyzer"]
     descriptionDone = ["scanned with static analyzer"]
     flunkOnFailure = True
@@ -1815,6 +1948,7 @@ class ScanBuild(steps.ShellSequence, ShellMixin):
 
 class ParseStaticAnalyzerResults(shell.ShellCommand):
     name = 'parse-static-analyzer-results'
+    logEnviron = False
     description = ['parsing static analyzer results']
     descriptionDone = ['parsed static analyzer results']
     haltOnFailure = True
@@ -1859,6 +1993,7 @@ class ParseStaticAnalyzerResults(shell.ShellCommand):
 
 class FindUnexpectedStaticAnalyzerResults(shell.ShellCommand):
     name = 'find-unexpected-static-analyzer-results'
+    logEnviron = False
     description = ['finding unexpected static analyzer results']
     descriptionDone = ['found unexpected static analyzer results']
     resultMsg = ''
@@ -1993,6 +2128,7 @@ class DisplaySaferCPPResults(buildstep.BuildStep, AddToLogMixin):
 
 class UpdateSaferCPPBaseline(steps.ShellSequence, ShellMixin):
     name = 'update-safer-cpp-baseline'
+    logEnviron = False
     description = ['updating safer cpp baseline']
     descriptionDone = ['updated safer cpp baseline']
 
@@ -2056,7 +2192,7 @@ class TransferToS3(master.MasterShellCommand):
         return CURRENT_HOSTNAME in BUILD_WEBKIT_HOSTNAMES
 
 
-class ExtractTestResults(master.MasterShellCommand):
+class ExtractTestResults(master.MasterShellCommand, AddToLogMixin):
     name = 'extract-test-results'
     descriptionDone = ['Extracted test results']
     renderables = ['resultDirectory', 'zipFile']
@@ -2064,13 +2200,12 @@ class ExtractTestResults(master.MasterShellCommand):
     def __init__(self, **kwargs):
         kwargs['command'] = ""
         kwargs['logEnviron'] = False
-        self.zipFile = Interpolate('public_html/results/%(prop:buildername)s/%(prop:archive_revision)s (%(prop:buildnumber)s).zip')
-        self.resultDirectory = Interpolate('public_html/results/%(prop:buildername)s/%(prop:archive_revision)s (%(prop:buildnumber)s)')
+        self.zipFile = Interpolate(f'{RESULTS_ROOT}/%(prop:buildername)s/%(prop:archive_revision)s (%(prop:buildnumber)s).zip')
+        self.resultDirectory = Interpolate(f'{RESULTS_ROOT}/%(prop:buildername)s/%(prop:archive_revision)s (%(prop:buildnumber)s)')
         kwargs['command'] = ['unzip', '-q', '-o', self.zipFile, '-d', self.resultDirectory]
         super().__init__(**kwargs)
 
     def resultDirectoryURL(self):
-        self.setProperty('result_directory', self.resultDirectory)
         return self.resultDirectory.replace('public_html/', '/') + '/'
 
     def resultDownloadURL(self):
@@ -2082,7 +2217,14 @@ class ExtractTestResults(master.MasterShellCommand):
 
     @defer.inlineCallbacks
     def run(self):
+        if not is_inside_results_root(self.zipFile) or not is_inside_results_root(self.resultDirectory):
+            yield self._addToLog('stdio', f'Refusing to extract {self.zipFile} into {self.resultDirectory}, path is outside of {RESULTS_ROOT}\n')
+            return defer.returnValue(FAILURE)
+
         rc = yield super().run()
+        # SetPermissions acts on result_directory, so only provide it when extraction actually succeeded.
+        if rc in (SUCCESS, WARNINGS):
+            self.setProperty('result_directory', self.resultDirectory)
         self.addCustomURLs()
         defer.returnValue(rc)
 
@@ -2168,17 +2310,27 @@ class PrintConfiguration(steps.ShellSequence, ShellMixin):
         return {'step': configuration}
 
 
-class SetPermissions(master.MasterShellCommand):
+class SetPermissions(master.MasterShellCommand, AddToLogMixin):
     name = 'set-permissions'
+    renderables = ['resultDirectory']
 
     def __init__(self, **kwargs):
-        resultDirectory = Interpolate('%(prop:result_directory)s')
-        kwargs['command'] = ['chmod', 'a+rx', resultDirectory]
+        self.resultDirectory = Interpolate('%(prop:result_directory)s')
+        kwargs['command'] = ['chmod', 'a+rx', self.resultDirectory]
         kwargs['logEnviron'] = False
         super().__init__(**kwargs)
 
+    @defer.inlineCallbacks
+    def run(self):
+        # chmod follows symlinks, so make sure we're changing a real directory inside the results root.
+        if not os.path.isdir(self.resultDirectory) or not is_inside_results_root(self.resultDirectory):
+            yield self._addToLog('stdio', f'Refusing to change permissions of {self.resultDirectory!r}, not a directory inside {RESULTS_ROOT}\n')
+            return defer.returnValue(FAILURE)
+        rc = yield super().run()
+        return defer.returnValue(rc)
 
-class ShowIdentifier(shell.ShellCommand):
+
+class ShowIdentifier(shell.ShellCommand, AddToLogMixin):
     name = 'show-identifier'
     identifier_re = '^Identifier: (.*)$'
     flunkOnFailure = False
@@ -2200,10 +2352,8 @@ class ShowIdentifier(shell.ShellCommand):
 
         log_text = self.log_observer.getStdout()
         match = re.search(self.identifier_re, log_text, re.MULTILINE)
-        if match:
-            identifier = match.group(1)
-            if identifier:
-                identifier = identifier.replace('trunk', 'main')
+        identifier = match.group(1).strip().replace('trunk', 'main') if match else None
+        if identifier and is_valid_revision(identifier):
             self.setProperty('identifier', identifier)
             self.setProperty('archive_revision', identifier)
 
@@ -2216,9 +2366,19 @@ class ShowIdentifier(shell.ShellCommand):
                 step = self
             step.addURL(f'Updated to {identifier}', self.url_for_identifier(identifier))
             self.descriptionDone = f'Identifier: {identifier}'
+            return defer.returnValue(rc)
+
+        if identifier:
+            yield self._addToLog('stdio', f'\nIgnoring invalid identifier {identifier!r}\n')
+            self.descriptionDone = 'Invalid identifier'
         else:
             self.descriptionDone = 'Failed to find identifier'
-            self.setProperty('archive_revision', self.getProperty('got_revision'))
+
+        got_revision = self.getProperty('got_revision')
+        if not is_valid_revision(got_revision):
+            yield self._addToLog('stdio', f'Refusing to use invalid revision {got_revision!r} as archive_revision\n')
+            return defer.returnValue(FAILURE)
+        self.setProperty('archive_revision', got_revision)
         return defer.returnValue(rc)
 
     def getLastBuildStepByName(self, name):
@@ -2242,6 +2402,7 @@ class ShowIdentifier(shell.ShellCommand):
 class CheckIfNeededUpdateDeployedCrossTargetImage(shell.ShellCommand, CustomFlagsMixin):
     command = ["python3", "Tools/Scripts/cross-toolchain-helper", "--check-if-image-is-updated", "deployed"]
     name = "check-if-deployed-cross-target-image-is-updated"
+    logEnviron = False
     description = ["checking if deployed cross target image is updated"]
     descriptionDone = ["deployed cross target image is updated"]
     haltOnFailure = False
@@ -2260,6 +2421,7 @@ class CheckIfNeededUpdateDeployedCrossTargetImage(shell.ShellCommand, CustomFlag
 class CheckIfNeededUpdateRunningCrossTargetImage(shell.ShellCommand):
     command = ["python3", "Tools/Scripts/cross-toolchain-helper", "--check-if-image-is-updated", "running"]
     name = "check-if-running-cross-target-image-is-updated"
+    logEnviron = False
     description = ["checking if running cross target image is updated"]
     descriptionDone = ["running cross target image is updated"]
     haltOnFailure = False
@@ -2278,6 +2440,7 @@ class BuildAndDeployCrossTargetImage(shell.ShellCommand, CustomFlagsMixin):
     command = ["python3", "Tools/Scripts/cross-toolchain-helper", "--build-image",
                "--deploy-image-with-script", "../../cross-toolchain-helper-deploy.sh"]
     name = "build-and-deploy-cross-target-image"
+    logEnviron = False
     description = ["building and deploying cross target image"]
     descriptionDone = ["cross target image built and deployed"]
     haltOnFailure = True
@@ -2291,6 +2454,7 @@ class RebootWithUpdatedCrossTargetImage(shell.ShellCommand):
     # Either use env var SUDO_ASKPASS or configure /etc/sudoers for passwordless reboot
     command = ["sudo", "-A", "reboot"]
     name = "reboot-with-updated-cross-target-image"
+    logEnviron = False
     description = ["rebooting with updated cross target image"]
     descriptionDone = ["rebooted with updated cross target image"]
     haltOnFailure = True
@@ -2388,7 +2552,7 @@ class BuildSwift(steps.ShellSequence, ShellMixin):
         ]
 
         if rc != SUCCESS:
-            if self.getProperty('current_swift_tag', '') and self.getProperty('has_swift_toolchain', False):
+            if self.getProperty('has_swift_toolchain', False):
                 return WARNINGS
             self.build.buildFinished(['Failed to set up swift, retrying update'], RETRY)
         else:

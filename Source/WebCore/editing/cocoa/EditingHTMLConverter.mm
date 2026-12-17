@@ -71,6 +71,7 @@
 #import "VisibleSelection.h"
 #import "WebContentReader.h"
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(MULTI_REPRESENTATION_HEIC)
@@ -135,25 +136,22 @@ static String preferredFilenameForElement(const HTMLImageElement& element)
 
 static RetainPtr<NSFileWrapper> fileWrapperForElement(const HTMLImageElement& element)
 {
-    if (RefPtr cachedImage = element.cachedImage()) {
-        if (RefPtr sharedBuffer = cachedImage->resourceBuffer()) {
-            RetainPtr wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:sharedBuffer->makeContiguous()->createNSData().get()]);
-            [wrapper setPreferredFilename:preferredFilenameForElement(element).createNSString().get()];
-            return wrapper;
-        }
+    RefPtr cachedImage = element.cachedImage();
+    if (!cachedImage || cachedImage->errorOccurred()) {
+        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(element.renderer()))
+            cachedImage = renderImage->cachedImage();
     }
 
-    CheckedPtr renderer = element.renderer();
-    if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer)) {
-        RefPtr image = renderImage->cachedImage();
-        if (image && !image->errorOccurred()) {
-            RetainPtr<NSFileWrapper> wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:(__bridge NSData *)protect(protect(image->image())->adapter().tiffRepresentation()).get()]);
-            [wrapper setPreferredFilename:@"image.tiff"];
-            return wrapper;
-        }
-    }
+    if (!cachedImage || cachedImage->errorOccurred())
+        return nil;
 
-    return nil;
+    RefPtr sharedBuffer = cachedImage->resourceBuffer();
+    if (!sharedBuffer)
+        return nil;
+
+    RetainPtr wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:sharedBuffer->makeContiguous()->createNSData().get()]);
+    [wrapper setPreferredFilename:preferredFilenameForElement(element).createNSString().get()];
+    return wrapper;
 }
 
 static RetainPtr<NSFileWrapper> fileWrapperForElement(const HTMLAttachmentElement& element)
@@ -277,7 +275,7 @@ static RefPtr<Element> enclosingElement(const Node& node, ElementCache<RefPtr<El
         ancestors.append(ancestor);
     }
 
-    for (auto& ancestor : ancestors)
+    for (auto& ancestor : borrow(ancestors))
         cache.add(ancestor.get(), result);
 
     return result;
@@ -370,11 +368,11 @@ static void updateAttributes(const Node* node, const Style::ComputedStyle& style
     else
         [attributes removeObjectForKey:NSStrikethroughStyleAttributeName];
 
-    CheckedRef fontCascade = style.fontCascade();
-    if (RetainPtr ctFont = fontCascade->primaryFont().ctFont())
+    auto& fontCascade = style.fontCascade();
+    if (RetainPtr ctFont = fontCascade.primaryFont().ctFont())
         [attributes setObject:(__bridge PlatformFont *)ctFont.get() forKey:NSFontAttributeName];
     else {
-        auto size = fontCascade->primaryFont().platformData().size();
+        auto size = fontCascade.primaryFont().platformData().size();
 #if PLATFORM(IOS_FAMILY)
         PlatformFont *platformFont = [PlatformFontClass systemFontOfSize:size];
 #else
@@ -532,5 +530,41 @@ AttributedString editingAttributedStringReplacingNoBreakSpace(const SimpleRange&
 {
     return editingAttributedStringInternal(range, behaviors, includedElements, ReplaceAllNoBreakSpaces::Yes);
 }
+
+#if ENABLE(WRITING_TOOLS)
+Vector<CharacterRange> writingToolsPreservedRanges(const AttributedString& attributedString)
+{
+    String preservedAttributeName { WTWritingToolsPreservedAttributeName };
+
+    auto hasPreservedAttribute = [&](const auto& attributes) {
+        for (auto& pair : attributes) {
+            if (pair.key != preservedAttributeName)
+                continue;
+
+            auto* value = std::get_if<double>(&pair.value.value);
+            return value && *value;
+        }
+
+        return false;
+    };
+
+    Vector<CharacterRange> preservedRanges;
+    for (auto& [range, attributes] : borrow(attributedString.attributes)) {
+        if (!hasPreservedAttribute(attributes))
+            continue;
+
+        if (!preservedRanges.isEmpty()) {
+            if (auto& lastRange = preservedRanges.last(); lastRange.location + lastRange.length == range.location) {
+                lastRange.length += range.length;
+                continue;
+            }
+        }
+
+        preservedRanges.append({ range.location, range.length });
+    }
+
+    return preservedRanges;
+}
+#endif
 
 }

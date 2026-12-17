@@ -65,7 +65,7 @@ struct InspectorFontMetadata {
     friend bool operator==(const InspectorFontMetadata&, const InspectorFontMetadata&) = default;
 };
 
-using CharacterSet = HashSet<char32_t, DefaultHash<char32_t>, WTF::UnsignedWithZeroKeyHashTraits<char32_t>>;
+using CharacterSet = HashSet<char32_t>;
 
 class RenderedFont final : public RefCounted<RenderedFont> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(RenderedFont);
@@ -75,9 +75,9 @@ public:
         return adoptRef(*new RenderedFont(WTF::move(metadata)));
     }
 
-    const InspectorFontMetadata& metadata() const { return m_metadata; }
+    const InspectorFontMetadata& metadata() const LIFETIME_BOUND { return m_metadata; }
 
-    const CharacterSet& characters() const { return m_characters; }
+    const CharacterSet& characters() const LIFETIME_BOUND { return m_characters; }
     void addCharacter(char32_t character) { m_characters.add(character); }
 
 private:
@@ -151,8 +151,7 @@ static Ref<Inspector::Protocol::CSS::Font> buildObjectForFont(const Font& font)
 
 static RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::CharacterRange>> buildCharacterRanges(const CharacterSet& characters)
 {
-    Vector<char32_t> sortedCharacters;
-    sortedCharacters.reserveInitialCapacity(characters.size());
+    Vector<char32_t> sortedCharacters(ReserveCapacityTag { }, characters.size());
     for (auto character : characters)
         sortedCharacters.append(character);
     std::sort(sortedCharacters.begin(), sortedCharacters.end());
@@ -205,7 +204,7 @@ class InspectorFontUsageRecorder final : public GraphicsContext {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(InspectorFontUsageRecorder);
 public:
     const RenderedFonts& renderedFonts() const { return m_renderedFonts; }
-    const CharacterSet& missingCharacters() const { return m_missingCharacters; }
+    const CharacterSet& missingCharacters() const LIFETIME_BOUND { return m_missingCharacters; }
 
 private:
     Ref<RenderedFont> ensureRenderedFont(const Font& font)
@@ -228,31 +227,16 @@ private:
         return m_renderedFonts.add(font, renderedFont.releaseNonNull()).iterator->value.copyRef();
     }
 
-    FloatSize recordFontUsage(const FontCascade& font, const TextRun& run, const FloatPoint& point, unsigned from, std::optional<unsigned> to, FontCascade::CustomFontNotReadyAction customFontNotReadyAction)
-    {
-        unsigned destination = to.value_or(run.length());
-        auto glyphBuffer = font.layoutText(font.codePath(run, from, to), run, from, destination).glyphBuffer;
-        glyphBuffer.flatten();
+    bool drawsText() const final { return true; }
 
-        recordFontUsage(run, glyphBuffer, from, destination, customFontNotReadyAction);
-
-        if (glyphBuffer.isEmpty())
-            return { };
-
-        FloatPoint startPoint = point + WebCore::size(glyphBuffer.initialAdvance());
-        font.drawGlyphBuffer(*this, glyphBuffer, startPoint, customFontNotReadyAction);
-        return startPoint - point;
-    }
-
-    void recordFontUsage(const TextRun& run, const GlyphBuffer& glyphBuffer, unsigned from, unsigned to, FontCascade::CustomFontNotReadyAction customFontNotReadyAction)
+    void willDrawGlyphsForText(StringView text, const GlyphBuffer& glyphBuffer, unsigned from, unsigned to, bool usesFallbackForFontsNotReady) final
     {
         if (from >= to)
             return;
 
-        Vector<unsigned> glyphIndexes;
-        glyphIndexes.reserveInitialCapacity(glyphBuffer.size());
+        Vector<unsigned> glyphIndexes(ReserveCapacityTag { }, glyphBuffer.size());
         for (unsigned i = 0; i < glyphBuffer.size(); ++i) {
-            if (auto offset = glyphBuffer.checkedStringOffsetAt(i, run.length()); offset && unsignedCast(*offset) < to)
+            if (auto offset = glyphBuffer.checkedStringOffsetAt(i, text.length()); offset && unsignedCast(*offset) < to)
                 glyphIndexes.append(i);
         }
         std::sort(glyphIndexes.begin(), glyphIndexes.end(), [&](unsigned a, unsigned b) {
@@ -284,7 +268,7 @@ private:
                 unsigned glyphIndex = glyphIndexes[i];
 
                 Ref font = glyphBuffer.fontAt(glyphIndex);
-                if (font->isInterstitial() && font->visibility() != Font::Visibility::Visible && customFontNotReadyAction != FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady)
+                if (font->isInterstitial() && font->visibility() != Font::Visibility::Visible && !usesFallbackForFontsNotReady)
                     continue;
 
                 auto glyph = glyphBuffer.glyphAt(glyphIndex);
@@ -305,11 +289,11 @@ private:
                     m_missingCharacters.add(character);
             };
 
-            if (run.is8Bit()) {
+            if (text.is8Bit()) {
                 for (unsigned offset = clusterStart; offset < clusterEnd; ++offset)
-                    collectCharacter(run.span8()[offset]);
+                    collectCharacter(text.span8()[offset]);
             } else {
-                auto characters = run.span16();
+                auto characters = text.span16();
                 for (size_t offset = clusterStart; offset < clusterEnd;) {
                     char32_t character;
                     U16_NEXT(characters, offset, clusterEnd, character);
@@ -327,19 +311,19 @@ private:
 
     bool paintingDisabled() const final { return true; }
 
+#if !USE(CG) && !USE(SKIA)
     void didUpdateState(GraphicsContextState&) final { }
+#endif
 
-    void drawNativeImage(const NativeImage&, const FloatRect&, const FloatRect&, ImageDrawingOptions) final { }
+    void drawNativeImage(const NativeImage&, const FloatRect&, const FloatRect&, RasterDrawingOptions) final { }
 
     void drawSystemImage(SystemImage&, const FloatRect&) final { }
 
-    void drawPattern(const NativeImage&, const FloatRect&, const FloatRect&, const AffineTransform&, const FloatPoint&, const FloatSize&, ImageDrawingOptions) final { }
+    void drawPattern(const NativeImage&, const FloatRect&, const FloatRect&, const AffineTransform&, const FloatPoint&, const FloatSize&, RasterDrawingOptions) final { }
 
     IntRect clipBounds() const final { return { }; }
 
 #if USE(CG)
-    void applyStrokePattern() final { }
-    void applyFillPattern() final { }
     void drawPath(const Path&) final { }
 #endif
 
@@ -349,7 +333,7 @@ private:
     void fillPath(const Path&) final { }
     void strokePath(const Path&) final { }
     void fillRect(const FloatRect&, RequiresClipToRect) final { }
-    void fillRect(const FloatRect&, Gradient&, const AffineTransform&, RequiresClipToRect) final { }
+    void fillRect(const FloatRect&, const Gradient&, const AffineTransform&, RequiresClipToRect) final { }
     void fillRect(const FloatRect&, const Color&) final { }
     void fillRoundedRectImpl(const FloatRoundedRect&, const Color&) final { }
     void strokeRect(const FloatRect&, float) final { }
@@ -371,47 +355,32 @@ private:
     void clip(const FloatRect&) final { }
     void clipOut(const FloatRect&) final { }
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final { }
-    void restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final { }
+    bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final { return true; }
 
     void drawRaisedEllipse(const FloatRect&, const Color&, const Color&) final { }
-
-    FloatSize drawText(const FontCascade& font, const TextRun& run, const FloatPoint& point, unsigned from = 0, std::optional<unsigned> to = std::nullopt) final
-    {
-        return recordFontUsage(font, run, point, from, to, FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady);
-    }
 
     void drawGlyphs(const Font&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) final { }
     void drawDisplayList(const DisplayList::DisplayList&, ControlFactory&) final { }
 
-    void drawEmphasisMarks(const FontCascade&, const TextRun&, const AtomString&, const FloatPoint&, unsigned = 0, std::optional<unsigned> = std::nullopt) final { }
-    void drawBidiText(const FontCascade& font, const TextRun& run, const FloatPoint& point, FontCascade::CustomFontNotReadyAction customFontNotReadyAction = FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady) final
-    {
-        auto currentPoint = point;
-        for (CheckedRef subrun : visuallyOrderedSubruns(run))
-            currentPoint.move(recordFontUsage(font, subrun, currentPoint, 0, std::nullopt, customFontNotReadyAction));
-    }
-
     void drawDotsForDocumentMarker(const FloatRect&, DocumentMarkerLineStyle) final { }
-
-    ImageDrawResult drawImage(Image&, ConcreteObjectSize, const FloatRect&, const FloatRect&, ImageDrawingOptions = { ImageOrientation::Orientation::FromImage }, const ImageDrawingExtras* = nullptr) final { return ImageDrawResult::DidNothing; }
 
     void drawFocusRing(const Path&, float, const Color&, float) final { }
     void drawFocusRing(const Vector<FloatRect>&, float, const Color&, float) final { }
 
-    void drawImageBuffer(ImageBuffer&, const FloatRect&, const FloatRect&, ImageDrawingOptions = { }) final { }
+    void drawImageBuffer(ImageBuffer&, const FloatRect&, const FloatRect&, RasterDrawingOptions = { }) final { }
 
     void clipRoundedRect(const FloatRoundedRect&) final { }
     void clipOutRoundedRect(const FloatRoundedRect&) final { }
-    void clipToImageBuffer(ImageBuffer&, const FloatRect&) final { }
+    void clipToNativeImage(const NativeImage&, const FloatRect&) final { }
 
-    void fillRect(const FloatRect&, Gradient&) final { }
+    void fillRect(const FloatRect&, const Gradient&) final { }
     void fillRect(const FloatRect&, const Color&, CompositeOperator, BlendMode = BlendMode::Normal) final { }
 
     void fillRoundedRect(const FloatRoundedRect&, const Color&, BlendMode = BlendMode::Normal) final { }
     void fillRectWithRoundedHole(const FloatRect&, const FloatRoundedRect&, const Color&) final { }
 
 #if ENABLE(VIDEO)
-    void drawVideoFrame(const VideoFrame&, const FloatRect&, ShouldDiscardAlpha, ImageDrawingOptions = { }) final { }
+    void drawVideoFrame(const VideoFrame&, const FloatRect&, ShouldDiscardAlpha, RasterDrawingOptions = { }) final { }
 #endif
 
     RenderedFonts m_renderedFonts;
@@ -452,7 +421,7 @@ std::optional<FontData> getFontData(Node& node)
         renderedFonts.appendIfNotContains(renderedFont);
 
     return { {
-        buildObjectForFont(protect(protect(computedStyle->fontCascade())->primaryFont())),
+        buildObjectForFont(protect(computedStyle->fontCascade().primaryFont())),
         buildRenderedFonts(renderedFonts),
         buildCharacterRanges(recorder.missingCharacters()),
     } };

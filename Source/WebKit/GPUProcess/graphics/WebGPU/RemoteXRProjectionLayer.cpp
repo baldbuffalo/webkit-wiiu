@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteXRProjectionLayer.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUConnectionToWebProcess.h"
 #include "RemoteGPU.h"
@@ -44,7 +44,7 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteXRProjectionLayer);
 
-RemoteXRProjectionLayer::RemoteXRProjectionLayer(::WebGPU::XRProjectionLayer& xrProjectionLayer, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUIdentifier identifier)
+RemoteXRProjectionLayer::RemoteXRProjectionLayer(::WebGPU::XRProjectionLayer& xrProjectionLayer, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUXRProjectionLayerIdentifier identifier)
     : m_backing(xrProjectionLayer)
     , m_objectHeap(objectHeap)
     , m_streamConnection(WTF::move(streamConnection))
@@ -81,6 +81,11 @@ void RemoteXRProjectionLayer::endFrame()
 {
 }
 
+void RemoteXRProjectionLayer::destroy()
+{
+    protect(m_backing)->destroy();
+}
+
 void RemoteXRProjectionLayer::stopListeningForIPC()
 {
     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteXRProjectionLayer::messageReceiverName(), m_identifier.toUInt64());
@@ -90,4 +95,4 @@ void RemoteXRProjectionLayer::stopListeningForIPC()
 
 #undef MESSAGE_CHECK
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -9,6 +9,7 @@
 #include "libANGLE/renderer/wgpu/ProgramExecutableWgpu.h"
 #include "common/unsafe_buffers.h"
 
+#include <algorithm>
 #include <iterator>
 
 #include "angle_gl.h"
@@ -22,6 +23,7 @@
 #include "libANGLE/Program.h"
 #include "libANGLE/ProgramExecutable.h"
 #include "libANGLE/renderer/renderer_utils.h"
+#include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
 #include "libANGLE/renderer/wgpu/TextureWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_helpers.h"
@@ -46,18 +48,44 @@ void ProgramExecutableWgpu::destroy(const gl::Context *context) {}
 
 angle::Result ProgramExecutableWgpu::updateUniformsAndGetBindGroup(
     ContextWgpu *contextWgpu,
-    webgpu::BindGroupHandle *outBindGroup)
+    webgpu::BindGroupHandle *outBindGroup,
+    webgpu::BindGroupDynamicOffsets *outDynamicOffsets)
 {
-    if (mDefaultUniformBlocksDirty.any())
+    const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+
+    // The stages that have a binding of their default uniform block, in the order of the bindings.
+    static_assert(sh::kDefaultVertexUniformBlockBinding < sh::kDefaultFragmentUniformBlockBinding,
+                  "The dynamic offsets are in the order of the bindings");
+    constexpr std::array<gl::ShaderType, 2> kBindingStages = {gl::ShaderType::Vertex,
+                                                              gl::ShaderType::Fragment};
+    const bool hasUniforms = std::ranges::any_of(kBindingStages, [this](gl::ShaderType shaderType) {
+        return mDefaultUniformBlocks[shaderType]->uniformData.size() != 0;
+    });
+    if (!hasUniforms)
     {
-        const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+        // The bind group has no binding, and the draws of the program share it.
+        if (!mDefaultBindGroup)
+        {
+            ANGLE_TRY(getDefaultUniformBindGroup(contextWgpu, webgpu::BufferPool::Allocation(),
+                                                 &mDefaultBindGroup));
+        }
+        mDefaultUniformBlocksDirty.reset();
+        *outBindGroup = mDefaultBindGroup;
+        outDynamicOffsets->clear();
+        return angle::Result::Continue;
+    }
 
-        // TODO(anglebug.com/376553328): this creates an entire new buffer every time a single
-        // uniform changes, and the old ones are just garbage collected. This should be optimized.
-        webgpu::BufferHelper defaultUniformBuffer;
-
-        gl::ShaderMap<uint64_t> offsets =
-            {};  // offset in the GPU-side buffer of each shader stage's uniform data.
+    // Draws already recorded read the region of the previous update until they are submitted, so
+    // each update has a region of its own. The next submission of the context reuses the regions
+    // of this one, and a context that shares the program has its own buffers, so the uniforms are
+    // also written again when the region of the previous update isn't for the next submission of
+    // this context.
+    webgpu::BufferPool &bufferPool = contextWgpu->getDefaultUniformBufferPool();
+    if (mDefaultUniformBlocksDirty.any() ||
+        mDefaultUniformsSubmissionSerial != bufferPool.getSubmissionSerial())
+    {
+        // The offset of the data of each shader stage in the region.
+        gl::ShaderMap<uint64_t> offsets = {};
         size_t requiredSpace;
 
         angle::CheckedNumeric<size_t> requiredSpaceChecked =
@@ -67,56 +95,99 @@ angle::Result ProgramExecutableWgpu::updateUniformsAndGetBindGroup(
             return angle::Result::Stop;
         }
 
-        ANGLE_TRY(defaultUniformBuffer.initBuffer(wgpu, contextWgpu->getDevice(), requiredSpace,
-                                                  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst,
-                                                  webgpu::MapAtCreation::Yes));
+        const size_t alignment = static_cast<size_t>(
+            contextWgpu->getDisplay()->getLimitsWgpu().minUniformBufferOffsetAlignment);
+        webgpu::BufferPool::Allocation allocation;
+        ANGLE_CHECK_GL_ALLOC(contextWgpu,
+                             bufferPool.allocate(wgpu, contextWgpu->getDevice(), requiredSpace,
+                                                 alignment, &allocation));
 
-        ASSERT(defaultUniformBuffer.valid());
-
-        // Copy all of the CPU-side data into this buffer which will be visible to the GPU after it
-        // is unmapped here on the CPU.
-        uint8_t *bufferData = defaultUniformBuffer.getMapWritePointer(0, requiredSpace);
         for (gl::ShaderType shaderType : mExecutable->getLinkedShaderStages())
         {
             const angle::MemoryBuffer &uniformData = mDefaultUniformBlocks[shaderType]->uniformData;
-            ANGLE_UNSAFE_TODO(
-                memcpy(&bufferData[offsets[shaderType]], uniformData.data(), uniformData.size()));
-            mDefaultUniformBlocksDirty.reset(shaderType);
+            allocation.data.subspan(static_cast<size_t>(offsets[shaderType]), uniformData.size())
+                .copy_from(uniformData);
         }
-        ANGLE_TRY(defaultUniformBuffer.unmap());
 
-        // Create the BindGroupEntries
-        std::vector<WGPUBindGroupEntry> bindings;
-        auto addBindingToGroupIfNecessary = [&](uint32_t bindingIndex, gl::ShaderType shaderType) {
+        mDefaultUniformDynamicOffsets.clear();
+        for (gl::ShaderType shaderType : kBindingStages)
+        {
             if (mDefaultUniformBlocks[shaderType]->uniformData.size() != 0)
             {
-                WGPUBindGroupEntry bindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
-                bindGroupEntry.binding = bindingIndex;
-                bindGroupEntry.buffer             = defaultUniformBuffer.getBuffer().get();
-                bindGroupEntry.offset  = offsets[shaderType];
-                bindGroupEntry.size    = mDefaultUniformBlocks[shaderType]->uniformData.size();
-                bindings.push_back(bindGroupEntry);
+                mDefaultUniformDynamicOffsets.push_back(
+                    static_cast<uint32_t>(allocation.offset + offsets[shaderType]));
             }
-        };
-
-        // Add the BindGroupEntry for the default blocks of both the vertex and fragment shaders.
-        // They will use the same buffer with a different offset.
-        addBindingToGroupIfNecessary(sh::kDefaultVertexUniformBlockBinding, gl::ShaderType::Vertex);
-        addBindingToGroupIfNecessary(sh::kDefaultFragmentUniformBlockBinding,
-                                     gl::ShaderType::Fragment);
-
-        WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bindGroupDesc.layout                  = mDefaultBindGroupLayout.get();
-        // There must be as many bindings as declared in the layout!
-        bindGroupDesc.entryCount = bindings.size();
-        bindGroupDesc.entries    = bindings.data();
-        mDefaultBindGroup        = webgpu::BindGroupHandle::Acquire(
-            wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
+        }
+        if (allocation.bufferSerial != mDefaultUniformsBufferSerial)
+        {
+            ANGLE_TRY(getDefaultUniformBindGroup(contextWgpu, allocation, &mDefaultBindGroup));
+            mDefaultUniformsBufferSerial = allocation.bufferSerial;
+        }
+        mDefaultUniformsSubmissionSerial = bufferPool.getSubmissionSerial();
+        mDefaultUniformBlocksDirty.reset();
     }
 
     ASSERT(mDefaultBindGroup);
-    *outBindGroup = mDefaultBindGroup;
+    *outBindGroup      = mDefaultBindGroup;
+    *outDynamicOffsets = mDefaultUniformDynamicOffsets;
 
+    return angle::Result::Continue;
+}
+
+angle::Result ProgramExecutableWgpu::getDefaultUniformBindGroup(
+    ContextWgpu *contextWgpu,
+    const webgpu::BufferPool::Allocation &allocation,
+    webgpu::BindGroupHandle *outBindGroup)
+{
+    for (const DefaultUniformBindGroup &cached : mDefaultUniformBindGroups)
+    {
+        if (cached.bufferSerial == allocation.bufferSerial)
+        {
+            *outBindGroup = cached.bindGroup;
+            return angle::Result::Continue;
+        }
+    }
+
+    const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+
+    // The default uniform blocks of the vertex and the fragment shaders are in the same buffer, at
+    // their dynamic offsets.
+    std::vector<WGPUBindGroupEntry> bindings;
+    auto addBindingToGroupIfNecessary = [&](uint32_t bindingIndex, gl::ShaderType shaderType) {
+        if (mDefaultUniformBlocks[shaderType]->uniformData.size() != 0)
+        {
+            ASSERT(allocation.buffer);
+            WGPUBindGroupEntry bindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
+            bindGroupEntry.binding            = bindingIndex;
+            bindGroupEntry.buffer             = allocation.buffer.get();
+            bindGroupEntry.offset             = 0;
+            bindGroupEntry.size = mDefaultUniformBlocks[shaderType]->uniformData.size();
+            bindings.push_back(bindGroupEntry);
+        }
+    };
+    addBindingToGroupIfNecessary(sh::kDefaultVertexUniformBlockBinding, gl::ShaderType::Vertex);
+    addBindingToGroupIfNecessary(sh::kDefaultFragmentUniformBlockBinding, gl::ShaderType::Fragment);
+
+    WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bindGroupDesc.layout                  = mDefaultBindGroupLayout.get();
+    // There must be as many bindings as declared in the layout!
+    bindGroupDesc.entryCount = bindings.size();
+    bindGroupDesc.entries    = bindings.data();
+    webgpu::GetPerfCounters().bindGroups++;
+    webgpu::BindGroupHandle bindGroup = webgpu::BindGroupHandle::Acquire(
+        wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
+
+    // A context uses a few buffers of the default uniforms, and a buffer can be released after a
+    // submission that needed more of them than usual. The bind group of a released buffer keeps it,
+    // so the program keeps a few bind groups only.
+    constexpr size_t kMaxDefaultUniformBindGroups = 4;
+    if (mDefaultUniformBindGroups.size() >= kMaxDefaultUniformBindGroups)
+    {
+        mDefaultUniformBindGroups.erase(mDefaultUniformBindGroups.begin());
+    }
+    mDefaultUniformBindGroups.push_back({allocation.bufferSerial, bindGroup});
+
+    *outBindGroup = std::move(bindGroup);
     return angle::Result::Continue;
 }
 
@@ -124,105 +195,233 @@ angle::Result ProgramExecutableWgpu::getSamplerAndTextureBindGroup(
     ContextWgpu *contextWgpu,
     webgpu::BindGroupHandle *outBindGroup)
 {
-    if (mSamplerBindingsDirty)
+    const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+
+    const gl::ActiveTextureArray<TextureWgpu *> &activeTextures = contextWgpu->getActiveTextures();
+
+    std::vector<WGPUBindGroupEntry> bindings;
+    bindings.reserve(mExecutable->getSamplerBindings().size() * 2);
+
+    // The samplers and the texture views of the bindings, which identify the bind group.
+    SamplerAndTextureBindGroup bindGroup;
+
+    // Each element of an array of samplers has a sampler and a texture binding of its own
+    // (see WgslAssignLocationsAndSamplerBindings()).
+    uint32_t samplerSlot = 0;
+    for (uint32_t textureIndex = 0; textureIndex < mExecutable->getSamplerBindings().size();
+         ++textureIndex)
     {
-        const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+        const gl::SamplerBinding &samplerBinding = mExecutable->getSamplerBindings()[textureIndex];
 
-        const gl::ActiveTexturesCache &completeTextures =
-            contextWgpu->getState().getActiveTexturesCache();
-
-        std::vector<WGPUBindGroupEntry> bindings;
-        bindings.reserve(mExecutable->getSamplerBindings().size() * 2);
-
-        // Hold refs to samplers and texture views created in this function until the bind group is
-        // created
-        std::vector<webgpu::SamplerHandle> samplers;
-        samplers.reserve(mExecutable->getSamplerBindings().size());
-
-        std::vector<webgpu::TextureViewHandle> textureViews;
-        textureViews.reserve(mExecutable->getSamplerBindings().size());
-
-        for (uint32_t textureIndex = 0; textureIndex < mExecutable->getSamplerBindings().size();
-             ++textureIndex)
+        for (uint32_t arrayElement = 0; arrayElement < samplerBinding.textureUnitsCount;
+             ++arrayElement, samplerSlot += 2)
         {
-            const gl::SamplerBinding &samplerBinding =
-                mExecutable->getSamplerBindings()[textureIndex];
-
-            if (samplerBinding.textureUnitsCount != 1)
+            GLuint textureUnit = samplerBinding.getTextureUnit(
+                mExecutable->getSamplerBoundTextureUnits(), arrayElement);
+            TextureWgpu *textureWgpu = activeTextures[textureUnit];
+            gl::Sampler *sampler     = contextWgpu->getState().getSampler(textureUnit);
+            uint32_t textureSlot     = samplerSlot + 1;
+            if (samplerBinding.format == gl::SamplerFormat::Shadow)
             {
-                // TODO(anglebug.com/389145696): arrays of samplers not yet supported
+                // TODO(anglebug.com/389145696): no support for shadow samplers yet.
                 UNIMPLEMENTED();
                 return angle::Result::Stop;
             }
-            for (uint32_t arrayElement = 0; arrayElement < samplerBinding.textureUnitsCount;
-                 ++arrayElement)
+            if (!textureWgpu)
             {
-                GLuint textureUnit = samplerBinding.getTextureUnit(
-                    mExecutable->getSamplerBoundTextureUnits(), arrayElement);
-                gl::Texture *texture = completeTextures[textureUnit];
-                gl::Sampler *sampler = contextWgpu->getState().getSampler(textureUnit);
-                uint32_t samplerSlot = (textureIndex + arrayElement) * 2;
-                uint32_t textureSlot = samplerSlot + 1;
-                if (!texture)
-                {
-                    // TODO(anglebug.com/389145696): no support for incomplete textures.
-                    UNIMPLEMENTED();
-                    return angle::Result::Stop;
-                }
-                const gl::SamplerState *samplerState =
-                    sampler ? &sampler->getSamplerState() : &texture->getSamplerState();
-                if (samplerBinding.format == gl::SamplerFormat::Shadow)
-                {
-                    // TODO(anglebug.com/389145696): no support for shadow samplers yet.
-                    UNIMPLEMENTED();
-                    return angle::Result::Stop;
-                }
-                TextureWgpu *textureWgpu = webgpu::GetImpl(texture);
+                // TODO(anglebug.com/389145696): no support for incomplete multisampled
+                // textures.
+                UNIMPLEMENTED();
+                return angle::Result::Stop;
+            }
+            const gl::SamplerState *samplerState =
+                sampler ? &sampler->getSamplerState() : &textureWgpu->getState().getSamplerState();
 
-                // TODO(anglebug.com/389145696): potentially cache sampler.
-                WGPUSamplerDescriptor sampleDesc  = gl_wgpu::GetWgpuSamplerDesc(samplerState);
-                webgpu::SamplerHandle wgpuSampler = webgpu::SamplerHandle::Acquire(
-                    wgpu, wgpu->deviceCreateSampler(contextWgpu->getDevice().get(), &sampleDesc));
-                samplers.push_back(wgpuSampler);
+            webgpu::SamplerHandle wgpuSampler = contextWgpu->getSampler(*samplerState);
 
-                WGPUBindGroupEntry samplerBindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
-                samplerBindGroupEntry.binding = samplerSlot;
-                samplerBindGroupEntry.sampler            = wgpuSampler.get();
+            WGPUBindGroupEntry samplerBindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
+            samplerBindGroupEntry.binding            = samplerSlot;
+            samplerBindGroupEntry.sampler            = wgpuSampler.get();
+            bindings.push_back(samplerBindGroupEntry);
+            bindGroup.samplers.push_back(std::move(wgpuSampler));
 
-                bindings.push_back(samplerBindGroupEntry);
+            WGPUBindGroupEntry textureBindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
+            textureBindGroupEntry.binding            = textureSlot;
 
-                WGPUBindGroupEntry textureBindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
-                textureBindGroupEntry.binding = textureSlot;
+            // The view starts at the base level and ends at the maximum level, so that the level 0
+            // of the view, which textureDimensions() and the sampling of WGSL count the levels
+            // from, is the base level, as in the OpenGL ES 3.0 specification, sections 2.12.9.3
+            // and 3.8.10.4. The image can have the levels below the base level when the base level
+            // changes after its creation. When the minification filter doesn't use mipmaps, only
+            // the base level is sampled (section 3.8.10.2), and drawing into another level of the
+            // texture is not a rendering feedback loop (section 4.4.3.1). The view then has only
+            // the base level, as WebGPU doesn't allow a draw to use a level of a texture both as a
+            // render attachment and in a sampled texture view.
+            webgpu::ImageHelper *image           = textureWgpu->getImage();
+            const gl::TextureState &textureState = textureWgpu->getState();
+            const gl::LevelIndex baseLevel(textureState.getEffectiveBaseLevel());
+            const gl::LevelIndex maxLevel(
+                std::min<GLuint>(textureState.getEffectiveMaxLevel(),
+                                 static_cast<GLuint>(image->getLastAllocatedLevel().get())));
+            ASSERT(image->isTextureLevelInAllocatedImage(baseLevel) && maxLevel >= baseLevel);
+            const uint32_t levelCount =
+                gl::IsMipmapFiltered(samplerState->getMinFilter())
+                    ? static_cast<uint32_t>(maxLevel.get() - baseLevel.get() + 1)
+                    : 1;
+            webgpu::TextureViewHandle textureView;
+            ANGLE_TRY(image->getTextureView(
+                baseLevel, levelCount, 0, image->getTextureDescriptor().size.depthOrArrayLayers,
+                gl_wgpu::GetWgpuTextureViewDimension(samplerBinding.textureType),
+                WGPUTextureAspect_All, WGPUTextureFormat_Undefined, &textureView));
+            textureBindGroupEntry.textureView = textureView.get();
+            bindings.push_back(textureBindGroupEntry);
+            bindGroup.textureViews.push_back(std::move(textureView));
+            bindGroup.textureLifetimes.push_back(image->getTextureLifetime());
+        }  // for array elements
+    }  // for sampler bindings
 
-                webgpu::TextureViewHandle textureView;
-                ANGLE_TRY(textureWgpu->getImage()->createFullTextureView(
-                    textureView,
-                    /*desiredViewDimension=*/gl_wgpu::GetWgpuTextureViewDimension(
-                        samplerBinding.textureType)));
-                textureViews.push_back(textureView);
-                textureBindGroupEntry.textureView = textureView.get();
-                bindings.push_back(textureBindGroupEntry);
+    // The bind groups of the textures that were replaced or released are not used again.
+    std::erase_if(mSamplerAndTextureBindGroups, [](const SamplerAndTextureBindGroup &cached) {
+        return std::ranges::any_of(cached.textureLifetimes,
+                                   [](const std::weak_ptr<const void> &textureLifetime) {
+                                       return textureLifetime.expired();
+                                   });
+    });
 
-            }  // for array elements
-        }  // for sampler bindings
-
-        // A bind group contains one or multiple bindings
-        WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        ASSERT(mSamplersAndTexturesBindGroupLayout);
-        bindGroupDesc.layout = mSamplersAndTexturesBindGroupLayout.get();
-        // There must be as many bindings as declared in the layout!
-        bindGroupDesc.entryCount      = bindings.size();
-        bindGroupDesc.entries         = bindings.data();
-        mSamplersAndTexturesBindGroup = webgpu::BindGroupHandle::Acquire(
-            wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
-
-        mSamplerBindingsDirty = false;
+    auto cached = std::ranges::find_if(mSamplerAndTextureBindGroups,
+                                       [&bindGroup](const SamplerAndTextureBindGroup &cached) {
+                                           return cached.samplers == bindGroup.samplers &&
+                                                  cached.textureViews == bindGroup.textureViews;
+                                       });
+    if (cached != mSamplerAndTextureBindGroups.end())
+    {
+        // Keep the most recently used bind group last.
+        std::rotate(cached, cached + 1, mSamplerAndTextureBindGroups.end());
+        *outBindGroup = mSamplerAndTextureBindGroups.back().bindGroup;
+        return angle::Result::Continue;
     }
 
-    ASSERT(mSamplersAndTexturesBindGroup);
-    *outBindGroup = mSamplersAndTexturesBindGroup;
+    // A bind group contains one or multiple bindings
+    WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    ASSERT(mSamplersAndTexturesBindGroupLayout);
+    bindGroupDesc.layout = mSamplersAndTexturesBindGroupLayout.get();
+    // There must be as many bindings as declared in the layout!
+    bindGroupDesc.entryCount = bindings.size();
+    bindGroupDesc.entries    = bindings.data();
+    webgpu::GetPerfCounters().bindGroups++;
+    bindGroup.bindGroup = webgpu::BindGroupHandle::Acquire(
+        wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
+
+    // The least recently used bind group is released when the cache is full.
+    constexpr size_t kMaxSamplerAndTextureBindGroups = 32;
+    if (mSamplerAndTextureBindGroups.size() >= kMaxSamplerAndTextureBindGroups)
+    {
+        mSamplerAndTextureBindGroups.erase(mSamplerAndTextureBindGroups.begin());
+    }
+    *outBindGroup = bindGroup.bindGroup;
+    mSamplerAndTextureBindGroups.push_back(std::move(bindGroup));
 
     return angle::Result::Continue;
+}
+
+angle::Result ProgramExecutableWgpu::getUniformBlockBindGroup(ContextWgpu *contextWgpu,
+                                                              webgpu::BindGroupHandle *outBindGroup)
+{
+    // The OpenGL ES 3.0 specification, section 2.12.6: the uniform block N reads the buffer bound
+    // to the uniform buffer binding of the block, at the offset of the binding. The results are
+    // undefined when the buffer has less than the size of the block from that offset. WebGPU
+    // rejects such a binding, which would lose the commands of the command encoder, so the block
+    // reads zeros then. The front end validates the alignment of the offset,
+    // UNIFORM_BUFFER_OFFSET_ALIGNMENT, which is minUniformBufferOffsetAlignment.
+    const DawnProcTable *wgpu                            = webgpu::GetProcs(contextWgpu);
+    const gl::State &state                               = contextWgpu->getState();
+    const std::vector<gl::InterfaceBlock> &uniformBlocks = mExecutable->getUniformBlocks();
+    const uint64_t alignment =
+        contextWgpu->getDisplay()->getLimitsWgpu().minUniformBufferOffsetAlignment;
+
+    std::vector<UniformBlockBufferBinding> entries(uniformBlocks.size());
+    for (size_t blockIndex = 0; blockIndex < uniformBlocks.size(); ++blockIndex)
+    {
+        // The WGSL struct of the block has a size that is a multiple of 16, as the uniform
+        // buffers of WebGPU do. The buffers of the uniform usage are large enough for that.
+        const uint64_t dataSize = uniformBlocks[blockIndex].pod.dataSize;
+        const uint64_t bindSize = rx::roundUpPow2<uint64_t>(dataSize, 16);
+        const gl::OffsetBindingPointer<gl::Buffer> &binding =
+            state.getIndexedUniformBuffer(mExecutable->getUniformBlockBinding(blockIndex));
+        gl::Buffer *buffer = binding.get();
+        webgpu::BufferHelper *bufferHelper =
+            buffer ? &webgpu::GetImpl(buffer)->getBuffer() : nullptr;
+        const uint64_t offset = static_cast<uint64_t>(binding.getOffset());
+        if (bufferHelper && bufferHelper->valid() &&
+            static_cast<uint64_t>(gl::GetBoundBufferAvailableSize(binding)) >= dataSize &&
+            offset % alignment == 0 && bufferHelper->actualSize() >= offset + bindSize)
+        {
+            // The data that glBufferData wrote to the mapping is in the buffer once it is
+            // unmapped. A command can't use a mapped buffer.
+            ANGLE_TRY(bufferHelper->unmap());
+            bufferHelper->markUsedByUnsubmittedCommands(contextWgpu);
+            entries[blockIndex] = {bufferHelper->getBuffer().get(), offset, bindSize};
+            continue;
+        }
+
+        if (!mZeroUniformBuffer.valid() || mZeroUniformBuffer.requestedSize() < bindSize)
+        {
+            // WebGPU initializes the contents of new buffers to zeros.
+            uint64_t zeroBufferSize = 0;
+            for (const gl::InterfaceBlock &block : uniformBlocks)
+            {
+                zeroBufferSize = std::max<uint64_t>(
+                    zeroBufferSize, rx::roundUpPow2<uint64_t>(block.pod.dataSize, 16));
+            }
+            ANGLE_TRY(mZeroUniformBuffer.initBuffer(
+                wgpu, contextWgpu->getDevice(), static_cast<size_t>(zeroBufferSize),
+                WGPUBufferUsage_Uniform, webgpu::MapAtCreation::No));
+            mUniformBlocksBindGroup = nullptr;
+        }
+        entries[blockIndex] = {mZeroUniformBuffer.getBuffer().get(), 0, bindSize};
+    }
+
+    if (!mUniformBlocksBindGroup || entries != mUniformBlocksBindGroupEntries)
+    {
+        std::vector<WGPUBindGroupEntry> bindings(entries.size());
+        for (size_t blockIndex = 0; blockIndex < entries.size(); ++blockIndex)
+        {
+            WGPUBindGroupEntry &entry = bindings[blockIndex];
+            entry                     = WGPU_BIND_GROUP_ENTRY_INIT;
+            entry.binding             = static_cast<uint32_t>(blockIndex);
+            entry.buffer              = entries[blockIndex].buffer;
+            entry.offset              = entries[blockIndex].offset;
+            entry.size                = entries[blockIndex].size;
+        }
+        WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bindGroupDesc.layout                  = mUniformBlocksBindGroupLayout.get();
+        bindGroupDesc.entryCount              = bindings.size();
+        bindGroupDesc.entries                 = bindings.data();
+        mUniformBlocksBindGroup               = webgpu::BindGroupHandle::Acquire(
+            wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
+        mUniformBlocksBindGroupEntries = std::move(entries);
+    }
+
+    *outBindGroup = mUniformBlocksBindGroup;
+    return angle::Result::Continue;
+}
+
+void ProgramExecutableWgpu::onTexturesUsedByRenderPass(ContextWgpu *contextWgpu)
+{
+    const gl::ActiveTextureArray<TextureWgpu *> &activeTextures = contextWgpu->getActiveTextures();
+    for (const gl::SamplerBinding &samplerBinding : mExecutable->getSamplerBindings())
+    {
+        for (uint32_t arrayElement = 0; arrayElement < samplerBinding.textureUnitsCount;
+             ++arrayElement)
+        {
+            const GLuint textureUnit = samplerBinding.getTextureUnit(
+                mExecutable->getSamplerBoundTextureUnits(), arrayElement);
+            if (TextureWgpu *textureWgpu = activeTextures[textureUnit])
+            {
+                contextWgpu->onImageUsedByRenderPass(textureWgpu->getImage());
+            }
+        }
+    }
 }
 
 angle::CheckedNumeric<size_t> ProgramExecutableWgpu::getDefaultUniformAlignedSize(
@@ -309,7 +508,8 @@ void ProgramExecutableWgpu::setUniform1iv(GLint location, GLsizei count, const G
     const gl::LinkedUniform &linkedUniform   = mExecutable->getUniforms()[locationInfo.index];
     if (linkedUniform.isSampler())
     {
-        mSamplerBindingsDirty = true;
+        // The samplers are not in the default uniform block. The front end updates the texture
+        // units of the samplers, and the texture bindings of the context.
         return;
     }
 
@@ -478,7 +678,16 @@ angle::Result ProgramExecutableWgpu::getRenderPipeline(ContextWgpu *context,
 
     genBindingLayoutIfNecessary(context);
 
-    return mPipelineCache.getRenderPipeline(context, desc, mPipelineLayout, shaders, pipelineOut);
+    // The pipeline cache is per program, so whether the fragment shader writes gl_SampleMask isn't
+    // part of the key.
+    const std::vector<gl::ProgramOutput> &outputs = mExecutable->getOutputVariables();
+    const bool fragmentWritesSampleMask =
+        std::any_of(outputs.begin(), outputs.end(), [](const gl::ProgramOutput &output) {
+            return output.isBuiltIn() && output.name == "gl_SampleMask";
+        });
+
+    return mPipelineCache.getRenderPipeline(context, desc, mPipelineLayout, shaders,
+                                            fragmentWritesSampleMask, pipelineOut);
 }
 
 void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
@@ -504,6 +713,9 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
             bindGroupLayoutEntry.visibility               = wgpuVisibility;
             bindGroupLayoutEntry.binding                  = bindingIndex;
             bindGroupLayoutEntry.buffer.type              = WGPUBufferBindingType_Uniform;
+            // The uniforms of each update are at a dynamic offset in a buffer of the context (see
+            // updateUniformsAndGetBindGroup()).
+            bindGroupLayoutEntry.buffer.hasDynamicOffset = true;
             // By setting a `minBindingSize`, some validation is pushed from every draw call to
             // pipeline creation time.
             bindGroupLayoutEntry.buffer.minBindingSize =
@@ -532,18 +744,22 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
     // Add the textures/samplers to the second bind group.
     std::vector<WGPUBindGroupLayoutEntry> samplersAndTexturesBindGroupLayoutEntries;
 
-    // For each sampler binding, the translator should have generated 2 WGSL bindings, a sampler and
-    // a texture, with incrementing binding numbers starting from 0.
+    // For each sampler binding, and each element of the arrays of samplers, the translator should
+    // have generated 2 WGSL bindings, a sampler and a texture, with incrementing binding numbers
+    // starting from 0.
+    uint32_t samplerSlot = 0;
     for (size_t i = 0; i < mExecutable->getSamplerBindings().size(); i++)
     {
         const gl::SamplerBinding &samplerBinding = mExecutable->getSamplerBindings()[i];
 
+        for (uint32_t arrayElement = 0; arrayElement < samplerBinding.textureUnitsCount;
+             ++arrayElement, samplerSlot += 2)
         {
             WGPUBindGroupLayoutEntry samplerBindGroupLayoutEntry =
                 WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
             samplerBindGroupLayoutEntry.visibility =
                 WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-            samplerBindGroupLayoutEntry.binding     = angle::base::checked_cast<uint32_t>(i * 2);
+            samplerBindGroupLayoutEntry.binding            = samplerSlot;
             samplerBindGroupLayoutEntry.buffer.type = WGPUBufferBindingType_BindingNotUsed;
             samplerBindGroupLayoutEntry.texture.sampleType = WGPUTextureSampleType_BindingNotUsed;
             samplerBindGroupLayoutEntry.sampler.type =
@@ -552,16 +768,13 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
                     : WGPUSamplerBindingType_Filtering;
             samplerBindGroupLayoutEntry.storageTexture.access =
                 WGPUStorageTextureAccess_BindingNotUsed;
-
             samplersAndTexturesBindGroupLayoutEntries.push_back(samplerBindGroupLayoutEntry);
-        }
 
-        {
             WGPUBindGroupLayoutEntry textureBindGroupLayoutEntry =
                 WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
             textureBindGroupLayoutEntry.visibility =
                 WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-            textureBindGroupLayoutEntry.binding = angle::base::checked_cast<uint32_t>(i * 2 + 1);
+            textureBindGroupLayoutEntry.binding     = samplerSlot + 1;
             textureBindGroupLayoutEntry.buffer.type = WGPUBufferBindingType_BindingNotUsed;
             textureBindGroupLayoutEntry.texture.sampleType =
                 gl_wgpu::GetTextureSampleType(samplerBinding.format);
@@ -587,7 +800,38 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
 
     // Driver uniforms bind groups are handled by ContextWgpu.
 
-    // TODO(anglebug.com/376553328): now add UBO bindings.
+    // The user uniform blocks, in their own bind group. The binding N is the block N of the
+    // program, as in the WGSL source (see WgslAssignLocationsAndSamplerBindings()).
+    std::vector<WGPUBindGroupLayoutEntry> uniformBlocksBindGroupLayoutEntries;
+    const std::vector<gl::InterfaceBlock> &uniformBlocks = mExecutable->getUniformBlocks();
+    for (size_t blockIndex = 0; blockIndex < uniformBlocks.size(); ++blockIndex)
+    {
+        const gl::InterfaceBlock &block = uniformBlocks[blockIndex];
+        WGPUBindGroupLayoutEntry entry  = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.binding                   = static_cast<uint32_t>(blockIndex);
+        entry.visibility                = WGPUShaderStage_None;
+        if (block.isActive(gl::ShaderType::Vertex))
+        {
+            entry.visibility |= WGPUShaderStage_Vertex;
+        }
+        if (block.isActive(gl::ShaderType::Fragment))
+        {
+            entry.visibility |= WGPUShaderStage_Fragment;
+        }
+        entry.buffer.type           = WGPUBufferBindingType_Uniform;
+        entry.buffer.minBindingSize = rx::roundUpPow2<uint64_t>(block.pod.dataSize, 16);
+        entry.texture.sampleType    = WGPUTextureSampleType_BindingNotUsed;
+        entry.sampler.type          = WGPUSamplerBindingType_BindingNotUsed;
+        entry.storageTexture.access = WGPUStorageTextureAccess_BindingNotUsed;
+        uniformBlocksBindGroupLayoutEntries.push_back(entry);
+    }
+    WGPUBindGroupLayoutDescriptor uniformBlocksBindGroupLayoutDesc =
+        WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    uniformBlocksBindGroupLayoutDesc.entryCount = uniformBlocksBindGroupLayoutEntries.size();
+    uniformBlocksBindGroupLayoutDesc.entries    = uniformBlocksBindGroupLayoutEntries.data();
+    mUniformBlocksBindGroupLayout               = webgpu::BindGroupLayoutHandle::Acquire(
+        wgpu, wgpu->deviceCreateBindGroupLayout(context->getDevice().get(),
+                                                &uniformBlocksBindGroupLayoutDesc));
 
     // Create the pipeline layout. This is a list where each element N corresponds to the
     // @group(N) in the compiled shaders.
@@ -596,7 +840,8 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
     groupLayouts[sh::kDefaultUniformBlockBindGroup] = mDefaultBindGroupLayout.get();
     groupLayouts[sh::kTextureAndSamplerBindGroup]   = mSamplersAndTexturesBindGroupLayout.get();
     groupLayouts[sh::kDriverUniformBindGroup] = context->getDriverUniformBindGroupLayout().get();
-    static_assert(sh::kDriverUniformBindGroup == sh::kMaxBindGroup,
+    groupLayouts[sh::kUniformBlockBindGroup]  = mUniformBlocksBindGroupLayout.get();
+    static_assert(sh::kUniformBlockBindGroup == sh::kMaxBindGroup,
                   "More bind groups added without changing the layout");
 
     WGPUPipelineLayoutDescriptor layoutDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;

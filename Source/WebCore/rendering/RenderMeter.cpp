@@ -21,7 +21,7 @@
 #include "config.h"
 #include "RenderMeter.h"
 
-#include "HTMLMeterElement.h"
+#include "HTMLElement.h"
 #include "HTMLNames.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
@@ -34,24 +34,13 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMeter);
 
-RenderMeter::RenderMeter(HTMLElement& element, Style::ComputedStyle&& style)
+RenderMeter::RenderMeter(HTMLElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::Meter, element, WTF::move(style))
 {
     ASSERT(isRenderMeter());
 }
 
 RenderMeter::~RenderMeter() = default;
-
-HTMLMeterElement* RenderMeter::meterElement() const
-{
-    ASSERT(element());
-
-    if (auto* meterElement = dynamicDowncast<HTMLMeterElement>(*element()))
-        return meterElement;
-
-    ASSERT(element()->shadowHost());
-    return downcast<HTMLMeterElement>(element()->shadowHost());
-}
 
 void RenderMeter::updateLogicalWidth()
 {
@@ -74,9 +63,14 @@ RenderBox::LogicalExtentComputedValues RenderMeter::computeLogicalHeight(LayoutU
     return computedValues;
 }
 
-void RenderMeter::updateFromElement()
+void RenderMeter::setValues(const Values& values)
 {
-    repaint();
+    if (m_values == values)
+        return;
+    m_values = values;
+
+    if (parent())
+        repaint();
 }
 
 } // namespace WebCore

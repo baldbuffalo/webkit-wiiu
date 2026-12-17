@@ -41,7 +41,6 @@
 #include "DocumentPage.h"
 #include "Event.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FormState.h"
 #include "FormSubmission.h"
@@ -63,7 +62,9 @@
 #include "Page.h"
 #include "PlatformStrategies.h"
 #include "ResourceLoadInfo.h"
+#include "SecurityPolicy.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include "ThreadableBlobRegistry.h"
 #include "URLKeepingBlobAlive.h"
 #include "UserContentProvider.h"
@@ -84,7 +85,7 @@
 
 namespace WebCore {
 
-static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse)
+static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse, const URL& originalRequestURL)
 {
     if (!ownerElement)
         return true;
@@ -97,7 +98,7 @@ static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* owne
     Ref ownerElementDocument = ownerElement->document();
     ASSERT(ownerElementDocument->contentSecurityPolicy());
     if (is<HTMLPlugInElement>(ownerElement))
-        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
+        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived, originalRequestURL);
     return protect(ownerElementDocument->contentSecurityPolicy())->allowChildFrameFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
 }
 
@@ -105,7 +106,7 @@ static bool shouldExecuteJavaScriptURLSynchronously(const URL& url)
 {
     // FIXME: Some sites rely on the javascript:'' loading synchronously, which is why we have this special case.
     // Blink has the same workaround (https://bugs.chromium.org/p/chromium/issues/detail?id=923585).
-    return url == "javascript:''"_s || url == "javascript:\"\""_s;
+    return equal(url.string(), "javascript:''"_s) || equal(url.string(), "javascript:\"\""_s);
 }
 
 PolicyChecker::PolicyChecker(LocalFrame& frame)
@@ -181,9 +182,11 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
     }
 
     RefPtr frameOwnerElement = frame->ownerElement();
+    // The original request URL regardless of number of redirect hops.
+    URL originalRequestURL = loader->originalRequest().url();
     // Only cross-document navigations are subject to the navigation CSP check; same-document (fragment) navigations aren't fetched.
     if (isSameDocumentNavigation == IsSameDocumentNavigation::No
-        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull())) {
+        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull(), originalRequestURL)) {
         if (frameOwnerElement) {
             // Fire a load event (even though we were blocked by CSP) as timing attacks would otherwise
             // reveal that the frame was blocked. This way, it looks like any other cross-origin page load.
@@ -194,7 +197,12 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         return;
     }
 
-    if (RefPtr page = frame->page()) {
+    // A committed loader here means the page is in the back/forward cache. If restored, it keeps its URL, so rewriting
+    // the URL would make the client approve a different URL than the one the provisional load reports.
+    bool hasCachedPage = isSameDocumentNavigation == IsSameDocumentNavigation::No && isBackForwardLoadType(m_loadType) && loader->isCommitted();
+
+    // Filter only if top-level navigation and the URL was not previously filtered.
+    if (RefPtr page = frame->page(); page && frame->isMainFrame() && !request.didFilterLinkDecoration() && !hasCachedPage) {
         auto [filteredURL, didFilter] = page->chrome().client().applyLinkDecorationFilteringWithResult(request.url(), LinkDecorationFilteringTrigger::Navigation);
         request.setURL(WTF::move(filteredURL), didFilter == DidFilterLinkDecoration::Yes);
     }
@@ -235,7 +243,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
     RefPtr formState = formSubmission ? protect(formSubmission->state()): nullptr;
     auto blobURLLifetimeExtension = extendBlobURLLifetimeIfNecessary(request, *protect(frame->document()), policyDecisionMode);
     bool requestIsJavaScriptURL = request.url().protocolIsJavaScript();
-    bool isInitialEmptyDocumentLoad = !frameLoader->stateMachine().committedFirstRealDocumentLoad() && request.url().protocolIsAbout() && !substituteData.isValid();
+    bool isInitialEmptyDocumentLoad = !frameLoader->stateMachine().committedFirstRealDocumentLoad() && SecurityPolicy::shouldInheritSecurityOriginFromOwner(request.url()) && !substituteData.isValid();
     m_delegateIsDecidingNavigationPolicy = true;
     String suggestedFilename = action.downloadAttribute().isEmpty() ? nullAtom() : action.downloadAttribute();
     FromDownloadAttribute fromDownloadAttribute = action.downloadAttribute().isNull() ? FromDownloadAttribute::No : FromDownloadAttribute::Yes;
@@ -310,7 +318,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         if (shouldExecuteJavaScriptURLSynchronously(request.url()))
             return decisionHandler(PolicyAction::Use);
 
-        protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }, decisionHandler = WTF::move(decisionHandler), identifier = m_javaScriptURLPolicyCheckIdentifier] () mutable {
+        document->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }, decisionHandler = WTF::move(decisionHandler), identifier = m_javaScriptURLPolicyCheckIdentifier] mutable {
             if (!weakThis)
                 return decisionHandler(PolicyAction::Ignore);
             // Don't proceed if PolicyChecker::stopCheck has been called between the call to queueTask and now.
@@ -333,7 +341,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
 #if ENABLE(CONTENT_EXTENSIONS)
     RefPtr userContentProvider = frame->userContentProvider();
     RefPtr page = frame->page();
-    if (RefPtr documentLoader = frame->loader().documentLoader(); page && userContentProvider && documentLoader && documentLoader->hasActiveContentRuleListActions()) {
+    if (RefPtr documentLoader = frame->loader().documentLoader(); page && userContentProvider && documentLoader && documentLoader->hasActiveContentRuleListActions() && !hasCachedPage) {
         // FIXME: <https://webkit.org/b/297553> Ideally, we should be doing this in CachedResourceLoader.
         auto resourceType = frame->isMainFrame() ? ContentExtensions::ResourceType::TopDocument : ContentExtensions::ResourceType::ChildDocument;
         auto results = userContentProvider->processContentRuleListsForLoad(*page, request.url(), resourceType, *documentLoader);
@@ -347,7 +355,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         // We ignore the response from the client for initial empty document loads and proceed with the load synchronously.
         frameLoader->client().dispatchDecidePolicyForNavigationAction(action, request, redirectResponse, formState.get(), clientRedirectSourceForHistory, navigationID, hitTestResult(action), hasOpener, frameLoader->navigationUpgradeToHTTPSBehavior(), sandboxFlags, policyDecisionMode, [](PolicyAction) { });
         decisionHandler(PolicyAction::Use);
-    } else if (action.policyAlreadyDecided() == PolicyAlreadyDecided::Yes) {
+    } else if (action.policyAlreadyDecided() == PolicyAlreadyDecided::Yes && redirectResponse.isNull()) {
         // UIProcess already made the policy decision, skip IPC.
         // We still run local security checks (CSP, etc.) above, but skip the IPC roundtrip.
         POLICYCHECKER_RELEASE_LOG("checkNavigationPolicy: skipping UIProcess IPC (already decided)");

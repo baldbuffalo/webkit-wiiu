@@ -25,6 +25,7 @@
 
 #import "config.h"
 #import "GameControllerGamepadProvider.h"
+#import <wtf/Borrow.h>
 
 #if ENABLE(GAMEPAD)
 
@@ -43,7 +44,7 @@ SPECIALIZE_OBJC_TYPE_TRAITS(GCController, WebCore::getGCControllerClassSingleton
 
 namespace WebCore {
 
-static bool LEGACY_NODELETE shouldExcludeGameController(GCController *controller)
+NODELETE static bool shouldExcludeGameController(GCController *controller)
 {
 #if PLATFORM(VISION) && HAVE(SPATIAL_CONTROLLERS)
     if ((canLoad_GameController_GCProductCategoryLeftSpatialController() && [controller.productCategory isEqualToString:GCProductCategoryLeftSpatialController])
@@ -240,8 +241,7 @@ void GameControllerGamepadProvider::startMonitoringGamepads(GamepadProviderClien
     if (!controllers || !controllers.count)
         LOG(Gamepad, "GameControllerGamepadProvider has no initial GCControllers attached");
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL GCController *controller in controllers) {
+    for (GCController *controller in controllers) {
         LOG(Gamepad, "GameControllerGamepadProvider has initial GCController %p", controller);
         controllerDidConnect(controller, ConnectionVisibility::Invisible);
     }
@@ -252,13 +252,13 @@ void GameControllerGamepadProvider::stopMonitoringGamepads(GamepadProviderClient
     ASSERT(m_clients.contains(client));
     m_clients.remove(client);
 
-    if (!m_connectObserver || !m_clients.isEmptyIgnoringNullReferences())
+    if (!m_connectObserver || !m_clients.computeIsEmpty())
         return;
 
     [[NSNotificationCenter defaultCenter] removeObserver:m_connectObserver.get()];
     [[NSNotificationCenter defaultCenter] removeObserver:m_disconnectObserver.get()];
 
-    for (auto& gamepad : m_gamepadMap.values())
+    for (auto& gamepad : borrow(m_gamepadMap).values())
         gamepad->noLongerHasAnyClient();
 }
 

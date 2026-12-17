@@ -37,6 +37,7 @@
 #include <wtf/RefCounted.h>
 #include <wtf/SwiftBridging.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WeakHashSet.h>
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
@@ -56,13 +57,12 @@ class WebsiteDataStore;
 using LayerHostingContextID = uint32_t;
 #endif
 
-enum class ShouldDelayClosingUntilFirstLayerFlush : bool { No, Yes };
 
 class SuspendedPageProxy final: public IPC::MessageReceiver, public RefCounted<SuspendedPageProxy>, public CanMakeCheckedPtr<SuspendedPageProxy> {
     WTF_MAKE_TZONE_ALLOCATED(SuspendedPageProxy);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SuspendedPageProxy);
 public:
-    static Ref<SuspendedPageProxy> create(WebPageProxy&, Ref<WebProcessProxy>&&, Ref<WebFrameProxy>&& mainFrame, Ref<BrowsingContextGroup>&&, ShouldDelayClosingUntilFirstLayerFlush);
+    static Ref<SuspendedPageProxy> create(WebPageProxy&, Ref<WebProcessProxy>&&, Ref<WebFrameProxy>&& mainFrame, Ref<BrowsingContextGroup>&&);
     ~SuspendedPageProxy();
 
     void ref() const final { RefCounted::ref(); }
@@ -70,32 +70,24 @@ public:
 
     static RefPtr<WebProcessProxy> findReusableSuspendedPageProcess(WebProcessPool&, const WebCore::Site&, WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&);
 
-    WebPageProxy* LEGACY_NODELETE page() const;
+    NODELETE WebPageProxy* page() const;
     WebCore::PageIdentifier webPageID() const { return m_webPageID; }
-    WebProcessProxy& process() const { return m_process.get(); }
-    WebFrameProxy& mainFrame() { return m_mainFrame.get(); }
-    const BrowsingContextGroup& browsingContextGroup() const { return m_browsingContextGroup.get(); }
-    BrowsingContextGroup& browsingContextGroup() { return m_browsingContextGroup.get(); }
+    WebProcessProxy& process() const LIFETIME_BOUND { return m_process.get(); }
+    WebFrameProxy& mainFrame() LIFETIME_BOUND { return m_mainFrame.get(); }
+    const BrowsingContextGroup& browsingContextGroup() const LIFETIME_BOUND { return m_browsingContextGroup.get(); }
+    BrowsingContextGroup& browsingContextGroup() LIFETIME_BOUND { return m_browsingContextGroup.get(); }
 
-    WebBackForwardCache& LEGACY_NODELETE backForwardCache() const;
+    NODELETE WebBackForwardCache& backForwardCache() const;
 
     WebPageProxyMessageReceiverRegistration& messageReceiverRegistration() LIFETIME_BOUND { return m_messageReceiverRegistration; }
 
-    bool LEGACY_NODELETE pageIsClosedOrClosing() const;
+    bool isClosed() const { return m_isClosed; }
 
-    void startSuspension(std::optional<WebCore::BackForwardFrameItemIdentifier>);
+    void startSuspension(std::optional<WebCore::BackForwardFrameItemIdentifier>, const HashSet<Ref<WebProcessProxy>>& subframeProcesses);
     void waitUntilReadyToUnsuspend(CompletionHandler<void(SuspendedPageProxy*)>&&);
-    void unsuspend(WebCore::BackForwardFrameItemIdentifier);
-
-    bool hasSubframeInProcess(WebCore::ProcessIdentifier) const;
+    void unsuspend();
 
     static unsigned remotePagesWithNetworkActivityCountForTesting();
-
-    std::optional<WebCore::BackForwardFrameItemIdentifier> suspendedFrameItemID() const { return m_suspendedFrameItemID; }
-    HashSet<Ref<WebProcessProxy>> iframeProcesses() const;
-
-    void pageDidFirstLayerFlush();
-    void closeWithoutFlashing();
 
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     LayerHostingContextID contextIDForVisibilityPropagationInWebProcess() const { return m_contextIDForVisibilityPropagationInWebProcess; }
@@ -109,18 +101,16 @@ public:
 #endif
 
 private:
-    SuspendedPageProxy(WebPageProxy&, Ref<WebProcessProxy>&&, Ref<WebFrameProxy>&& mainFrame, Ref<BrowsingContextGroup>&&, ShouldDelayClosingUntilFirstLayerFlush);
+    SuspendedPageProxy(WebPageProxy&, Ref<WebProcessProxy>&&, Ref<WebFrameProxy>&& mainFrame, Ref<BrowsingContextGroup>&&);
 
     enum class SuspensionState : uint8_t { BeforeStart, Suspending, FailedToSuspend, Suspended, Resumed };
     bool hasSuspensionStarted() const { return m_suspensionState != SuspensionState::BeforeStart; }
     void didProcessRequestToSuspend(SuspensionState);
     void suspensionTimedOut();
-    void suspendSubframeProcesses(WebCore::BackForwardFrameItemIdentifier);
-    void dropNetworkActivityOnRemotePages();
+    void suspendSubframeProcesses(WebCore::BackForwardFrameItemIdentifier, const HashSet<Ref<WebProcessProxy>>&);
     void maybeCompleteSuspension();
 
     void close();
-    void teardown();
     void didDestroyNavigation(WebCore::NavigationIdentifier);
 
     // IPC::MessageReceiver
@@ -137,16 +127,13 @@ private:
     const Ref<BrowsingContextGroup> m_browsingContextGroup;
     WebPageProxyMessageReceiverRegistration m_messageReceiverRegistration;
     bool m_isClosed { false };
-    ShouldDelayClosingUntilFirstLayerFlush m_shouldDelayClosingUntilFirstLayerFlush { ShouldDelayClosingUntilFirstLayerFlush::No };
-    bool m_shouldCloseWhenEnteringAcceleratedCompositingMode { false };
 
     SuspensionState m_suspensionState { SuspensionState::BeforeStart };
-    // Set once in startSuspension; never reset (the entry destructor gates reads on its own frame id).
-    std::optional<WebCore::BackForwardFrameItemIdentifier> m_suspendedFrameItemID;
     CompletionHandler<void(SuspendedPageProxy*)> m_readyToUnsuspendHandler;
     RunLoop::Timer m_suspensionTimeoutTimer;
     bool m_mainFrameSuspended { false };
     bool m_allSubframesSuspended { false };
+    WeakHashSet<WebProcessProxy> m_suspendedSubframeProcesses;
 #if USE(RUNNINGBOARD)
     RefPtr<ProcessThrottler::BackgroundActivity> m_suspensionActivity;
 #endif

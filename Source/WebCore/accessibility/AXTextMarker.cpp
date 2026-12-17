@@ -570,19 +570,21 @@ void AXTextMarkerRange::forEachTextPiece(IncludeListMarkerText includeListMarker
         return;
     auto& [start, end] = *markers;
 
+    // A range with no text of its own, like a caret at the start of a list item, gets no list marker text either.
+    String pendingListMarkerText = includeListMarkerText == IncludeListMarkerText::Yes ? listMarkerTextOnSameLine(start) : String();
+
     // auxiliaryTextForObject needs the most recently emitted character to avoid doubling newlines.
     char16_t lastEmittedCharacter = 0;
     auto emit = [&] (StringView text) {
         if (text.isEmpty())
             return;
+        if (!pendingListMarkerText.isEmpty()) {
+            String listMarkerText = std::exchange(pendingListMarkerText, { });
+            append(listMarkerText);
+        }
         lastEmittedCharacter = text[text.length() - 1];
         append(text);
     };
-
-    if (includeListMarkerText == IncludeListMarkerText::Yes) {
-        String listMarkerText = listMarkerTextOnSameLine(start);
-        emit(listMarkerText);
-    }
 
     // An ignored replaced element (an <img alt=""> say) contributes no character, as TextIterator and
     // auxiliaryTextForObject both have it.
@@ -677,7 +679,7 @@ String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, 
         // non-zero length means textual node, zero length means replaced node (AKA "attachments" in AX)
         if (it.text().length()) {
             // If this is in a list item, we need to add the text for the list marker
-            // because a RenderListOutsideMarker does not have a Node equivalent and thus does not appear
+            // because an outside list marker box does not have a Node equivalent and thus does not appear
             // when iterating text.
             // Don't add list marker text for new line character.
             if (it.text().length() != 1 || !isASCIIWhitespace(it.text()[0]))
@@ -1149,17 +1151,6 @@ unsigned AXTextMarker::offsetFromRoot() const
 
     if (!isValid())
         return 0;
-    auto target = toTextRunMarker();
-    if (!target.isValid()) {
-        // Nothing at or after this marker has text (e.g. it points at an empty text field that ends
-        // the document), so toTextRunMarker() had nothing to anchor to. Anchor backwards instead, as
-        // every character in the document precedes this position, so its index is the end of the
-        // last run before it.
-        RefPtr previous = findObjectWithRuns(*isolatedObject(), AXDirection::Previous);
-        if (!previous)
-            return 0;
-        target = AXTextMarker { *previous, previous->textRuns()->totalLength() };
-    }
 
     RefPtr tree = std::get<RefPtr<AXIsolatedTree>>(axTreeForID(treeID()));
     RefPtr root = tree ? tree->rootNode() : nullptr;
@@ -1173,22 +1164,62 @@ unsigned AXTextMarker::offsetFromRoot() const
     // therefore counts each object's full run length, with no per-object base to subtract (which
     // also means there is no unsigned subtraction here to underflow).
     TEXT_MARKER_ASSERT(!start.offset());
+
+    std::optional<unsigned> offset = offsetFromTextMarker(start);
+    // If this assert fails, it means we couldn't navigate from root to `this`, which should never happen.
+    TEXT_MARKER_ASSERT(offset.has_value());
+    return offset.value_or(0);
+}
+
+std::optional<unsigned> AXTextMarker::offsetFromTextMarker(const AXTextMarker& startMarker) const
+{
+    AX_ASSERT(!isMainThread());
+
+    if (!isValid())
+        return std::nullopt;
+    auto target = toTextRunMarker();
+    if (!target.isValid()) {
+        // Nothing at or after this marker has text (e.g. it points at an empty text field that ends
+        // the document), so toTextRunMarker() had nothing to anchor to. Anchor backwards instead, as
+        // every character in the document precedes this position, so its index is the end of the
+        // last run before it.
+        RefPtr previous = findObjectWithRuns(*isolatedObject(), AXDirection::Previous);
+        if (!previous)
+            return std::nullopt;
+        target = AXTextMarker { *previous, previous->textRuns()->totalLength() };
+    }
+
+    auto start = startMarker.toTextRunMarker();
+    if (!start.isValid() || treeID() != start.treeID())
+        return std::nullopt;
+
+    auto startID = start.objectID();
     auto targetID = target.objectID();
     unsigned offset = 0;
     bool found = false;
     forEachRunObjectForward(start, std::nullopt, [&] (AXIsolatedObject& object, unsigned precedingAuxiliaryCharacters) {
         offset += precedingAuxiliaryCharacters;
+        // When in the start node, we may not start at offset 0.
+        unsigned startOffset = object.objectID() == startID ? start.offset() : 0;
+
         if (object.objectID() == targetID) {
-            offset += target.offset();
+            unsigned endOffset = target.offset();
+            if (startOffset > endOffset)
+                return false;
+
+            offset += endOffset - startOffset;
             found = true;
             return false;
         }
-        offset += object.textRuns()->totalLength();
+
+        TEXT_MARKER_ASSERT(object.textRuns()->totalLength() >= startOffset);
+        offset += object.textRuns()->totalLength() - startOffset;
         return true;
     });
 
-    // If this assert fails, it means we couldn't navigate from root to `this`, which should never happen.
-    TEXT_MARKER_ASSERT_DOUBLE(found, (*this), target);
+    if (!found)
+        return std::nullopt;
+
     return offset;
 }
 
@@ -1451,7 +1482,7 @@ AXTextMarker AXTextMarker::findMarker(AXDirection direction, CoalesceObjectBreak
             return AXTextMarker { treeID(), objectID(), direction == AXDirection::Next ? offset() + 1 : offset() - 1 };
         }
 
-        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullAtom());
+        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullptr);
         unsigned newOffset = direction == AXDirection::Next ? iterator.following(offset()).value_or(offset() + 1) : iterator.preceding(offset()).value_or(offset() - 1);
         return AXTextMarker { treeID(), objectID(), newOffset };
     }
@@ -2030,7 +2061,7 @@ std::optional<unsigned> offsetOfCollapsedTrailingNewline(AXIsolatedObject& objec
     if (!textControl)
         return std::nullopt;
 
-    bool textFollowsWithinControl = findObjectWithRuns(object, AXDirection::Next, textControl->idOfNextSiblingIncludingIgnoredOrParent());
+    bool textFollowsWithinControl = !!findObjectWithRuns(object, AXDirection::Next, textControl->idOfNextSiblingIncludingIgnoredOrParent());
     if (textFollowsWithinControl)
         return std::nullopt;
 
@@ -2070,7 +2101,7 @@ EmittedAuxiliaryText auxiliaryTextForObject(AXIsolatedObject& object, TraversalP
 // You may optionally pass a lambda that runs each time an object is visited in the traversal, either because we reached it in
 // pre-order or because we processed its children (if present) and are moving beyond it. This can help mirror
 // TextIterator::handleNonTextNode and TextIterator::exitNode in the contexts where that's necessary.
-AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direction, std::optional<AXID> stopAtID, NOESCAPE const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject, EnterUserAgentShadowContent enterUserAgentShadowContent)
+RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection direction, std::optional<AXID> stopAtID, NOESCAPE const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject, EnterUserAgentShadowContent enterUserAgentShadowContent)
 {
     auto shouldStop = [&stopAtID] (auto& object) {
         return stopAtID && *stopAtID == object.objectID();
@@ -2086,7 +2117,7 @@ AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direct
     };
 
     if (direction == AXDirection::Next) {
-        auto nextInPreOrder = [&] (AXIsolatedObject& object) -> AXIsolatedObject* {
+        auto nextInPreOrder = [&](AXIsolatedObject& object) -> RefPtr<AXIsolatedObject> {
             const auto& children = object.childrenIncludingIgnored();
             if (!children.isEmpty()) {
                 auto role = object.role();
@@ -2114,7 +2145,7 @@ AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direct
                 visitObject(*parent, TraversalPoint::AscendedOutOf);
                 current = parent;
             }
-            return downcast<AXIsolatedObject>(next.unsafeGet());
+            return downcast<AXIsolatedObject>(WTF::move(next));
         };
 
         RefPtr current = nextInPreOrder(start);
@@ -2126,11 +2157,11 @@ AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direct
             visitObject(*current, TraversalPoint::ReachedInPreOrder);
             current = nextInPreOrder(*current);
         }
-        return current.unsafeGet();
+        return current;
     }
     AX_ASSERT(direction == AXDirection::Previous);
 
-    auto previousInPreOrder = [&] (AXIsolatedObject& object) -> AXIsolatedObject* {
+    auto previousInPreOrder = [&](AXIsolatedObject& object) -> RefPtr<AXIsolatedObject> {
         if (RefPtr sibling = object.previousSiblingIncludingIgnored(/* updateChildrenIfNeeded */ true)) {
             if (shouldStop(*sibling))
                 return nullptr;
@@ -2138,7 +2169,7 @@ AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direct
             const auto& children = sibling->childrenIncludingIgnored(/* updateChildrenIfNeeded */ true);
             if (children.size() && canDescendFrom(*sibling, children.last().get()))
                 return downcast<AXIsolatedObject>(sibling->deepestLastChildIncludingIgnored(/* updateChildrenIfNeeded */ true));
-            return downcast<AXIsolatedObject>(sibling.unsafeGet());
+            return downcast<AXIsolatedObject>(WTF::move(sibling));
         }
         return object.parentObject();
     };
@@ -2152,7 +2183,7 @@ AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direct
         visitObject(*current, TraversalPoint::ReachedInPreOrder);
         current = previousInPreOrder(*current);
     }
-    return current.unsafeGet();
+    return current;
 }
 
 } // namespace Accessibility

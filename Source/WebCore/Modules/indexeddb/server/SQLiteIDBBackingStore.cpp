@@ -49,6 +49,7 @@
 #include <JavaScriptCore/AuxiliaryBarrierInlines.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/StrongInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileSystem.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -265,8 +266,7 @@ SQLiteIDBBackingStore::SQLiteIDBBackingStore(const IDBDatabaseIdentifier& identi
 
 SQLiteIDBBackingStore::~SQLiteIDBBackingStore()
 {
-    if (m_sqliteDB)
-        closeSQLiteDB();
+    closeSQLiteDB();
 }
 
 static IDBError createOrMigrateRecordsTableIfNecessary(SQLiteDatabase& database)
@@ -602,7 +602,7 @@ bool SQLiteIDBBackingStore::migrateIndexInfoTableForIDUpdate(const HashMap<std::
                 || indexStatement->bindInt(6, multiEntry) != SQLITE_OK
                 || indexStatement->step() != SQLITE_DONE) {
 IGNORE_GCC_WARNINGS_BEGIN("format-overflow")
-                LOG_ERROR("Error adding index '%s' to _Temp_IndexInfo table (%i) - %s", name.utf8(), database->lastError(), database->lastErrorMsg());
+                LOG_ERROR("Error adding index '%s' to _Temp_IndexInfo table (%i) - %s", name, database->lastError(), database->lastErrorMsg());
 IGNORE_GCC_WARNINGS_END
                 return false;
             }
@@ -746,7 +746,7 @@ static IDBError migrateIDBDatabaseInfoTableIfNecessary(SQLiteDatabase& database,
 
     auto [metadataVersion, existingDatabaseName] = result.value();
     // UTF-8 encoded names should always match regardless of metadata version.
-    if (existingDatabaseName.utf8() != databaseName.utf8()) {
+    if (makeUTF8CString(existingDatabaseName) != makeUTF8CString(databaseName)) {
         bool validated = false;
         // Some clients might have newer metadata version with old name due to rdar://163219457.
         // In that case, downgrade the metadata version to let database be upgraded again.
@@ -920,7 +920,7 @@ String SQLiteIDBBackingStore::encodeDatabaseName(const String& databaseName)
     if (databaseName.isEmpty())
         return "%00"_s;
 
-    return makeStringByReplacingAll(FileSystem::encodeForFileName(databaseName), '.', "%2E"_s);
+    return makeStringByReplacingAll(FileSystem::encodeForFileName(databaseName.impl()), '.', "%2E"_s);
 }
 
 String SQLiteIDBBackingStore::decodeDatabaseName(const String& encodedName)
@@ -928,7 +928,7 @@ String SQLiteIDBBackingStore::decodeDatabaseName(const String& encodedName)
     if (encodedName == "%00"_s)
         return emptyString();
 
-    return FileSystem::decodeFromFilename(makeStringByReplacingAll(encodedName, "%2E"_s, "."_s));
+    return FileSystem::decodeFromFilename(makeStringByReplacingAll(encodedName, "%2E"_s, "."_s).impl());
 }
 
 String SQLiteIDBBackingStore::fullDatabasePathForDirectory(const String& fullDatabaseDirectory)
@@ -945,7 +945,7 @@ std::optional<IDBDatabaseNameAndVersion> SQLiteIDBBackingStore::databaseNameAndV
 {
     auto database = makeUniqueRef<SQLiteDatabase>();
     if (!database->open(databasePath)) {
-        LOG_ERROR("Failed to open SQLite database at path '%s' when getting database name", databasePath.utf8());
+        LOG_ERROR("Failed to open SQLite database at path '%s' when getting database name", databasePath);
         return std::nullopt;
     }
     if (!database->tableExists("IDBDatabaseInfo"_s)) {
@@ -956,7 +956,7 @@ std::optional<IDBDatabaseNameAndVersion> SQLiteIDBBackingStore::databaseNameAndV
     auto result = databaseMetadataVersionAndNameFromDatabase(CheckedRef { database.get() }.get());
     if (!result) {
         ASSERT(!result.error().isNull());
-        LOG_ERROR("SQLiteIDBBackingStore::databaseNameAndVersionFromFile(): Got error %s", result.error().message().utf8());
+        LOG_ERROR("SQLiteIDBBackingStore::databaseNameAndVersionFromFile(): Got error %s", result.error().message());
         return std::nullopt;
     }
 
@@ -965,7 +965,7 @@ std::optional<IDBDatabaseNameAndVersion> SQLiteIDBBackingStore::databaseNameAndV
     String stringVersion = versql ? CheckedRef { *versql }->columnText(0) : String();
     auto databaseVersion = parseInteger<uint64_t>(stringVersion);
     if (!databaseVersion) {
-        LOG_ERROR("Database version on disk ('%s') does not cleanly convert to an unsigned 64-bit integer version", stringVersion.utf8());
+        LOG_ERROR("Database version on disk ('%s') does not cleanly convert to an unsigned 64-bit integer version", stringVersion);
         return std::nullopt;
     }
 
@@ -985,10 +985,10 @@ IDBError SQLiteIDBBackingStore::getOrEstablishDatabaseInfo(IDBDatabaseInfo& info
     }
 
     String databasePath = fullDatabasePath();
-    FileSystem::makeAllDirectories(FileSystem::parentPath(databasePath));
+    FileSystem::makeAllDirectories(FileSystem::parentPath(databasePath.impl()));
     m_sqliteDB = makeUnique<SQLiteDatabase>();
     if (CheckedPtr sqliteDB = m_sqliteDB.get(); !sqliteDB->open(databasePath, SQLiteDatabase::OpenMode::ReadWriteCreate, SQLiteDatabase::OpenOptions::CanSuspendWhileLocked)) {
-        RELEASE_LOG_ERROR(IndexedDB, "%p - SQLiteIDBBackingStore::getOrEstablishDatabaseInfo: Failed to open database at path '%" PUBLIC_LOG_STRING "' (%d) - %" PUBLIC_LOG_STRING, this, databasePath.utf8(), sqliteDB->lastError(), sqliteDB->lastErrorMsg());
+        RELEASE_LOG_ERROR(IndexedDB, "%p - SQLiteIDBBackingStore::getOrEstablishDatabaseInfo: Failed to open database at path '%" PUBLIC_LOG_STRING "' (%d) - %" PUBLIC_LOG_STRING, this, databasePath, sqliteDB->lastError(), sqliteDB->lastErrorMsg());
         sqliteDB = nullptr;
         closeSQLiteDB();
     }
@@ -1051,7 +1051,7 @@ IDBError SQLiteIDBBackingStore::getOrEstablishDatabaseInfo(IDBDatabaseInfo& info
 
     auto databaseInfo = result.value() ? std::exchange(result.value(), nullptr) : createAndPopulateInitialDatabaseInfo();
     if (!databaseInfo) {
-        LOG_ERROR("Unable to establish IDB database at path '%s'", databasePath.utf8());
+        LOG_ERROR("Unable to establish IDB database at path '%s'", databasePath);
         closeSQLiteDB();
         return IDBError { ExceptionCode::UnknownError, "Unable to establish IDB database file"_s };
     }
@@ -1068,7 +1068,7 @@ uint64_t SQLiteIDBBackingStore::databaseVersion()
         return m_databaseInfo->version();
 
     String dbFilename = fullDatabasePath();
-    if (!FileSystem::fileExists(dbFilename))
+    if (!FileSystem::fileExists(dbFilename.impl()))
         return 0;
 
     auto databaseNameAndVersion = databaseNameAndVersionFromFile(dbFilename);
@@ -1078,10 +1078,10 @@ uint64_t SQLiteIDBBackingStore::databaseVersion()
 uint64_t SQLiteIDBBackingStore::databasesSizeForDirectory(const String& directory)
 {
     uint64_t diskUsage = 0;
-    for (auto& dbDirectoryName : FileSystem::listDirectory(directory)) {
+    for (auto& dbDirectoryName : FileSystem::listDirectory(directory.impl())) {
         auto dbDirectoryPath = FileSystem::pathByAppendingComponent(directory, dbDirectoryName);
         for (auto& fileName : FileSystem::listDirectory(dbDirectoryPath)) {
-            if (fileName.endsWith(".sqlite3"_s))
+            if (endsWith(fileName, ".sqlite3"_s))
                 diskUsage += SQLiteFileSystem::databaseFileSize(FileSystem::pathByAppendingComponent(dbDirectoryPath, fileName));
         }
     }
@@ -1096,16 +1096,19 @@ IDBError SQLiteIDBBackingStore::beginTransaction(const IDBTransactionInfo& info)
     ASSERT(m_sqliteDB->isOpen());
     ASSERT(m_databaseInfo);
 
-    auto addResult = m_transactions.add(info.identifier(), nullptr);
-    if (!addResult.isNewEntry) {
+    CheckedPtr<SQLiteIDBTransaction> transaction;
+    m_transactions.ensure(info.identifier(), [&] {
+        auto newTransaction = makeUnique<SQLiteIDBTransaction>(*this, info);
+        transaction = newTransaction.get();
+        return newTransaction;
+    });
+    if (!transaction) {
         LOG_ERROR("Attempt to establish transaction identifier that already exists");
         return IDBError { ExceptionCode::UnknownError, "Attempt to establish transaction identifier that already exists"_s };
     }
 
-    addResult.iterator->value = makeUnique<SQLiteIDBTransaction>(*this, info);
-
     CheckedRef sqliteDB = *m_sqliteDB;
-    auto error = CheckedRef { *addResult.iterator->value }->begin(sqliteDB);
+    auto error = transaction->begin(sqliteDB);
     if (error.isNull() && info.mode() == IDBTransactionMode::Versionchange) {
         m_originalDatabaseInfoBeforeVersionChange = makeUnique<IDBDatabaseInfo>(*m_databaseInfo);
 
@@ -1200,7 +1203,7 @@ IDBError SQLiteIDBBackingStore::createObjectStore(const IDBResourceIdentifier& t
             || statement->bindInt(4, info.autoIncrement()) != SQLITE_OK
             || statement->step() != SQLITE_DONE) {
             CheckedRef sqliteDB = *m_sqliteDB;
-            LOG_ERROR("Could not add object store '%s' to ObjectStoreInfo table (%i) - %s", info.name().utf8(), sqliteDB->lastError(), sqliteDB->lastErrorMsg());
+            LOG_ERROR("Could not add object store '%s' to ObjectStoreInfo table (%i) - %s", info.name(), sqliteDB->lastError(), sqliteDB->lastErrorMsg());
             return IDBError { ExceptionCode::UnknownError, "Could not create object store"_s };
         }
     }
@@ -1483,11 +1486,11 @@ IDBError SQLiteIDBBackingStore::checkIndexConstraintsForPut(const IDBResourceIde
     if (!transaction || !transaction->inProgress())
         return IDBError { ExceptionCode::UnknownError, "Attempt to check index constraints without an in-progress transaction"_s };
 
-    const auto& indexMap = objectStoreInfo.indexMap();
-    for (const auto& [indexID, indexKey] : indexKeys) {
-        auto indexIterator = indexMap.find(indexID);
-        ASSERT(indexIterator != indexMap.end());
-        if (indexIterator == indexMap.end())
+    Borrow indexMap { objectStoreInfo.indexMap() };
+    for (const auto& [indexID, indexKey] : borrow(indexKeys)) {
+        auto indexIterator = indexMap->find(indexID);
+        ASSERT(indexIterator != indexMap->end());
+        if (indexIterator == indexMap->end())
             return IDBError { ExceptionCode::InvalidStateError, "Missing index metadata"_s };
 
         const auto& indexInfo = indexIterator->value;
@@ -1500,7 +1503,7 @@ IDBError SQLiteIDBBackingStore::checkIndexConstraintsForPut(const IDBResourceIde
         else
             keys.append(indexKey.asOneKey());
 
-        for (auto& key : keys) {
+        for (auto& key : borrow(keys)) {
             if (!key.isValid())
                 continue;
 
@@ -1530,7 +1533,7 @@ IDBError SQLiteIDBBackingStore::uncheckedPutIndexKey(const IDBIndexInfo& info, c
     if (info.unique()) {
         std::optional<IDBKeyData> existingPrimaryKey;
         IDBError error;
-        for (auto& indexKey : indexKeys) {
+        for (auto& indexKey : borrow(indexKeys)) {
             if (!indexKey.isValid())
                 continue;
             error = uncheckedGetExistingPrimaryKeyForIndexKey(info, indexKey, existingPrimaryKey);
@@ -1541,7 +1544,7 @@ IDBError SQLiteIDBBackingStore::uncheckedPutIndexKey(const IDBIndexInfo& info, c
         }
     }
 
-    for (auto& indexKey : indexKeys) {
+    for (auto& indexKey : borrow(indexKeys)) {
         if (!indexKey.isValid())
             continue;
         auto error = uncheckedPutIndexRecord(info.objectStoreIdentifier(), info.identifier(), key, indexKey, recordID);
@@ -1895,7 +1898,7 @@ IDBError SQLiteIDBBackingStore::deleteRange(const IDBResourceIdentifier& transac
     if (keyRange.isExactlyOneKey()) {
         auto error = deleteRecord(*transaction, objectStoreID, keyRange.lowerKey);
         if (!error.isNull()) {
-            LOG_ERROR("Failed to delete record for key '%s'", keyRange.lowerKey.loggingString().utf8());
+            LOG_ERROR("Failed to delete record for key '%s'", keyRange.lowerKey.loggingString());
             return error;
         }
 
@@ -1922,7 +1925,7 @@ IDBError SQLiteIDBBackingStore::deleteRange(const IDBResourceIdentifier& transac
     }
 
     IDBError error;
-    for (auto& key : keys) {
+    for (auto& key : borrow(keys)) {
         error = deleteRecord(*transaction, objectStoreID, key);
         if (!error.isNull()) {
             LOG_ERROR("deleteRange: Error deleting keys in range");
@@ -1938,14 +1941,14 @@ IDBError SQLiteIDBBackingStore::deleteRange(const IDBResourceIdentifier& transac
 IDBError SQLiteIDBBackingStore::updateAllIndexesForAddRecord(const IDBObjectStoreInfo& info, const IDBKeyData& key, const IndexIDToIndexKeyMap& indexKeys, int64_t recordID)
 {
     IDBError error;
-    const auto& indexMap = info.indexMap();
+    Borrow indexMap { info.indexMap() };
     bool anyRecordsSucceeded = false;
 
-    for (const auto& [indexID, indexKey] : indexKeys) {
-        auto indexIterator = indexMap.find(indexID);
-        ASSERT(indexIterator != indexMap.end());
+    for (const auto& [indexID, indexKey] : borrow(indexKeys)) {
+        auto indexIterator = indexMap->find(indexID);
+        ASSERT(indexIterator != indexMap->end());
 
-        if (indexIterator == indexMap.end()) {
+        if (indexIterator == indexMap->end()) {
             error = IDBError { ExceptionCode::InvalidStateError, "Missing index metadata"_s };
             break;
         }
@@ -2029,9 +2032,9 @@ IDBError SQLiteIDBBackingStore::addRecord(const IDBResourceIdentifier& transacti
         return error;
     }
 
-    const Vector<String>& blobURLs = value.blobURLs();
-    const Vector<String>& blobFiles = value.blobFilePaths();
-    for (size_t i = 0; i < blobURLs.size(); ++i) {
+    Borrow blobURLs = value.blobURLs();
+    Borrow blobFiles = value.blobFilePaths();
+    for (size_t i = 0; i < blobURLs->size(); ++i) {
         auto& url = blobURLs[i];
         {
             auto sql = cachedStatement(SQL::AddBlobRecord, "INSERT INTO BlobRecords VALUES (?, ?);"_s);
@@ -2137,7 +2140,7 @@ IDBError SQLiteIDBBackingStore::getBlobRecordsForObjectStoreRecord(int64_t objec
 
         if (statement->step() != SQLITE_ROW) {
             CheckedRef sqliteDB = *m_sqliteDB;
-            LOG_ERROR("Entry for blob filename for blob url %s does not exist (%i) - %s", blobURL.utf8(), sqliteDB->lastError(), sqliteDB->lastErrorMsg());
+            LOG_ERROR("Entry for blob filename for blob url %s does not exist (%i) - %s", blobURL, sqliteDB->lastError(), sqliteDB->lastErrorMsg());
             return IDBError { ExceptionCode::UnknownError, "Failed to look up blobURL records in object store by key range"_s };
         }
 
@@ -2151,7 +2154,7 @@ IDBError SQLiteIDBBackingStore::getBlobRecordsForObjectStoreRecord(int64_t objec
 
 IDBError SQLiteIDBBackingStore::addFileSystemHandleRecordsForObjectStoreRecord(int64_t recordID, const Vector<FileSystemHandleRecord>& records)
 {
-    for (auto& record : records) {
+    for (auto& record : borrow(records)) {
         auto sql = cachedStatement(SQL::AddFileSystemHandleRecord, "INSERT INTO FileSystemHandleRecords VALUES (?, ?, ?, ?, ?);"_s);
         CheckedPtr statement = sql.get();
         auto rawIdentifier = record.identifier;
@@ -2360,7 +2363,7 @@ IDBError SQLiteIDBBackingStore::getRecord(const IDBResourceIdentifier& transacti
     }
     
     IDBKeyData keyData;
-    if (!deserializeIDBKeyData(keyVector->span(), keyData)) {
+    if (!deserializeIDBKeyData(borrow(*keyVector)->span(), keyData)) {
         LOG_ERROR("Unable to deserialize key data from database for IDBObjectStore");
         return IDBError { ExceptionCode::UnknownError, "Error extracting key data from database executing IDBObjectStore get"_s };
     }
@@ -2983,7 +2986,7 @@ void SQLiteIDBBackingStore::deleteBackingStore()
 
     LOG_WITH_STREAM(IndexedDB, stream << "SQLiteIDBBackingStore::deleteBackingStore deleting file '"_s << databasePath << "' on disk"_s);
 
-    if (FileSystem::fileExists(databasePath) && !m_sqliteDB) {
+    if (FileSystem::fileExists(databasePath.impl()) && !m_sqliteDB) {
         m_sqliteDB = makeUnique<SQLiteDatabase>();
         if (!CheckedRef { *m_sqliteDB }->open(databasePath))
             closeSQLiteDB();
@@ -3007,10 +3010,10 @@ void SQLiteIDBBackingStore::deleteBackingStore()
             }
         }
 
-        for (auto& file : blobFiles) {
+        for (auto& file : borrow(blobFiles)) {
             String blobPath = FileSystem::pathByAppendingComponent(m_databaseDirectory, file);
-            if (!FileSystem::deleteFile(blobPath))
-                LOG_ERROR("Error deleting blob file '%s'", blobPath.utf8());
+            if (!FileSystem::deleteFile(blobPath.impl()))
+                LOG_ERROR("Error deleting blob file '%s'", blobPath);
         }
 
         sqliteDB = nullptr;
@@ -3052,6 +3055,11 @@ void SQLiteIDBBackingStore::close()
 
 void SQLiteIDBBackingStore::closeSQLiteDB()
 {
+    // Transactions roll back through the database and unregister their cursors, so they must be
+    // destroyed before either goes away.
+    m_transactions.clear();
+    ASSERT(m_cursors.isEmpty());
+
     for (size_t i = 0; i < static_cast<int>(SQL::Invalid); ++i)
         m_cachedStatements[i] = nullptr;
 

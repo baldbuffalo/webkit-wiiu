@@ -60,12 +60,11 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(NetworkLoadChecker);
 
-NetworkLoadChecker::NetworkLoadChecker(NetworkProcess& networkProcess, NetworkResourceLoader* networkResourceLoader, NetworkSchemeRegistry* schemeRegistry, FetchOptions&& options, PAL::SessionID sessionID, std::optional<WebPageProxyIdentifier> webPageProxyID, HTTPHeaderMap&& originalRequestHeaders, URL&& url, DocumentURL&& documentURL, RefPtr<SecurityOrigin>&& sourceOrigin, RefPtr<SecurityOrigin>&& topOrigin, RefPtr<SecurityOrigin>&& parentOrigin, PreflightPolicy preflightPolicy, String&& referrer, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, bool shouldCaptureExtraNetworkLoadMetrics, LoadType requestLoadType)
+NetworkLoadChecker::NetworkLoadChecker(NetworkResourceLoader* networkResourceLoader, NetworkSchemeRegistry* schemeRegistry, FetchOptions&& options, PAL::SessionID sessionID, std::optional<WebPageProxyIdentifier> webPageProxyID, HTTPHeaderMap&& originalRequestHeaders, URL&& url, DocumentURL&& documentURL, RefPtr<SecurityOrigin>&& sourceOrigin, RefPtr<SecurityOrigin>&& topOrigin, RefPtr<SecurityOrigin>&& parentOrigin, PreflightPolicy preflightPolicy, String&& referrer, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, bool shouldCaptureExtraNetworkLoadMetrics, LoadType requestLoadType)
     : m_options(WTF::move(options))
     , m_allowPrivacyProxy(allowPrivacyProxy)
     , m_advancedPrivacyProtections(advancedPrivacyProtections)
     , m_sessionID(sessionID)
-    , m_networkProcess(networkProcess)
     , m_webPageProxyID(webPageProxyID)
     , m_originalRequestHeaders(WTF::move(originalRequestHeaders))
     , m_url(WTF::move(url))
@@ -136,12 +135,12 @@ void NetworkLoadChecker::checkRedirection(ResourceRequest&& request, ResourceReq
 
     auto error = validateResponse(request, redirectResponse);
     if (!error.isNull()) {
-        handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, redirectRequest.url().string(), " denied by Cross-Origin Resource Sharing policy: "_s, error.localizedDescription())));
+        handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, protect(redirectRequest.url().string()), " denied by Cross-Origin Resource Sharing policy: "_s, error.localizedDescription())));
         return;
     }
 
     if (m_options.redirect == FetchOptions::Redirect::Error) {
-        handler(redirectionError(redirectResponse, makeString("Not allowed to follow a redirection while loading "_s, redirectResponse.url().string())));
+        handler(redirectionError(redirectResponse, makeString("Not allowed to follow a redirection while loading "_s, protect(redirectResponse.url().string()))));
         return;
     }
     if (m_options.redirect == FetchOptions::Redirect::Manual) {
@@ -153,24 +152,27 @@ void NetworkLoadChecker::checkRedirection(ResourceRequest&& request, ResourceReq
     // See https://github.com/whatwg/fetch/issues/393
 
     if (m_options.mode == FetchOptions::Mode::Cors && (!m_isSameOriginRequest || !isSameOrigin(request.url(), protect(m_origin)))) {
-        auto location = URL(redirectResponse.url(), redirectResponse.httpHeaderField(HTTPHeaderName::Location));
+        auto location = URL(redirectResponse.url(), redirectResponse.httpHeaderField(HTTPHeaderName::Location).impl());
         if (m_schemeRegistry && !m_schemeRegistry->shouldTreatURLSchemeAsCORSEnabled(location.protocol())) {
-            handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, redirectRequest.url().string(), " denied by Cross-Origin Resource Sharing policy: not allowed to follow a cross-origin CORS redirection with non CORS scheme"_s)));
+            handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, protect(redirectRequest.url().string()), " denied by Cross-Origin Resource Sharing policy: not allowed to follow a cross-origin CORS redirection with non CORS scheme"_s)));
             return;
         }
         if (location.hasCredentials()) {
-            handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, redirectRequest.url().string(), " denied by Cross-Origin Resource Sharing policy: redirection URL "_s, location.string(), " has credentials"_s)));
+            handler(redirectionError(redirectResponse, makeString("Cross-origin redirection to "_s, protect(redirectRequest.url().string()), " denied by Cross-Origin Resource Sharing policy: redirection URL "_s, protect(location.string()), " has credentials"_s)));
             return;
         }
     }
 
-    if (++m_redirectCount > 20) {
-        handler(redirectionError(redirectResponse, "Load cannot follow more than 20 redirections"_s));
+    if (++m_redirectCount > maxRedirectCount) {
+        handler(redirectionError(redirectResponse, makeString("Load cannot follow more than "_s, maxRedirectCount, " redirections"_s)));
         return;
     }
 
     if (m_options.mode == FetchOptions::Mode::Navigate)
         appendToNavigationTimingAllowValuesList(redirectResponse);
+
+    if (!isSameOrigin(m_url, protect(m_origin)) && !SecurityOrigin::create(m_url)->isSameOriginAs(SecurityOrigin::create(redirectRequest.url())))
+        m_hasCrossOriginRedirectTaint = true;
 
     m_previousURL = WTF::move(m_url);
     m_url = redirectRequest.url();
@@ -205,45 +207,12 @@ void NetworkLoadChecker::checkRedirection(ResourceRequest&& request, ResourceReq
     });
 }
 
-static URL contextURLforCORPViolation(NetworkResourceLoader& loader)
-{
-    auto& url = loader.isMainResource() ? loader.parameters().parentFrameURL : loader.parameters().frameURL;
-    return url.isValid() ? url : aboutBlankURL();
-}
-
-// https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check, as https://wicg.github.io/document-isolation-policy/#dip-corp modifies it.
 static std::optional<ResourceError> performCORPCheck(const CrossOriginEmbedderPolicy& embedderCOEP, const DocumentIsolationPolicy& documentIsolationPolicy, const SecurityOrigin& embedderOrigin, const URL& url, ResourceResponse& response, ForNavigation forNavigation, NetworkResourceLoader* loader, const WebCore::OriginAccessPatterns& patterns)
 {
-    if (auto error = validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue::UnsafeNone, DocumentIsolationPolicyValue::None, embedderOrigin, url, response, forNavigation, patterns))
-        return error;
-
-    if (embedderCOEP.reportOnlyValue == CrossOriginEmbedderPolicyValue::RequireCORP && loader) {
-        if (auto error = validateCrossOriginResourcePolicy(embedderCOEP.reportOnlyValue, DocumentIsolationPolicyValue::None, embedderOrigin, url, response, forNavigation, patterns))
-            sendCOEPCORPViolation(*loader, contextURLforCORPViolation(*loader), embedderCOEP.reportOnlyReportingEndpoint, COEPDisposition::Reporting, loader->parameters().options.destination, loader->firstResponseURL());
-    }
-
-    if (documentIsolationPolicy.reportOnlyValue == DocumentIsolationPolicyValue::IsolateAndRequireCORP && loader) {
-        if (validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue::UnsafeNone, documentIsolationPolicy.reportOnlyValue, embedderOrigin, url, response, forNavigation, patterns))
-            sendDocumentIsolationPolicyCORPViolation(*loader, contextURLforCORPViolation(*loader), documentIsolationPolicy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, loader->parameters().options.destination, loader->firstResponseURL());
-    }
-
-    // A load both policies block gets a report for each.
-    std::optional<ResourceError> error;
-    if (embedderCOEP.value == CrossOriginEmbedderPolicyValue::RequireCORP) {
-        error = validateCrossOriginResourcePolicy(embedderCOEP.value, DocumentIsolationPolicyValue::None, embedderOrigin, url, response, forNavigation, patterns);
-        if (error && loader)
-            sendCOEPCORPViolation(*loader, contextURLforCORPViolation(*loader), embedderCOEP.reportingEndpoint, COEPDisposition::Enforce, loader->parameters().options.destination, loader->firstResponseURL());
-    }
-
-    if (documentIsolationPolicy.value == DocumentIsolationPolicyValue::IsolateAndRequireCORP) {
-        if (auto documentIsolationPolicyError = validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue::UnsafeNone, documentIsolationPolicy.value, embedderOrigin, url, response, forNavigation, patterns)) {
-            if (loader)
-                sendDocumentIsolationPolicyCORPViolation(*loader, contextURLforCORPViolation(*loader), documentIsolationPolicy.reportingEndpoint, COEPDisposition::Enforce, loader->parameters().options.destination, loader->firstResponseURL());
-            if (!error)
-                error = WTF::move(documentIsolationPolicyError);
-        }
-    }
-    return error;
+    if (!loader)
+        return performCrossOriginResourcePolicyCheck(embedderCOEP, documentIsolationPolicy, embedderOrigin, url, response, IPAddressSpace::Public, forNavigation, patterns, nullptr);
+    CORPViolationReportContext reportContext { *loader, loader->contextURLForReport(), loader->parameters().options.destination, loader->firstResponseURL() };
+    return performCrossOriginResourcePolicyCheck(embedderCOEP, documentIsolationPolicy, embedderOrigin, url, response, loader->parameters().clientAddressSpace, forNavigation, patterns, &reportContext);
 }
 
 ResourceError NetworkLoadChecker::validateResponse(const ResourceRequest& request, ResourceResponse& response)
@@ -266,6 +235,8 @@ ResourceError NetworkLoadChecker::validateResponse(const ResourceRequest& reques
 
     if (m_redirectCount)
         response.setRedirected(true);
+
+    response.setRequestIncludesCredentials(storedCredentialsPolicy() == StoredCredentialsPolicy::Use ? IncludesCredentials::Yes : IncludesCredentials::No);
 
     if (response.type() == ResourceResponse::Type::Opaqueredirect) {
         response.setTainting(ResourceResponse::Tainting::Opaqueredirect);
@@ -318,7 +289,7 @@ bool NetworkLoadChecker::checkTAO(const ResourceResponse& response)
         const auto& timingAllowOriginString = response.httpHeaderField(HTTPHeaderName::TimingAllowOrigin);
         for (auto originWithSpace : StringView(timingAllowOriginString).split(',')) {
             auto origin = originWithSpace.trim(isASCIIWhitespaceWithoutFF<char16_t>);
-            if (origin == "*"_s || origin == protect(m_origin)->toString())
+            if (origin == "*"_s || (!m_hasCrossOriginRedirectTaint && origin == protect(m_origin)->toString()))
                 return true;
         }
     }
@@ -466,12 +437,12 @@ bool NetworkLoadChecker::shouldBlockForTrackingPolicy(const ResourceRequest& req
     if (parameters.isMainFrameNavigation)
         return false;
 
-    Ref contentRuleListManager = m_networkProcess->networkContentRuleListManager();
+    Ref contentRuleListManager = NetworkProcess::singleton().networkContentRuleListManager();
     auto* backend = contentRuleListManager->trackingPreventionContentExtensionBackend();
     if (!backend)
         return false;
 
-    CheckedPtr networkSession = m_networkProcess->networkSession(m_sessionID);
+    CheckedPtr networkSession = NetworkProcess::singleton().networkSession(m_sessionID);
     if (!networkSession || !networkSession->isTrackingPreventionEnabled())
         return false;
 
@@ -558,6 +529,9 @@ void NetworkLoadChecker::continueCheckingRequest(ResourceRequest&& request, Vali
         m_storedCredentialsPolicy = m_isSameOriginRequest && protect(origin())->canRequest(request.url(), originAccessPatterns()) ? StoredCredentialsPolicy::Use : StoredCredentialsPolicy::DoNotUse;
 
     m_isSameOriginRequest = m_isSameOriginRequest && isSameOrigin(request.url(), protect(m_origin));
+
+    if (!crossOriginEmbedderPolicyAllowsCredentials())
+        request.setAllowCookies(false);
 
     if (doesNotNeedCORSCheck(request.url())) {
         handler(WTF::move(request));
@@ -654,7 +628,7 @@ void NetworkLoadChecker::checkCORSRequestWithPreflight(ResourceRequest&& request
         request.hasHTTPHeaderField(HTTPHeaderName::SecFetchSite)
     };
     RefPtr networkResourceLoader = m_networkResourceLoader.get();
-    m_corsPreflightChecker = NetworkCORSPreflightChecker::create(m_networkProcess.get(), networkResourceLoader.get(), WTF::move(parameters), m_shouldCaptureExtraNetworkLoadMetrics, [weakThis = WeakPtr { *this }, request = WTF::move(request), handler = WTF::move(handler), isRedirected = isRedirected()](auto&& error) mutable {
+    m_corsPreflightChecker = NetworkCORSPreflightChecker::create(networkResourceLoader.get(), WTF::move(parameters), m_shouldCaptureExtraNetworkLoadMetrics, [weakThis = WeakPtr { *this }, request = WTF::move(request), handler = WTF::move(handler), isRedirected = isRedirected()](auto&& error) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
             handler(WTF::move(request));
@@ -678,6 +652,30 @@ void NetworkLoadChecker::checkCORSRequestWithPreflight(ResourceRequest&& request
     protect(m_corsPreflightChecker)->startPreflight();
 }
 
+// https://fetch.spec.whatwg.org/#cross-origin-embedder-policy-allows-credentials
+// https://wicg.github.io/document-isolation-policy/#document-isolation-policy-allows-credentials
+bool NetworkLoadChecker::crossOriginEmbedderPolicyAllowsCredentials() const
+{
+    if (m_options.mode != FetchOptions::Mode::NoCors)
+        return true;
+    if (m_crossOriginEmbedderPolicy.value != CrossOriginEmbedderPolicyValue::Credentialless && m_documentIsolationPolicy.value != DocumentIsolationPolicyValue::IsolateAndCredentialless)
+        return true;
+    return m_isSameOriginRequest;
+}
+
+StoredCredentialsPolicy NetworkLoadChecker::storedCredentialsPolicy() const
+{
+    return crossOriginEmbedderPolicyAllowsCredentials() ? m_storedCredentialsPolicy : StoredCredentialsPolicy::DoNotUse;
+}
+
+void NetworkLoadChecker::applyCredentialsPolicy(ResourceRequest& request, StoredCredentialsPolicy& storedCredentialsPolicy) const
+{
+    if (storedCredentialsPolicy == StoredCredentialsPolicy::Use)
+        storedCredentialsPolicy = this->storedCredentialsPolicy();
+    if (!crossOriginEmbedderPolicyAllowsCredentials())
+        request.setAllowCookies(false);
+}
+
 bool NetworkLoadChecker::doesNotNeedCORSCheck(const URL& url) const
 {
     if (m_options.mode == FetchOptions::Mode::NoCors || m_options.mode == FetchOptions::Mode::Navigate)
@@ -693,7 +691,7 @@ ContentSecurityPolicy* NetworkLoadChecker::contentSecurityPolicy()
 {
     if (!m_contentSecurityPolicy && m_cspResponseHeaders) {
         // FIXME: Pass the URL of the protected resource instead of its origin.
-        lazyInitialize(m_contentSecurityPolicy, makeUnique<ContentSecurityPolicy>(URL { protect(origin())->toRawString() }, nullptr, m_networkResourceLoader.get()));
+        lazyInitialize(m_contentSecurityPolicy, makeUnique<ContentSecurityPolicy>(URL { protect(origin())->toRawString().impl() }, nullptr, m_networkResourceLoader.get()));
         CheckedPtr checkedContentSecurityPolicy = m_contentSecurityPolicy.get();
         checkedContentSecurityPolicy->didReceiveHeaders(*m_cspResponseHeaders, String { m_referrer }, ContentSecurityPolicy::ReportParsingErrors::No);
         if (!m_documentURL.isEmpty())
@@ -712,7 +710,7 @@ void NetworkLoadChecker::processContentRuleListsForLoad(ResourceRequest&& reques
         return;
     }
 
-    protect(m_networkProcess->networkContentRuleListManager())->contentExtensionsBackend(*m_userContentControllerIdentifier, [weakThis = WeakPtr { *this }, request = WTF::move(request), callback = WTF::move(callback)](auto& backend) mutable {
+    protect(NetworkProcess::singleton().networkContentRuleListManager())->contentExtensionsBackend(*m_userContentControllerIdentifier, [weakThis = WeakPtr { *this }, request = WTF::move(request), callback = WTF::move(callback)](auto& backend) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis) {
             callback(makeUnexpected(ResourceError { ResourceError::Type::Cancellation }));

@@ -126,8 +126,8 @@ struct CachedSandboxHeader {
 // SandboxData <- CachedSandboxHeader::dataSize bytes
 // byte N
 
-struct SandboxInfo {
-    SandboxInfo(const String& parentDirectoryPath, const String& directoryPath, const String& filePath, const SandboxParametersPtr& sandboxParameters, const ASCIICString& header, const WTF::AuxiliaryProcessType& processType, const SandboxInitializationParameters& initializationParameters, const String& profileOrProfilePath, bool isProfilePath)
+struct WTF_VIEW_TYPE SandboxInfo {
+    SandboxInfo(const String& parentDirectoryPath, const String& directoryPath, const String& filePath, const SandboxParametersPtr& sandboxParameters, const Latin1CString& header, const WTF::AuxiliaryProcessType& processType, const SandboxInitializationParameters& initializationParameters, const String& profileOrProfilePath, bool isProfilePath)
         : parentDirectoryPath { parentDirectoryPath }
         , directoryPath { directoryPath }
         , filePath { filePath }
@@ -144,7 +144,7 @@ struct SandboxInfo {
     const String& directoryPath;
     const String& filePath;
     const SandboxParametersPtr& sandboxParameters;
-    const ASCIICString& header;
+    const Latin1CString& header;
     const WTF::AuxiliaryProcessType& processType;
     const SandboxInitializationParameters& initializationParameters;
     const String& profileOrProfilePath;
@@ -193,13 +193,12 @@ static OSStatus enableSandboxStyleFileQuarantine()
 #if USE(CACHE_COMPILED_SANDBOX)
 static std::optional<Vector<uint8_t>> fileContents(const String& path)
 {
-    auto fileHandle = FileSystem::openFile(path, FileSystem::FileOpenMode::Read);
+    auto fileHandle = FileSystem::openFile(path.impl(), FileSystem::FileOpenMode::Read);
     if (!fileHandle)
         return std::nullopt;
 
     std::array<uint8_t, 4096> chunk;
-    Vector<uint8_t> contents;
-    contents.reserveInitialCapacity(chunk.size());
+    Vector<uint8_t> contents(ReserveCapacityTag { }, chunk.size());
     while (auto bytesRead = fileHandle.read(chunk).value_or(0))
         contents.append(std::span { chunk }.first(bytesRead));
     contents.shrinkToFit();
@@ -225,7 +224,7 @@ constexpr ASCIILiteral processStorageClass(WTF::AuxiliaryProcessType type)
     }
 }
 
-static std::optional<ASCIICString> setAndSerializeSandboxParameters(const SandboxInitializationParameters& initializationParameters, const SandboxParametersPtr& sandboxParameters, const String& profileOrProfilePath, bool isProfilePath)
+static std::optional<Latin1CString> setAndSerializeSandboxParameters(const SandboxInitializationParameters& initializationParameters, const SandboxParametersPtr& sandboxParameters, const String& profileOrProfilePath, bool isProfilePath)
 {
     StringBuilder builder;
     for (size_t i = 0; i < initializationParameters.count(); ++i) {
@@ -244,7 +243,7 @@ static std::optional<ASCIICString> setAndSerializeSandboxParameters(const Sandbo
         builder.append(*contents);
     } else
         builder.append(profileOrProfilePath);
-    return builder.toString().ascii();
+    return makeLatin1CString(builder.toString());
 }
 
 static String sandboxDataVaultParentDirectory()
@@ -285,14 +284,16 @@ static String sandboxDirectory(WTF::AuxiliaryProcessType processType, const Stri
 
 static String sandboxFilePath(const String& directoryPath)
 {
-    return makeString(directoryPath, "/CompiledSandbox"_s);
+    // The cached header contains paths with the user directory suffix, which starts with the bundle identifier,
+    // so each process variant (such as EnhancedSecurity WebContent) needs its own file.
+    return makeString(directoryPath, "/CompiledSandbox-"_s, protect([[NSBundle mainBundle] bundleIdentifier]).get());
 }
 
 static bool ensureSandboxCacheDirectory(const SandboxInfo& info)
 {
-    if (FileSystem::fileTypeFollowingSymlinks(info.parentDirectoryPath) != FileSystem::FileType::Directory) {
-        FileSystem::makeAllDirectories(info.parentDirectoryPath);
-        if (FileSystem::fileTypeFollowingSymlinks(info.parentDirectoryPath) != FileSystem::FileType::Directory) {
+    if (FileSystem::fileTypeFollowingSymlinks(info.parentDirectoryPath.impl()) != FileSystem::FileType::Directory) {
+        FileSystem::makeAllDirectories(info.parentDirectoryPath.impl());
+        if (FileSystem::fileTypeFollowingSymlinks(info.parentDirectoryPath.impl()) != FileSystem::FileType::Directory) {
             SAFE_WTFLOGALWAYS("%s: Could not create sandbox directory\n", FileSystem::currentExecutableName());
             return false;
         }
@@ -300,7 +301,7 @@ static bool ensureSandboxCacheDirectory(const SandboxInfo& info)
 
 #if USE(APPLE_INTERNAL_SDK)
     auto storageClass = processStorageClass(info.processType);
-    auto directoryPath = FileSystem::fileSystemRepresentation(info.directoryPath);
+    auto directoryPath = FileSystem::fileSystemRepresentation(info.directoryPath.impl());
     if (directoryPath.isNull())
         return false;
 
@@ -322,11 +323,11 @@ static bool ensureSandboxCacheDirectory(const SandboxInfo& info)
         if (!rootlessCheckDatavaultFlag(directoryPath, storageClass))
             return true;
 
-        if (FileSystem::fileType(info.directoryPath) == FileSystem::FileType::Directory) {
-            if (!FileSystem::deleteNonEmptyDirectory(info.directoryPath))
+        if (FileSystem::fileType(info.directoryPath.impl()) == FileSystem::FileType::Directory) {
+            if (!FileSystem::deleteNonEmptyDirectory(info.directoryPath.impl()))
                 return false;
         } else {
-            if (!FileSystem::deleteFile(info.directoryPath))
+            if (!FileSystem::deleteFile(info.directoryPath.impl()))
                 return false;
         }
 
@@ -337,14 +338,14 @@ static bool ensureSandboxCacheDirectory(const SandboxInfo& info)
         return false;
     }
 #else
-    bool hasSandboxDirectory = FileSystem::fileTypeFollowingSymlinks(info.directoryPath) == FileSystem::FileType::Directory;
+    bool hasSandboxDirectory = FileSystem::fileTypeFollowingSymlinks(info.directoryPath.impl()) == FileSystem::FileType::Directory;
     if (!hasSandboxDirectory) {
-        if (FileSystem::makeAllDirectories(info.directoryPath)) {
-            ASSERT(FileSystem::fileTypeFollowingSymlinks(info.directoryPath) == FileSystem::FileType::Directory);
+        if (FileSystem::makeAllDirectories(info.directoryPath.impl())) {
+            ASSERT(FileSystem::fileTypeFollowingSymlinks(info.directoryPath.impl()) == FileSystem::FileType::Directory);
             hasSandboxDirectory = true;
         } else {
             // We may have raced with someone else making it. That's ok.
-            hasSandboxDirectory = FileSystem::fileTypeFollowingSymlinks(info.directoryPath) == FileSystem::FileType::Directory;
+            hasSandboxDirectory = FileSystem::fileTypeFollowingSymlinks(info.directoryPath.impl()) == FileSystem::FileType::Directory;
         }
     }
 
@@ -362,13 +363,13 @@ static bool writeSandboxDataToCacheFile(const SandboxInfo& info, const Vector<ui
     // To avoid locking, write the sandbox data to a temporary path including the current process' PID
     // then rename it to the final cache path.
     auto temporaryPath = makeString(info.filePath, '-', getpid());
-    auto fileHandle = FileSystem::openFile(temporaryPath, FileSystem::FileOpenMode::Truncate);
+    auto fileHandle = FileSystem::openFile(temporaryPath.impl(), FileSystem::FileOpenMode::Truncate);
     if (fileHandle.write(borrow(cacheFile)->span()) != cacheFile.size()) {
-        FileSystem::deleteFile(temporaryPath);
+        FileSystem::deleteFile(temporaryPath.impl());
         return false;
     }
-    if (!FileSystem::moveFile(temporaryPath, info.filePath)) {
-        FileSystem::deleteFile(temporaryPath);
+    if (!FileSystem::moveFile(temporaryPath.impl(), info.filePath.impl())) {
+        FileSystem::deleteFile(temporaryPath.impl());
         return false;
     }
     return true;
@@ -380,7 +381,7 @@ static SandboxProfilePtr compileAndCacheSandboxProfile(const SandboxInfo& info)
         return nullptr;
 
     char* error = nullptr;
-    auto profileOrProfilePath = info.isProfilePath ? FileSystem::fileSystemRepresentation(info.profileOrProfilePath) : info.profileOrProfilePath.utf8();
+    auto profileOrProfilePath = info.isProfilePath ? FileSystem::fileSystemRepresentation(info.profileOrProfilePath.impl()) : makeUTF8CString(info.profileOrProfilePath);
     if (profileOrProfilePath.isNull())
         return nullptr;
     SandboxProfilePtr sandboxProfile { info.isProfilePath ? sandboxCompileFile(profileOrProfilePath, info.sandboxParameters.get(), &error) : sandboxCompileString(profileOrProfilePath, info.sandboxParameters.get(), &error) };
@@ -407,15 +408,14 @@ static SandboxProfilePtr compileAndCacheSandboxProfile(const SandboxInfo& info)
     auto sandboxBuildID = unsafeSpanIncludingNullTerminator(SANDBOX_BUILD_ID);
     memcpySpan(std::span { cachedHeader.sandboxBuildID }, sandboxBuildID);
 
-    auto osVersionUTF8 = osVersion.utf8();
+    auto osVersionUTF8 = makeUTF8CString(osVersion);
     memcpySpan(std::span { cachedHeader.osVersion }, osVersionUTF8.spanIncludingNullTerminator());
 
     const size_t expectedFileSize = sizeof(cachedHeader) + cachedHeader.headerSize + (haveBuiltin ? cachedHeader.builtinSize : 0) + cachedHeader.dataSize;
 
-    Vector<uint8_t> cacheFile;
-    cacheFile.reserveInitialCapacity(expectedFileSize);
+    Vector<uint8_t> cacheFile(ReserveCapacityTag { }, expectedFileSize);
     cacheFile.append(asByteSpan(cachedHeader));
-    cacheFile.append(info.header.span());
+    cacheFile.append(byteCast<uint8_t>(info.header.span()));
     if (haveBuiltin)
         cacheFile.append(unsafeMakeSpan(sandboxProfile->builtin, cachedHeader.builtinSize));
     cacheFile.append(unsafeMakeSpan(sandboxProfile->data, cachedHeader.dataSize));
@@ -428,7 +428,7 @@ static SandboxProfilePtr compileAndCacheSandboxProfile(const SandboxInfo& info)
 
 static bool tryApplyCachedSandbox(const SandboxInfo& info)
 {
-    auto directoryPath = FileSystem::fileSystemRepresentation(info.directoryPath);
+    auto directoryPath = FileSystem::fileSystemRepresentation(info.directoryPath.impl());
     if (directoryPath.isNull())
         return false;
     if (rootlessCheckDatavaultFlag(directoryPath, processStorageClass(info.processType)))
@@ -473,7 +473,7 @@ static bool tryApplyCachedSandbox(const SandboxInfo& info)
         return false;
     if (cachedSandboxHeader.headerSize != info.header.length())
         return false;
-    if (!spanHasPrefix(sandboxHeader, info.header.span()))
+    if (!spanHasPrefix(sandboxHeader, byteCast<uint8_t>(info.header.span())))
         return false;
 
     SandboxProfile profile { };
@@ -527,7 +527,7 @@ static void getSandboxProfileOrProfilePath(const SandboxInitializationParameters
 static bool compileAndApplySandboxSlowCase(const String& profileOrProfilePath, bool isProfilePath, const SandboxInitializationParameters& parameters)
 {
     char* errorBuf;
-    auto temp = isProfilePath ? FileSystem::fileSystemRepresentation(profileOrProfilePath) : profileOrProfilePath.utf8();
+    auto temp = isProfilePath ? FileSystem::fileSystemRepresentation(profileOrProfilePath.impl()) : makeUTF8CString(profileOrProfilePath);
     uint64_t flags = isProfilePath ? SANDBOX_NAMED_EXTERNAL : 0;
 
     if (sandboxInitWithParameters(temp, flags, parameters.namedParameterVector().span().data(), &errorBuf)) {
@@ -607,8 +607,9 @@ static bool applySandbox(const AuxiliaryProcessInitializationParameters& paramet
 
 static String getUserDirectorySuffix(const AuxiliaryProcessInitializationParameters& parameters)
 {
-    auto userDirectorySuffix = parameters.extraInitializationData.find<HashTranslatorASCIILiteral>("user-directory-suffix"_s);
-    if (userDirectorySuffix != parameters.extraInitializationData.end()) {
+    Borrow extraInitializationData { parameters.extraInitializationData };
+    auto userDirectorySuffix = extraInitializationData->find<HashTranslatorASCIILiteral>("user-directory-suffix"_s);
+    if (userDirectorySuffix != extraInitializationData->end()) {
         String suffix = userDirectorySuffix->value;
         return suffix.left(suffix.find('/'));
     }
@@ -632,7 +633,7 @@ static void populateSandboxInitializationParameters(SandboxInitializationParamet
     RELEASE_ASSERT(!sandboxParameters.userDirectorySuffix().isNull());
 
     // Use private temporary and cache directories.
-    auto userDirectorySuffixString = FileSystem::fileSystemRepresentation(sandboxParameters.userDirectorySuffix());
+    auto userDirectorySuffixString = FileSystem::fileSystemRepresentation(sandboxParameters.userDirectorySuffix().impl());
     if (!_set_user_dir_suffix(userDirectorySuffixString.legacyCStringPointer()))
         RELEASE_LOG_ERROR(Process, "Unable to set user dir suffix");
 
@@ -652,7 +653,7 @@ static void populateSandboxInitializationParameters(SandboxInitializationParamet
     if (isRelocatedFramework)
         bundlePath = webKit2BundleSingleton().bundlePath.stringByDeletingLastPathComponent;
 
-    sandboxParameters.addPathParameter("WEBKIT2_FRAMEWORK_DIR"_s, bundlePath.utf8());
+    sandboxParameters.addPathParameter("WEBKIT2_FRAMEWORK_DIR"_s, makeUTF8CString(bundlePath));
     sandboxParameters.addParameter("WK_FRAMEWORKS_ARE_RELOCATED"_s, isRelocatedFramework ? "YES"_s : "NO"_s);
     sandboxParameters.addConfDirectoryParameter("DARWIN_USER_TEMP_DIR"_s, _CS_DARWIN_USER_TEMP_DIR);
     sandboxParameters.addConfDirectoryParameter("DARWIN_USER_CACHE_DIR"_s, _CS_DARWIN_USER_CACHE_DIR);
@@ -660,9 +661,9 @@ static void populateSandboxInitializationParameters(SandboxInitializationParamet
     std::optional<String> homeDirectory = FileSystem::homeDirectory();
     RELEASE_ASSERT(homeDirectory);
     
-    sandboxParameters.addPathParameter("HOME_DIR"_s, homeDirectory->utf8());
+    sandboxParameters.addPathParameter("HOME_DIR"_s, makeUTF8CString(*homeDirectory));
     String path = FileSystem::pathByAppendingComponents(*homeDirectory, std::initializer_list<StringView>({ "Library"_s, "Preferences"_s }));
-    sandboxParameters.addPathParameter("HOME_LIBRARY_PREFERENCES_DIR"_s, FileSystem::fileSystemRepresentation(path));
+    sandboxParameters.addPathParameter("HOME_LIBRARY_PREFERENCES_DIR"_s, FileSystem::fileSystemRepresentation(path.impl()));
 
 #if CPU(X86_64)
     sandboxParameters.addParameter("CPU"_s, "x86_64"_s);

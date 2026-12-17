@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 #include <WebCore/WebGPUCppAPI.h>
@@ -36,11 +36,11 @@
 namespace WebKit::WebGPU {
 
 struct RenderPassTimestampWrites {
-    WebGPUIdentifier querySet;
+    WebGPUQuerySetIdentifier querySet;
     std::optional<uint32_t> beginningOfPassWriteIndex;
     std::optional<uint32_t> endOfPassWriteIndex;
 };
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

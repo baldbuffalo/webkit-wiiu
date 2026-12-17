@@ -38,6 +38,7 @@
 #include <WebCore/RealtimeAudioThread.h>
 #include <WebCore/VideoFrameCV.h>
 #include <WebCore/WebAudioBufferList.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
@@ -137,8 +138,9 @@ void RemoteCaptureSampleManager::audioSourceWillBeStopped(WebCore::RealtimeMedia
 {
     ASSERT(WTF::isMainRunLoop());
     m_queue->dispatch([this, protectedThis = Ref { *this }, identifier] {
-        auto iterator = m_audioSources.find(identifier);
-        if (iterator == m_audioSources.end())
+        Borrow audioSources { m_audioSources };
+        auto iterator = audioSources->find(identifier);
+        if (iterator == audioSources->end())
             return;
         iterator->value->willBeStopped();
     });
@@ -158,44 +160,45 @@ void RemoteCaptureSampleManager::setVideoFrameObjectHeapProxy(RefPtr<RemoteVideo
 
 void RemoteCaptureSampleManager::audioStorageChanged(WebCore::RealtimeMediaSourceIdentifier identifier, ConsumerSharedCARingBuffer::Handle&& handle, const WebCore::CAAudioStreamDescription& description, IPC::Semaphore&& semaphore, const MediaTime& mediaTime, uint64_t frameChunkSize)
 {
-    ASSERT(!WTF::isMainRunLoop());
+    RELEASE_ASSERT(!WTF::isMainRunLoop());
 
-    auto iterator = m_audioSources.find(identifier);
-    if (iterator == m_audioSources.end()) {
+    Borrow audioSources { m_audioSources };
+    auto iterator = audioSources->find(identifier);
+    if (iterator == audioSources->end()) {
         RELEASE_LOG_ERROR(WebRTC, "Unable to find source %llu for storageChanged", identifier.toUInt64());
         return;
     }
     iterator->value->setStorage(WTF::move(handle), description, WTF::move(semaphore), mediaTime, frameChunkSize);
 }
 
-void RemoteCaptureSampleManager::videoFrameAvailable(RealtimeMediaSourceIdentifier identifier, RemoteVideoFrameProxy::Properties&& properties, VideoFrameTimeMetadata metadata)
+void RemoteCaptureSampleManager::videoFrameAvailable(IPC::Connection& connection, RealtimeMediaSourceIdentifier identifier, RemoteVideoFrameReference reference, RemoteVideoFrameProxy::Properties&& properties, VideoFrameTimeMetadata metadata)
 {
-    ASSERT(!WTF::isMainRunLoop());
-    // Create videoFrame before early outs so that the reference in `properties` is adopted.
+    RELEASE_ASSERT(!WTF::isMainRunLoop());
+    // Create videoFrame before early outs so that the reference is adopted.
     Ref<RemoteVideoFrameProxy> videoFrame = [&] {
         // FIXME: We need to either get GPUProcess or UIProcess object heap proxy. For now we always go to GPUProcess.
         Locker lock(m_videoFrameObjectHeapProxyLock);
-        return RemoteVideoFrameProxy::create(Ref { *m_connection }, Ref { *m_videoFrameObjectHeapProxy }, WTF::move(properties));
+        return RemoteVideoFrameProxy::create(connection, Ref { *m_videoFrameObjectHeapProxy }, reference, WTF::move(properties));
     }();
-    auto iterator = m_videoSources.find(identifier);
-    if (iterator == m_videoSources.end()) {
+    RefPtr source = m_videoSources.get(identifier);
+    if (!source) {
         RELEASE_LOG_ERROR(WebRTC, "Unable to find source %llu for videoFrameAvailable", identifier.toUInt64());
         return;
     }
-    Ref { iterator->value }->remoteVideoFrameAvailable(WTF::move(videoFrame), metadata);
+    source->remoteVideoFrameAvailable(WTF::move(videoFrame), metadata);
 }
 
 void RemoteCaptureSampleManager::videoFrameAvailableCV(RealtimeMediaSourceIdentifier identifier, RetainPtr<CVPixelBufferRef>&& pixelBuffer, WebCore::VideoFrame::Rotation rotation, bool mirrored, MediaTime presentationTime, WebCore::VideoFrameTimeMetadata metadata)
 {
-    ASSERT(!WTF::isMainRunLoop());
-    auto iterator = m_videoSources.find(identifier);
-    if (iterator == m_videoSources.end()) {
+    RELEASE_ASSERT(!WTF::isMainRunLoop());
+    RefPtr source = m_videoSources.get(identifier);
+    if (!source) {
         RELEASE_LOG_ERROR(WebRTC, "Unable to find source %llu for videoFrameAvailableCV", identifier.toUInt64());
         return;
     }
 
     auto videoFrame = VideoFrameCV::create(presentationTime, mirrored, rotation, WTF::move(pixelBuffer));
-    Ref { iterator->value }->remoteVideoFrameAvailable(videoFrame.get(), metadata);
+    source->remoteVideoFrameAvailable(videoFrame.get(), metadata);
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteCaptureSampleManager::RemoteAudio);

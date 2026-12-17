@@ -1954,7 +1954,11 @@ angle::Result QuerySynciv(const Context *context,
             }
             else
             {
-                ANGLE_TRY(sync->getStatus(context, values));
+                // Do not pass |values| directly to the backend, as that is in user-controlled
+                // memory and the backend may access it multiple times in this call.
+                GLint result = GL_UNSIGNALED;
+                ANGLE_TRY(sync->getStatus(context, &result));
+                *values = result;
             }
             break;
 
@@ -4215,9 +4219,14 @@ bool GetQueryParameterInfo(const State &glState,
         }
     }
 
-    if (glState.getClientVersion() >= Version(3, 2) ||
+    if (glState.getClientVersion() >= Version(3, 2) || extensions.textureMultisampleANGLE ||
         extensions.textureStorageMultisample2dArrayOES)
     {
+        static_assert(GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY_ANGLE ==
+                      GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY);
+        static_assert(GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY_OES ==
+                      GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY);
+
         switch (pname)
         {
             case GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY:
@@ -4763,7 +4772,7 @@ void QueryContextAttrib(const gl::Context *context, EGLint attribute, EGLint *va
     }
 }
 
-egl::Error QuerySurfaceAttrib(const Display *display,
+egl::Error QuerySurfaceAttrib(const ThreadSafeDisplay *display,
                               const gl::Context *context,
                               Surface *surface,
                               EGLint attribute,
@@ -4907,7 +4916,7 @@ egl::Error QuerySurfaceAttrib(const Display *display,
     return NoError();
 }
 
-egl::Error QuerySurfaceAttrib64KHR(const Display *display,
+egl::Error QuerySurfaceAttrib64KHR(const ThreadSafeDisplay *display,
                                    const gl::Context *context,
                                    Surface *surface,
                                    EGLint attribute,

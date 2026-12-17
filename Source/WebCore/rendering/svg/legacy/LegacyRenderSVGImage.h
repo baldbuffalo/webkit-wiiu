@@ -26,27 +26,29 @@
 #include "AffineTransform.h"
 #include "FloatRect.h"
 #include "LegacyRenderSVGModelObject.h"
+#include "StyleImage.h"
 
 namespace WebCore {
 
-class RenderImageResource;
 class SVGImageElement;
 
 class LegacyRenderSVGImage final : public LegacyRenderSVGModelObject {
     WTF_MAKE_TZONE_ALLOCATED(LegacyRenderSVGImage);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(LegacyRenderSVGImage);
 public:
-    LegacyRenderSVGImage(SVGImageElement&, Style::ComputedStyle&&);
+    LegacyRenderSVGImage(SVGImageElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~LegacyRenderSVGImage();
 
-    SVGImageElement& LEGACY_NODELETE imageElement() const;
+    NODELETE SVGImageElement& imageElement() const;
 
     bool updateImageViewport();
     void setNeedsBoundariesUpdate() override { m_needsBoundariesUpdate = true; }
     void setNeedsTransformUpdate() override { m_needsTransformUpdate = true; }
 
-    RenderImageResource& imageResource() { return m_imageResource; }
-    const RenderImageResource& imageResource() const { return m_imageResource; }
+    Style::Image* styleImage() LIFETIME_BOUND { return m_styleImage.get(); }
+    const Style::Image* styleImage() const LIFETIME_BOUND { return m_styleImage.get(); }
+    void setImage(RefPtr<Style::Image>&& image) { setLoadedImage(m_styleImage, WTF::move(image)); }
+    void resetImageAnimation() { resetLoadedImageAnimation(m_styleImage.get()); }
 
     // Note: Assumes the PaintInfo context has had all local transforms applied.
     void paintForeground(PaintInfo&);
@@ -64,7 +66,7 @@ private:
 
     const AffineTransform& localToParentTransform() const LIFETIME_BOUND override { return m_localTransform; }
 
-    void notifyFinished(CachedResource& newImage, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) override;
+    void imageFinishedLoading(const Style::Image&) override;
 
     FloatRect calculateObjectBoundingBox() const;
     FloatRect objectBoundingBox() const override { return m_objectBoundingBox; }
@@ -74,12 +76,15 @@ private:
 
     void addFocusRingRects(Vector<LayoutRect>&, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer = nullptr) const override;
 
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
+    void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
     void layout() override;
     void paint(PaintInfo&, const LayoutPoint&) override;
 
     void invalidateBufferedForeground();
+
+    CachedImage* cachedImage() const { return m_styleImage ? m_styleImage->cachedImage() : nullptr; }
 
     bool nodeAtFloatPoint(const HitTestRequest&, HitTestResult&, const FloatPoint& pointInParent, HitTestAction) override;
 
@@ -90,7 +95,7 @@ private:
     AffineTransform m_localTransform;
     FloatRect m_objectBoundingBox;
     FloatRect m_repaintBoundingBox;
-    const UniqueRef<RenderImageResource> m_imageResource;
+    RefPtr<Style::Image> m_styleImage;
     RefPtr<ImageBuffer> m_bufferedForeground;
 };
 

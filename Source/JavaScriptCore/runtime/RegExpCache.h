@@ -62,13 +62,18 @@ public:
     DECLARE_VISIT_AGGREGATE;
 
     RegExp* lookup(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>);
+    RegExp* lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flags>);
+    RegExp* lookup(StringView pattern, OptionSet<Yarr::Flags>);
 
 private:
+    template<typename CharacterType>
+    RegExp* lookupCharacters(std::span<const CharacterType> pattern, OptionSet<Yarr::Flags>);
+
     static constexpr unsigned maxStrongCacheablePatternLength = 256;
 
     static constexpr int maxStrongCacheableEntries = 64;
 
-    void finalize(Handle<Unknown>, void* context) final;
+    FinalizeResult finalize(Handle<Unknown>, void* context) final;
 
     RegExp* ensureEmptyRegExpSlow(VM&);
 

@@ -32,6 +32,7 @@
 #include "PseudoClassChangeInvalidation.h"
 #include "RenderProgress.h"
 #include "ScriptDisallowedScope.h"
+#include "Settings.h"
 #include "ShadowRoot.h"
 #include "StyleAppearance.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -45,7 +46,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(HTMLProgressElement);
 using namespace HTMLNames;
 
 HTMLProgressElement::HTMLProgressElement(const QualifiedName& tagName, Document& document)
-    : HTMLElement(tagName, document, TypeFlag::HasCustomStyleResolveCallbacks)
+    : HTMLElement(tagName, document)
 {
     ASSERT(hasTagName(progressTag));
 }
@@ -62,17 +63,12 @@ bool HTMLProgressElement::supportsBaseAppearance(StyleAppearance appearance) con
     return appearance == StyleAppearance::Base;
 }
 
-RenderPtr<RenderElement> HTMLProgressElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> HTMLProgressElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
-    if (!style.hasUsedAppearance())
+    if (!style->hasUsedAppearance())
         return RenderElement::createFor(*this, WTF::move(style));
 
     return createRenderer<RenderProgress>(*this, WTF::move(style));
-}
-
-RenderProgress* HTMLProgressElement::renderProgress() const
-{
-    return dynamicDowncast<RenderProgress>(renderer());
 }
 
 bool HTMLProgressElement::childShouldCreateRenderer(const Node& child) const
@@ -95,12 +91,6 @@ void HTMLProgressElement::attributeChanged(const QualifiedName& name, const Atom
     default:
         HTMLElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);
     }
-}
-
-void HTMLProgressElement::didAttachRenderers()
-{
-    if (CheckedPtr renderer = renderProgress())
-        renderer->updateFromElement();
 }
 
 double HTMLProgressElement::value() const
@@ -149,8 +139,7 @@ void HTMLProgressElement::didChangeElementValue()
         fillElement->invalidateStyle();
     }
 
-    if (CheckedPtr renderer = renderProgress())
-        renderer->updateFromElement();
+    invalidateRendererState();
 
     if (CheckedPtr cache = protect(document())->existingAXObjectCache())
         cache->valueChanged(*this);

@@ -59,8 +59,8 @@ dictionary WebExtensionSendMessageOptions {
     [URL, ConvertNullStringTo=Null, RaisesStringException] DOMString getURL(DOMString resourcePath);
     [JSONValue] any getManifest();
     DOMString getVersion();
-    [NeedsScriptContext] double getFrameId(any target);
-    [RaisesStringException, NeedsScriptContext] DOMString getDocumentId(any target);
+    [Dynamic, RaisesStringException, NeedsScriptContext] double getFrameId(any target);
+    [Dynamic, RaisesStringException, NeedsScriptContext] DOMString getDocumentId(any target);
 
     [MainWorldOnly] void getPlatformInfo([Optional, CallbackHandler] function callback);
     [MainWorldOnly] void getBackgroundPage([Optional, CallbackHandler] function callback);
@@ -70,9 +70,14 @@ dictionary WebExtensionSendMessageOptions {
     [MainWorldOnly] void openOptionsPage([Optional, CallbackHandler] function callback);
     [MainWorldOnly] void reload();
 
-    [MainWorldOnly] readonly attribute any lastError;
+    readonly attribute any lastError;
 
-    [ProcessArgumentsLeftToRight, RaisesStringException, NeedsPageIdentifier, NeedsFrame] void sendMessage([Optional] DOMString extensionID, [Serialization=JSON] any message, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [MainWorldOnly, NeedsScriptContext, ImplementedAs=onInstalledReason] readonly attribute any OnInstalledReason;
+    [MainWorldOnly, NeedsScriptContext, ImplementedAs=platformArch] readonly attribute any PlatformArch;
+    [MainWorldOnly, NeedsScriptContext, ImplementedAs=platformOS] readonly attribute any PlatformOs;
+    [NeedsScriptContext, ImplementedAs=messageSerialization] readonly attribute any MessageSerialization;
+
+    [ProcessArgumentsLeftToRight, RaisesStringException, NeedsPageIdentifier, NeedsFrame, NeedsScriptContext] void sendMessage([Optional] DOMString extensionID, [ValuesAllowed] any message, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
     [RaisesStringException, NeedsPageIdentifier, NeedsFrame, NeedsScriptContext] WebExtensionAPIPort connect([Optional] DOMString extensionID, [Optional, JSONValue] any options);
 
     [MainWorldOnly, Dynamic, NeedsFrame] void sendNativeMessage([Optional] DOMString applicationID, [Serialization=JSON] any message, [Optional, CallbackHandler] function callback);

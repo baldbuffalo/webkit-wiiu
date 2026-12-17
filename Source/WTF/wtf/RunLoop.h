@@ -96,16 +96,16 @@ public:
     WTF_EXPORT_PRIVATE static void initializeWeb();
 #endif
 
-    WTF_EXPORT_PRIVATE static RunLoop& currentSingleton();
-    WTF_EXPORT_PRIVATE static RunLoop& LEGACY_NODELETE mainSingleton();
+    NODELETE WTF_EXPORT_PRIVATE static RunLoop& currentSingleton();
+    NODELETE WTF_EXPORT_PRIVATE static RunLoop& mainSingleton();
 #if USE(WEB_THREAD)
     WTF_EXPORT_PRIVATE static RunLoop& webSingleton();
     WTF_EXPORT_PRIVATE static RunLoop* webIfExists();
 #endif
     WTF_EXPORT_PRIVATE static Ref<RunLoop> create(ASCIILiteral threadName, ThreadType = ThreadType::Unknown, ThreadQOS = ThreadQOS::UserInitiated);
 
-    static bool isMain() { return mainSingleton().isCurrent(); }
-    WTF_EXPORT_PRIVATE bool isCurrent() const final;
+    NODELETE static bool isMain() { return mainSingleton().isCurrent(); }
+    NODELETE WTF_EXPORT_PRIVATE bool isCurrent() const final;
     WTF_EXPORT_PRIVATE ~RunLoop() final;
 
     WTF_EXPORT_PRIVATE void dispatch(Function<void()>&&) final;
@@ -116,6 +116,10 @@ public:
     WTF_EXPORT_PRIVATE static void run();
     WTF_EXPORT_PRIVATE void stop();
     WTF_EXPORT_PRIVATE void wakeUp();
+
+#if USE(COCOA_EVENT_LOOP)
+    mach_port_t wakeUpPortForTesting() const { return m_wakeUpPort; }
+#endif
 
     WTF_EXPORT_PRIVATE void suspendFunctionDispatchForCurrentCycle();
 
@@ -140,7 +144,7 @@ public:
         DidDispatch
     };
 
-    using EventObserver = Observer<void(Event, const String&)>;
+    using EventObserver = Observer<void(Event, StringImpl*)>;
     WTF_EXPORT_PRIVATE void observeEvent(const EventObserver&);
 #endif
 
@@ -302,7 +306,7 @@ public:
 
     void dispatchAfter(Seconds delay, Function<void()>&& function) final { scheduleTimer(delay, WTF::move(function)); }
 
-    WTF_EXPORT_PRIVATE String listActiveTimersForLogging() const;
+    WTF_EXPORT_PRIVATE RefPtr<StringImpl> listActiveTimersForLogging() const;
 
 private:
     class Holder;
@@ -358,6 +362,8 @@ private:
     static void performWork(void*);
     const RetainPtr<CFRunLoopRef> m_runLoop;
     const RetainPtr<CFRunLoopSourceRef> m_runLoopSource;
+    RetainPtr<CFRunLoopSourceRef> m_wakeUpPortSource;
+    mach_port_t m_wakeUpPort { MACH_PORT_NULL };
 #elif USE(GLIB_EVENT_LOOP)
     void notifyEvent(Event, const char*);
     void notifyActivity(Activity);

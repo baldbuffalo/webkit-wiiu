@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -41,15 +41,14 @@
 #include <ranges>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PropertyCascade);
 
 PropertyCascade::PropertyCascade(const MatchResult& matchResult, IncludedProperties&& includedProperties, const HashMap<AnimatableCSSProperty, EnumSet<AnimationSource>>* animatedProperties, const StyleProperties* positionTryFallbackProperties)
     : m_matchResult(matchResult)
     , m_includedProperties(WTF::move(includedProperties))
-    , m_maximumOrigin(positionTryFallbackProperties ? PropertyCascade::Origin::PositionFallback : PropertyCascade::Origin::Author)
+    , m_maximumOrigin(PropertyCascade::Origin::Quirk)
     , m_animationLayer(animatedProperties ? std::optional { AnimationLayer { *animatedProperties } } : std::nullopt)
 {
     ASSERT(!m_includedProperties.isEmpty());
@@ -71,7 +70,7 @@ PropertyCascade::IncludedProperties PropertyCascade::rollbackProperties(const Pr
 }
 
 PropertyCascade::PropertyCascade(const PropertyCascade& parent, Origin maximumOrigin, std::optional<ScopeOrdinal> rollbackScope, std::optional<CascadeLayerPriority> maximumCascadeLayerPriorityForRollback)
-    : m_matchResult(parent.m_matchResult)
+    : m_matchResult(parent.m_matchResult.copyRef())
     , m_includedProperties(rollbackProperties(parent)) // Include all properties to the rollback cascade, lower prority layers may not get included otherwise.
     , m_maximumOrigin(maximumOrigin)
     , m_rollbackScope(rollbackScope)
@@ -84,7 +83,7 @@ PropertyCascade::PropertyCascade(const PropertyCascade& parent, Origin maximumOr
 
 // Constructs a cascade where all properties in the parent cascade have been reverted.
 PropertyCascade::PropertyCascade(const PropertyCascade& parent, RevertRuleTag)
-    : m_matchResult(parent.m_matchResult)
+    : m_matchResult(parent.m_matchResult.copyRef())
     , m_includedProperties(rollbackProperties(parent))
     , m_maximumOrigin(parent.m_maximumOrigin)
     , m_rollbackScope(parent.m_rollbackScope)
@@ -131,6 +130,13 @@ void PropertyCascade::buildCascade()
         if (!originsWithImportant[std::to_underlying(origin)])
             continue;
         addImportantMatches(origin);
+    }
+
+    // Quirk style sits above all other origins, so its declarations win regardless of importance elsewhere.
+    // Its own !important declarations are still ordered after its normal ones.
+    if (m_maximumOrigin >= Origin::Quirk) {
+        if (addNormalMatches(Origin::Quirk))
+            addImportantMatches(Origin::Quirk);
     }
 
     sortLogicalGroupPropertyIDs();
@@ -225,7 +231,7 @@ void PropertyCascade::setDelayingForRuleRollback(CSSPropertyID propertyID, CSSVa
         return;
 
     auto last = delayedValues.takeLast();
-    SUPPRESS_UNCOUNTED_ARG set(propertyID, last.value, last.properties, last.origin);
+    set(propertyID, last.value.get(), last.properties, last.origin);
 }
 
 bool PropertyCascade::hasProperty(CSSPropertyID propertyID, const CSSValue& value)
@@ -339,6 +345,12 @@ bool PropertyCascade::addMatch(const MatchedProperties& matchedProperties, Origi
             if (propertyAllowlist == PropertyAllowlist::Highlight && !isValidHighlightStyleProperty(propertyID))
                 return false;
 
+            if (propertyAllowlist == PropertyAllowlist::FirstLetter && !isValidFirstLetterStyleProperty(propertyID))
+                return false;
+
+            if (propertyAllowlist == PropertyAllowlist::FirstLine && !isValidFirstLineStyleProperty(propertyID))
+                return false;
+
             if (m_includedProperties.types.containsAll(normalPropertyTypes()))
                 return true;
 
@@ -438,12 +450,13 @@ void PropertyCascade::addPositionTryFallbackProperties()
     addMatch(*m_positionTryFallbackProperties, Origin::PositionFallback, IsImportant::No);
 }
 
-static auto& LEGACY_NODELETE declarationsForOrigin(const MatchResult& matchResult, PropertyCascade::Origin origin)
+NODELETE static auto& declarationsForOrigin(const MatchResult& matchResult LIFETIME_BOUND, PropertyCascade::Origin origin)
 {
     switch (origin) {
     case PropertyCascade::Origin::UserAgent: return matchResult.userAgentDeclarations;
     case PropertyCascade::Origin::User: return matchResult.userDeclarations;
     case PropertyCascade::Origin::Author: return matchResult.authorDeclarations;
+    case PropertyCascade::Origin::Quirk: return matchResult.quirkDeclarations;
     case PropertyCascade::Origin::PositionFallback: break;
     }
     ASSERT_NOT_REACHED();
@@ -453,13 +466,13 @@ static auto& LEGACY_NODELETE declarationsForOrigin(const MatchResult& matchResul
 bool PropertyCascade::addNormalMatches(Origin origin)
 {
     bool hasImportant = false;
-    for (auto& matchedDeclarations : declarationsForOrigin(m_matchResult, origin))
+    for (auto& matchedDeclarations : declarationsForOrigin(m_matchResult.get(), origin))
         hasImportant |= addMatch(matchedDeclarations, origin, IsImportant::No);
 
     return hasImportant;
 }
 
-static bool LEGACY_NODELETE hasImportantProperties(const StyleProperties& properties)
+NODELETE static bool hasImportantProperties(const StyleProperties& properties)
 {
     for (auto property : properties) {
         if (property.isImportant())
@@ -479,7 +492,7 @@ void PropertyCascade::addImportantMatches(Origin origin)
     Vector<ImportantMatch> importantMatches;
     bool hasMatchesFromOtherScopesOrLayers = false;
 
-    auto& matchedDeclarations = declarationsForOrigin(m_matchResult, origin);
+    auto& matchedDeclarations = declarationsForOrigin(m_matchResult.get(), origin);
 
     for (unsigned i = 0; i < matchedDeclarations.size(); ++i) {
         const MatchedProperties& matchedProperties = matchedDeclarations[i];
@@ -535,5 +548,4 @@ ValueOrReference<HashSet<AnimatableCSSProperty>> PropertyCascade::overriddenAnim
     return { };
 }
 
-}
 }

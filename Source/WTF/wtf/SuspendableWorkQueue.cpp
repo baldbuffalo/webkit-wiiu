@@ -62,7 +62,7 @@ void SuspendableWorkQueue::suspend(Function<void()>&& suspendFunction, Completio
     ASSERT(isMainThread());
     Locker suspensionLocker { m_suspensionLock };
 
-    RELEASE_LOG_IF(m_shouldLog, SuspendableWorkQueue, "%p - SuspendableWorkQueue::suspend current state %" PUBLIC_LOG_STRING, this, stateString(m_state).characters());
+    RELEASE_LOG_IF(m_shouldLog, SuspendableWorkQueue, "%p - SuspendableWorkQueue::suspend current state %" PUBLIC_LOG_STRING, this, stateString(m_state));
     if (m_state == State::Suspended)
         return completionHandler();
 
@@ -84,7 +84,7 @@ void SuspendableWorkQueue::resume()
     ASSERT(isMainThread());
     Locker suspensionLocker { m_suspensionLock };
 
-    RELEASE_LOG_IF(m_shouldLog, SuspendableWorkQueue, "%p - SuspendableWorkQueue::resume current state %" PUBLIC_LOG_STRING, this, stateString(m_state).characters());
+    RELEASE_LOG_IF(m_shouldLog, SuspendableWorkQueue, "%p - SuspendableWorkQueue::resume current state %" PUBLIC_LOG_STRING, this, stateString(m_state));
     if (m_state == State::Running)
         return;
 
@@ -134,7 +134,7 @@ void SuspendableWorkQueue::dispatchSync(Function<void()>&& function)
 
 void SuspendableWorkQueue::invokeAllSuspensionCompletionHandlers()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(*this);
 
     if (m_suspensionCompletionHandlers.isEmpty())
         return;
@@ -149,7 +149,7 @@ void SuspendableWorkQueue::invokeAllSuspensionCompletionHandlers()
 
 void SuspendableWorkQueue::suspendIfNeeded()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(*this);
     Locker suspensionLocker { m_suspensionLock };
 
     auto suspendFunction = std::exchange(m_suspendFunction, { });

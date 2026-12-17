@@ -268,8 +268,7 @@ ALWAYS_INLINE void JIT::emit_compareImpl(VirtualRegister op1, VirtualRegister op
     if (handleConstantIntOperand(op2, op1, regT0, commute(condition)))
         return;
 
-    emitGetVirtualRegister(op1, regT0);
-    emitGetVirtualRegister(op2, regT2);
+    emitGetVirtualRegisters({ { op1, regT0 }, { op2, regT2 } });
     emitJumpSlowCaseIfNotInt(regT0);
     emitJumpSlowCaseIfNotInt(regT2);
 
@@ -299,8 +298,7 @@ void JIT::emit_compareUnsignedAndJumpImpl(VirtualRegister op1, VirtualRegister o
         int32_t op1imm = getOperandConstantInt(op1);
         addJump(branch32(commute(condition), regT1, Imm32(op1imm)), target);
     } else {
-        emitGetVirtualRegister(op1, regT0);
-        emitGetVirtualRegister(op2, regT1);
+        emitGetVirtualRegisters({ { op1, regT0 }, { op2, regT1 } });
         jitAssertIsJSInt32(regT0);
         jitAssertIsJSInt32(regT1);
         addJump(branch32(condition, regT0, regT1), target);
@@ -328,8 +326,7 @@ void JIT::emit_compareUnsignedImpl(VirtualRegister dst, VirtualRegister op1, Vir
         int32_t op1imm = getOperandConstantInt(op1);
         compare32(commute(condition), regT0, Imm32(op1imm), regT0);
     } else {
-        emitGetVirtualRegister(op1, regT0);
-        emitGetVirtualRegister(op2, regT1);
+        emitGetVirtualRegisters({ { op1, regT0 }, { op2, regT1 } });
         compare32(condition, regT0, regT1, regT0);
     }
     boxBoolean(regT0, regT0);
@@ -416,8 +413,7 @@ void JIT::emit_compareSlowImpl(VirtualRegister op1, VirtualRegister op2, size_t 
         fail1.link(this);
 
         emitGetVirtualRegister(op, gpr1);
-        loadGlobalObject(regT4);
-        callOperation(operation, regT4, regT0, regT2);
+        callOperation(operation, GlobalObjectArgument { }, regT0, regT2);
         handleReturnValueGPR();
         return true;
     };
@@ -444,8 +440,7 @@ void JIT::emit_compareSlowImpl(VirtualRegister op1, VirtualRegister op2, size_t 
     fail3.link(this);
 
     linkSlowCase(iter); // RHS is not Int.
-    loadGlobalObject(regT4);
-    callOperation(operation, regT4, regT0, regT2);
+    callOperation(operation, GlobalObjectArgument { }, regT0, regT2);
     handleReturnValueGPR();
 }
 
@@ -554,8 +549,7 @@ void JIT::emit_op_mod(const JSInstruction* currentInstruction)
     ASSERT(regT4 != edx);
     ASSERT(regT4 != ecx);
 
-    emitGetVirtualRegister(op1, regT4);
-    emitGetVirtualRegister(op2, ecx);
+    emitGetVirtualRegisters({ { op1, regT4 }, { op2, ecx } });
     emitJumpSlowCaseIfNotInt(regT4);
     emitJumpSlowCaseIfNotInt(ecx);
 
@@ -593,8 +587,7 @@ void JIT::emit_op_mod(const JSInstruction* currentInstruction)
     if (emitModByPowerOfTwoConstant(result, op1, op2))
         return;
 
-    emitGetVirtualRegister(op1, regT0);
-    emitGetVirtualRegister(op2, regT2);
+    emitGetVirtualRegisters({ { op1, regT0 }, { op2, regT2 } });
 
     addSlowCase(branchIfNotInt32(regT0));
     addSlowCase(branchIfNotInt32(regT2));
@@ -662,8 +655,7 @@ void JIT::emit_op_pow(const JSInstruction* currentInstruction)
     constexpr GPRReg resultGPR = leftGPR;
     constexpr GPRReg scratchGPR = regT4;
 
-    emitGetVirtualRegister(op1, leftGPR);
-    emitGetVirtualRegister(op2, rightGPR);
+    emitGetVirtualRegisters({ { op1, leftGPR }, { op2, rightGPR } });
     emitJumpSlowCaseIfNotInt(rightGPR);
 
     addSlowCase(branch32(LessThan, rightGPR, TrustedImm32(0)));
@@ -746,10 +738,12 @@ void JIT::emitBitBinaryOpFastPath(const JSInstruction* currentInstruction)
 
     RELEASE_ASSERT(!leftOperand.isConst() || !rightOperand.isConst());
 
-    if (!leftOperand.isConst())
-        emitGetVirtualRegister(op1, leftGPR);
-    if (!rightOperand.isConst())
+    if (leftOperand.isConst())
         emitGetVirtualRegister(op2, rightGPR);
+    else if (rightOperand.isConst())
+        emitGetVirtualRegister(op1, leftGPR);
+    else
+        emitGetVirtualRegisters({ { op1, leftGPR }, { op2, rightGPR } });
 
     SnippetGenerator gen = [&] {
         if constexpr (SnippetGenerator::needsScratchGPR)
@@ -767,6 +761,79 @@ void JIT::emitBitBinaryOpFastPath(const JSInstruction* currentInstruction)
     emitPutVirtualRegister(result, resultGPR);
 
     addSlowCase(gen.slowPathJumpList());
+}
+
+// Relies on the fast path leaving the non-constant operands in regT0 / regT2. They may be clobbered
+// before falling back, since the C++ slow path reloads its operands from the frame.
+template<typename Op>
+void JIT::emitBitBinaryOpSlowPath(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter, SlowPathFunction slowPathFunction)
+{
+    linkAllSlowCases(iter);
+
+    auto bytecode = currentInstruction->as<Op>();
+
+    constexpr GPRReg leftGPR = regT0;
+    constexpr GPRReg rightGPR = regT2;
+    constexpr GPRReg resultGPR = leftGPR;
+
+    JumpList slowCases;
+    auto emitToInt32 = [&](VirtualRegister operand, GPRReg valueGPR) {
+        if (isOperandConstantInt(operand)) {
+            move(TrustedImm32(getOperandConstantInt(operand)), valueGPR);
+            return;
+        }
+        auto isInt32 = branchIfInt32(valueGPR);
+        slowCases.append(branchIfNotNumber(valueGPR));
+        unboxDouble(valueGPR, fpRegT0);
+#if CPU(ARM64)
+        if (MacroAssemblerARM64::supportsDoubleToInt32ConversionUsingJavaScriptSemantics())
+            convertDoubleToInt32UsingJavaScriptSemantics(fpRegT0, valueGPR);
+        else
+#endif
+            slowCases.append(branchTruncateDoubleToInt32(fpRegT0, valueGPR));
+        isInt32.link(this);
+    };
+
+    emitToInt32(bytecode.m_lhs, leftGPR);
+    emitToInt32(bytecode.m_rhs, rightGPR);
+
+    if constexpr (Op::opcodeID == op_bitand)
+        and32(leftGPR, rightGPR, resultGPR);
+    else if constexpr (Op::opcodeID == op_bitor)
+        or32(leftGPR, rightGPR, resultGPR);
+    else if constexpr (Op::opcodeID == op_bitxor)
+        xor32(leftGPR, rightGPR, resultGPR);
+    else {
+        static_assert(Op::opcodeID == op_lshift);
+        lshift32(leftGPR, rightGPR, resultGPR);
+    }
+    boxInt32(resultGPR, resultGPR);
+    emitPutVirtualRegister(bytecode.m_dst, resultGPR);
+    jump().linkTo(fastPathResumePoint(), this);
+
+    slowCases.link(this);
+    JITSlowPathCall slowPathCall(this, slowPathFunction);
+    slowPathCall.call();
+}
+
+void JIT::emitSlow_op_bitand(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitBitBinaryOpSlowPath<OpBitand>(currentInstruction, iter, slow_path_bitand);
+}
+
+void JIT::emitSlow_op_bitor(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitBitBinaryOpSlowPath<OpBitor>(currentInstruction, iter, slow_path_bitor);
+}
+
+void JIT::emitSlow_op_bitxor(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitBitBinaryOpSlowPath<OpBitxor>(currentInstruction, iter, slow_path_bitxor);
+}
+
+void JIT::emitSlow_op_lshift(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitBitBinaryOpSlowPath<OpLshift>(currentInstruction, iter, slow_path_lshift);
 }
 
 void JIT::emit_op_bitnot(const JSInstruction* currentInstruction)
@@ -826,10 +893,12 @@ void JIT::emitRightShiftFastPath(const JSInstruction* currentInstruction, JITRig
 
     RELEASE_ASSERT(!leftOperand.isConst() || !rightOperand.isConst());
 
-    if (!leftOperand.isConst())
-        emitGetVirtualRegister(op1, leftGPR);
-    if (!rightOperand.isConst())
+    if (leftOperand.isConst())
         emitGetVirtualRegister(op2, rightGPR);
+    else if (rightOperand.isConst())
+        emitGetVirtualRegister(op1, leftGPR);
+    else
+        emitGetVirtualRegisters({ { op1, leftGPR }, { op2, rightGPR } });
 
     JITRightShiftGenerator gen(leftOperand, rightOperand, resultGPR, leftGPR, rightGPR, fpRegT0, scratchGPR, snippetShiftType);
 
@@ -892,7 +961,7 @@ void JIT::emitMathICFast(JITUnaryMathIC<Generator>* mathIC, const JSInstruction*
 
     MathICGenerationState& mathICGenerationState = m_instructionToMathICGenerationState.add(currentInstruction, makeUniqueRef<MathICGenerationState>()).iterator->value.get();
 
-    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState);
+    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState, JITType::BaselineJIT);
     if (!generatedInlineCode) {
         UnaryArithProfile* arithProfile = mathIC->arithProfile();
         loadGlobalObject(globalObjectGPR);
@@ -941,13 +1010,15 @@ void JIT::emitMathICFast(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
     RELEASE_ASSERT(!leftOperand.isConst() || !rightOperand.isConst());
 
     mathIC->m_generator = Generator(leftOperand, rightOperand, resultGPR, leftGPR, rightGPR, fpRegT0, fpRegT1, scratchGPR);
-    
+
     ASSERT(!(Generator::isLeftOperandValidConstant(leftOperand) && Generator::isRightOperandValidConstant(rightOperand)));
-    
-    if (!Generator::isLeftOperandValidConstant(leftOperand))
-        emitGetVirtualRegister(op1, leftGPR);
-    if (!Generator::isRightOperandValidConstant(rightOperand))
+
+    if (Generator::isLeftOperandValidConstant(leftOperand))
         emitGetVirtualRegister(op2, rightGPR);
+    else if (Generator::isRightOperandValidConstant(rightOperand))
+        emitGetVirtualRegister(op1, leftGPR);
+    else
+        emitGetVirtualRegisters({ { op1, leftGPR }, { op2, rightGPR } });
 
 #if ENABLE(MATH_IC_STATS)
     auto inlineStart = label();
@@ -955,7 +1026,7 @@ void JIT::emitMathICFast(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
 
     MathICGenerationState& mathICGenerationState = m_instructionToMathICGenerationState.add(currentInstruction, makeUniqueRef<MathICGenerationState>()).iterator->value.get();
 
-    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState);
+    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState, JITType::BaselineJIT);
     if (!generatedInlineCode) {
         if (leftOperand.isConst())
             emitGetVirtualRegister(op1, leftGPR);
@@ -1116,10 +1187,12 @@ void JIT::emit_op_div(const JSInstruction* currentInstruction)
 
     RELEASE_ASSERT(!leftOperand.isConst() || !rightOperand.isConst());
 
-    if (!leftOperand.isConst())
-        emitGetVirtualRegister(op1, leftGPR);
-    if (!rightOperand.isConst())
+    if (leftOperand.isConst())
         emitGetVirtualRegister(op2, rightGPR);
+    else if (rightOperand.isConst())
+        emitGetVirtualRegister(op1, leftGPR);
+    else
+        emitGetVirtualRegisters({ { op1, leftGPR }, { op2, rightGPR } });
 
     JITDivGenerator gen(leftOperand, rightOperand, resultGPR, leftGPR, rightGPR,
         fpRegT0, fpRegT1, scratchGPR, scratchFPR, arithProfile);

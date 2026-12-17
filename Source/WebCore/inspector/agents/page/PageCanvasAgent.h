@@ -47,7 +47,10 @@ public:
 
     // InspectorInstrumentation
     void frameNavigated(LocalFrame&);
+#if ENABLE(WEBGPU)
     void didChangeGPUDeviceClientNodes(GPUDevice&) override;
+#endif
+
 
 private:
     bool enabled() const override;
@@ -57,7 +60,7 @@ private:
 
     bool matchesCurrentContext(ScriptExecutionContext*) const override;
 
-    bool LEGACY_NODELETE isSiteIsolationEnabled() const;
+    NODELETE bool isSiteIsolationEnabled() const;
 
     WeakRef<Page> m_inspectedPage;
     bool m_enabledUnderSiteIsolation { false };

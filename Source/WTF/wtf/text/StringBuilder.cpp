@@ -87,12 +87,13 @@ void StringBuilder::shrink(unsigned newLength)
 
     if (m_buffer) {
         m_string = { }; // Clear the string to remove the reference to m_buffer if any before checking the reference count of m_buffer.
-        if (m_buffer->hasOneRef()) {
-            // If the old buffer had only the one ref, we can just reduce the length and keep using the buffer.
+        auto state = m_buffer->state<MemoryOrder::Acquire>();
+        if (state.hasOneRef() && !state.hasHash()) {
+            // If the old buffer had only the one ref and no hash, we can just reduce the length and keep using the buffer.
             return;
         }
         // Allocate a fresh buffer, with a copy of the characters we are keeping.
-        if (m_buffer->is8Bit())
+        if (state.is8Bit())
             allocateBuffer<Latin1Character>(m_buffer->span8().first(m_length), newLength);
         else
             allocateBuffer<char16_t>(m_buffer->span16().first(m_length), newLength);
@@ -176,7 +177,7 @@ void StringBuilder::append(std::span<const Latin1Character> characters)
     }
 }
 
-bool LEGACY_NODELETE StringBuilder::shouldShrinkToFit() const
+NODELETE bool StringBuilder::shouldShrinkToFit() const
 {
     // Shrink the buffer if it's 80% full or less.
     static_assert(static_cast<size_t>(String::MaxLength) + (String::MaxLength >> 2) <= static_cast<size_t>(std::numeric_limits<unsigned>::max()));
@@ -185,10 +186,15 @@ bool LEGACY_NODELETE StringBuilder::shouldShrinkToFit() const
 
 void StringBuilder::shrinkToFit()
 {
-    if (shouldShrinkToFit()) {
+    if (hasOverflowed() || !m_buffer)
+        return;
+    if (shouldShrinkToFit())
         reallocateBuffer(m_length);
-        m_string = std::exchange(m_buffer, nullptr);
-    }
+    else if (auto state = m_buffer->state<MemoryOrder::Acquire>(); state.hasOneRef() && !state.isAtom()) // See reallocateBuffer() about atoms.
+        m_buffer->m_length = m_length;
+    else if (m_length < m_buffer->length())
+        return;
+    m_string = std::exchange(m_buffer, nullptr);
 }
 
 bool StringBuilder::containsOnlyASCII() const

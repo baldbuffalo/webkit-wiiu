@@ -26,6 +26,7 @@
 #include "WebDatabaseProvider.h"
 
 #include <pal/SessionID.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 
 WebDatabaseProvider& WebDatabaseProvider::singleton()
@@ -39,7 +40,7 @@ WebDatabaseProvider::WebDatabaseProvider() = default;
 
 WebDatabaseProvider::~WebDatabaseProvider() = default;
 
-WebCore::IDBClient::IDBConnectionToServer& WebDatabaseProvider::idbConnectionToServerForSession(PAL::SessionID sessionID)
+Ref<WebCore::IDBClient::IDBConnectionToServer> WebDatabaseProvider::idbConnectionToServerForSession(PAL::SessionID sessionID)
 {
     return m_idbServerMap.ensure(sessionID, [&sessionID] {
         return sessionID.isEphemeral() ? InProcessIDBServer::create(sessionID) : InProcessIDBServer::create(sessionID, indexedDatabaseDirectoryPath());
@@ -48,6 +49,6 @@ WebCore::IDBClient::IDBConnectionToServer& WebDatabaseProvider::idbConnectionToS
 
 void WebDatabaseProvider::deleteAllDatabases()
 {
-    for (auto& server : m_idbServerMap.values())
+    for (auto& server : borrow(m_idbServerMap).values())
         server->closeAndDeleteDatabasesModifiedSince(-WallTime::infinity());
 }

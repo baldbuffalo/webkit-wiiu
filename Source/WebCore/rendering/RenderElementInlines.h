@@ -30,22 +30,13 @@
 
 namespace WebCore {
 
-inline UsedStyle RenderObject::usedStyle() const
-{
-    if (isRenderText())
-        return m_parent->usedStyle();
-    return downcast<RenderElement>(*this).usedStyle();
-}
-
+inline UsedStyle RenderObject::usedStyle() const { return UsedStyle { *this }; }
 inline UsedStyle RenderObject::firstLineUsedStyle() const
 {
-    if (isRenderText())
-        return m_parent->firstLineUsedStyle();
-    return downcast<RenderElement>(*this).firstLineUsedStyle();
+    return UsedStyle { *this, layoutBox().firstLineStyle() };
 }
-
-inline UsedStyle RenderElement::usedStyle() const { return UsedStyle { *this }; }
-inline UsedStyle RenderElement::firstLineUsedStyle() const { return UsedStyle { *this, firstLineStyle() }; }
+inline UsedStyle Layout::Box::usedStyle() const { return rendererForIntegration()->usedStyle(); }
+inline UsedStyle Layout::Box::firstLineUsedStyle() const { return rendererForIntegration()->firstLineUsedStyle(); }
 inline Overflow RenderElement::effectiveOverflowBlockDirection() const { return writingMode().isHorizontal() ? effectiveOverflowY() : effectiveOverflowX(); }
 inline Overflow RenderElement::effectiveOverflowInlineDirection() const { return writingMode().isHorizontal() ? effectiveOverflowX() : effectiveOverflowY(); }
 inline Element* RenderElement::element() const { return downcast<Element>(RenderObject::node()); }
@@ -62,24 +53,24 @@ inline std::optional<FloatSize> RenderElement::usedZoomedImageSize() const
 
 inline bool RenderElement::isFixedPositioned() const
 {
-    return isOutOfFlowPositioned() && style().position() == PositionType::Fixed;
+    return isOutOfFlowPositioned() && style().position() == Style::PositionType::Fixed;
 }
 
 inline bool RenderElement::isAbsolutelyPositioned() const
 {
-    return isOutOfFlowPositioned() && style().position() == PositionType::Absolute;
+    return isOutOfFlowPositioned() && isAbsoluteOrSpatialAbsolute(style().position());
 }
 
 inline bool RenderElement::isBlockLevelBox() const
 {
     // block-level boxes are boxes that participate in a block formatting context.
-    auto* renderBox = dynamicDowncast<RenderBox>(*this);
-    if (!renderBox)
+    if (!is<RenderBox>(*this) || !style().display().isBlockType())
         return false;
-
-    if (renderBox->isFlexItem() || renderBox->isGridItem() || renderBox->isRenderTableCell())
-        return false;
-    return style().display().isBlockType();
+    // The render tree parent of a block-level box inside an inline box is the inline box, but the block-level box participates in the block formatting context of the inline box's block container:
+    // "When an inline box contains an in-flow block-level box, the inline box (and its inline ancestors within the same line box) are broken around the block-level box"
+    // https://www.w3.org/TR/CSS2/visuren.html#anonymous-block-level
+    CheckedPtr parent = this->parent();
+    return parent && (parent->isRenderBlockFlow() || parent->isInlineBox());
 }
 
 inline bool RenderElement::isAnonymousBlock() const
@@ -91,7 +82,6 @@ inline bool RenderElement::isAnonymousBlock() const
 #if ENABLE(MATHML)
         && !isRenderMathMLBlock()
 #endif
-        && !isRenderListOutsideMarker()
         && !isRenderFragmentedFlow()
         && !isRenderMultiColumnSet()
         && !isRenderView()
@@ -111,9 +101,9 @@ inline bool RenderElement::isBlockBox() const
 
 inline bool RenderElement::hasPotentiallyScrollableOverflow() const
 {
-    // We only need to test one overflow dimension since 'visible' and 'clip' always get accompanied
-    // with 'clip' or 'visible' in the other dimension (see Style::Adjuster::adjust).
-    return hasNonVisibleOverflow() && style().overflowX() != Overflow::Clip && style().overflowX() != Overflow::Visible;
+    // 'visible' is only ever paired with 'visible' or 'clip' (see Style::Adjuster::adjust), but 'clip'
+    // may be paired with a scrollable value in the other axis (a single-axis scroll container).
+    return hasNonVisibleOverflow() && (isScrollableOverflow(style().overflowX()) || isScrollableOverflow(style().overflowY()));
 }
 
 inline bool RenderElement::isBeforeContent() const

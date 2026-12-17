@@ -262,6 +262,7 @@ class RadarModel(object):
                 content=entry.text,
             ) for entry in self.diagnosis.items()
         ]
+        self.client.parent.issues[self.id]['title'] = self.title
         self.client.parent.issues[self.id]['assignee'] = self.client.parent.users[self.assignee.dsid]
         self.client.parent.issues[self.id]['opened'] = self.state not in ('Verify', 'Closed')
         self.client.parent.issues[self.id]['state'] = self.state
@@ -537,6 +538,9 @@ class Radar(Base, ContextStack):
             return os.environ.get('RADAR_USERNAME')
 
     class AuthenticationStrategyAppleConnect(object):
+        def __init__(self, interactivity_type: str = 'gui') -> None:
+            self.interactivity_type = interactivity_type
+
         def username(self) -> str | None:
             return None
 

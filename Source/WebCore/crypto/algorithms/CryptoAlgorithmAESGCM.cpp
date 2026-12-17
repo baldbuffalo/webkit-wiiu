@@ -47,12 +47,12 @@ static const uint64_t PlainTextMaxLength = 549755813632ULL; // 2^39 - 256
 static constexpr std::array<uint8_t, 7> validTagLengths { 32, 64, 96, 104, 112, 120, 128 };
 }
 
-static inline bool LEGACY_NODELETE usagesAreInvalidForCryptoAlgorithmAESGCM(CryptoKeyUsageBitmap usages)
+NODELETE static inline bool usagesAreInvalidForCryptoAlgorithmAESGCM(CryptoKeyUsageBitmap usages)
 {
-    return usages & (CryptoKeyUsageSign | CryptoKeyUsageVerify | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits);
+    return usages & ~(CryptoKeyUsageEncrypt | CryptoKeyUsageDecrypt | CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey);
 }
 
-static inline bool LEGACY_NODELETE tagLengthIsValid(uint8_t tagLength)
+NODELETE static inline bool tagLengthIsValid(uint8_t tagLength)
 {
     using namespace CryptoAlgorithmAESGCMInternal;
     return std::ranges::find(validTagLengths, tagLength) != std::ranges::end(validTagLengths);
@@ -193,12 +193,12 @@ void CryptoAlgorithmAESGCM::importKey(CryptoKeyFormat format, KeyData&& data, co
     callback(*result);
 }
 
-void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
     using namespace CryptoAlgorithmAESGCMInternal;
-    const auto& aesKey = downcast<CryptoKeyAES>(key.get());
+    const Ref aesKey = downcast<CryptoKeyAES>(WTF::move(keyMoveIn));
 
-    if (aesKey.key().isEmpty()) {
+    if (aesKey->key().isEmpty()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -206,11 +206,11 @@ void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& k
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Raw:
-        result = Vector<uint8_t>(aesKey.key());
+        result = Vector<uint8_t>(aesKey->key());
         break;
     case CryptoKeyFormat::Jwk: {
-        JsonWebKey jwk = aesKey.exportJwk();
-        switch (aesKey.key().size() * 8) {
+        JsonWebKey jwk = aesKey->exportJwk();
+        switch (aesKey->key().size() * 8) {
         case CryptoKeyAES::s_length128:
             jwk.alg = String(ALG128);
             break;

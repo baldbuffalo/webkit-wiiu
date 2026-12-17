@@ -76,6 +76,9 @@ public:
 #if HAVE(PIP_SKIP_PREROLL)
     virtual void skipAd() { }
 #endif
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    virtual void triggerCallToAction() { }
+#endif
     virtual void seekToTime(double time, double toleranceBefore = 0, double toleranceAfter = 0) = 0;
     virtual void fastSeek(double time) = 0;
     virtual void beginScanningForward() = 0;
@@ -181,6 +184,8 @@ public:
     virtual void isInWindowFullscreenActiveChanged(bool) { }
 #if ENABLE(LINEAR_MEDIA_PLAYER)
     virtual void supportsLinearMediaPlayerChanged(bool) { }
+#endif
+#if ENABLE(VIDEO_TARGET)
     virtual void didSetVideoReceiverEndpoint() { };
 #endif
     virtual void immersiveVideoMetadataChanged(const std::optional<ImmersiveVideoMetadata>&) { };
@@ -194,7 +199,7 @@ namespace WTF {
 
 template <>
 struct LogArgument<OptionSet<WebCore::PlaybackSessionModel::PlaybackState>> {
-    static String toString(const OptionSet<WebCore::PlaybackSessionModel::PlaybackState> state)
+    static RefPtr<StringImpl> toString(const OptionSet<WebCore::PlaybackSessionModel::PlaybackState> state)
     {
         if (!state.toRaw())
             return "Paused"_s;

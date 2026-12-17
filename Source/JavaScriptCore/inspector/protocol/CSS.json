@@ -99,7 +99,8 @@
             "description": "CSS rule collection for a single pseudo style.",
             "properties": [
                 { "name": "inlineStyle", "$ref": "CSSStyle", "optional": true, "description": "The ancestor node's inline style, if any, in the style inheritance chain." },
-                { "name": "matchedCSSRules", "type": "array", "items": { "$ref": "RuleMatch" }, "description": "Matches of CSS rules matching the ancestor node in the style inheritance chain." }
+                { "name": "matchedCSSRules", "type": "array", "items": { "$ref": "RuleMatch" }, "description": "Matches of CSS rules matching the ancestor node in the style inheritance chain." },
+                { "name": "nodeId", "$ref": "DOM.NodeId", "optional": true, "description": "The node in the style inheritance chain this entry belongs to. The chain follows the flat tree, which can differ from the DOM tree in shadow DOM." }
             ]
         },
         {
@@ -208,7 +209,9 @@
                 { "name": "aliases", "type": "array", "optional": true, "items": { "type": "string" }, "description": "Other names for this property." },
                 { "name": "longhands", "type": "array", "optional": true, "items": { "type": "string" }, "description": "Longhand property names." },
                 { "name": "values", "type": "array", "optional": true, "items": { "type": "string" }, "description": "Supported values for this property." },
-                { "name": "inherited", "type": "boolean", "optional": true, "description": "Whether the property is able to be inherited." }
+                { "name": "inherited", "type": "boolean", "optional": true, "description": "Whether the property is able to be inherited." },
+                { "name": "isColorAware", "type": "boolean", "optional": true, "description": "Whether the property's value can contain a <color>." },
+                { "name": "isEasingAware", "type": "boolean", "optional": true, "description": "Whether the property's value can contain a <easing-function>." }
             ]
         },
         {
@@ -479,13 +482,14 @@
             "name": "getSupportedCSSProperties",
             "description": "Returns all supported CSS property names.",
             "returns": [
-                { "name": "cssProperties", "type": "array", "items": { "$ref": "CSSPropertyInfo" }, "description": "Supported property metainfo." }
+                { "name": "cssProperties", "type": "array", "items": { "$ref": "CSSPropertyInfo" }, "description": "Supported property metainfo." },
+                { "name": "colors", "type": "array", "items": { "type": "string" }, "description": "Supported <color> values." }
             ]
         },
         {
             "name": "getSupportedSystemFontFamilyNames",
             "description": "Returns all supported system font family names.",
-            "targetTypes": ["page"],
+            "targetTypes": ["frame", "page"],
             "returns": [
                 { "name": "fontFamilyNames", "type": "array", "items": { "type": "string" }, "description": "Supported system font families." }
             ]
@@ -520,7 +524,7 @@
         },
         {
             "name": "styleSheetChanged",
-            "description": "Fired whenever a stylesheet is changed as a result of the client operation.",
+            "description": "Fired whenever a stylesheet is changed as a result of the client operation, or by the page through CSSOM. For page changes, it is fired once until the client reads the stylesheet's text or rules again.",
             "parameters": [
                 { "name": "styleSheetId", "$ref": "StyleSheetId" }
             ]

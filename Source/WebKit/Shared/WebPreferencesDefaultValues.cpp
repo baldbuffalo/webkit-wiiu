@@ -29,6 +29,10 @@
 #include <WebCore/SettingsBase.h>
 #include <wtf/text/WTFString.h>
 
+#if PLATFORM(APPLETV)
+#include <pal/system/ios/Device.h>
+#endif
+
 #if PLATFORM(COCOA)
 #include "DefaultWebBrowserChecks.h"
 #include "NetworkSoftLink.h"
@@ -40,7 +44,7 @@
 #endif
 #endif
 
-#if ENABLE(MEDIA_SESSION_COORDINATOR) || HAVE(DIGITAL_CREDENTIALS_UI)
+#if ENABLE(MEDIA_SESSION_COORDINATOR)
 #import "WebProcess.h"
 #import <wtf/cocoa/Entitlements.h>
 #endif
@@ -79,8 +83,8 @@ bool defaultShouldPrintBackgrounds()
 
 SUPPRESS_NODELETE bool defaultVideoFullscreenRequiresElementFullscreen()
 {
-#if USE(APPLE_INTERNAL_SDK)
-    if (videoFullscreenRequiresElementFullscreenFromAdditions())
+#if PLATFORM(APPLETV)
+    if (PAL::deviceClassIsHomeView())
         return true;
 #endif
 
@@ -242,6 +246,16 @@ bool defaultShowModalDialogEnabled()
 #endif
 }
 
+bool defaultUnloadEventEnabled()
+{
+#if PLATFORM(COCOA)
+    static bool newSDK = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::NoUnloadEvent);
+    return !newSDK;
+#else
+    return true;
+#endif
+}
+
 #if ENABLE(GAMEPAD)
 bool defaultGamepadVibrationActuatorEnabled()
 {
@@ -257,15 +271,7 @@ bool defaultGamepadVibrationActuatorEnabled()
 SUPPRESS_NODELETE bool defaultDigitalCredentialsEnabled()
 {
 #if HAVE(DIGITAL_CREDENTIALS_UI)
-    static bool enabled = [] {
-        auto entitlementChecker = [inWebProcess = isInWebProcess()](auto entitlement) {
-            if (inWebProcess)
-                return WebProcess::singleton().parentProcessHasEntitlement(entitlement);
-            return WTF::processHasEntitlement(entitlement);
-        };
-        return entitlementChecker("com.apple.developer.web-browser"_s) || entitlementChecker("com.apple.developer.identity-document-services.web-presentment-controller"_s);
-    }();
-    return enabled;
+    return uiProcessMayPresentDigitalCredentials();
 #else
     return false;
 #endif
@@ -323,10 +329,6 @@ bool defaultPopoverAttributeEnabled()
 
 bool defaultUseGPUProcessForDOMRenderingEnabled()
 {
-#if ENABLE(GPU_PROCESS_BY_DEFAULT) && ENABLE(GPU_PROCESS_DOM_RENDERING_BY_DEFAULT)
-    return true;
-#endif
-
 #if USE(GRAPHICS_LAYER_WC)
     return true;
 #endif
@@ -345,15 +347,10 @@ SUPPRESS_NODELETE bool defaultDeviceOrientationPermissionAPIEnabled()
 }
 #endif
 
-#if ENABLE(REQUIRES_PAGE_VISIBILITY_FOR_NOW_PLAYING)
+#if PLATFORM(APPLETV)
 bool defaultRequiresPageVisibilityForVideoToBeNowPlaying()
 {
-#if USE(APPLE_INTERNAL_SDK)
-    if (requiresPageVisibilityForVideoToBeNowPlayingFromAdditions())
-        return true;
-#endif
-
-    return false;
+    return PAL::deviceClassIsHomeView();
 }
 #endif
 
@@ -370,6 +367,17 @@ bool defaultCookieStoreAPIEnabled()
     return false;
 #endif
 }
+
+#if !PLATFORM(COCOA)
+bool defaultCompressionDictionaryEnabled()
+{
+#if HAVE(SOUP_COMPRESSION_DICTIONARY_SUPPORT)
+    return true;
+#else
+    return false;
+#endif
+}
+#endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
 bool defaultIFrameResourceMonitoringEnabled()
@@ -388,6 +396,22 @@ bool defaultSearchInputResultsAttributeEnabled()
     static bool result = !isFullWebBrowserOrRunningTest()
         && !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DisableNonStandardSearchInputResultsAttribute);
     return result;
+#else
+    return false;
+#endif
+}
+
+bool defaultSiteIsolationEnabled()
+{
+#if ENABLE(SITE_ISOLATION_BY_DEFAULT)
+#if PLATFORM(MAC)
+    if (WTF::MacApplication::isSafariWebApp())
+        return true;
+#elif PLATFORM(IOS_FAMILY)
+    if (WTF::IOSApplication::isAppleWebApp())
+        return true;
+#endif
+    return isFullWebBrowserOrRunningTest();
 #else
     return false;
 #endif
@@ -568,6 +592,15 @@ bool defaultWebTransportEnabled()
         && canLoad_Network_nw_connection_abort_writes()
         && canLoad_Network_nw_http_fields_access_value_by_name();
     return hasEverythingNeeded;
+#else
+    return false;
+#endif
+}
+
+bool defaultExemptAllowlistedCookiesFromItp()
+{
+#if ENABLE(EXEMPT_ALLOWLISTED_STORAGE_FROM_ITP)
+    return true;
 #else
     return false;
 #endif

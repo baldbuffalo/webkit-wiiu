@@ -28,13 +28,15 @@
 
 #import "APIConversions.h"
 #import "Device.h"
+#import "PipelineLayout.h"
 #import "Texture.h"
 #import <ranges>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 
 namespace WebGPU::Metal {
 
-static uint64_t LEGACY_NODELETE makeKey(uint32_t firstInteger, auto secondValue)
+NODELETE static uint64_t makeKey(uint32_t firstInteger, auto secondValue)
 {
     return firstInteger | (static_cast<uint64_t>(secondValue) << 32);
 }
@@ -49,8 +51,8 @@ static MTLArgumentDescriptor *createArgumentDescriptor(const BindGroupLayout::Bu
     } else if (bufferType == BindGroupLayout::BufferBindingType::Float4x3) {
         descriptor.dataType = MTLDataTypeFloat4x3;
         bufferType = BindGroupLayout::BufferBindingType::Uniform;
-    } else if (bufferType == BindGroupLayout::BufferBindingType::Float3x3) {
-        descriptor.dataType = MTLDataTypeFloat3x3;
+    } else if (bufferType == BindGroupLayout::BufferBindingType::Float3x4) {
+        descriptor.dataType = MTLDataTypeFloat3x4;
         bufferType = BindGroupLayout::BufferBindingType::Uniform;
     } else if (bufferType == BindGroupLayout::BufferBindingType::UInt2) {
         descriptor.dataType = MTLDataTypeUInt2;
@@ -73,7 +75,7 @@ static MTLArgumentDescriptor *createArgumentDescriptor(const BindGroupLayout::Bu
         break;
     case BindGroupLayout::BufferBindingType::Float3x2:
     case BindGroupLayout::BufferBindingType::Float4x3:
-    case BindGroupLayout::BufferBindingType::Float3x3:
+    case BindGroupLayout::BufferBindingType::Float3x4:
     case BindGroupLayout::BufferBindingType::UInt2:
         ASSERT_NOT_REACHED();
         return nil;
@@ -133,7 +135,7 @@ static void addDescriptor(NSMutableArray<MTLArgumentDescriptor *> *arguments, MT
     [arguments addObject:stageDescriptor];
 }
 
-static bool LEGACY_NODELETE containsStage(OptionSet<WebGPU::ShaderStage> stageBitfield, auto stage)
+NODELETE static bool containsStage(OptionSet<WebGPU::ShaderStage> stageBitfield, auto stage)
 {
     static_assert(1 == static_cast<uint8_t>(WebGPU::ShaderStage::Vertex) && 2 == static_cast<uint8_t>(WebGPU::ShaderStage::Fragment) && 4 == static_cast<uint8_t>(WebGPU::ShaderStage::Compute), "Expect the bit of a stage to be 1 << ShaderStage");
     return stageBitfield.toRaw() & (1 << static_cast<uint32_t>(stage));
@@ -150,13 +152,13 @@ static const BindGroupLayout::BufferBindingLayout* bufferBindingLayout(const Res
     return std::get_if<BindGroupLayout::BufferBindingLayout>(&entry.bindingLayout);
 }
 
-static bool LEGACY_NODELETE isArrayLength(const ResolvedBindGroupLayoutEntry& entry)
+NODELETE static bool isArrayLength(const ResolvedBindGroupLayoutEntry& entry)
 {
     auto* buffer = bufferBindingLayout(entry);
     return buffer && buffer->type == BindGroupLayout::BufferBindingType::ArrayLength;
 }
 
-static bool LEGACY_NODELETE hasDynamicOffset(const ResolvedBindGroupLayoutEntry& entry)
+NODELETE static bool hasDynamicOffset(const ResolvedBindGroupLayoutEntry& entry)
 {
     auto* buffer = bufferBindingLayout(entry);
     return buffer && buffer->hasDynamicOffset;
@@ -198,13 +200,47 @@ static std::optional<BindGroupLayout::Entry::BindingLayout> bindingLayout(const 
     };
 }
 
+id<MTLArgumentEncoder> Device::cachedArgumentEncoder(NSArray<MTLArgumentDescriptor *> *sortedArray, size_t stage) const
+{
+    NSUInteger count = sortedArray.count;
+    if (!count)
+        return nil;
+
+    uint64_t packedKey = 0;
+    if (count <= 2 && stage < 4) {
+        bool fitsPackedKey = true;
+        for (NSUInteger i = 0; i < count; ++i) {
+            MTLArgumentDescriptor *descriptor = sortedArray[i];
+            NSUInteger index = descriptor.index;
+            NSUInteger dataType = static_cast<NSUInteger>(descriptor.dataType);
+            NSUInteger access = static_cast<NSUInteger>(descriptor.access);
+            if (index >= 16384 || dataType >= 128 || access >= 4 || descriptor.arrayLength || descriptor.textureType != MTLTextureType2D) {
+                fitsPackedKey = false;
+                break;
+            }
+            uint64_t entryBits = (1ull << 23) | (static_cast<uint64_t>(index) << 9) | (static_cast<uint64_t>(dataType) << 2) | static_cast<uint64_t>(access);
+            packedKey |= (entryBits << (i * 24));
+        }
+        if (fitsPackedKey && packedKey) {
+            packedKey |= (static_cast<uint64_t>(stage) << 60);
+            if (auto it = m_argumentEncoderCache.find(packedKey); it != m_argumentEncoderCache.end())
+                return it->value.get();
+        } else
+            packedKey = 0;
+    }
+
+    id<MTLArgumentEncoder> encoder = [m_device newArgumentEncoderWithArguments:sortedArray];
+    if (encoder && packedKey && m_argumentEncoderCache.size() < 512)
+        m_argumentEncoderCache.set(packedKey, encoder);
+    return encoder;
+}
+
 RefPtr<WebGPU::BindGroupLayout> Device::createBindGroupLayout(const WebGPU::BindGroupLayoutDescriptor& descriptor)
 {
     if (!isValid())
         return BindGroupLayout::createInvalid(*this);
 
-    Vector<ResolvedBindGroupLayoutEntry> entries;
-    entries.reserveInitialCapacity(descriptor.entries.size());
+    Vector<ResolvedBindGroupLayoutEntry> entries(ReserveCapacityTag { }, descriptor.entries.size());
     for (auto& entry : descriptor.entries) {
         auto entryBindingLayout = bindingLayout(entry);
         if (!entryBindingLayout) {
@@ -256,13 +292,13 @@ Ref<BindGroupLayout> Device::createBindGroupLayout(const String& label, Vector<R
     std::array<size_t, stageCount> sizeOfDynamicOffsets { };
     std::array<uint32_t, stageCount> bindingOffset { };
     std::array<uint32_t, stageCount> bufferCounts { };
-    std::array<HashMap<uint32_t, std::pair<std::array<uint32_t, stageCount>, OptionSet<WebGPU::ShaderStage>>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>, stageCount> slotForEntry;
+    std::array<HashMap<uint32_t, std::pair<std::array<uint32_t, stageCount>, OptionSet<WebGPU::ShaderStage>>>, stageCount> slotForEntry;
     const auto maxBindingIndex = limits().maxBindingsPerBindGroup;
-    HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> usedBindingSlots;
+    HashSet<uint32_t> usedBindingSlots;
     uint32_t dynamicUniformBuffers = 0;
     uint32_t dynamicStorageBuffers = 0;
     auto& deviceLimits = limits();
-    for (auto& entry : descriptorEntries) {
+    for (auto& entry : borrow(descriptorEntries)) {
         if (!isArrayLength(entry)) {
             if (entry.binding >= maxBindingIndex || usedBindingSlots.contains(entry.binding)) {
                 reportErrorInCreateBindGroupLayout([NSString stringWithFormat:@"Binding index is invalid: entry.binding(%u) >= maxBindingIndex(%u) || entry binding %s duplicated", entry.binding, maxBindingIndex, usedBindingSlots.contains(entry.binding) ? "is" : "is not"], isAutoGenerated, *this);
@@ -315,7 +351,7 @@ Ref<BindGroupLayout> Device::createBindGroupLayout(const String& label, Vector<R
             descriptors[2] = createArgumentDescriptor(bufferLayout, entry.visibility);
             bufferLayout.type = BindGroupLayout::BufferBindingType::Float4x3;
             descriptors[3] = createArgumentDescriptor(bufferLayout, entry.visibility);
-            bufferLayout.type = BindGroupLayout::BufferBindingType::Float3x3;
+            bufferLayout.type = BindGroupLayout::BufferBindingType::Float3x4;
             descriptors[4] = createArgumentDescriptor(bufferLayout, entry.visibility);
             bufferLayout.type = BindGroupLayout::BufferBindingType::UInt2;
             descriptors[5] = createArgumentDescriptor(bufferLayout, entry.visibility);
@@ -437,7 +473,7 @@ Ref<BindGroupLayout> Device::createBindGroupLayout(const String& label, Vector<R
         for (auto& entry : descriptorEntries) {
             if (hasDynamicOffset(entry)) {
                 auto it = bindGroupLayoutEntries.find(entry.binding);
-                ASSERT(it != bindGroupLayoutEntries.end());
+                RELEASE_ASSERT(it != bindGroupLayoutEntries.end());
                 it->value.dynamicOffsetsIndex = nextDynamicOffsetIndex++;
             }
         }
@@ -478,8 +514,9 @@ Ref<BindGroupLayout> Device::createBindGroupLayout(const String& label, Vector<R
             return NSOrderedDescending;
         }];
         argumentDescriptors[stage] = sortedArray;
-        argumentEncoders[stage] = arguments[stage].get().count ? [m_device newArgumentEncoderWithArguments:sortedArray] : nil;
-        argumentEncoders[stage].label = label.createNSString().get();
+        argumentEncoders[stage] = arguments[stage].get().count ? cachedArgumentEncoder(sortedArray, stage) : nil;
+        if (argumentEncoders[stage] && !isAutoGenerated && !label.isEmpty())
+            argumentEncoders[stage].label = label.createNSString().get();
         if (arguments[stage].get().count && !argumentEncoders[stage])
             return BindGroupLayout::createInvalid(*this);
     }
@@ -509,8 +546,9 @@ NSString* BindGroupLayout::errorValidatingDynamicOffsets(std::span<const uint32_
     if (dynamicOffsets.size() != bufferCount)
         return [NSString stringWithFormat:@"dynamicOffsetCount(%zu) in setBindGroupCall does not equal the dynamicBufferCount(%u) in bind group layout", dynamicOffsets.size(), bufferCount];
 
-    auto minUniformBufferOffsetAlignment = m_device->limits().minUniformBufferOffsetAlignment;
-    auto minStorageBufferOffsetAlignment = m_device->limits().minStorageBufferOffsetAlignment;
+    Ref device = m_device;
+    auto minUniformBufferOffsetAlignment = device->limits().minUniformBufferOffsetAlignment;
+    auto minStorageBufferOffsetAlignment = device->limits().minStorageBufferOffsetAlignment;
     for (size_t i = 0; i < dynamicOffsets.size(); ++i) {
         uint32_t dynamicOffset = dynamicOffsets[i];
         maxOffset = std::max(maxOffset, dynamicOffset);
@@ -529,28 +567,28 @@ NSString* BindGroupLayout::errorValidatingDynamicOffsets(std::span<const uint32_
     return nil;
 }
 
-static bool LEGACY_NODELETE isEqual(const BindGroupLayout::BufferBindingLayout& entry, const BindGroupLayout::BufferBindingLayout& otherEntry)
+NODELETE static bool isEqual(const BindGroupLayout::BufferBindingLayout& entry, const BindGroupLayout::BufferBindingLayout& otherEntry)
 {
     if (entry.type > BindGroupLayout::BufferBindingType::ReadOnlyStorage || otherEntry.type > BindGroupLayout::BufferBindingType::ReadOnlyStorage)
-        return true;
+        return entry.type == otherEntry.type;
 
     return entry.type == otherEntry.type && entry.hasDynamicOffset == otherEntry.hasDynamicOffset && entry.minBindingSize == otherEntry.minBindingSize && entry.bufferSizeForBinding == otherEntry.bufferSizeForBinding;
 }
-static bool LEGACY_NODELETE isEqual(const BindGroupLayout::SamplerBindingLayout& entry, const BindGroupLayout::SamplerBindingLayout& otherEntry)
+NODELETE static bool isEqual(const BindGroupLayout::SamplerBindingLayout& entry, const BindGroupLayout::SamplerBindingLayout& otherEntry)
 {
     return entry.type == otherEntry.type;
 }
-static bool LEGACY_NODELETE isEqual(const BindGroupLayout::TextureBindingLayout& entry, const BindGroupLayout::TextureBindingLayout& otherEntry)
+NODELETE static bool isEqual(const BindGroupLayout::TextureBindingLayout& entry, const BindGroupLayout::TextureBindingLayout& otherEntry)
 {
     return entry.multisampled == otherEntry.multisampled && entry.sampleType == otherEntry.sampleType && entry.viewDimension == otherEntry.viewDimension;
 }
-static bool LEGACY_NODELETE isEqual(const BindGroupLayout::StorageTextureBindingLayout& entry, const BindGroupLayout::StorageTextureBindingLayout& otherEntry)
+NODELETE static bool isEqual(const BindGroupLayout::StorageTextureBindingLayout& entry, const BindGroupLayout::StorageTextureBindingLayout& otherEntry)
 {
     return entry.format == otherEntry.format && entry.access == otherEntry.access && entry.viewDimension == otherEntry.viewDimension;
 }
 
 template<typename T>
-static bool LEGACY_NODELETE isEqual(const T* bindingLayoutPtr, const T& bindingLayout)
+NODELETE static bool isEqual(const T* bindingLayoutPtr, const T& bindingLayout)
 {
     if (!bindingLayoutPtr)
         return false;
@@ -581,10 +619,19 @@ static bool equalEntries(const BindGroupLayout::Entry& entry, const BindGroupLay
     if (entry.visibility != otherEntry.visibility)
         return false;
 
+    // Two layouts which agree on every API-visible field can still disagree on where in the Metal
+    // argument buffer each resource and each buffer length lives; a BindGroup encoded against one of
+    // them would then feed the wrong slots to a pipeline compiled against the other.
+    if (entry.argumentBufferIndices != otherEntry.argumentBufferIndices)
+        return false;
+
+    if (entry.bufferSizeArgumentBufferIndices != otherEntry.bufferSizeArgumentBufferIndices)
+        return false;
+
     return BindGroupLayout::equalBindingEntries(entry.bindingLayout, otherEntry.bindingLayout);
 }
 
-static uint64_t LEGACY_NODELETE makeBindGroupLayoutPairIdentifier(uint32_t bindGroupIdentifier, uint32_t otherBindGroupIdentifier)
+NODELETE static uint64_t makeBindGroupLayoutPairIdentifier(uint32_t bindGroupIdentifier, uint32_t otherBindGroupIdentifier)
 {
     return static_cast<uint64_t>(bindGroupIdentifier) | (static_cast<uint64_t>(otherBindGroupIdentifier) << 32);
 }
@@ -619,15 +666,24 @@ NSString* BindGroupLayout::errorValidatingBindGroupCompatibility(const BindGroup
     if (device->isCachedCompatibile(*this, otherLayout))
         return nil;
 
-    if (isAutoGenerated() != otherLayout.isAutoGenerated() || autogeneratedPipelineLayout() != otherLayout.autogeneratedPipelineLayout())
+    // https://gpuweb.github.io/gpuweb/#bind-group-compatibility: two layouts are only
+    // group-equivalent if their [[exclusivePipeline]] slots are equal.
+    // m_autogeneratedPipelineLayoutIdentifier identifies the auto-generated PipelineLayout which
+    // produced this layout, so two auto-generated layouts belonging to different pipelines never
+    // compare equal, even once their owning PipelineLayouts have been destroyed. Unlike a WeakPtr to
+    // the PipelineLayout, the identifier does not decay, and identifier 0 (an auto-generated layout
+    // whose PipelineLayout was never constructed) is only ever compatible with itself.
+    if (isAutoGenerated() != otherLayout.isAutoGenerated())
+        return @"Auto-generated layouts mismatch";
+    if (isAutoGenerated() && (this != &otherLayout) && (!autogeneratedPipelineLayoutIdentifier() || autogeneratedPipelineLayoutIdentifier() != otherLayout.autogeneratedPipelineLayoutIdentifier()))
         return @"Auto-generated layouts mismatch";
 
-    auto& entries = m_sortedEntries;
-    auto& otherEntries = otherLayout.sortedEntries();
-    if (entries.size() != otherEntries.size())
-        return [NSString stringWithFormat:@"entries.size()(%zu) > otherEntries.size()(%zu)", entries.size(), otherEntries.size()];
+    Borrow entries { m_sortedEntries };
+    const auto otherEntries = otherLayout.sortedEntries();
+    if (entries->size() != otherEntries.size())
+        return [NSString stringWithFormat:@"entries.size()(%zu) > otherEntries.size()(%zu)", entries->size(), otherEntries.size()];
 
-    auto entryCount = entries.size();
+    auto entryCount = entries->size();
     for (size_t i = 0; i < entryCount; ++i) {
         const auto* entry = entries[i];
         const auto* otherEntry = otherEntries[i];
@@ -696,7 +752,7 @@ uint32_t BindGroupLayout::storageTexturesPerStage(ShaderStage shaderStage) const
 
 BindGroupLayout::~BindGroupLayout()
 {
-    protect(m_device)->removeCachedBindGroupLayout(*this);
+    m_device->removeCachedBindGroupLayout(*this);
 }
 
 void BindGroupLayout::setLabel(String&& label)
@@ -774,19 +830,20 @@ const Device& BindGroupLayout::device() const
     return m_device;
 }
 
-RefPtr<const PipelineLayout> BindGroupLayout::autogeneratedPipelineLayout() const
+uint64_t BindGroupLayout::autogeneratedPipelineLayoutIdentifier() const
 {
-    return m_autogeneratedPipelineLayout.get();
+    return m_autogeneratedPipelineLayoutIdentifier;
 }
 
-void BindGroupLayout::setAutogeneratedPipelineLayout(const PipelineLayout* autogeneratedPipelineLayout)
+void BindGroupLayout::setAutogeneratedPipelineLayout(const PipelineLayout& autogeneratedPipelineLayout)
 {
-    m_autogeneratedPipelineLayout = autogeneratedPipelineLayout;
+    ASSERT(m_isAutoGenerated);
+    m_autogeneratedPipelineLayoutIdentifier = autogeneratedPipelineLayout.uniqueId();
 }
 
 bool BindGroupLayout::isAutoGenerated() const
 {
-    ASSERT(m_isAutoGenerated || !m_autogeneratedPipelineLayout.get());
+    ASSERT(m_isAutoGenerated || !m_autogeneratedPipelineLayoutIdentifier);
     return m_isAutoGenerated;
 }
 
@@ -811,20 +868,3 @@ const BindGroupLayout::ArgumentIndices& BindGroupLayout::argumentIndices(ShaderS
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-void LEGACY_NODELETE wgpuBindGroupLayoutAddRef(WGPUBindGroupLayout bindGroupLayout)
-{
-    WebGPU::Metal::fromAPI(bindGroupLayout).ref();
-}
-
-void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout bindGroupLayout)
-{
-    WebGPU::Metal::fromAPI(bindGroupLayout).deref();
-}
-
-void wgpuBindGroupLayoutSetLabel(WGPUBindGroupLayout bindGroupLayout, WGPUStringView label)
-{
-    protect(WebGPU::Metal::fromAPI(bindGroupLayout))->setLabel(WebGPU::Metal::fromAPI(label));
-}

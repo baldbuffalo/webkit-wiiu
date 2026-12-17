@@ -27,6 +27,7 @@
 #import "SerializedPlatformDataCueValue.h"
 
 #import <AVFoundation/AVMetadataItem.h>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/WTFString.h>
 
@@ -42,8 +43,7 @@ SerializedPlatformDataCueValue::SerializedPlatformDataCueValue(AVMetadataItem *i
     auto dictionary = adoptNS([[NSMutableDictionary alloc] init]);
     NSDictionary *extras = [item extraAttributes];
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id key in [extras keyEnumerator]) {
+    for (id key in [extras keyEnumerator]) {
         RetainPtr keyString = dynamic_objc_cast<NSString>(key);
         if (!keyString)
             continue;
@@ -98,7 +98,7 @@ RetainPtr<NSDictionary> SerializedPlatformDataCueValue::toNSDictionary() const
     if (!m_data->type.isNull())
         [dictionary setObject:m_data->type.createNSString().get() forKey:@"type"];
 
-    for (auto& pair : m_data->otherAttributes)
+    for (auto& pair : borrow(m_data->otherAttributes))
         [dictionary setObject:pair.value.createNSString().get() forKey:pair.key.createNSString().get()];
 
     if (m_data->locale)

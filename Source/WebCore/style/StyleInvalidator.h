@@ -28,13 +28,13 @@
 #include "RuleFeature.h"
 #include "RuleSet.h"
 #include <wtf/Forward.h>
-#include <wtf/GenericHashKey.h>
 #include <wtf/HashMap.h>
 
 namespace WebCore {
 
 class Document;
 class Element;
+class HTMLSlotElement;
 class ShadowRoot;
 class StyleSheetContents;
 
@@ -64,12 +64,15 @@ public:
 
     static void invalidateShadowParts(ShadowRoot&);
 
-    using MatchElementRuleSets = HashMap<GenericHashKey<MatchElement>, InvalidationRuleSetVector>;
+    using MatchElementRuleSets = HashMap<MatchElement, InvalidationRuleSetVector>;
     static void addToMatchElementRuleSets(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
+    enum class MatchChange : uint8_t { Starts, Stops, StartsOrStops };
+    static void addToMatchElementRuleSets(Invalidator::MatchElementRuleSets& beforeChange, Invalidator::MatchElementRuleSets& afterChange, const InvalidationRuleSet&, MatchChange);
     static void addToMatchElementRuleSetsRespectingNegation(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
     static void invalidateWithMatchElementRuleSets(Element&, const MatchElementRuleSets&);
     static void invalidateAllStyle(Scope&);
     static void invalidateHostAndSlottedStyleIfNeeded(ShadowRoot&);
+    static void invalidateAssignedElements(HTMLSlotElement&);
 
 private:
     enum class CheckDescendants : bool { No, Yes };
@@ -88,7 +91,7 @@ private:
         bool hasCuePseudoElementRules { false };
         bool hasPartPseudoElementRules { false };
     };
-    RuleInformation LEGACY_NODELETE collectRuleInformation();
+    NODELETE RuleInformation collectRuleInformation();
 
     const RefPtr<RuleSet> m_ownedRuleSet;
     const InvalidationRuleSetVector m_ruleSets;

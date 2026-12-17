@@ -61,9 +61,9 @@ public:
     static Ref<FetchRequest> create(ScriptExecutionContext&, std::optional<FetchBody>&&, Ref<FetchHeaders>&&, ResourceRequest&&, FetchOptions&&, String&& referrer);
 
     const String& method() const LIFETIME_BOUND { return m_request.httpMethod(); }
-    const String& LEGACY_NODELETE urlString() const;
-    FetchHeaders& headers() { return m_headers.get(); }
-    const FetchHeaders& headers() const { return m_headers.get(); }
+    NODELETE StringImpl* urlString() const LIFETIME_BOUND;
+    FetchHeaders& headers() LIFETIME_BOUND { return m_headers.get(); }
+    const FetchHeaders& headers() const LIFETIME_BOUND { return m_headers.get(); }
 
     Destination destination() const { return m_options.destination; }
     String referrer() const;
@@ -74,7 +74,7 @@ public:
     Redirect redirect() const { return m_options.redirect; }
     bool keepalive() const { return m_options.keepAlive; };
     FetchRequestDuplex duplex() const { return m_duplex.value_or(FetchRequestDuplex::Half); }
-    AbortSignal& signal() { return m_signal.get(); }
+    AbortSignal& signal() LIFETIME_BOUND { return m_signal.get(); }
 
     const String& integrity() const LIFETIME_BOUND { return m_options.integrity; }
 
@@ -82,7 +82,11 @@ public:
 
     const FetchOptions& fetchOptions() const LIFETIME_BOUND { return m_options; }
     const ResourceRequest& internalRequest() const LIFETIME_BOUND { return m_request; }
-    const String& internalRequestReferrer() const LIFETIME_BOUND { return m_referrer; }
+    const String& internalRequestReferrer() const LIFETIME_BOUND
+    {
+        ASSERT(!m_referrer.isEmpty());
+        return m_referrer;
+    }
     const URL& url() const LIFETIME_BOUND { return m_request.url(); }
 
     ResourceRequest resourceRequest() const;
@@ -122,6 +126,6 @@ private:
     IPAddressSpace m_targetAddressSpace { IPAddressSpace::Public };
 };
 
-WebCoreOpaqueRoot LEGACY_NODELETE root(FetchRequest*);
+NODELETE WebCoreOpaqueRoot root(FetchRequest*);
 
 } // namespace WebCore

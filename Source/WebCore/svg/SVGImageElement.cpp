@@ -27,13 +27,17 @@
 #include "CSSPropertyNames.h"
 #include "CachedImage.h"
 #include "ContainerNodeInlines.h"
+#include "DrawableImage.h"
 #include "HTMLParserIdioms.h"
 #include "ImageOrientation.h"
+#include "ImageRenditionOptions.h"
 #include "ImageRequestState.h"
+#include "ImageSizingContext.h"
 #include "LegacyRenderSVGImage.h"
 #include "LegacyRenderSVGResource.h"
 #include "NodeName.h"
-#include "RenderImageResource.h"
+#include "NodeRenderStyle.h"
+#include "ReferrerPolicy.h"
 #include "RenderSVGImage.h"
 #include "SVGElementInlines.h"
 #include "SVGElementTypeHelpers.h"
@@ -58,10 +62,10 @@ inline SVGImageElement::SVGImageElement(const QualifiedName& tagName, Document& 
     static bool didRegistration = false;
     if (!didRegistration) [[unlikely]] {
         didRegistration = true;
-        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGImageElement::m_x>();
-        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGImageElement::m_y>();
-        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGImageElement::m_width>();
-        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGImageElement::m_height>();
+        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGImageElement::m_x>(SVGLengthMode::Width);
+        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGImageElement::m_y>(SVGLengthMode::Height);
+        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGImageElement::m_width>(SVGLengthMode::Width, SVGLengthNegativeValuesMode::Forbid);
+        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGImageElement::m_height>(SVGLengthMode::Height, SVGLengthNegativeValuesMode::Forbid);
         PropertyRegistry::registerProperty<SVGNames::preserveAspectRatioAttr, &SVGImageElement::m_preserveAspectRatio>();
     }
 }
@@ -91,6 +95,27 @@ RefPtr<Image> SVGImageElement::sourceImage() const
 ImageOrientation SVGImageElement::orientationForSourceImage()
 {
     return ImageOrientation::Orientation::FromImage;
+}
+
+ImageRenditionOptions SVGImageElement::renditionOptionsForSourceImage()
+{
+    Ref document = this->document();
+    CheckedPtr style = renderStyle() ? renderStyle() : computedStyle();
+    auto rendition = ImageRenditionOptions::forStyle(document, style.get());
+    if (style)
+        rendition.setImageURL(document, document->encodingParseURL(imageSourceURL()), { }, style->linkParametersOutOfLine());
+    else
+        rendition.setImageURL(document, document->encodingParseURL(imageSourceURL()));
+    return rendition;
+}
+
+std::optional<DrawableImage> SVGImageElement::drawableImageForSourceImage(const ImageSizingContext& sizing)
+{
+    RefPtr image = sourceImage();
+    if (!image)
+        return std::nullopt;
+    auto concreteObjectSize = sizing.resolve(image->naturalDimensions());
+    return DrawableImage { image.releaseNonNull(), ImageDrawDescriptor { concreteObjectSize, renditionOptionsForSourceImage() } };
 }
 
 bool SVGImageElement::renderingTaintsOrigin() const
@@ -135,6 +160,13 @@ void SVGImageElement::attributeChanged(const QualifiedName& name, const AtomStri
         if (parseCORSSettingsAttribute(oldValue) != parseCORSSettingsAttribute(newValue))
             m_imageLoader->updateFromElementIgnoringPreviousError(RelevantMutation::Yes);
         break;
+    case AttributeNames::referrerpolicyAttr: {
+        auto oldReferrerPolicy = parseReferrerPolicy(oldValue, ReferrerPolicySource::ReferrerPolicyAttribute).value_or(ReferrerPolicy::EmptyString);
+        auto newReferrerPolicy = parseReferrerPolicy(newValue, ReferrerPolicySource::ReferrerPolicyAttribute).value_or(ReferrerPolicy::EmptyString);
+        if (oldReferrerPolicy != newReferrerPolicy)
+            m_imageLoader->updateFromElementIgnoringPreviousError(RelevantMutation::Yes);
+        break;
+    }
     default:
         break;
     }
@@ -160,7 +192,7 @@ void SVGImageElement::svgAttributeChanged(const QualifiedName& attrName)
                 updateSVGRendererForElementChange();
             }
         } else if (attrName == SVGNames::widthAttr || attrName == SVGNames::heightAttr)
-            setPresentationalHintStyleIsDirty();
+            invalidatePresentationalHintStyle(attrName);
         else {
             ASSERT(attrName == SVGNames::preserveAspectRatioAttr);
             updateSVGRendererForElementChange();
@@ -180,7 +212,7 @@ void SVGImageElement::svgAttributeChanged(const QualifiedName& attrName)
     SVGGraphicsElement::svgAttributeChanged(attrName);
 }
 
-RenderPtr<RenderElement> SVGImageElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGImageElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGImage>(*this, WTF::move(style));
@@ -196,13 +228,13 @@ void SVGImageElement::didAttachRenderers()
 {
     SVGGraphicsElement::didAttachRenderers();
 
-    if (CheckedPtr image = dynamicDowncast<RenderSVGImage>(renderer()); image && !image->imageResource().cachedImage()) {
-        image->imageResource().setCachedImage(protect(m_imageLoader->image()));
+    if (CheckedPtr image = dynamicDowncast<RenderSVGImage>(renderer()); image && !image->styleImage()) {
+        image->setImage(m_imageLoader->styleImage());
         return;
     }
 
-    if (CheckedPtr image = dynamicDowncast<LegacyRenderSVGImage>(renderer()); image && !image->imageResource().cachedImage()) {
-        image->imageResource().setCachedImage(protect(m_imageLoader->image()));
+    if (CheckedPtr image = dynamicDowncast<LegacyRenderSVGImage>(renderer()); image && !image->styleImage()) {
+        image->setImage(m_imageLoader->styleImage());
         return;
     }
 }
@@ -231,6 +263,16 @@ void SVGImageElement::setCrossOrigin(const AtomString& value)
 String SVGImageElement::crossOrigin() const
 {
     return parseCORSSettingsAttribute(attributeWithoutSynchronization(HTMLNames::crossoriginAttr));
+}
+
+String SVGImageElement::referrerPolicyForBindings() const
+{
+    return referrerPolicyToString(referrerPolicy());
+}
+
+ReferrerPolicy SVGImageElement::referrerPolicy() const
+{
+    return parseReferrerPolicy(attributeWithoutSynchronization(SVGNames::referrerpolicyAttr), ReferrerPolicySource::ReferrerPolicyAttribute).value_or(ReferrerPolicy::EmptyString);
 }
 
 void SVGImageElement::addSubresourceAttributeURLs(OrderedHashSet<URL>& urls) const

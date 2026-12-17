@@ -31,6 +31,7 @@
 #include "ApplePayCancelEvent.h"
 #include "ApplePayCouponCodeChangedEvent.h"
 #include "ApplePayCouponCodeUpdate.h"
+#include "ApplePayDelegateSessionUpdate.h"
 #include "ApplePayErrorCode.h"
 #include "ApplePayErrorContactField.h"
 #include "ApplePayLineItem.h"
@@ -48,6 +49,7 @@
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
+#include "Event.h"
 #include "EventNames.h"
 #include "EventTargetInlines.h"
 #include "JSDOMConvertBoolean.h"
@@ -57,16 +59,16 @@
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "Page.h"
+#include "PaymentAPIVersion.h"
 #include "PaymentContact.h"
 #include "PaymentCoordinator.h"
 #include "PaymentMerchantSession.h"
 #include "PaymentMethod.h"
 #include "PaymentRequestUtilities.h"
 #include "PaymentRequestValidator.h"
-#include "ScriptTrackingPrivacyCategory.h"
 #include "SecurityOrigin.h"
-#include "Settings.h"
 #include "UserGestureIndicator.h"
+#include <wtf/Borrow.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -132,10 +134,9 @@ static ExceptionOr<ApplePayShippingMethod> convertAndValidate(ApplePayShippingMe
 
 static ExceptionOr<Vector<ApplePayShippingMethod>> convertAndValidate(Vector<ApplePayShippingMethod>&& shippingMethods)
 {
-    Vector<ApplePayShippingMethod> result;
-    result.reserveInitialCapacity(shippingMethods.size());
+    Vector<ApplePayShippingMethod> result(ReserveCapacityTag { }, shippingMethods.size());
 
-    for (auto& shippingMethod : shippingMethods) {
+    for (auto& shippingMethod : borrow(shippingMethods)) {
         auto convertedShippingMethod = convertAndValidate(WTF::move(shippingMethod));
         if (convertedShippingMethod.hasException())
             return convertedShippingMethod.releaseException();
@@ -166,10 +167,10 @@ static ExceptionOr<ApplePayRecurringPaymentRequest> convertAndValidate(ApplePayR
             return Exception(ExceptionCode::TypeError, makeString('"', trialBilling->amount, "\" is not a valid amount."_s));
     }
 
-    if (auto& managementURL = recurringPaymentRequest.managementURL; !URL { managementURL }.isValid())
+    if (auto& managementURL = recurringPaymentRequest.managementURL; !URL { managementURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', managementURL, "\" is not a valid URL."_s));
 
-    if (auto& tokenNotificationURL = recurringPaymentRequest.tokenNotificationURL; !tokenNotificationURL.isNull() && !URL { tokenNotificationURL }.isValid())
+    if (auto& tokenNotificationURL = recurringPaymentRequest.tokenNotificationURL; !tokenNotificationURL.isNull() && !URL { tokenNotificationURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', tokenNotificationURL, "\" is not a valid URL."_s));
 
     return WTF::move(recurringPaymentRequest);
@@ -191,10 +192,10 @@ static ExceptionOr<ApplePayAutomaticReloadPaymentRequest> convertAndValidate(App
     if (!isValidDecimalMonetaryValue(automaticReloadBilling.automaticReloadPaymentThresholdAmount))
         return Exception(ExceptionCode::TypeError, makeString('"', automaticReloadBilling.automaticReloadPaymentThresholdAmount, "\" is not a valid automaticReloadPaymentThresholdAmount."_s));
 
-    if (auto& managementURL = automaticReloadPaymentRequest.managementURL; !URL { managementURL }.isValid())
+    if (auto& managementURL = automaticReloadPaymentRequest.managementURL; !URL { managementURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', managementURL, "\" is not a valid URL."_s));
 
-    if (auto& tokenNotificationURL = automaticReloadPaymentRequest.tokenNotificationURL; !tokenNotificationURL.isNull() && !URL { tokenNotificationURL }.isValid())
+    if (auto& tokenNotificationURL = automaticReloadPaymentRequest.tokenNotificationURL; !tokenNotificationURL.isNull() && !URL { tokenNotificationURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', tokenNotificationURL, "\" is not a valid URL."_s));
 
     return WTF::move(automaticReloadPaymentRequest);
@@ -214,10 +215,9 @@ static ExceptionOr<ApplePayPaymentTokenContext> convertAndValidate(ApplePayPayme
 
 static ExceptionOr<Vector<ApplePayPaymentTokenContext>> convertAndValidate(Vector<ApplePayPaymentTokenContext>&& tokenContexts)
 {
-    Vector<ApplePayPaymentTokenContext> result;
-    result.reserveInitialCapacity(tokenContexts.size());
+    Vector<ApplePayPaymentTokenContext> result(ReserveCapacityTag { }, tokenContexts.size());
 
-    for (auto& tokenContext : tokenContexts) {
+    for (auto& tokenContext : borrow(tokenContexts)) {
         auto convertedTokenContext = convertAndValidate(WTF::move(tokenContext));
         if (convertedTokenContext.hasException())
             return convertedTokenContext.releaseException();
@@ -240,7 +240,7 @@ ExceptionOr<void> ApplePayDeferredPaymentRequest::validate() const
     if (!isValidDecimalMonetaryValue(deferredBilling.amount) && deferredBilling.type != ApplePayLineItem::Type::Pending)
         return Exception(ExceptionCode::TypeError, makeString('"', deferredBilling.amount, "\" is not a valid amount."_s));
 
-    if (!URL { managementURL }.isValid())
+    if (!URL { managementURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', managementURL, "\" is not a valid URL."_s));
 
     if (freeCancellationDate.isNaN()) {
@@ -254,7 +254,7 @@ ExceptionOr<void> ApplePayDeferredPaymentRequest::validate() const
     if (paymentDescription.isEmpty())
         return Exception(ExceptionCode::TypeError, "Missing 'paymentDescription'."_s);
 
-    if (!tokenNotificationURL.isNull() && !URL { tokenNotificationURL }.isValid())
+    if (!tokenNotificationURL.isNull() && !URL { tokenNotificationURL.impl() }.isValid())
         return Exception(ExceptionCode::TypeError, makeString('"', tokenNotificationURL, "\" is not a valid URL."_s));
 
     return { };
@@ -357,18 +357,6 @@ static ExceptionOr<ApplePaySessionPaymentRequest> convertAndValidate(Document& d
     return WTF::move(result);
 }
 
-#if HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
-
-static ExceptionOr<ApplePayPaymentOrderDetails> convertAndValidate(ApplePayPaymentOrderDetails&& orderDetails)
-{
-    if (auto& webServiceURL = orderDetails.webServiceURL; !URL { webServiceURL }.isValid())
-        return Exception(ExceptionCode::TypeError, makeString('"', webServiceURL, "\" is not a valid URL."_s));
-
-    return WTF::move(orderDetails);
-}
-
-#endif // HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
-
 static ExceptionOr<ApplePayPaymentAuthorizationResult> convertAndValidate(ApplePayPaymentAuthorizationResult&& result)
 {
     switch (result.status) {
@@ -398,7 +386,7 @@ static ExceptionOr<ApplePayPaymentAuthorizationResult> convertAndValidate(AppleP
         return Exception { ExceptionCode::InvalidAccessError };
     }
 
-#if HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
+#if ENABLE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
     if (auto orderDetails = WTF::move(result.orderDetails)) {
         auto convertedOrderDetails = convertAndValidate(WTF::move(*orderDetails));
         if (convertedOrderDetails.hasException())
@@ -505,10 +493,38 @@ ExceptionOr<Ref<ApplePaySession>> ApplePaySession::create(Document& document, un
     return session;
 }
 
-ApplePaySession::ApplePaySession(Document& document, unsigned version, ApplePaySessionPaymentRequest&& paymentRequest)
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+
+ExceptionOr<Ref<ApplePaySession>> ApplePaySession::delegatedWebCheckout(Document& document)
+{
+    auto canCall = canCreateSession(document);
+    if (canCall.hasException())
+        return canCall.releaseException();
+
+    if (!UserGestureIndicator::processingUserGesture())
+        return Exception { ExceptionCode::InvalidAccessError, "Must create a new ApplePaySession from a user gesture handler."_s };
+
+    if (!document.page())
+        return Exception { ExceptionCode::InvalidAccessError, "Frame is detached"_s };
+
+    Ref session = adoptRef(*new ApplePaySession(document, PaymentAPIVersion::current(), ApplePaySessionPaymentRequest { }, IsDelegatedWebCheckout::Yes));
+    session->suspendIfNeeded();
+    return session;
+}
+
+#endif // ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+
+ApplePaySession::ApplePaySession(Document& document, unsigned version, ApplePaySessionPaymentRequest&& paymentRequest
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    , IsDelegatedWebCheckout isDelegatedWebCheckout
+#endif
+    )
     : ActiveDOMObject { document }
     , m_paymentRequest { WTF::move(paymentRequest) }
     , m_version { version }
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    , m_isDelegatedWebCheckout { isDelegatedWebCheckout }
+#endif
 {
     ASSERT(document.page()->paymentCoordinator().supportsVersion(document, version));
 }
@@ -529,15 +545,6 @@ ExceptionOr<bool> ApplePaySession::supportsVersion(Document& document, unsigned 
         return Exception { ExceptionCode::InvalidAccessError };
 
     return protect(page->paymentCoordinator())->supportsVersion(document, version);
-}
-
-static bool shouldDiscloseApplePayCapability(Document& document)
-{
-    RefPtr page = document.page();
-    if (!page || page->usesEphemeralSession() || document.requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::Payments))
-        return false;
-
-    return document.settings().applePayCapabilityDisclosureAllowed();
 }
 
 ExceptionOr<bool> ApplePaySession::canMakePayments(Document& document)
@@ -612,7 +619,33 @@ ExceptionOr<void> ApplePaySession::begin(Document& document)
     Ref paymentCoordinator = this->paymentCoordinator();
     if (paymentCoordinator->hasActiveSession())
         return Exception { ExceptionCode::InvalidAccessError, "Page already has an active payment session."_s };
-    if (!paymentCoordinator->beginPaymentSession(document, *this, m_paymentRequest))
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    if (m_isDelegatedWebCheckout == IsDelegatedWebCheckout::Yes) {
+        if (!hasEventListeners(eventNames().validatedelegateEvent))
+            return Exception { ExceptionCode::InvalidAccessError, "A delegated web checkout session needs an onvalidatedelegate handler."_s };
+        if (!paymentCoordinator->beginDelegatedWebCheckoutSession(document, *this))
+            return Exception { ExceptionCode::InvalidAccessError, "The delegated web checkout session couldn't begin."_s };
+
+        m_state = State::Active;
+        return { };
+    }
+
+    bool usesDelegateValidation = false;
+#if ENABLE(APPLE_PAY_DELEGATED_REQUEST)
+    if (m_paymentRequest.isDelegatedRequest().value_or(false) && document.settings().applePayDelegatedWebCheckoutEnabled()) {
+        usesDelegateValidation = hasEventListeners(eventNames().validatedelegateEvent);
+        if (!usesDelegateValidation && !hasEventListeners(eventNames().validatemerchantEvent))
+            return Exception { ExceptionCode::InvalidAccessError, "A delegated request needs an onvalidatedelegate or onvalidatemerchant handler."_s };
+    }
+#endif
+    auto paymentRequest = m_paymentRequest;
+    paymentRequest.setUsesDelegateValidation(usesDelegateValidation);
+#else
+    auto& paymentRequest = m_paymentRequest;
+#endif
+
+    if (!paymentCoordinator->beginPaymentSession(document, *this, paymentRequest))
         return Exception { ExceptionCode::InvalidAccessError, "There is already has an active payment session."_s };
 
     m_state = State::Active;
@@ -644,7 +677,7 @@ ExceptionOr<void> ApplePaySession::completeMerchantValidation(JSC::JSGlobalObjec
     String errorMessage;
     auto merchantSession = PaymentMerchantSession::fromJS(state, asObject(merchantSessionValue), errorMessage);
     if (!merchantSession) {
-        window->printErrorMessage(errorMessage);
+        window->printErrorMessage(errorMessage, MessageSource::PaymentRequest);
         return Exception { ExceptionCode::InvalidAccessError };
     }
 
@@ -659,6 +692,36 @@ ExceptionOr<void> ApplePaySession::completeMerchantValidation(JSC::JSGlobalObjec
 
     return { };
 }
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+
+ExceptionOr<void> ApplePaySession::completeDelegateValidation(ApplePayDelegateSessionUpdate&& update)
+{
+    if (!canCompleteDelegateValidation())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    std::optional<String> delegateSession;
+    switch (update.status) {
+    case ApplePayPaymentAuthorizationResult::Success:
+        if (update.sessionData.isNull())
+            return Exception { ExceptionCode::TypeError, "A successful delegate validation needs sessionData."_s };
+        delegateSession = WTF::move(update.sessionData);
+        break;
+
+    case ApplePayPaymentAuthorizationResult::Failure:
+        break;
+
+    default:
+        return Exception { ExceptionCode::InvalidAccessError };
+    }
+
+    m_delegateValidationState = DelegateValidationState::ValidationComplete;
+    protect(paymentCoordinator())->completeDelegateValidation(delegateSession);
+
+    return { };
+}
+
+#endif // ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
 
 ExceptionOr<void> ApplePaySession::completeShippingMethodSelection(ApplePayShippingMethodUpdate&& update)
 {
@@ -862,6 +925,32 @@ void ApplePaySession::validateMerchant(URL&& validationURL)
     auto event = ApplePayValidateMerchantEvent::create(eventNames().validatemerchantEvent, WTF::move(validationURL));
     dispatchEvent(event.get());
 }
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+
+void ApplePaySession::validateDelegate()
+{
+    if (m_state == State::Aborted)
+        return;
+
+    ASSERT(m_delegateValidationState == DelegateValidationState::Idle);
+    ASSERT(m_state == State::Active);
+
+    m_delegateValidationState = DelegateValidationState::ValidatingDelegate;
+
+    dispatchEvent(Event::create(eventNames().validatedelegateEvent, Event::CanBubble::No, Event::IsCancelable::No));
+}
+
+void ApplePaySession::didCompleteDelegatedWebCheckoutPayment()
+{
+    ASSERT(m_state == State::Active);
+
+    m_state = State::Completed;
+
+    dispatchEvent(Event::create(eventNames().paymentcompletedEvent, Event::CanBubble::No, Event::IsCancelable::No));
+}
+
+#endif // ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
 
 void ApplePaySession::didAuthorizePayment(const Payment& payment)
 {
@@ -1069,6 +1158,21 @@ bool ApplePaySession::canCompleteMerchantValidation() const
 
     return true;
 }
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+
+bool ApplePaySession::canCompleteDelegateValidation() const
+{
+    if (m_state != State::Active)
+        return false;
+
+    if (m_delegateValidationState != DelegateValidationState::ValidatingDelegate)
+        return false;
+
+    return true;
+}
+
+#endif // ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
 
 bool ApplePaySession::canCompleteShippingMethodSelection() const
 {

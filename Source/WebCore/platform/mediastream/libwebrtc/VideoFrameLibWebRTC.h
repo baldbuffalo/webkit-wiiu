@@ -48,9 +48,12 @@ namespace WebCore {
 class VideoFrameLibWebRTC final : public VideoFrame {
 public:
     using ConversionCallback = std::function<RetainPtr<CVPixelBufferRef>(webrtc::VideoFrameBuffer&)>;
-    static RefPtr<VideoFrameLibWebRTC> create(MediaTime, bool isMirrored, Rotation, std::optional<PlatformVideoColorSpace>&&, Ref<webrtc::VideoFrameBuffer>&&, ConversionCallback&&);
+    WEBCORE_EXPORT static RefPtr<VideoFrameLibWebRTC> create(MediaTime, bool isMirrored, Rotation, std::optional<PlatformVideoColorSpace>&&, Ref<webrtc::VideoFrameBuffer>&&, ConversionCallback&&);
 
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer() const { return webrtc::scoped_refptr { m_buffer.ptr() }; }
+
+    static std::optional<uint32_t> pixelBufferFormat(webrtc::VideoFrameBuffer::Type, bool isFullRange);
+    static bool copyToPixelBuffer(const webrtc::VideoFrameBuffer&, bool isFullRange, CVPixelBufferRef);
 
 private:
     VideoFrameLibWebRTC(MediaTime, bool isMirrored, Rotation, PlatformVideoColorSpace&&, Ref<webrtc::VideoFrameBuffer>&&, ConversionCallback&&);
@@ -59,7 +62,10 @@ private:
     IntSize presentationSize() const final { return m_size; }
     uint32_t pixelFormat() const final { return m_videoPixelFormat; }
     CVPixelBufferRef pixelBuffer() const final;
+    bool copyToPlanarYUV(std::span<uint8_t>, VideoPixelFormat) final;
+    bool copyLumaPlane(std::span<uint8_t>, PlanarImageConverter::SampleFormat) final;
 
+    bool isLibWebRTC() const final { return true; }
     Ref<VideoFrame> clone() final;
 
     const Ref<webrtc::VideoFrameBuffer> m_buffer;

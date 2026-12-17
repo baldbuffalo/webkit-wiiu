@@ -36,6 +36,7 @@
 #include "ProcessCapabilities.h"
 #include "SharedBuffer.h"
 #include "UTIRegistry.h"
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cg/ImageIOSPI.h>
 #include <ImageIO/ImageIO.h>
 #include <pal/spi/cg/CoreGraphicsSPI.h>
@@ -80,11 +81,11 @@ static RetainPtr<CFMutableDictionaryRef> createImageSourceOptions()
 {
     RetainPtr<CFMutableDictionaryRef> options = adoptCF(CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
     CFDictionarySetValue(options.get(), kCGImageSourceShouldCache, kCFBooleanTrue);
-    CFDictionarySetValue(options.get(), kCGImageSourceShouldPreferRGB32, kCFBooleanTrue);
-    CFDictionarySetValue(options.get(), kCGImageSourceSkipMetadata, kCFBooleanTrue);
+    CFDictionarySetValue(options.get(), PAL::kCGImageSourceShouldPreferRGB32, kCFBooleanTrue);
+    CFDictionarySetValue(options.get(), PAL::kCGImageSourceSkipMetadata, kCFBooleanTrue);
 
     if (ProcessCapabilities::isHardwareAcceleratedDecodingDisabled())
-        CFDictionarySetValue(options.get(), kCGImageSourceUseHardwareAcceleration, kCFBooleanFalse);
+        CFDictionarySetValue(options.get(), PAL::kCGImageSourceUseHardwareAcceleration, kCFBooleanFalse);
 
 #if HAVE(IMAGE_RESTRICTED_DECODING) && USE(APPLE_INTERNAL_SDK)
     if (ProcessCapabilities::isHEICDecodingEnabled() || ProcessCapabilities::isAVIFDecodingEnabled())
@@ -139,7 +140,7 @@ static RetainPtr<CFMutableDictionaryRef> imageSourceMetadataOptions()
 {
     static NeverDestroyed<RetainPtr<CFMutableDictionaryRef>> options = [] {
         RetainPtr options = createImageSourceOptions();
-        CFDictionarySetValue(options.get(), kCGImageSourceSkipMetadata, kCFBooleanFalse);
+        CFDictionarySetValue(options.get(), PAL::kCGImageSourceSkipMetadata, kCFBooleanFalse);
         return options;
     }();
     return options.get();
@@ -835,6 +836,28 @@ bool ImageDecoderCG::isPanorama() const
     constexpr float panoramicImageMinDimension = 800;
     constexpr float panoramicImageMaxDimension = 30000;
     return imageSize.minDimension() > panoramicImageMinDimension && imageSize.maxDimension() < panoramicImageMaxDimension;
+}
+#endif
+
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE)
+std::optional<float> ImageDecoderCG::focalLengthIn35mm() const
+{
+    RetainPtr properties = adoptCF(CGImageSourceCopyPropertiesAtIndex(m_nativeDecoder.get(), primaryFrameIndex(), imageSourceOptions().get()));
+    if (!properties)
+        return std::nullopt;
+
+    RetainPtr exif = dynamic_cf_cast<CFDictionaryRef>(CFDictionaryGetValue(properties.get(), kCGImagePropertyExifDictionary));
+    if (!exif)
+        return std::nullopt;
+
+    RetainPtr focalLength = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(exif.get(), kCGImagePropertyExifFocalLenIn35mmFilm));
+    if (!focalLength)
+        return std::nullopt;
+
+    float value = 0;
+    if (!CFNumberGetValue(focalLength.get(), kCFNumberFloatType, &value) || !std::isfinite(value) || value <= 0)
+        return std::nullopt;
+    return value;
 }
 #endif
 

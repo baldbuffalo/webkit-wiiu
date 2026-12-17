@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "EventTarget.h"
 #include "GPUQuerySetDescriptor.h"
 #include "GPUQueryType.h"
@@ -45,18 +47,18 @@ public:
         return adoptRef(*new GPUQuerySet(WTF::move(backing), descriptor, device));
     }
 
-    String LEGACY_NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
 
     void destroy();
 
-    ::WebGPU::QuerySet& backing() { return m_backing; }
-    const ::WebGPU::QuerySet& backing() const { return m_backing; }
+    ::WebGPU::QuerySet& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::QuerySet& backing() const LIFETIME_BOUND { return m_backing; }
 
-    GPUQueryType LEGACY_NODELETE type() const;
-    GPUSize32Out LEGACY_NODELETE count() const;
+    NODELETE GPUQueryType type() const;
+    NODELETE GPUSize32Out count() const;
 
-    GPUDevice* LEGACY_NODELETE device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 
@@ -70,3 +72,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

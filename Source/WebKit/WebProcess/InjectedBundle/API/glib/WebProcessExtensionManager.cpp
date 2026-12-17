@@ -37,13 +37,13 @@ WebProcessExtensionManager& WebProcessExtensionManager::singleton()
 
 void WebProcessExtensionManager::scanModules(const String& webProcessExtensionsDirectory, Vector<String>& modules)
 {
-    auto moduleNames = FileSystem::listDirectory(webProcessExtensionsDirectory);
+    auto moduleNames = FileSystem::listDirectory(webProcessExtensionsDirectory.impl());
     for (auto& moduleName : moduleNames) {
-        if (!moduleName.endsWith(".so"_s))
+        if (!endsWith(moduleName, ".so"_s))
             continue;
 
-        auto modulePath = FileSystem::pathByAppendingComponent(webProcessExtensionsDirectory, moduleName);
-        if (FileSystem::fileExists(modulePath))
+        String modulePath = FileSystem::pathByAppendingComponent(webProcessExtensionsDirectory, moduleName);
+        if (FileSystem::fileExists(modulePath.impl()))
             modules.append(modulePath);
     }
 }
@@ -52,7 +52,7 @@ static void parseUserData(API::Object* userData, String& webProcessExtensionsDir
 {
     ASSERT(userData->type() == API::Object::Type::String);
 
-    auto userDataString = downcast<API::String>(userData)->string().utf8();
+    auto userDataString = makeUTF8CString(downcast<API::String>(userData)->string());
     const auto userDataSpan = byteCast<char>(userDataString.spanIncludingNullTerminator());
     GRefPtr<GVariant> variant = adoptGRef(g_variant_parse(nullptr, userDataSpan.data(), userDataSpan.last(1).data(), nullptr, nullptr));
 

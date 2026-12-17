@@ -31,6 +31,7 @@
 #import <wtf/ContinuousApproximateTime.h>
 #import <wtf/Function.h>
 #import <wtf/HashSet.h>
+#import <wtf/MonotonicTime.h>
 #import <wtf/Ref.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/RunLoop.h>
@@ -40,10 +41,13 @@
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+#import <WebCore/DocumentURLMutationData.h>
 #import <WebCore/LinkDecorationFilteringData.h>
 #import <WebCore/OrganizationStorageAccessPromptQuirk.h>
 #endif
 
+OBJC_CLASS NSError;
+OBJC_CLASS WPHighValueFraudTargetDomainsList;
 OBJC_CLASS WKWebPrivacyNotificationListener;
 OBJC_CLASS NSURLSession;
 OBJC_CLASS WKContentRuleList;
@@ -60,7 +64,7 @@ namespace WebKit {
 void configureForAdvancedPrivacyProtections(NSURLSession *);
 bool isKnownTrackerAddressOrDomain(StringView host);
 WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest&);
-void requestLinkDecorationFilteringData(CompletionHandler<void(Vector<WebCore::LinkDecorationFilteringData>&&)>&&);
+Vector<WebCore::DocumentURLMutationData> parseDocumentURLMutationData(StringView json);
 
 class ListDataObserver : public RefCountedAndCanMakeWeakPtr<ListDataObserver> {
 public:
@@ -141,6 +145,24 @@ private:
     unsigned resourceTypeValue() const final;
 };
 
+class DocumentURLMutationController : public ListDataController<DocumentURLMutationController, Vector<WebCore::DocumentURLMutationData>> {
+public:
+    void updateList(CompletionHandler<void()>&&) final;
+
+private:
+    void didUpdateCachedListData() final { m_cachedListData.shrinkToFit(); }
+    unsigned resourceTypeValue() const final;
+};
+
+class AllowedLinkDecorationFilteringController : public ListDataController<AllowedLinkDecorationFilteringController, Vector<WebCore::LinkDecorationFilteringData>> {
+public:
+    void updateList(CompletionHandler<void()>&&) final;
+
+private:
+    void didUpdateCachedListData() final { m_cachedListData.shrinkToFit(); }
+    unsigned resourceTypeValue() const final;
+};
+
 class StorageAccessPromptQuirkController : public ListDataController<StorageAccessPromptQuirkController, Vector<WebCore::OrganizationStorageAccessPromptQuirk>> {
 private:
     void updateList(CompletionHandler<void()>&&) final;
@@ -173,10 +195,17 @@ private:
     HighValueFraudTargetDomainsController();
     void scheduleNextUpdate(ContinuousApproximateTime);
     void update();
+    void didReceiveEmptyList();
+    void scheduleRetryAfterFailure(NSError *);
 
     const RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
+    RetainPtr<WPHighValueFraudTargetDomainsList> m_webPrivacyDomainsList;
     HashSet<WebCore::RegistrableDomain> m_domains;
     ContinuousApproximateTime m_nextScheduledUpdateTime;
+    RunLoop::Timer m_retryTimer;
+    Seconds m_nextRetryDelay;
+    std::optional<MonotonicTime> m_initialRequestStartTime;
+    unsigned m_initialRequestCount { 0 };
     bool m_didReceiveInitialData { false };
     bool m_hasInjectedDomainsForTesting { false };
 };
@@ -190,7 +219,7 @@ public:
 
     void prepare(PrepareCompletionHandler&& completionHandler)
     {
-        ASSERT(RunLoop::isMain());
+        RELEASE_ASSERT(RunLoop::isMain());
         if (!canRequestContentRuleList()) {
             completionHandler(nullptr, Arguments { }...);
             return;
@@ -215,12 +244,12 @@ private:
 
 class ResourceMonitorURLsController : public WebPrivacyContentRuleListController<bool> {
 public:
-    static ResourceMonitorURLsController& LEGACY_NODELETE singleton();
+    NODELETE static ResourceMonitorURLsController& singleton();
 
     void getSource(CompletionHandler<void(String&&)>&&);
 
     void setContentRuleListStore(API::ContentRuleListStore&);
-    API::ContentRuleListStore* contentRuleListStore() const { return m_contentRuleListStore; }
+    API::ContentRuleListStore* contentRuleListStore() const LIFETIME_BOUND { return m_contentRuleListStore; }
 
 private:
     friend class NeverDestroyed<ResourceMonitorURLsController, MainRunLoopAccessTraits>;
@@ -236,7 +265,7 @@ private:
 
 class TrackingPreventionContentRuleListController : public ListDataControllerBase, public WebPrivacyContentRuleListController<> {
 public:
-    static TrackingPreventionContentRuleListController& LEGACY_NODELETE singleton();
+    NODELETE static TrackingPreventionContentRuleListController& singleton();
 
 private:
     friend class NeverDestroyed<TrackingPreventionContentRuleListController, MainRunLoopAccessTraits>;

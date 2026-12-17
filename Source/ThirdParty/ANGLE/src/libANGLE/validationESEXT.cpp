@@ -19,6 +19,7 @@
 #include "libANGLE/validationES3.h"
 #include "libANGLE/validationES31.h"
 #include "libANGLE/validationES32.h"
+#include "platform/autogen/FrontendFeatures_autogen.h"
 
 #include <optional>
 
@@ -634,6 +635,29 @@ bool ValidateMultiDrawArraysIndirectEXT(const Context *context,
         return false;
     }
 
+    if (context->isBufferAccessValidationEnabled() &&
+        context->getFrontendFeatures().validateIndirectDrawParams.enabled && drawcount > 1)
+    {
+        const size_t effectiveStride =
+            (stride == 0) ? sizeof(DrawArraysIndirectCommand) : static_cast<size_t>(stride);
+        angle::CheckedNumeric<size_t> checkedOffset(reinterpret_cast<size_t>(indirect));
+        for (GLsizei i = 1; i < drawcount; ++i)
+        {
+            checkedOffset += effectiveStride;
+            if (!checkedOffset.IsValid())
+            {
+                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kParamOverflow);
+                return false;
+            }
+            if (!ValidateDrawArraysIndirectAtOffset(context, entryPoint,
+                                                    checkedOffset.ValueOrDie()))
+            {
+                // Error already generated.
+                return false;
+            }
+        }
+    }
+
     return true;
 }
 
@@ -655,6 +679,29 @@ bool ValidateMultiDrawElementsIndirectEXT(const Context *context,
     if (!ValidateDrawElementsIndirect(context, entryPoint, modePacked, typePacked, indirect))
     {
         return false;
+    }
+
+    if (context->isBufferAccessValidationEnabled() &&
+        context->getFrontendFeatures().validateIndirectDrawParams.enabled && drawcount > 1)
+    {
+        const size_t effectiveStride =
+            (stride == 0) ? sizeof(DrawElementsIndirectCommand) : static_cast<size_t>(stride);
+        angle::CheckedNumeric<size_t> checkedOffset(reinterpret_cast<size_t>(indirect));
+        for (GLsizei i = 1; i < drawcount; ++i)
+        {
+            checkedOffset += effectiveStride;
+            if (!checkedOffset.IsValid())
+            {
+                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kParamOverflow);
+                return false;
+            }
+            if (!ValidateDrawElementsIndirectAtOffset(context, entryPoint, typePacked,
+                                                      checkedOffset.ValueOrDie()))
+            {
+                // Error already generated.
+                return false;
+            }
+        }
     }
 
     if (curTransformFeedback && curTransformFeedback->isActive() &&
@@ -1937,6 +1984,16 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
         return false;
     }
 
+    // INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has any attachment, and
+    // CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not FRAMEBUFFER_COMPLETE.
+    const FramebufferAttachment *firstAttachment =
+        framebuffer->getState().getFirstNonNullAttachment();
+    if (firstAttachment != nullptr &&
+        !ValidateFramebufferComplete(context, entryPoint, framebuffer))
+    {
+        return false;
+    }
+
     // INVALID_OPERATION is generated if the value of SAMPLE_BUFFERS is 1 (i.e., if rendering to a
     // multisampled framebuffer).
     if (framebuffer->getSamples(context) != 0)
@@ -2112,8 +2169,6 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
         }
     }
 
-    const FramebufferAttachment *firstAttachment =
-        framebuffer->getState().getFirstNonNullAttachment();
     if (firstAttachment)
     {
         // INVALID_OPERATION is generated if the draw framebuffer has other attachments, and its
@@ -3511,7 +3566,7 @@ bool ValidateLabelObjectEXT(const Context *context,
 bool ValidateEGLImageTargetTexStorageEXT(const Context *context,
                                          angle::EntryPoint entryPoint,
                                          GLenum target,
-                                         egl::ImageID image,
+                                         const egl::Image *imageObject,
                                          const GLint *attrib_list)
 {
     gl::TextureType targetType = FromGLenum<TextureType>(target);
@@ -3543,8 +3598,7 @@ bool ValidateEGLImageTargetTexStorageEXT(const Context *context,
     }
 
     // Validate egl source image is valid
-    egl::Image *imageObject = context->getDisplay()->getImage(image);
-    if (!ValidateEGLImageObject(context, entryPoint, targetType, image))
+    if (!ValidateEGLImageObject(context, entryPoint, targetType, imageObject))
     {
         return false;
     }

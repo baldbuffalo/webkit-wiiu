@@ -92,7 +92,7 @@ private:
     void externalOutputDeviceAvailableDidChange(bool) final;
     void playbackTargetPickerWasDismissed() final;
 
-    size_t LEGACY_NODELETE find(WebMediaSessionManagerClient*, PlaybackTargetClientContextIdentifier);
+    NODELETE size_t find(WebMediaSessionManagerClient*, PlaybackTargetClientContextIdentifier);
 
     void configurePlaybackTargetClients();
     void configureNewClients();
@@ -130,7 +130,7 @@ namespace WTF {
 template<typename> struct LogArgument;
 
 template<> struct LogArgument<WebCore::MediaProducerMediaStateFlags> {
-    static String toString(WebCore::MediaProducerMediaStateFlags flags) { return WebCore::mediaProducerStateString(flags); }
+    static RefPtr<StringImpl> toString(WebCore::MediaProducerMediaStateFlags flags) { return WebCore::mediaProducerStateString(flags).releaseImpl(); }
 };
 
 template<> struct EnumTraits<WebCore::WebMediaSessionManager::ConfigurationTaskFlags> {

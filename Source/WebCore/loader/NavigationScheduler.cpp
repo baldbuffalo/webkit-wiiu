@@ -41,6 +41,7 @@
 #include "Event.h"
 #include "FormState.h"
 #include "FormSubmission.h"
+#include "FrameDestructionObserverInlines.h"
 #include "FrameInlines.h"
 #include "FrameLoadRequest.h"
 #include "FrameLoader.h"
@@ -55,7 +56,10 @@
 #include "Logging.h"
 #include "Navigation.h"
 #include "NavigationDisabler.h"
+#include "NodeDocument.h"
 #include "PolicyChecker.h"
+#include "RemoteFrame.h"
+#include "RemoteFrameClient.h"
 #include "ScriptController.h"
 #include "Settings.h"
 #include "URLKeepingBlobAlive.h"
@@ -108,17 +112,17 @@ public:
     enum class AccumulateResult : uint8_t { NotHandled, Accumulated, CancelPending };
     virtual AccumulateResult accumulateHistorySteps(Frame& /*frame*/, int /*additionalSteps*/) { return AccumulateResult::NotHandled; }
 
-    double LEGACY_NODELETE delay() const { return m_delay; }
-    LockHistory LEGACY_NODELETE lockHistory() const { return m_lockHistory; }
-    LockBackForwardList LEGACY_NODELETE lockBackForwardList() const { return m_lockBackForwardList; }
-    bool LEGACY_NODELETE wasDuringLoad() const { return m_wasDuringLoad; }
-    bool LEGACY_NODELETE isLocationChange() const { return m_isLocationChange; }
-    UserGestureToken* LEGACY_NODELETE userGestureToForward() const { return m_userGestureToForward.get(); }
+    NODELETE double delay() const { return m_delay; }
+    NODELETE LockHistory lockHistory() const { return m_lockHistory; }
+    NODELETE LockBackForwardList lockBackForwardList() const { return m_lockBackForwardList; }
+    NODELETE bool wasDuringLoad() const { return m_wasDuringLoad; }
+    NODELETE bool isLocationChange() const { return m_isLocationChange; }
+    NODELETE UserGestureToken* userGestureToForward() const { return m_userGestureToForward.get(); }
 
 protected:
     void clearUserGesture() { m_userGestureToForward = nullptr; }
-    ShouldOpenExternalURLsPolicy LEGACY_NODELETE shouldOpenExternalURLs() const { return m_shouldOpenExternalURLsPolicy; }
-    InitiatedByMainFrame LEGACY_NODELETE initiatedByMainFrame() const { return m_initiatedByMainFrame; };
+    NODELETE ShouldOpenExternalURLsPolicy shouldOpenExternalURLs() const { return m_shouldOpenExternalURLsPolicy; }
+    NODELETE InitiatedByMainFrame initiatedByMainFrame() const { return m_initiatedByMainFrame; };
 
 private:
     double m_delay;
@@ -172,10 +176,10 @@ protected:
             localFrame->loader().clientRedirectCancelledOrFinished(newLoadInProgress);
     }
 
-    Document& LEGACY_NODELETE initiatingDocument() const { return m_initiatingDocument.get(); }
-    SecurityOrigin* LEGACY_NODELETE securityOrigin() const { return m_securityOrigin.get(); }
-    const URL& LEGACY_NODELETE url() const { return m_url; }
-    const String& LEGACY_NODELETE referrer() const { return m_referrer; }
+    NODELETE Document& initiatingDocument() const { return m_initiatingDocument.get(); }
+    NODELETE SecurityOrigin* securityOrigin() const LIFETIME_BOUND { return m_securityOrigin.get(); }
+    NODELETE const URL& url() const { return m_url; }
+    NODELETE const String& referrer() const { return m_referrer; }
 
     bool isSameDocumentNavigation(Frame&) const final { return equalIgnoringFragmentIdentifier(initiatingDocument().url(), url()); }
 
@@ -247,11 +251,12 @@ private:
 
 class ScheduledLocationChange : public ScheduledURLNavigation {
 public:
-    ScheduledLocationChange(Document& initiatingDocument, SecurityOrigin* securityOrigin, const URL& url, const String& referrer, LockHistory lockHistory, LockBackForwardList lockBackForwardList, bool duringLoad, NavigationHistoryBehavior navigationHandling, ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded, bool hasDispatchedNavigateEvent, CompletionHandler<void(bool)>&& completionHandler)
+    ScheduledLocationChange(Document& initiatingDocument, SecurityOrigin* securityOrigin, const URL& url, const String& referrer, LockHistory lockHistory, LockBackForwardList lockBackForwardList, bool duringLoad, NavigationHistoryBehavior navigationHandling, ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded, bool hasDispatchedNavigateEvent, DelayOwnerDocumentLoadEvent delayOwnerDocumentLoadEvent, CompletionHandler<void(bool)>&& completionHandler)
         : ScheduledURLNavigation(initiatingDocument, 0.0, securityOrigin, url, referrer, lockHistory, lockBackForwardList, duringLoad, true)
         , m_completionHandler(WTF::move(completionHandler))
         , m_navigationHistoryBehavior(navigationHandling)
         , m_replaceIfNotCompletelyLoaded(replaceIfNotCompletelyLoaded)
+        , m_delayOwnerDocumentLoadEvent(delayOwnerDocumentLoadEvent)
         , m_hasDispatchedNavigateEvent(hasDispatchedNavigateEvent)
     {
     }
@@ -275,6 +280,7 @@ public:
         frameLoadRequest.setNavigationHistoryBehavior(m_navigationHistoryBehavior);
         frameLoadRequest.setReplaceIfNotCompletelyLoaded(m_replaceIfNotCompletelyLoaded);
         frameLoadRequest.setSkipNavigateEvent(m_hasDispatchedNavigateEvent);
+        frameLoadRequest.setShouldDelayOwnerDocumentLoadEvent(m_delayOwnerDocumentLoadEvent == DelayOwnerDocumentLoadEvent::Yes);
 
         auto completionHandler = std::exchange(m_completionHandler, nullptr);
         frame.changeLocation(WTF::move(frameLoadRequest));
@@ -285,6 +291,7 @@ private:
     CompletionHandler<void(bool)> m_completionHandler;
     NavigationHistoryBehavior m_navigationHistoryBehavior;
     ReplaceIfNotCompletelyLoaded m_replaceIfNotCompletelyLoaded;
+    DelayOwnerDocumentLoadEvent m_delayOwnerDocumentLoadEvent;
     bool m_hasDispatchedNavigateEvent { false };
 };
 
@@ -435,20 +442,18 @@ public:
 
         Ref historyItem = entry->associatedHistoryItem();
 
-        if (localFrame.isMainFrame())
-            return historyItem;
-
-        // FIXME: heuristic to fix disambigaute-* tests, we should find something more exact.
         bool backwards = entry->index() < protect(protect(protect(localFrame.window())->navigation())->currentEntry())->index();
 
         RefPtr page { localFrame.page() };
         auto items = protect(page->backForward())->allItems();
         for (size_t i = 0 ; i < items.size(); i++) {
             Ref item = items[backwards ? items.size() - 1 - i: i];
-            auto index = item->children().findIf([&historyItem](const auto& child) {
-                return child->itemSequenceNumber() == historyItem->itemSequenceNumber();
-            });
-            if (index != notFound) {
+            bool matches = localFrame.isMainFrame()
+                ? item->itemSequenceNumber() == historyItem->itemSequenceNumber()
+                : item->children().findIf([&historyItem](const auto& child) {
+                    return child->itemSequenceNumber() == historyItem->itemSequenceNumber();
+                }) != notFound;
+            if (matches) {
                 historyItem = item;
                 break;
             }
@@ -507,24 +512,13 @@ public:
         if (!localFrame)
             return false;
 
-        RefPtr page { localFrame->page() };
-        if (!page)
+        // Only the URL matters here, so the entry's own item is enough. Avoid findBackForwardItemByKey(),
+        // which needs a synchronous allItems() IPC and is reached on every token via locationChangePending().
+        RefPtr entry = findEntry(*localFrame);
+        if (!entry)
             return false;
-
-        if (page->settings().useUIProcessForBackForwardItemLoading()) {
-            RefPtr entry = findEntry(*localFrame);
-            if (!entry)
-                return false;
-            Ref historyItem = entry->associatedHistoryItem();
-            return equalIgnoringFragmentIdentifier(protect(localFrame->document())->url(), historyItem->url());
-        }
-
-        auto historyItem = findBackForwardItemByKey(*localFrame);
-        if (!historyItem)
-            return false;
-
-        URL url { protect(*historyItem)->url() };
-        return equalIgnoringFragmentIdentifier(protect(localFrame->document())->url(), url);
+        Ref historyItem = entry->associatedHistoryItem();
+        return equalIgnoringFragmentIdentifier(protect(localFrame->document())->url(), historyItem->url());
     }
 
 private:
@@ -659,6 +653,7 @@ private:
 NavigationScheduler::NavigationScheduler(Frame& frame)
     : m_frame(frame)
     , m_timer(*this, &NavigationScheduler::timerFired)
+    , m_historyTraversalTimerForRemoteTop(*this, &NavigationScheduler::dispatchPendingHistoryTraversalsForRemoteTop)
 {
 }
 
@@ -730,7 +725,7 @@ LockBackForwardList NavigationScheduler::mustLockBackForwardList(Frame& targetFr
     return LockBackForwardList::No;
 }
 
-void NavigationScheduler::scheduleLocationChange(Document& initiatingDocument, SecurityOrigin& securityOrigin, const URL& url, const String& referrer, LockHistory lockHistory, LockBackForwardList lockBackForwardList, NavigationHistoryBehavior historyHandling, ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded, CompletionHandler<void(ScheduleLocationChangeResult)>&& completionHandler)
+void NavigationScheduler::scheduleLocationChange(Document& initiatingDocument, SecurityOrigin& securityOrigin, const URL& url, const String& referrer, LockHistory lockHistory, LockBackForwardList lockBackForwardList, NavigationHistoryBehavior historyHandling, ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded, DelayOwnerDocumentLoadEvent delayOwnerDocumentLoadEvent, CompletionHandler<void(ScheduleLocationChangeResult)>&& completionHandler)
 {
     if (!shouldScheduleNavigation(url))
         return completionHandler(ScheduleLocationChangeResult::Stopped);
@@ -798,13 +793,32 @@ void NavigationScheduler::scheduleLocationChange(Document& initiatingDocument, S
     // This may happen when a frame changes the location of another frame.
     bool duringLoad = loader && !loader->stateMachine().committedFirstRealDocumentLoad();
 
-    schedule(makeUnique<ScheduledLocationChange>(initiatingDocument, &securityOrigin, url, referrer, lockHistory, lockBackForwardList, duringLoad, historyHandling, replaceIfNotCompletelyLoaded, hasDispatchedNavigateEvent, [completionHandler = WTF::move(completionHandler)](bool hasStarted) mutable {
+    auto effectiveDelayOwnerDocumentLoadEvent = DelayOwnerDocumentLoadEvent::No;
+    RefPtr<Document> ownerDocumentDelayingLoad;
+    if (delayOwnerDocumentLoadEvent == DelayOwnerDocumentLoadEvent::Yes) {
+        if (RefPtr ownerElement = m_frame->ownerElement(); ownerElement && ownerElement->shouldDelayOwnerDocumentLoadEvent()) {
+            Ref ownerDocument = ownerElement->document();
+            RefPtr ownerFrame = ownerDocument->frame();
+            bool ownerFrameIsIncomplete = ownerFrame && !ownerFrame->loader().isComplete();
+            if (ownerFrameIsIncomplete || url.protocolIsJavaScript()) {
+                if (ownerFrameIsIncomplete)
+                    effectiveDelayOwnerDocumentLoadEvent = DelayOwnerDocumentLoadEvent::Yes;
+                ownerDocumentDelayingLoad = WTF::move(ownerDocument);
+                ownerDocumentDelayingLoad->incrementLoadEventDelayCount();
+            }
+        }
+    }
+
+    schedule(makeUnique<ScheduledLocationChange>(initiatingDocument, &securityOrigin, url, referrer, lockHistory, lockBackForwardList, duringLoad, historyHandling, replaceIfNotCompletelyLoaded, hasDispatchedNavigateEvent, effectiveDelayOwnerDocumentLoadEvent, [completionHandler = WTF::move(completionHandler), ownerDocumentDelayingLoad = WTF::move(ownerDocumentDelayingLoad)](bool hasStarted) mutable {
+        if (ownerDocumentDelayingLoad)
+            ownerDocumentDelayingLoad->decrementLoadEventDelayCount();
         completionHandler(hasStarted ? ScheduleLocationChangeResult::Started : ScheduleLocationChangeResult::Stopped);
     }));
 }
 
-void NavigationScheduler::scheduleFormSubmission(Ref<FormSubmission>&& submission)
+void NavigationScheduler::scheduleFormSubmission(Ref<FormSubmission>&& submissionMoveIn)
 {
+    Ref submission = WTF::move(submissionMoveIn);
     ASSERT(m_frame->page());
 
     // FIXME: Do we need special handling for form submissions where the URL is the same
@@ -882,10 +896,7 @@ void NavigationScheduler::scheduleHistoryNavigation(Frame& originatingFrame, int
                 protect(localTop->navigationScheduler())->scheduleHistoryNavigation(originatingFrame, steps);
                 return;
             }
-            ASSERT(localOriginating);
-            if (!localOriginating)
-                return;
-            localOriginating->loader().client().dispatchEnqueueHistoryTraversalDelta(steps);
+            protect(top->navigationScheduler())->enqueueHistoryTraversalForRemoteTop(steps);
             return;
         }
     }
@@ -1012,6 +1023,37 @@ void NavigationScheduler::startTimer()
     m_redirect->didStartTimer(frame, m_timer); // m_redirect may be null on return (e.g. the client canceled the load)
 }
 
+void NavigationScheduler::enqueueHistoryTraversalForRemoteTop(int steps)
+{
+    ASSERT(is<RemoteFrame>(m_frame));
+    m_pendingHistoryTraversalDeltasForRemoteTop.append(steps);
+
+    if (!m_historyTraversalTimerForRemoteTop.isActive())
+        m_historyTraversalTimerForRemoteTop.startOneShot(0_s);
+}
+
+void NavigationScheduler::dispatchPendingHistoryTraversalsForRemoteTop()
+{
+    auto deltas = std::exchange(m_pendingHistoryTraversalDeltasForRemoteTop, { });
+    RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(m_frame);
+    if (!remoteFrame || !remoteFrame->page())
+        return;
+    for (int delta : deltas)
+        remoteFrame->client().dispatchEnqueueHistoryTraversalDelta(delta);
+}
+
+bool NavigationScheduler::adjustPendingHistoryTraversalsForRemoteTop()
+{
+    if (m_pendingHistoryTraversalDeltasForRemoteTop.isEmpty())
+        return false;
+    // A new back/forward entry was added, so if the first delta goes back, it goes back one more step to hop
+    // over the new entry. A forward delta needs no change, because the new entry clears the forward history.
+    auto& first = m_pendingHistoryTraversalDeltasForRemoteTop.first();
+    if (first < 0)
+        first--;
+    return true;
+}
+
 void NavigationScheduler::adjustPendingHistoryNavigationForNewBackForwardEntry()
 {
     if (Ref top = m_frame->tree().top(); top.ptr() != m_frame.ptr()) {
@@ -1021,6 +1063,9 @@ void NavigationScheduler::adjustPendingHistoryNavigationForNewBackForwardEntry()
             protect(localTop->navigationScheduler())->adjustPendingHistoryNavigationForNewBackForwardEntry();
             return;
         }
+
+        if (protect(top->navigationScheduler())->adjustPendingHistoryTraversalsForRemoteTop())
+            return;
     }
     if (!m_redirect)
         return;

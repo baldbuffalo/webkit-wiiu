@@ -122,7 +122,7 @@ public:
     {
         RareData& rareData = ensureRareData();
         if (!rareData.m_returnStatementTypeSet)
-            rareData.m_returnStatementTypeSet = TypeSet::create();
+            lazyInitialize(rareData.m_returnStatementTypeSet, TypeSet::create());
         return rareData.m_returnStatementTypeSet;
     }
         
@@ -154,6 +154,7 @@ public:
     bool isClassConstructorFunction() const { return m_unlinkedExecutable->isClassConstructorFunction(); }
     const Identifier& name() { return m_unlinkedExecutable->name(); }
     const Identifier& ecmaName() { return m_unlinkedExecutable->ecmaName(); }
+    const Identifier& ecmaOrInferredName() const { return m_unlinkedExecutable->ecmaOrInferredName(); }
     unsigned parameterCount() const { return m_unlinkedExecutable->parameterCount(); } // Excluding 'this'!
     SourceParseMode parseMode() const { return m_unlinkedExecutable->parseMode(); }
     JSParserScriptMode scriptMode() const { return m_unlinkedExecutable->scriptMode(); }
@@ -243,7 +244,7 @@ public:
 
     DECLARE_EXPORT_INFO;
 
-    InferredValue<JSFunction>& singleton()
+    InferredValue<JSFunction>& singleton() LIFETIME_BOUND
     {
         return m_singleton;
     }
@@ -276,6 +277,7 @@ public:
     TemplateObjectMap& ensureTemplateObjectMap(VM&);
 
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
+    bool hasDeadWeakReferenceAtGCEnd(VM&);
 
     JSString* toString(JSGlobalObject*);
     JSString* asStringConcurrently() const
@@ -306,7 +308,7 @@ public:
 
         static constexpr ptrdiff_t offsetOfAsString() { return OBJECT_OFFSETOF(RareData, m_asString); }
 
-        RefPtr<TypeSet> m_returnStatementTypeSet;
+        const RefPtr<TypeSet> m_returnStatementTypeSet;
         Markable<int> m_overrideLineNumber;
         unsigned m_parametersStartOffset { 0 };
         WriteBarrierStructureID m_cachedPolyProtoStructureID;

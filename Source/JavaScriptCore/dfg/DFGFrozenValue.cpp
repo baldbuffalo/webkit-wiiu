@@ -31,7 +31,7 @@
 #include "DFGLazyJSValue.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 FrozenValue* FrozenValue::emptySingleton()
 {
@@ -39,9 +39,9 @@ FrozenValue* FrozenValue::emptySingleton()
     return &empty;
 }
 
-String FrozenValue::tryGetString(Graph& graph)
+String FrozenValue::tryGetString()
 {
-    return LazyJSValue(this).tryGetString(graph);
+    return LazyJSValue(this).tryGetString();
 }
 
 void FrozenValue::dumpInContext(PrintStream& out, DumpContext* context) const
@@ -56,6 +56,6 @@ void FrozenValue::dump(PrintStream& out) const
     dumpInContext(out, nullptr);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

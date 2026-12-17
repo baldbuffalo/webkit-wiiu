@@ -33,13 +33,13 @@
 namespace WebKit {
 using namespace WebCore;
 
-Ref<UserMediaPermissionRequestProxy> UserMediaPermissionRequestProxy::create(UserMediaPermissionRequestManagerProxy& manager, std::optional<UserMediaRequestIdentifier> userMediaID, FrameIdentifier mainFrameID, FrameInfoData&& frameInfo, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, Vector<CaptureDevice>&& audioDevices, Vector<CaptureDevice>&& videoDevices, MediaStreamRequest&& request, CompletionHandler<void(bool)>&& decisionCompletionHandler)
+Ref<UserMediaPermissionRequestProxy> UserMediaPermissionRequestProxy::create(UserMediaPermissionRequestManagerProxy& manager, std::optional<UserMediaRequestIdentifier> userMediaID, FrameIdentifier mainFrameID, FrameInfoData&& frameInfo, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, Vector<CaptureDevice>&& audioDevices, Vector<CaptureDevice>&& videoDevices, MediaStreamRequest&& request, CompletionHandler<void(bool)>&& decisionCompletionHandler, Kind kind)
 {
-    return adoptRef(*new UserMediaPermissionRequestProxyCocoa(manager, userMediaID, mainFrameID, WTF::move(frameInfo), WTF::move(userMediaDocumentOrigin), WTF::move(topLevelDocumentOrigin), WTF::move(audioDevices), WTF::move(videoDevices), WTF::move(request), WTF::move(decisionCompletionHandler)));
+    return adoptRef(*new UserMediaPermissionRequestProxyCocoa(manager, userMediaID, mainFrameID, WTF::move(frameInfo), WTF::move(userMediaDocumentOrigin), WTF::move(topLevelDocumentOrigin), WTF::move(audioDevices), WTF::move(videoDevices), WTF::move(request), WTF::move(decisionCompletionHandler), kind));
 }
 
-UserMediaPermissionRequestProxyCocoa::UserMediaPermissionRequestProxyCocoa(UserMediaPermissionRequestManagerProxy& manager, std::optional<UserMediaRequestIdentifier> userMediaID, FrameIdentifier mainFrameID, FrameInfoData&& frameInfo, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, Vector<CaptureDevice>&& audioDevices, Vector<CaptureDevice>&& videoDevices, MediaStreamRequest&& request, CompletionHandler<void(bool)>&& decisionCompletionHandler)
-    : UserMediaPermissionRequestProxy(manager, userMediaID, mainFrameID, WTF::move(frameInfo), WTF::move(userMediaDocumentOrigin), WTF::move(topLevelDocumentOrigin), WTF::move(audioDevices), WTF::move(videoDevices), WTF::move(request), WTF::move(decisionCompletionHandler))
+UserMediaPermissionRequestProxyCocoa::UserMediaPermissionRequestProxyCocoa(UserMediaPermissionRequestManagerProxy& manager, std::optional<UserMediaRequestIdentifier> userMediaID, FrameIdentifier mainFrameID, FrameInfoData&& frameInfo, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, Vector<CaptureDevice>&& audioDevices, Vector<CaptureDevice>&& videoDevices, MediaStreamRequest&& request, CompletionHandler<void(bool)>&& decisionCompletionHandler, Kind kind)
+    : UserMediaPermissionRequestProxy(manager, userMediaID, mainFrameID, WTF::move(frameInfo), WTF::move(userMediaDocumentOrigin), WTF::move(topLevelDocumentOrigin), WTF::move(audioDevices), WTF::move(videoDevices), WTF::move(request), WTF::move(decisionCompletionHandler), kind)
 {
 }
 
@@ -48,16 +48,40 @@ UserMediaPermissionRequestProxyCocoa::~UserMediaPermissionRequestProxyCocoa() = 
 void UserMediaPermissionRequestProxyCocoa::invalidate()
 {
 #if ENABLE(MEDIA_STREAM)
-    if (m_hasPendingGetDisplayMediaPrompt) {
-        if (RefPtr page = manager()->page()) {
-            page->setIsPromptingForGetDisplayMedia({ });
-            DisplayCaptureSessionManager::singleton().cancelGetDisplayMediaPrompt(*page);
-        }
-        m_hasPendingGetDisplayMediaPrompt = false;
+    bool hadPendingGetDisplayMediaPrompt = std::exchange(m_hasPendingGetDisplayMediaPrompt, false);
+    RefPtr manager = this->manager();
+    RefPtr page = hadPendingGetDisplayMediaPrompt && manager ? manager->page() : nullptr;
+#endif
+
+    // Cancelling the prompt may synchronously answer this request, so make it no longer be pending now.
+    UserMediaPermissionRequestProxy::invalidate();
+
+#if ENABLE(MEDIA_STREAM)
+    if (page) {
+        page->setIsPromptingForGetDisplayMedia({ });
+        DisplayCaptureSessionManager::singleton().cancelGetDisplayMediaPrompt(*page);
     }
 #endif
-    UserMediaPermissionRequestProxy::invalidate();
 }
+
+#if ENABLE(MEDIA_STREAM)
+NODELETE static WebCore::MediaProducerMediaStateFlags promptingForGetDisplayMediaFlags(UserMediaDisplayCapturePromptType promptType)
+{
+    switch (promptType) {
+    case UserMediaDisplayCapturePromptType::Window:
+    case UserMediaDisplayCapturePromptType::Tab:
+        // FIXME: Consider adding IsPromptingForTabCapture or IsPromptingForDisplayCapture
+        return WebCore::MediaProducerMediaState::IsPromptingForWindowCapture;
+    case UserMediaDisplayCapturePromptType::Screen:
+        return WebCore::MediaProducerMediaState::IsPromptingForScreenCapture;
+    case UserMediaDisplayCapturePromptType::WindowOrScreen:
+    case UserMediaDisplayCapturePromptType::UserChoose:
+        return { WebCore::MediaProducerMediaState::IsPromptingForWindowCapture, WebCore::MediaProducerMediaState::IsPromptingForScreenCapture };
+    }
+    ASSERT_NOT_REACHED();
+    return { };
+}
+#endif
 
 void UserMediaPermissionRequestProxyCocoa::promptForGetDisplayMedia(UserMediaDisplayCapturePromptType promptType)
 {
@@ -69,23 +93,10 @@ void UserMediaPermissionRequestProxyCocoa::promptForGetDisplayMedia(UserMediaDis
     if (!page)
         return;
 
-    WebCore::MediaProducerMediaStateFlags promptFlags;
-    switch (promptType) {
-    case UserMediaDisplayCapturePromptType::Window:
-        promptFlags.add(WebCore::MediaProducerMediaState::IsPromptingForWindowCapture);
-        break;
-    case UserMediaDisplayCapturePromptType::Screen:
-        promptFlags.add(WebCore::MediaProducerMediaState::IsPromptingForScreenCapture);
-        break;
-    case UserMediaDisplayCapturePromptType::UserChoose:
-        promptFlags.add({ WebCore::MediaProducerMediaState::IsPromptingForWindowCapture, WebCore::MediaProducerMediaState::IsPromptingForScreenCapture });
-        break;
-    }
-
-    page->setIsPromptingForGetDisplayMedia(promptFlags);
+    page->setIsPromptingForGetDisplayMedia(promptingForGetDisplayMediaFlags(promptType));
 
     m_hasPendingGetDisplayMediaPrompt = true;
-    DisplayCaptureSessionManager::singleton().promptForGetDisplayMedia(promptType, *page, topLevelDocumentSecurityOrigin().data(), [protectedThis = Ref { *this }, page = WTF::move(page)](std::optional<CaptureDevice> device) mutable {
+    DisplayCaptureSessionManager::singleton().promptForGetDisplayMedia(*this, promptType, *page, topLevelDocumentSecurityOrigin().data(), [protectedThis = Ref { *this }, page = WTF::move(page)](std::optional<CaptureDevice> device) mutable {
 
         protectedThis->m_hasPendingGetDisplayMediaPrompt = false;
 
@@ -102,6 +113,29 @@ void UserMediaPermissionRequestProxyCocoa::promptForGetDisplayMedia(UserMediaDis
     ASSERT_NOT_REACHED();
 #endif
 }
+
+#if ENABLE(MEDIA_STREAM)
+void UserMediaPermissionRequestProxyCocoa::showScreenCapturePermissionPrompt(CompletionHandler<void(std::optional<UserMediaDisplayCapturePromptType>)>&& completionHandler)
+{
+    RefPtr manager = this->manager();
+    RefPtr page = manager ? manager->page() : nullptr;
+    if (!page) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    page->setIsPromptingForGetDisplayMedia(promptingForGetDisplayMediaFlags(UserMediaDisplayCapturePromptType::UserChoose));
+
+    m_hasPendingGetDisplayMediaPrompt = true;
+    DisplayCaptureSessionManager::singleton().showScreenCapturePermissionPrompt(*this, *page, [protectedThis = Ref { *this }, page = WTF::move(page), completionHandler = WTF::move(completionHandler)](auto promptType) mutable {
+        // The prompting state is cleared here and set again when the application answers with a prompt decision.
+        if (std::exchange(protectedThis->m_hasPendingGetDisplayMediaPrompt, false))
+            page->setIsPromptingForGetDisplayMedia({ });
+
+        completionHandler(promptType);
+    });
+}
+#endif
 
 bool UserMediaPermissionRequestProxyCocoa::canRequestDisplayCapturePermission()
 {

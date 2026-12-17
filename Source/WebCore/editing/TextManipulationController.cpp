@@ -29,12 +29,12 @@
 #include "AXObjectCacheInlines.h"
 #include "AccessibilityObject.h"
 #include "CharacterData.h"
+#include "CommonAtomStrings.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentView.h"
 #include "EditingInlines.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementRareData.h"
-#include "EventLoop.h"
 #include "FontCascadeInlines.h"
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLBRElement.h"
@@ -53,12 +53,14 @@
 #include "ScriptDisallowedScope.h"
 #include "ShadowRoot.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "TaskSource.h"
 #include "Text.h"
 #include "TextIterator.h"
 #include "TextManipulationItem.h"
 #include "UnicodeHelpers.h"
 #include "VisibleUnits.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -118,11 +120,10 @@ public:
 
     std::optional<Type> typeForElement(Element& element)
     {
-        auto it = m_cache.find(element);
-        if (it != m_cache.end())
-            return it->value;
+        if (auto type = m_cache.getOptional(element))
+            return *type;
 
-        for (auto& rule : m_rules) {
+        for (auto& rule : borrow(m_rules)) {
             if (rule.match(element))
                 return rule.type;
         }
@@ -153,17 +154,17 @@ void TextManipulationController::startObservingParagraphs(ManipulationItemCallba
     flushPendingItemsForCallback();
 }
 
-static bool LEGACY_NODELETE isInPrivateUseArea(char16_t character)
+NODELETE static bool isInPrivateUseArea(char16_t character)
 {
     return 0xE000 <= character && character <= 0xF8FF;
 }
 
-static bool LEGACY_NODELETE isTokenDelimiter(char16_t character)
+NODELETE static bool isTokenDelimiter(char16_t character)
 {
     return isHTMLLineBreak(character) || isInPrivateUseArea(character);
 }
 
-static bool LEGACY_NODELETE isNotSpace(char16_t character)
+NODELETE static bool isNotSpace(char16_t character)
 {
     if (character == noBreakSpace)
         return false;
@@ -212,7 +213,7 @@ public:
         return content;
     }
 
-    bool LEGACY_NODELETE atEnd() const { return !m_text && m_node == m_pastEndNode; }
+    NODELETE bool atEnd() const { return !m_text && m_node == m_pastEndNode; }
 
 private:
     bool shouldAdvanceIteratorPastCurrentNode() const
@@ -270,7 +271,7 @@ private:
     std::optional<Vector<String>> m_text;
 };
 
-static bool LEGACY_NODELETE shouldExtractValueForTextManipulation(const HTMLInputElement& input)
+NODELETE static bool shouldExtractValueForTextManipulation(const HTMLInputElement& input)
 {
     // FIXME: Consider using `type()` instead of checking the attribute, so that plain text fields
     // with and without an explicit `type="text"` behave consistently.
@@ -280,7 +281,7 @@ static bool LEGACY_NODELETE shouldExtractValueForTextManipulation(const HTMLInpu
     return input.isTextButton();
 }
 
-static bool LEGACY_NODELETE isAttributeForTextManipulation(const QualifiedName& nameToCheck)
+NODELETE static bool isAttributeForTextManipulation(const QualifiedName& nameToCheck)
 {
     using namespace HTMLNames;
     static const std::array attributeNames {
@@ -299,7 +300,7 @@ static bool LEGACY_NODELETE isAttributeForTextManipulation(const QualifiedName& 
     return false;
 }
 
-static bool LEGACY_NODELETE canPerformTextManipulationByReplacingEntireTextContent(const Element& element)
+NODELETE static bool canPerformTextManipulationByReplacingEntireTextContent(const Element& element)
 {
     return element.hasTagName(HTMLNames::titleTag) || element.hasTagName(HTMLNames::optionTag);
 }
@@ -373,7 +374,7 @@ static bool isEnclosingItemBoundaryElement(const Element& element)
     return false;
 }
 
-static bool LEGACY_NODELETE shouldIgnoreNodeInTextField(const Node& node)
+NODELETE static bool shouldIgnoreNodeInTextField(const Node& node)
 {
     auto* input = dynamicDowncast<HTMLInputElement>(node.shadowHost());
     if (!input)
@@ -385,7 +386,7 @@ static bool LEGACY_NODELETE shouldIgnoreNodeInTextField(const Node& node)
 TextManipulationController::ManipulationUnit TextManipulationController::createUnit(const Vector<String>& text, Node& textNode)
 {
     ManipulationUnit unit = { textNode, { } };
-    for (auto& textEntry : text) {
+    for (auto& textEntry : borrow(text)) {
         if (!textEntry.isNull())
             parse(unit, textEntry, textNode);
         else {
@@ -403,14 +404,13 @@ bool TextManipulationController::shouldExcludeNodeBasedOnStyle(const Node& node)
     if (!style)
         return false;
 
-    Ref font = protect(style->fontCascade())->primaryFont();
+    Ref font = style->fontCascade().primaryFont();
     auto familyName = font->platformData().familyName();
     if (familyName.isEmpty())
         return false;
 
-    auto iter = m_cachedFontFamilyExclusionResults.find(familyName);
-    if (iter != m_cachedFontFamilyExclusionResults.end())
-        return iter->value;
+    if (auto cachedResult = m_cachedFontFamilyExclusionResults.getOptional(familyName))
+        return *cachedResult;
 
     // FIXME: We should reconsider whether a node should be excluded if the primary font
     // used to render the node changes, since this "icon font" heuristic may return a
@@ -616,7 +616,7 @@ void TextManipulationController::scheduleObservationUpdate()
 
     m_didScheduleObservationUpdate = true;
 
-    protect(protect(m_document)->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
+    protect(m_document)->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
         CheckedPtr controller = weakThis.get();
         if (!controller)
             return;
@@ -716,8 +716,9 @@ TextManipulationController::ManipulationResult TextManipulationController::compl
     Vector<ManipulationFailure> failures;
     Vector<uint64_t> succeededIndexes;
     NodeSet containersWithoutVisualOverflowBeforeReplacement;
+    Borrow borrowedCompletionItems = completionItems;
     for (unsigned i = 0; i < completionItems.size(); ++i) {
-        auto& itemToComplete = completionItems[i];
+        auto& itemToComplete = borrowedCompletionItems[i];
         auto frameID = itemToComplete.frameID;
         if (!frameID)
             continue;
@@ -732,17 +733,13 @@ TextManipulationController::ManipulationResult TextManipulationController::compl
             continue;
         }
 
-        auto itemDataIterator = m_items.find(*itemID);
-        if (itemDataIterator == m_items.end()) {
+        auto itemData = m_items.takeOptional(*itemID);
+        if (!itemData) {
             failures.append(ManipulationFailure { *frameID, itemID, i, ManipulationFailure::Type::InvalidItem });
             continue;
         }
 
-        ManipulationItemData itemData;
-        std::exchange(itemData, itemDataIterator->value);
-        m_items.remove(itemDataIterator);
-
-        if (auto failureOrNullopt = replace(itemData, itemToComplete.tokens, containersWithoutVisualOverflowBeforeReplacement)) {
+        if (auto failureOrNullopt = replace(*itemData, itemToComplete.tokens, containersWithoutVisualOverflowBeforeReplacement)) {
             failures.append(ManipulationFailure { *frameID, itemID, i, *failureOrNullopt });
             continue;
         }
@@ -842,7 +839,7 @@ static void updateEnclosingBlockDirectionAfterReplacement(Node& replacedContentC
     if (!renderer || renderer->writingMode().bidiDirection() == *newDirection)
         return;
 
-    block->setAttribute(HTMLNames::dirAttr, *newDirection == TextDirection::RTL ? "rtl"_s : "ltr"_s);
+    block->setAttribute(HTMLNames::dirAttr, *newDirection == TextDirection::RTL ? rtlAtom() : ltrAtom());
 }
 
 auto TextManipulationController::replace(const ManipulationItemData& item, const Vector<TextManipulationToken>& replacementTokens, NodeSet& containersWithoutVisualOverflowBeforeReplacement) -> std::optional<ManipulationFailure::Type>
@@ -890,6 +887,7 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
     RefPtr<Node> lastChildOfCommonAncestorInRange;
     NodeSet nodesToRemove;
     
+    Borrow borrowedItemTokens = item.tokens;
     for (ParagraphContentIterator iterator { item.start, item.end }; !iterator.atEnd(); iterator.advance()) {
         auto content = iterator.currentContent();
         ASSERT(content.node);
@@ -909,18 +907,18 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
             if (currentTokenIndex >= item.tokens.size())
                 return ManipulationFailure::Type::ContentChanged;
 
-            tokensInCurrentNode.append(item.tokens[currentTokenIndex]);
+            tokensInCurrentNode.append(borrowedItemTokens[currentTokenIndex]);
         } else
             tokensInCurrentNode = createUnit(content.text, protect(*content.node)).tokens;
 
         bool isNodeIncluded = std::ranges::any_of(tokensInCurrentNode, [](auto& token) {
             return !token.isExcluded;
         });
-        for (auto& token : tokensInCurrentNode) {
+        for (auto& token : borrow(tokensInCurrentNode)) {
             if (currentTokenIndex >= item.tokens.size())
                 return ManipulationFailure::Type::ContentChanged;
 
-            auto& currentToken = item.tokens[currentTokenIndex++];
+            auto& currentToken = borrowedItemTokens[currentTokenIndex++];
             bool isContentUnchanged = StringView(currentToken.content).trim(deprecatedIsSpaceOrNewline) == StringView(token.content).trim(deprecatedIsSpaceOrNewline);
             if (!content.isReplacedContent && !isContentUnchanged)
                 return ManipulationFailure::Type::ContentChanged;
@@ -968,10 +966,12 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
         return { node, node };
     });
 
+    Borrow borrowedReplacementTokens = replacementTokens;
     for (size_t index = 0; index < replacementTokens.size(); ++index) {
-        auto& replacementToken = replacementTokens[index];
-        auto it = tokenExchangeMap.find(replacementToken.identifier);
-        if (it == tokenExchangeMap.end())
+        auto& replacementToken = borrowedReplacementTokens[index];
+        Borrow borrowedTokenExchangeMap { tokenExchangeMap };
+        auto it = borrowedTokenExchangeMap->find(replacementToken.identifier);
+        if (it == borrowedTokenExchangeMap->end())
             return ManipulationFailure::Type::InvalidToken;
 
         auto& exchangeData = it->value;
@@ -1021,7 +1021,7 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
     for (auto& node : nodesToRemove)
         node->remove();
 
-    for (auto& insertion : insertions) {
+    for (auto& insertion : borrow(insertions)) {
         RefPtr parentContainer = insertion.parentIfDifferentFromCommonAncestor;
         if (!parentContainer) {
             parentContainer = commonAncestor;
@@ -1040,7 +1040,7 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
 
     if (commonAncestor) {
         StringBuilder replacementText;
-        for (auto& token : replacementTokens) {
+        for (auto& token : borrowedReplacementTokens) {
             if (token.content.isNull())
                 continue;
             if (!replacementText.isEmpty())

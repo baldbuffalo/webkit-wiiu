@@ -20,15 +20,15 @@ async function main() {
         getRequestDataToSerialize: {
             variantType: 'WebCore::ResourceRequest::RequestData',
             variant: {
-                m_url: { string: 'file:///private/etc/hosts' },
-                m_firstPartyForCookies: { string: 'file:///private/etc/hosts' },
+                m_url: { stringCopy: 'file:///private/etc/hosts' },
+                m_firstPartyForCookies: { stringCopy: 'file:///private/etc/hosts' },
                 m_timeoutInterval: 60.0,
                 m_httpMethod: 'GET',
                 m_httpHeaderFields: { commonHeaders: [], uncommonHeaders: [] },
                 m_responseContentDispositionEncodingFallbackArray: [],
                 m_cachePolicy: 0,
                 m_sameSiteDisposition: 1,
-                m_priority: 2,
+                m_internalPriority: 2,
                 m_requester: 0,
                 m_allowCookies: true,
                 m_isTopSite: true,

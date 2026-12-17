@@ -88,7 +88,7 @@ storage/websql/sql-error-codes.html [ Failure ]
 # <rdar://problem/52689856> storage/websql/test-authorizer.html is failing
 storage/websql/test-authorizer.html [ Failure ]
 # <rdar://problem/11187491> storage/websql/quota-tracking.html is failing on Mountain Lion
-storage/websql/quota-tracking.html
+storage/websql/quota-tracking.html [ Skip ]
 # rdar://problem/26478296
 svg/hixie/text/003.html [ Pass Failure ]
 # <rdar://problem/42627562>
@@ -145,7 +145,6 @@ webkit.org/b/260280 fullscreen/fullscreen-no-scrollbars-on-ancestor-root.html [ 
 webkit.org/b/290442 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/text/canvas.2d.fillText.html [ ImageOnlyFailure ]
 webkit.org/b/215773 http/tests/websocket/tests/hybi/client-close-2.html [ Pass Failure ]
 webkit.org/b/288827 http/wpt/webaudio/audioworklet-addModule-cors.sub.https.html [ Failure Pass ]
-webkit.org/b/132766 fast/hidpi/filters-reference.html [ ImageOnlyFailure ]
 webkit.org/b/298211 accessibility/mac/media-query-values-change.html [ Skip ]
 webkit.org/b/298211 accessibility/mac/increase-contrast-system-color-changes.html [ Skip ]
 webkit.org/b/298748 css3/text-decoration/text-decoration-line-grammar-error-1.html [ Skip ]
@@ -527,6 +526,9 @@ fast/repaint/align-content-center-in-composited-layer.html [ Skip ]
 fast/repaint/layer-repaint-with-layout-delta-1.html [ Skip ]
 fast/repaint/layer-repaint-with-layout-delta-2.html [ Skip ]
 
+# DumpRenderTree ignores the second argument of setGeolocationPermission, so the grant stays precise and the position is not coarsened.
+webkit.org/b/335529 http/tests/geolocation/approximate-grant-ui-process-coarsens.html [ Skip ]
+
 # rdar://182904432 ([macOS 27 wk1] 2 loader/navigation-policy/should-open-external-urls/user-gesture tests are constant TEXT failures)
 [ GoldenGate ] loader/navigation-policy/should-open-external-urls/user-gesture-target-blank-without-flag.html [ Skip ]
 [ GoldenGate ] loader/navigation-policy/should-open-external-urls/user-gesture-window-open-with-flag.html [ Skip ]
@@ -560,3 +562,10 @@ fast/repaint/layer-repaint-with-layout-delta-2.html [ Skip ]
 # rdar://183069235 ([macOS 27 wk1] fast/dom/HTMLElement/attr-dir-invalid.html: the platform/mac [ GoldenGate ] entry overrides fast [ Skip ] on wk1)
 # Keep it skipped on wk1 (OS skips all of fast/ on WebKit1); the entry is for WebKit2.
 [ GoldenGate ] fast/dom/HTMLElement/attr-dir-invalid.html [ Skip ]
+
+# Requires the GPU process to host the video layer.
+media/media-source/media-source-real-video-layer-size-after-leaving-viewport.html [ Skip ]
+
+webkit.org/b/158420 http/tests/navigation/redirect-to-fragment2.html [ Failure ]
+
+webkit.org/b/336317 [ Sequoia ] fast/lists/drag-into-marker.html [ Failure ]

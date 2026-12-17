@@ -99,7 +99,7 @@ protected:
     public:
         static Ref<Shared> create(T&& obj) { return adoptRef(*new Shared(WTF::move(obj))); }
 
-        T& get() { return m_obj; };
+        T& get() LIFETIME_BOUND { return m_obj; };
     private:
         Shared(T&& obj)
             : m_obj(WTF::move(obj))
@@ -109,8 +109,8 @@ protected:
     };
     using SharedDispatcher = Shared<TrackPrivateBaseClient::Dispatcher>;
 
-    bool LEGACY_NODELETE hasClients() const;
-    bool LEGACY_NODELETE hasOneClient() const;
+    NODELETE bool hasClients() const;
+    NODELETE bool hasOneClient() const;
     mutable Lock m_lock;
     using ClientRecord = std::tuple<RefPtr<SharedDispatcher>, WeakPtr<TrackPrivateBaseClient>, bool /* is main thread */>;
     Vector<ClientRecord> m_clients WTF_GUARDED_BY_LOCK(m_lock);

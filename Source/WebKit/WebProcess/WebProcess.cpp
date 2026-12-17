@@ -58,6 +58,7 @@
 #include "WebCacheStorageProvider.h"
 #include "WebChromeClient.h"
 #include "WebCookieJar.h"
+#include "WebExtensionMatchPattern.h"
 #include "WebFileSystemStorageConnection.h"
 #include "WebFrame.h"
 #include "WebFrameMessages.h"
@@ -106,6 +107,7 @@
 #include "WebsiteData.h"
 #include "WebsiteDataStoreParameters.h"
 #include "WebsiteDataType.h"
+#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/JSLock.h>
 #include <JavaScriptCore/MemoryStatistics.h>
 #include <JavaScriptCore/WasmFaultSignalHandler.h>
@@ -145,12 +147,12 @@
 #include <WebCore/PlatformMediaSession.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/ProcessWarming.h>
+#include <WebCore/QuirkTable.h>
 #include <WebCore/Quirks.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/RemoteCommandListener.h>
 #include <WebCore/RenderTreeAsText.h>
 #include <WebCore/ResourceLoadStatistics.h>
-#include <WebCore/RuntimeQuirkTable.h>
 #include <WebCore/ScriptController.h>
 #include <WebCore/ScriptExecutionContext.h>
 #include <WebCore/SecurityOrigin.h>
@@ -161,6 +163,7 @@
 #include <WebCore/StorageNamespaceProvider.h>
 #include <WebCore/ThirdPartyCookieBlockingMode.h>
 #include <WebCore/UserGestureIndicator.h>
+#include <WebCore/VideoDecoder.h>
 #include <WebCore/WebKitJSHandle.h>
 #include <WebCore/WorkerGlobalScope.h>
 #include <algorithm>
@@ -177,6 +180,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URLParser.h>
 #include <wtf/WTFProcess.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/TextStream.h>
 
@@ -253,6 +257,10 @@
 #if PLATFORM(COCOA)
 #include <WebCore/SystemBattery.h>
 #include <WebCore/VP9UtilitiesCocoa.h>
+#endif
+
+#if HAVE(LOCKDOWN_MODE_PDF_ADDITIONS)
+#include <pal/spi/cg/CoreGraphicsSPI.h>
 #endif
 
 #if OS(LINUX)
@@ -340,18 +348,18 @@ WebProcess& WebProcess::singleton()
     return process.get().get();
 }
 
-WebNotificationManager& WebProcess::notificationManager()
+WebNotificationManager& WebProcess::notificationManager() LIFETIME_BOUND
 {
     return *supplement<WebNotificationManager>();
 }
 
-WebGeolocationManager& WebProcess::geolocationManager()
+WebGeolocationManager& WebProcess::geolocationManager() LIFETIME_BOUND
 {
     return *supplement<WebGeolocationManager>();
 }
 
 #if ENABLE(MEDIA_STREAM)
-UserMediaCaptureManager& WebProcess::userMediaCaptureManager()
+UserMediaCaptureManager& WebProcess::userMediaCaptureManager() LIFETIME_BOUND
 {
     return *supplement<UserMediaCaptureManager>();
 }
@@ -442,6 +450,11 @@ WebProcess::~WebProcess()
     ASSERT_NOT_REACHED();
 }
 
+const IPC::MessageTable& WebProcess::messageTable() const
+{
+    return IPC::completeMessageTable();
+}
+
 void WebProcess::initializeProcess(const AuxiliaryProcessInitializationParameters& parameters)
 {
     m_isLockdownModeEnabled = parameters.extraInitializationData.get<HashTranslatorASCIILiteral>("enable-lockdown-mode"_s) == "1"_s;
@@ -459,6 +472,8 @@ void WebProcess::initializeProcess(const AuxiliaryProcessInitializationParameter
 
     platformInitializeProcess(parameters);
     updateCPULimit();
+
+    Inspector::IdentifiersFactory::setIdentifierPrefix(String::number(parameters.processIdentifier->toUInt64()));
 }
 
 void WebProcess::initializeConnection(IPC::Connection* connection)
@@ -491,7 +506,7 @@ void WebProcess::initializeConnection(IPC::Connection* connection)
     protect(m_wasmDebuggerDispatcher)->initializeConnection(*connection);
 #endif
 
-    for (auto& supplement : m_supplements.values())
+    for (auto& supplement : borrow(m_supplements).values())
         supplement->initializeConnection(connection);
 }
 
@@ -510,6 +525,8 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
     completionHandler(ProcessIdentity { ProcessIdentity::CurrentProcess });
 
     ASSERT(m_pageMap.isEmpty());
+
+    m_isPrintProcess = parameters.isPrintProcess;
 
     if (parameters.websiteDataStoreParameters)
         setWebsiteDataStoreParameters(WTF::move(*parameters.websiteDataStoreParameters));
@@ -547,23 +564,24 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
                 GarbageCollectionController::singleton().dumpHeap();
 
 #if PLATFORM(COCOA)
-            // If this is a process we keep around for performance, kill it on memory pressure instead of trying to free up its memory.
+            // Ask the UI process to terminate a process kept around for performance, then free its memory in case the UI process keeps it.
             if (m_allowExitOnMemoryPressure && isProcessBeingCachedForPerformance()) {
                 if (m_processType == ProcessType::CachedWebContent)
-                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Cached WebProcess is exiting due to memory pressure");
+                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Cached WebProcess is ready to exit due to memory pressure");
                 else if (m_processType == ProcessType::PrewarmedWebContent)
-                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Prewarmed WebProcess is exiting due to memory pressure");
+                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Prewarmed WebProcess is ready to exit due to memory pressure");
+                else if (m_pageMap.isEmpty())
+                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: WebProcess with no pages is ready to exit due to memory pressure");
                 else
-                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Suspended WebProcess is exiting due to memory pressure");
-                stopRunLoop();
-                return;
+                    WEBPROCESS_RELEASE_LOG(Process, "initializeWebProcess: Suspended WebProcess is ready to exit due to memory pressure");
+                protect(parentProcessConnection())->send(Messages::WebProcessProxy::ProcessIsReadyToExit(), 0);
             }
 #endif
 
             auto maintainBackForwardCache = m_allowExitOnMemoryPressure ? WebCore::MaintainBackForwardCache::No : WebCore::MaintainBackForwardCache::Yes;
             auto maintainMemoryCache = (m_allowExitOnMemoryPressure || !m_hasSuspendedPageProxy) ? WebCore::MaintainMemoryCache::No : WebCore::MaintainMemoryCache::Yes;
             WebCore::releaseMemory(critical, synchronous, maintainBackForwardCache, maintainMemoryCache);
-            for (auto& page : m_pageMap.values())
+            for (auto& page : borrow(m_pageMap).values())
                 page->releaseMemory(critical);
         });
 #if ENABLE(PERIODIC_MEMORY_MONITOR)
@@ -608,7 +626,7 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
 
 #if !RELEASE_LOG_DISABLED
     PAL::registerNotifyCallback("com.apple.WebKit.logPageState"_s, [this, protectedThis = Ref { *this }] {
-        for (auto& page : m_pageMap.values()) {
+        for (auto& page : borrow(m_pageMap).values()) {
             int64_t loadCommitTime = 0;
 #if USE(OS_STATE)
             loadCommitTime = static_cast<int64_t>(page->loadCommitTime().secondsSinceEpoch().seconds());
@@ -617,7 +635,7 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
             WTF::TextStream activityStateStream(WTF::TextStream::LineMode::SingleLine);
             activityStateStream << page->activityState();
 
-            RELEASE_LOG(ActivityState, "WebPage %p - load_time: %" PRId64 ", visible: %d, throttleable: %d , suspended: %d , websam_state: %" PUBLIC_LOG_STRING ", activity_state: %" PUBLIC_LOG_STRING ", url: %" PRIVATE_LOG_STRING, page.ptr(), loadCommitTime, page->isVisible(), page->isThrottleable(), page->isSuspended(), MemoryPressureHandler::processStateDescription().characters(), activityStateStream.release().utf8(), page->mainWebFrame().url().string().utf8());
+            RELEASE_LOG(ActivityState, "WebPage %p - load_time: %" PRId64 ", visible: %d, throttleable: %d , suspended: %d , websam_state: %" PUBLIC_LOG_STRING ", activity_state: %" PUBLIC_LOG_STRING ", url: %" PRIVATE_LOG_STRING, page.ptr(), loadCommitTime, page->isVisible(), page->isThrottleable(), page->isSuspended(), MemoryPressureHandler::processStateDescription(), activityStateStream.release(), page->mainWebFrame().url());
         }
     });
 #endif
@@ -636,10 +654,10 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
         if (RefPtr injectedBundle = InjectedBundle::create(parameters, transformHandlesToObjects(protect(parameters.initializationUserData.object()).get())))
             lazyInitialize(m_injectedBundle, injectedBundle.releaseNonNull());
         else
-            WEBPROCESS_RELEASE_LOG_ERROR(Process, "Failed to create injected bundle for path [%" PUBLIC_LOG_STRING "]; bundle plug-in callbacks will not fire for any WebPage in this process", parameters.injectedBundlePath.utf8());
+            WEBPROCESS_RELEASE_LOG_ERROR(Process, "Failed to create injected bundle for path [%" PUBLIC_LOG_STRING "]; bundle plug-in callbacks will not fire for any WebPage in this process", parameters.injectedBundlePath);
     }
 
-    for (auto& supplement : m_supplements.values())
+    for (auto& supplement : borrow(m_supplements).values())
         supplement->initialize(parameters);
 #if ENABLE(GPU_PROCESS) && ENABLE(VIDEO)
     protect(remoteMediaPlayerManager())->initialize(parameters);
@@ -849,12 +867,13 @@ void WebProcess::setWebsiteDataStoreParameters(WebProcessDataStoreParameters&& p
 
     m_mediaKeysStorageDirectory = parameters.mediaKeyStorageDirectory;
     m_mediaKeysStorageSalt = parameters.mediaKeysStorageSalt;
-    for (auto& supplement : m_supplements.values())
+    for (auto& supplement : borrow(m_supplements).values())
         supplement->setWebsiteDataStore(parameters);
 
     platformSetWebsiteDataStoreParameters(WTF::move(parameters));
-    
-    ensureNetworkProcessConnection();
+
+    if (!m_isPrintProcess)
+        ensureNetworkProcessConnection();
 
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     setOptInCookiePartitioningEnabled(parameters.isOptInCookiePartitioningEnabled);
@@ -886,7 +905,7 @@ void WebProcess::updateIsBroadcastChannelEnabled()
 #if USE(AUDIO_SESSION)
 void WebProcess::remoteAudioSessionConfigurationChanged(const RemoteAudioSessionConfiguration& configuration)
 {
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         RefPtr manager = page->mediaSessionManagerIfExists();
         if (!manager)
             continue;
@@ -1096,18 +1115,33 @@ void WebProcess::createWebPage(PageIdentifier pageID, WebPageCreationParameters&
 
     // Read before the parameters are moved from.
     auto accessibilityMode = parameters.accessibilityMode;
+#if ENABLE(WEBDRIVER_BIDI)
+    bool isProcessSwap = parameters.isProcessSwap;
+    if (auto pendingScripts = m_pendingBidiPreloadScripts.take(pageID); pendingScripts.revision > parameters.bidiPreloadScripts.revision)
+        parameters.bidiPreloadScripts = WTF::move(pendingScripts);
+#endif
 
-    auto addResult = m_pageMap.ensure(pageID, [&] {
+    bool isNewEntry = false;
+    Ref page = m_pageMap.ensure(pageID, [&] {
+        isNewEntry = true;
         return WebPage::create(pageID, WTF::move(parameters));
-    });
-    Ref page { addResult.iterator->value };
+    }).iterator->value;
 
     // It is necessary to check for page existence here since during a window.open() (or targeted
     // link) the WebPage gets created both in the synchronous handler and through the normal way.
-    if (addResult.isNewEntry) {
+    if (isNewEntry) {
+#if ENABLE(WEBDRIVER_BIDI)
+        // An injected-bundle callback can receive an update during WebPage::create().
+        if (auto pendingScripts = m_pendingBidiPreloadScripts.take(pageID); pendingScripts.revision)
+            page->setBidiPreloadScripts(WTF::move(pendingScripts));
+#endif
         page->setHiddenPageDOMTimerThrottlingIncreaseLimit(m_hiddenPageDOMTimerThrottlingIncreaseLimit);
 
+        // User style sheets delivered in the creation parameters could not be injected while the WebPage was being constructed.
+        page->injectUserStyleSheetsScopedToThisPage();
+
 #if ENABLE(GPU_PROCESS)
+        assertIsMainRunLoop();
         if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
             page->gpuProcessConnectionDidBecomeAvailable(*gpuProcessConnection);
 #endif
@@ -1130,12 +1164,45 @@ void WebProcess::createWebPage(PageIdentifier pageID, WebPageCreationParameters&
         m_hasPendingAccessibilityUnsuspension = false;
         accessibilityRelayProcessSuspended(false);
     }
+
+#if ENABLE(WEBDRIVER_BIDI)
+    if (isNewEntry && !isProcessSwap) {
+        if (RefPtr automationSession = automationSessionProxy()) {
+            if (RefPtr frame = page->localMainFrame(); frame && frame->loader().stateMachine().isDisplayingInitialEmptyDocument())
+                automationSession->runPreloadScriptsForFrame(page->mainWebFrame());
+        }
+    }
+#endif
 }
 
 Awaitable<unsigned> WebProcess::countWebPagesForTesting()
 {
     co_return m_pageMap.size();
 }
+
+#if ENABLE(WEBDRIVER_BIDI)
+void WebProcess::setBidiPreloadScripts(PageIdentifier pageID, BidiPreloadScripts&& scripts, CompletionHandler<void()>&& completionHandler)
+{
+    if (RefPtr page = webPage(pageID))
+        page->setBidiPreloadScripts(WTF::move(scripts));
+    else {
+        // An update can dispatch while an alert is holding CreateWebPage in the normal queue.
+        auto& pendingScripts = m_pendingBidiPreloadScripts.add(pageID, BidiPreloadScripts { }).iterator->value;
+        if (scripts.revision > pendingScripts.revision)
+            pendingScripts = WTF::move(scripts);
+    }
+    completionHandler();
+}
+
+void WebProcess::clearBidiPreloadScripts(const String& sessionIdentifier)
+{
+    m_pendingBidiPreloadScripts.removeIf([&](const auto& entry) {
+        return entry.value.sessionIdentifier == sessionIdentifier;
+    });
+    for (Ref page : m_pageMap.values())
+        page->clearBidiPreloadScripts(sessionIdentifier);
+}
+#endif
 
 void WebProcess::removeWebPage(PageIdentifier pageID)
 {
@@ -1145,6 +1212,9 @@ void WebProcess::removeWebPage(PageIdentifier pageID)
 
     pageWillLeaveWindow(pageID);
     m_pageMap.remove(pageID);
+#if ENABLE(WEBDRIVER_BIDI)
+    m_pendingBidiPreloadScripts.remove(pageID);
+#endif
 
     enableTermination();
     updateCPULimit();
@@ -1170,7 +1240,7 @@ void WebProcess::terminate()
 #ifndef NDEBUG
     // These are done in an attempt to reduce LEAK output.
     GarbageCollectionController::singleton().garbageCollectNow();
-    FontCache::invalidateAllFontCaches();
+    Page::invalidateAllFontCaches();
     MemoryCache::singleton().setDisabled(true);
 #endif
 
@@ -1208,14 +1278,24 @@ bool WebProcess::filterUnhandledMessage(IPC::Connection&, IPC::Decoder& decoder)
 {
     // Note: due to receiving messages to non-existing IDs, we have to filter the messages.
     // This should be removed once these messages are fixed.
-    LOG_ERROR("Unhandled web process message '%s' (destination: %" PRIu64 " pid: %d)", description(decoder.messageName()).characters(), decoder.destinationID(), static_cast<int>(getCurrentProcessID()));
+    LOG_ERROR("Unhandled web process message '%s' (destination: %" PRIu64 " pid: %d)", description(decoder.messageName()), decoder.destinationID(), static_cast<int>(getCurrentProcessID()));
+    ++m_unhandledMessageCountForTesting;
+    if (m_unhandledMessagesForTesting.size() < maxUnhandledMessagesForTesting)
+        m_unhandledMessagesForTesting.append({ decoder.messageName(), decoder.destinationID() });
     return true;
+}
+
+void WebProcess::getUnhandledMessagesForTesting(CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    completionHandler(m_unhandledMessageCountForTesting, WTF::map(m_unhandledMessagesForTesting, [](auto& message) {
+        return makeString(description(message.first), " destination="_s, message.second);
+    }));
 }
 
 void WebProcess::didClose(IPC::Connection& connection)
 {
 #if ENABLE(VIDEO)
-    FileSystem::markPurgeable(WebCore::HTMLMediaElement::mediaCacheDirectory());
+    FileSystem::markPurgeable(WebCore::HTMLMediaElement::mediaCacheDirectory().impl());
 #endif
     AuxiliaryProcess::didClose(connection);
 }
@@ -1396,7 +1476,7 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
     injectedBundle->setBundleParameters(value);
 }
 
-[[noreturn]] inline void failedToGetNetworkProcessConnection()
+[[noreturn]] inline void failedToGetNetworkProcessConnection(IPC::Error sendSyncError = IPC::Error::NoError)
 {
 #if PLATFORM(GTK) || PLATFORM(WPE)
     // GTK and WPE ports don't exit on send sync message failure.
@@ -1404,8 +1484,14 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
     // Web process is still initializing, so we always want to exit instead of crashing. This can
     // happen when the WebView is created and then destroyed quickly.
     // See https://bugs.webkit.org/show_bug.cgi?id=183348.
+    UNUSED_PARAM(sendSyncError);
     exitProcess(0);
 #else
+    // If the UI process is gone, for example because it exited while this process was still initializing,
+    // exit quietly, as the connection's close handler is about to (see callExit()). Builds with the IPC
+    // testing API get here, because they don't exit in IPC::Connection when a sync message fails.
+    if (sendSyncError == IPC::Error::InvalidConnection || sendSyncError == IPC::Error::CantWaitForSyncReplies)
+        terminateProcess(EXIT_SUCCESS);
     CRASH();
 #endif
 }
@@ -1417,8 +1503,8 @@ static NetworkProcessConnectionInfo getNetworkProcessConnection(IPC::Connection&
         RELEASE_LOG(Process, "getNetworkProcessConnection: Request connection for core identifier %" PRIu64, WebCore::Process::identifier().toUInt64());
         auto sendResult = connection.sendSync(Messages::WebProcessProxy::GetNetworkProcessConnection(), 0, IPC::Timeout::infinity(), IPC::SendSyncOption::MaintainOrderingWithAsyncMessages);
         if (!sendResult.succeeded()) {
-            RELEASE_LOG_ERROR(Process, "getNetworkProcessConnection: Failed to send message or receive invalid message: error %" PUBLIC_LOG_STRING, IPC::errorAsString(sendResult.error()).characters());
-            failedToGetNetworkProcessConnection();
+            RELEASE_LOG_ERROR(Process, "getNetworkProcessConnection: Failed to send message or receive invalid message: error %" PUBLIC_LOG_STRING, IPC::errorAsString(sendResult.error()));
+            failedToGetNetworkProcessConnection(sendResult.error());
         }
         std::tie(connectionInfo) = sendResult.takeReply();
         return !!connectionInfo.connection;
@@ -1439,7 +1525,7 @@ static NetworkProcessConnectionInfo getNetworkProcessConnection(IPC::Connection&
     return connectionInfo;
 }
 
-NetworkProcessConnection& WebProcess::ensureNetworkProcessConnection()
+NetworkProcessConnection& WebProcess::ensureNetworkProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(m_sessionID);
@@ -1482,7 +1568,7 @@ void WebProcess::logDiagnosticMessageForNetworkProcessCrash()
         page = webPage->corePage();
 
     if (!page) {
-        for (auto& webPage : m_pageMap.values()) {
+        for (auto& webPage : borrow(m_pageMap).values()) {
             if (RefPtr corePage = webPage->corePage()) {
                 page = WTF::move(corePage);
                 break;
@@ -1527,7 +1613,7 @@ void WebProcess::networkProcessConnectionClosed(NetworkProcessConnection* connec
         m_libWebRTCNetwork->networkProcessCrashed();
 #endif
 
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         page->stopAllURLSchemeTasks();
 #if ENABLE(APPLE_PAY)
         if (RefPtr paymentCoordinator = page->paymentCoordinator())
@@ -1553,7 +1639,7 @@ void WebProcess::networkProcessConnectionClosed(NetworkProcessConnection* connec
     }
 }
 
-WebFileSystemStorageConnection& WebProcess::fileSystemStorageConnection()
+WebFileSystemStorageConnection& WebProcess::fileSystemStorageConnection() LIFETIME_BOUND
 {
     if (!m_fileSystemStorageConnection)
         m_fileSystemStorageConnection = WebFileSystemStorageConnection::create(Ref { ensureNetworkProcessConnection().connection() });
@@ -1568,9 +1654,13 @@ WebLoaderStrategy& WebProcess::webLoaderStrategy()
 
 #if ENABLE(GPU_PROCESS)
 
-GPUProcessConnection& WebProcess::ensureGPUProcessConnection()
+GPUProcessConnection& WebProcess::ensureGPUProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
+    assertIsMainRunLoop();
+
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection; gpuProcessConnection && !gpuProcessConnection->connection().isValid())
+        gpuProcessConnection->close();
 
     // If we've lost our connection to the GPU process (e.g. it crashed) try to re-establish it.
     if (!m_gpuProcessConnection) {
@@ -1583,26 +1673,43 @@ GPUProcessConnection& WebProcess::ensureGPUProcessConnection()
         if (gpuConnection->ignoreInvalidMessageForTesting())
             gpuConnection->setIgnoreInvalidMessageForTesting();
 #endif
-        m_gpuProcessConnection = GPUProcessConnection::create(WTF::move(gpuConnection));
+        {
+            Locker locker { m_gpuProcessConnectionLock };
+            m_gpuProcessConnection = GPUProcessConnection::create(WTF::move(gpuConnection));
+        }
         protect(parentProcessConnection())->send(Messages::WebProcessProxy::CreateGPUProcessConnection(m_gpuProcessConnection->identifier(),  WTF::move(connectionIdentifiers->client)), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
-        for (auto& page : m_pageMap.values())
+        for (auto& page : borrow(m_pageMap).values())
             page->gpuProcessConnectionDidBecomeAvailable(Ref { *m_gpuProcessConnection });
     }
     return *m_gpuProcessConnection;
 }
 
+RefPtr<GPUProcessConnection> WebProcess::existingGPUProcessConnectionOffMainThread()
+{
+    Locker locker { m_gpuProcessConnectionLock };
+    return m_gpuProcessConnection;
+}
+
 Seconds WebProcess::gpuProcessTimeoutDuration() const
 {
     constexpr Seconds defaultTimeoutDuration = 15_s;
-    return m_childProcessDebuggabilityEnabled ? Seconds::infinity() : defaultTimeoutDuration;
+    if (m_childProcessDebuggabilityEnabled)
+        return Seconds::infinity();
+    return m_gpuProcessTimeoutForTesting > 0_s ? m_gpuProcessTimeoutForTesting : defaultTimeoutDuration;
 }
 
 void WebProcess::gpuProcessConnectionClosed()
 {
+    assertIsMainRunLoop();
     ASSERT(m_gpuProcessConnection);
-    m_gpuProcessConnection = nullptr;
+    // Keeps the connection alive until after the lock is released.
+    RefPtr<GPUProcessConnection> closedConnection;
+    {
+        Locker locker { m_gpuProcessConnectionLock };
+        closedConnection = std::exchange(m_gpuProcessConnection, nullptr);
+    }
 
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->gpuProcessConnectionWasDestroyed();
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
@@ -1613,12 +1720,13 @@ void WebProcess::gpuProcessConnectionClosed()
 
 void WebProcess::gpuProcessConnectionDidBecomeUnresponsive()
 {
+    assertIsMainRunLoop();
     ASSERT(m_gpuProcessConnection);
     protect(parentProcessConnection())->send(Messages::WebProcessProxy::GPUProcessConnectionDidBecomeUnresponsive(m_gpuProcessConnection->identifier()), 0);
 }
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
-LibWebRTCCodecs& WebProcess::libWebRTCCodecs()
+LibWebRTCCodecs& WebProcess::libWebRTCCodecs() LIFETIME_BOUND
 {
     if (!m_libWebRTCCodecs)
         lazyInitialize(m_libWebRTCCodecs, LibWebRTCCodecs::create());
@@ -1627,7 +1735,7 @@ LibWebRTCCodecs& WebProcess::libWebRTCCodecs()
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
-AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTrackRendererInternalUnitManager()
+AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND
 {
     if (!m_audioMediaStreamTrackRendererInternalUnitManager)
         lazyInitialize(m_audioMediaStreamTrackRendererInternalUnitManager, makeUnique<AudioMediaStreamTrackRendererInternalUnitManager>());
@@ -1639,7 +1747,7 @@ AudioMediaStreamTrackRendererInternalUnitManager& WebProcess::audioMediaStreamTr
 
 #if ENABLE(MODEL_PROCESS)
 
-ModelProcessConnection& WebProcess::ensureModelProcessConnection()
+ModelProcessConnection& WebProcess::ensureModelProcessConnection() LIFETIME_BOUND
 {
     RELEASE_ASSERT(RunLoop::isMain());
 
@@ -1716,7 +1824,7 @@ void WebProcess::setTextCheckerState(OptionSet<TextCheckerState> textCheckerStat
     if (!continuousSpellCheckingTurnedOff && !grammarCheckingTurnedOff)
         return;
 
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (continuousSpellCheckingTurnedOff)
             page->unmarkAllMisspellings();
         if (grammarCheckingTurnedOff)
@@ -1772,7 +1880,7 @@ void WebProcess::deleteWebsiteDataForOrigin(OptionSet<WebsiteDataType> websiteDa
 
 void WebProcess::reloadExecutionContextsForOrigin(const ClientOrigin& origin, std::optional<FrameIdentifier> triggeringFrame, CompletionHandler<void()>&& completionHandler)
 {
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (RefPtr corePage = page->corePage())
             corePage->reloadExecutionContextsForOrigin(origin, triggeringFrame);
     }
@@ -1795,7 +1903,7 @@ void WebProcess::deleteWebsiteDataForOrigins(OptionSet<WebsiteDataType> websiteD
 void WebProcess::setHiddenPageDOMTimerThrottlingIncreaseLimit(Seconds seconds)
 {
     m_hiddenPageDOMTimerThrottlingIncreaseLimit = seconds;
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->setHiddenPageDOMTimerThrottlingIncreaseLimit(seconds);
 }
 
@@ -1833,9 +1941,21 @@ void WebProcess::bindAccessibilityFrameWithData(WebCore::FrameIdentifier, std::s
 
 #if ENABLE(GPU_PROCESS)
 
+#if PLATFORM(COCOA)
+void WebProcess::prepareForPrinting(CompletionHandler<void(bool)>&& completionHandler)
+{
+    ASSERT(m_isPrintProcess);
+#if HAVE(LOCKDOWN_MODE_PDF_ADDITIONS)
+    if (isLockdownModeEnabled())
+        CGEnterLockdownModeForPDF();
+#endif
+    completionHandler(protect(ensureGPUProcessConnection())->waitForDidInitialize());
+}
+#endif
+
 // Received by the process rather than a page, because the frame's page may have gone here since the
 // frame was painted, and a request that reached nothing would leave the snapshot waiting for it.
-void WebProcess::drawFrameToSnapshot(WebCore::FrameIdentifier frameID, const WebCore::IntRect& rect, RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode)
+void WebProcess::drawFrameToSnapshot(WebCore::FrameIdentifier frameID, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode, const WebCore::FloatSize& scale, SelectionInSnapshot selectionInSnapshot)
 {
     RefPtr frame = webFrame(frameID);
     RefPtr page = frame ? frame->page() : nullptr;
@@ -1843,7 +1963,7 @@ void WebProcess::drawFrameToSnapshot(WebCore::FrameIdentifier frameID, const Web
         abandonSnapshotFrame(snapshotIdentifier, frameID);
         return;
     }
-    page->drawFrameToSnapshot(frameID, rect, snapshotIdentifier, renderingMode);
+    page->drawFrameToSnapshot(frameID, rectRelativeToVisibleContent, snapshotIdentifier, renderingMode, scale, selectionInSnapshot);
 }
 
 void WebProcess::abandonSnapshotFrame(RemoteSnapshotIdentifier snapshotIdentifier, WebCore::FrameIdentifier frameID)
@@ -1874,7 +1994,7 @@ void WebProcess::releaseMemory(CompletionHandler<void()>&& completionHandler)
     WEBPROCESS_RELEASE_LOG(ProcessSuspension, "releaseMemory: BEGIN");
     SetForScope allowExitScope(m_allowExitOnMemoryPressure, false);
     MemoryPressureHandler::singleton().releaseMemory(Critical::Yes, Synchronous::Yes);
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->releaseMemory(Critical::Yes);
     WEBPROCESS_RELEASE_LOG(ProcessSuspension, "releaseMemory: END");
     completionHandler();
@@ -1903,7 +2023,7 @@ void WebProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime estim
 #if ENABLE(VIDEO)
     suspendAllMediaBuffering();
 
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->processWillSuspend();
 #endif
 
@@ -1951,7 +2071,7 @@ void WebProcess::markAllLayersVolatile(CompletionHandler<void()>&& completionHan
 {
     WEBPROCESS_RELEASE_LOG_FORWARDABLE(ProcessSuspension, WebProcessMarkAllLayersVolatile);
     auto callbackAggregator = CallbackAggregator::create(WTF::move(completionHandler));
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         page->markLayersVolatile([this, protectedThis = Ref { *this }, callbackAggregator, pageID = page->identifier()] (bool succeeded) {
             if (succeeded)
                 WEBPROCESS_RELEASE_LOG(ProcessSuspension, "markAllLayersVolatile: Successfuly marked layers as volatile for webPageID=%" PRIu64, pageID.toUInt64());
@@ -1964,21 +2084,21 @@ void WebProcess::markAllLayersVolatile(CompletionHandler<void()>&& completionHan
 void WebProcess::cancelMarkAllLayersVolatile()
 {
     WEBPROCESS_RELEASE_LOG(ProcessSuspension, "cancelMarkAllLayersVolatile:");
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->cancelMarkLayersVolatile();
 }
 
 void WebProcess::freezeAllLayerTrees()
 {
     WEBPROCESS_RELEASE_LOG_FORWARDABLE(ProcessSuspension, WebProcessFreezeAllLayerTrees);
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->freezeLayerTree(WebPage::LayerTreeFreezeReason::ProcessSuspended);
 }
 
 void WebProcess::unfreezeAllLayerTrees()
 {
     WEBPROCESS_RELEASE_LOG(ProcessSuspension, "unfreezeAllLayerTrees: WebProcess is unfreezing all layer trees");
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->unfreezeLayerTree(WebPage::LayerTreeFreezeReason::ProcessSuspended);
 }
 
@@ -2001,7 +2121,7 @@ void WebProcess::processDidResume()
 #endif
 
 #if ENABLE(VIDEO)
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->processDidResume();
     resumeAllMediaBuffering();
 #endif
@@ -2107,7 +2227,7 @@ void WebProcess::nonVisibleProcessMemoryCleanupTimerFired()
         return;
 
     WebCore::releaseMemory(Critical::Yes, Synchronous::No, MaintainBackForwardCache::Yes, MaintainMemoryCache::No);
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->releaseMemory(Critical::Yes);
 }
 #endif
@@ -2145,7 +2265,7 @@ void WebProcess::clearResourceLoadStatistics()
 {
     if (auto* observer = ResourceLoadObserver::singletonIfExists())
         observer->clearState();
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         page->clearPageLevelStorageAccess();
         page->revokeFrameSpecificStorageAccess();
     }
@@ -2258,14 +2378,17 @@ void WebProcess::setOptInCookiePartitioningEnabled(bool enabled)
 
 void WebProcess::ensureAutomationSessionProxy(const String& sessionIdentifier)
 {
+    if (m_automationSessionProxy && m_automationSessionProxy->sessionIdentifier() == sessionIdentifier)
+        return;
+    if (RefPtr automationSessionProxy = std::exchange(m_automationSessionProxy, nullptr))
+        automationSessionProxy->endAutomationSession();
     m_automationSessionProxy = WebAutomationSessionProxy::create(sessionIdentifier);
 }
 
 void WebProcess::destroyAutomationSessionProxy()
 {
-    if (RefPtr automationSessionProxy = m_automationSessionProxy)
-        automationSessionProxy->cancelPendingEvaluateJavaScriptCallbacks();
-    m_automationSessionProxy = nullptr;
+    if (RefPtr automationSessionProxy = std::exchange(m_automationSessionProxy, nullptr))
+        automationSessionProxy->endAutomationSession();
 }
 
 void WebProcess::prefetchDNS(const String& hostname)
@@ -2302,7 +2425,7 @@ void WebProcess::clearCachedPage(BackForwardFrameItemIdentifier backForwardFrame
 }
 
 #if USE(LIBWEBRTC)
-LibWebRTCNetwork& WebProcess::libWebRTCNetwork()
+LibWebRTCNetwork& WebProcess::libWebRTCNetwork() LIFETIME_BOUND
 {
     if (!m_libWebRTCNetwork)
         lazyInitialize(m_libWebRTCNetwork, makeUniqueWithoutRefCountedCheck<LibWebRTCNetwork>(*this));
@@ -2388,7 +2511,7 @@ void WebProcess::grantUserMediaDeviceSandboxExtensions(MediaDeviceSandboxExtensi
         auto extensionID = extensions[i].first;
         Ref sandboxExtension = extensions[i].second;
         sandboxExtension->consume();
-        WEBPROCESS_RELEASE_LOG(WebRTC, "grantUserMediaDeviceSandboxExtensions: granted extension %s", extensionID.utf8());
+        WEBPROCESS_RELEASE_LOG(WebRTC, "grantUserMediaDeviceSandboxExtensions: granted extension %s", extensionID);
         m_mediaCaptureSandboxExtensions.add(extensionID, WTF::move(sandboxExtension));
     }
     m_machBootstrapExtension = extensions.machBootstrapExtension();
@@ -2396,7 +2519,7 @@ void WebProcess::grantUserMediaDeviceSandboxExtensions(MediaDeviceSandboxExtensi
         machBootstrapExtension->consume();
 }
 
-static inline void LEGACY_NODELETE checkDocumentsCaptureStateConsistency(const Vector<String>& extensionIDs)
+NODELETE static inline void checkDocumentsCaptureStateConsistency(const Vector<String>& extensionIDs)
 {
 #if ASSERT_ENABLED
     bool isCapturingAudio = std::ranges::any_of(Document::allDocumentsMap().values(), [](auto& document) {
@@ -2422,7 +2545,7 @@ void WebProcess::revokeUserMediaDeviceSandboxExtensions(const Vector<String>& ex
         ASSERT(extension || MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled());
         if (extension) {
             extension->revoke();
-            WEBPROCESS_RELEASE_LOG(WebRTC, "revokeUserMediaDeviceSandboxExtensions: revoked extension %s", extensionID.utf8());
+            WEBPROCESS_RELEASE_LOG(WebRTC, "revokeUserMediaDeviceSandboxExtensions: revoked extension %s", extensionID);
         }
     }
     
@@ -2435,13 +2558,13 @@ void WebProcess::revokeUserMediaDeviceSandboxExtensions(const Vector<String>& ex
 #if ENABLE(VIDEO)
 void WebProcess::suspendAllMediaBuffering()
 {
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->suspendAllMediaBuffering();
 }
 
 void WebProcess::resumeAllMediaBuffering()
 {
-    for (auto& page : m_pageMap.values())
+    for (auto& page : borrow(m_pageMap).values())
         page->resumeAllMediaBuffering();
 }
 #endif
@@ -2453,7 +2576,7 @@ void WebProcess::clearCurrentModifierStateForTesting()
 
 bool WebProcess::areAllPagesThrottleable() const
 {
-    return std::ranges::all_of(m_pageMap.values(), [](auto& page) {
+    return std::ranges::all_of(borrow(m_pageMap).values(), [](auto& page) {
         return page->isThrottleable();
     });
 }
@@ -2479,7 +2602,7 @@ void WebProcess::setAppBadge(WebCore::Frame* frame, const WebCore::SecurityOrigi
 #if HAVE(DISPLAY_LINK)
 void WebProcess::displayDidRefresh(uint32_t displayID, const DisplayUpdate& displayUpdate)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     protect(eventDispatcher())->notifyScrollingTreesDisplayDidRefresh(displayID);
     DisplayRefreshMonitorManager::sharedManager().displayDidRefresh(displayID, displayUpdate);
 }
@@ -2502,9 +2625,9 @@ void WebProcess::setDomainsWithUserInteraction(HashSet<WebCore::RegistrableDomai
 
 void WebProcess::setDomainsWithCrossPageStorageAccess(HashMap<TopFrameDomain, Vector<SubResourceDomain>>&& domains, CompletionHandler<void()>&& completionHandler)
 {
-    for (auto& [domain, subResourceDomains] : domains) {
+    for (auto& [domain, subResourceDomains] : borrow(domains)) {
         for (auto& subResourceDomain : borrow(subResourceDomains)) {
-            for (auto& webPage : m_pageMap.values())
+            for (auto& webPage : borrow(m_pageMap).values())
                 webPage->addDomainWithPageLevelStorageAccess(domain, subResourceDomain);
         }
     }
@@ -2556,6 +2679,7 @@ void WebProcess::updateProcessPreferences(const WebPreferencesStore& store)
     DatabaseManager::singleton().setIsAvailable(store.getBoolValueForKey(WebPreferencesKey::databasesEnabledKey()));
 
     setChildProcessDebuggabilityEnabled(store.getBoolValueForKey(WebPreferencesKey::childProcessDebuggabilityEnabledKey()));
+    m_gpuProcessTimeoutForTesting = Seconds { store.getDoubleValueForKey(WebPreferencesKey::webProcessGPUProcessTimeoutForTestingKey()) };
 
 #if ENABLE(CONTENT_EXTENSIONS)
     if (auto threshold = store.getUInt32ValueForKey(WebPreferencesKey::iFrameResourceMonitorNetworkUsageThresholdForTestingKey()))
@@ -2566,11 +2690,27 @@ void WebProcess::updateProcessPreferences(const WebPreferencesStore& store)
     VP9TestingOverrides::singleton().setSWVPDecodersAlwaysEnabled(store.getBoolValueForKey(WebPreferencesKey::sWVPDecodersAlwaysEnabledKey()));
 #endif
 
+#if ENABLE(AV1)
+    VideoDecoder::setExtendedAV1SoftwareDecoderEnabled(store.getBoolValueForKey(WebPreferencesKey::extendedAV1SoftwareDecoderEnabledKey()));
+#endif
+
 #if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
     platformStrategies()->mediaStrategy()->setWirelessPlaybackMediaPlayerEnabled(store.getBoolValueForKey(WebPreferencesKey::wirelessPlaybackMediaPlayerEnabledKey()));
 #endif
 
-    updateSharedPreferencesForWebProcess(WebKit::sharedPreferencesForWebProcess(store, isLockdownModeEnabled()));
+#if ENABLE(GPU_PROCESS) && ENABLE(VIDEO)
+    m_videoCodecsDecodedInContentProcess.clear();
+    for (auto codec : StringView(store.getStringValueForKey(WebPreferencesKey::mediaVideoCodecIDsDecodedInContentProcessKey())).split(',')) {
+        if (auto fourCC = FourCC::fromString(codec))
+            m_videoCodecsDecodedInContentProcess.append(*fourCC);
+    }
+#endif
+
+    // The UI process only merges the preferences of the pages and workers into the shared preferences of
+    // the process (see WebProcessProxy::updateSharedPreferences), so do the same here to keep them in sync.
+    // Replacing them could drop flags that the UI process considers enabled, and the UI process would then
+    // send messages that this process rejects.
+    WebKit::updateSharedPreferencesForWebProcess(m_sharedPreferencesForWebProcess, store, isLockdownModeEnabled());
 }
 
 void WebProcess::updateRemoteWorkerPreferences(const WebPreferencesStore& store)
@@ -2586,21 +2726,10 @@ void WebProcess::updateRemoteWorkerPreferences(const WebPreferencesStore& store)
 #endif
 
 #if PLATFORM(COCOA)
-    // Like WebPage, except that the drawing area type does not matter because the workers do not draw the DOM.
-    bool shouldBlockIOKit = store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForDOMRenderingEnabledKey())
-#if ENABLE(WEBGL)
-        && store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForWebGLEnabledKey())
-#endif
-        && store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForCanvasRenderingEnabledKey())
+    bool shouldBlockIOKit = store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForCanvasRenderingEnabledKey())
         && store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForMediaEnabledKey());
-    if (shouldBlockIOKit) {
-#if ENABLE(GPU_PROCESS)
-        // The workers do not draw the DOM, but without IOKit this process cannot map the image buffers
-        // either, which is what the GPU process DOM rendering means for the image buffers.
-        setUseGPUProcessForDOMRendering(true);
-#endif
+    if (shouldBlockIOKit)
         blockIOKit();
-    }
 #endif
 }
 
@@ -2617,7 +2746,7 @@ void WebProcess::setUseGPUProcessFromPreferences(const WebPreferencesStore& stor
 #endif
     setUseGPUProcessForCanvasRendering(store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForCanvasRenderingEnabledKey()));
     setUseGPUProcessForMedia(useGPUProcessForMedia);
-#if ENABLE(WEBGL)
+#if ENABLE(WEBGL) && !PLATFORM(COCOA)
     setUseGPUProcessForWebGL(store.getBoolValueForKey(WebPreferencesKey::useGPUProcessForWebGLEnabledKey()));
 #endif
 }
@@ -2627,10 +2756,12 @@ void WebProcess::setUseGPUProcessForCanvasRendering(bool useGPUProcessForCanvasR
     m_useGPUProcessForCanvasRendering = useGPUProcessForCanvasRendering;
 }
 
+#if !PLATFORM(COCOA)
 void WebProcess::setUseGPUProcessForDOMRendering(bool useGPUProcessForDOMRendering)
 {
     m_useGPUProcessForDOMRendering = useGPUProcessForDOMRendering;
 }
+#endif
 
 void WebProcess::setUseGPUProcessForMedia(bool useGPUProcessForMedia)
 {
@@ -2716,7 +2847,11 @@ bool WebProcess::shouldUseRemoteRenderingFor(RenderingPurpose purpose)
     case RenderingPurpose::LayerBacking:
     case RenderingPurpose::Snapshot:
     case RenderingPurpose::ShareableSnapshot:
+#if PLATFORM(COCOA)
+        return true;
+#else
         return m_useGPUProcessForDOMRendering;
+#endif
     case RenderingPurpose::MediaPainting:
         return m_useGPUProcessForMedia;
     case RenderingPurpose::ShareableLocalSnapshot:
@@ -2726,7 +2861,7 @@ bool WebProcess::shouldUseRemoteRenderingFor(RenderingPurpose purpose)
     return false;
 }
 
-#if ENABLE(WEBGL)
+#if ENABLE(WEBGL) && !PLATFORM(COCOA)
 void WebProcess::setUseGPUProcessForWebGL(bool useGPUProcessForWebGL)
 {
     m_useGPUProcessForWebGL = useGPUProcessForWebGL;
@@ -2744,12 +2879,12 @@ bool WebProcess::shouldUseRemoteRenderingForWebGL() const
     return m_useGPUProcessForWebGL;
 #endif
 }
-#endif // ENABLE(WEBGL)
+#endif // ENABLE(WEBGL) && !PLATFORM(COCOA)
 
 #endif // ENABLE(GPU_PROCESS)
 
 #if ENABLE(MEDIA_STREAM)
-SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognitionRealtimeMediaSourceManager()
+SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognitionRealtimeMediaSourceManager() LIFETIME_BOUND
 {
     if (!m_speechRecognitionRealtimeMediaSourceManager)
         lazyInitialize(m_speechRecognitionRealtimeMediaSourceManager, makeUniqueWithoutRefCountedCheck<SpeechRecognitionRealtimeMediaSourceManager>(*this));
@@ -2759,21 +2894,21 @@ SpeechRecognitionRealtimeMediaSourceManager& WebProcess::ensureSpeechRecognition
 #endif
 
 #if ENABLE(GPU_PROCESS) && ENABLE(LEGACY_ENCRYPTED_MEDIA)
-RemoteLegacyCDMFactory& WebProcess::legacyCDMFactory()
+RemoteLegacyCDMFactory& WebProcess::legacyCDMFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteLegacyCDMFactory>();
 }
 #endif
 
 #if ENABLE(GPU_PROCESS) && ENABLE(ENCRYPTED_MEDIA)
-RemoteCDMFactory& WebProcess::cdmFactory()
+RemoteCDMFactory& WebProcess::cdmFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteCDMFactory>();
 }
 #endif
 
 #if ENABLE(GPU_PROCESS)
-RemoteMediaEngineConfigurationFactory& WebProcess::mediaEngineConfigurationFactory()
+RemoteMediaEngineConfigurationFactory& WebProcess::mediaEngineConfigurationFactory() LIFETIME_BOUND
 {
     return *supplement<RemoteMediaEngineConfigurationFactory>();
 }
@@ -2808,6 +2943,16 @@ void WebProcess::updateCachedCookiesEnabled()
 bool WebProcess::requiresScriptTrackingPrivacyProtections(const URL& url, const SecurityOrigin& topOrigin) const
 {
     return m_scriptTrackingPrivacyFilter && m_scriptTrackingPrivacyFilter->matches(url, topOrigin);
+}
+
+bool WebProcess::requiresScriptTrackingPrivacyProtections(const Vector<String>& cnameChain, const SecurityOrigin& topOrigin) const
+{
+    if (!m_scriptTrackingPrivacyFilter)
+        return false;
+
+    return std::ranges::any_of(cnameChain, [&](auto& host) {
+        return m_scriptTrackingPrivacyFilter->matches(host, topOrigin);
+    });
 }
 
 bool WebProcess::shouldAllowScriptAccess(const URL& url, const SecurityOrigin& topOrigin, ScriptTrackingPrivacyCategory category) const
@@ -2865,13 +3010,13 @@ void WebProcess::didReceiveRemoteCommand(PlatformMediaSession::RemoteControlComm
     if (!targetSession) {
         // The GPU process named no target session for this process. Let every page's manager re-select
         // locally rather than drop the command.
-        for (auto& page : m_pageMap.values())
+        for (auto& page : borrow(m_pageMap).values())
             page->didReceiveRemoteCommand(type, argument, std::nullopt);
         return;
     }
 
     // The GPU process elected one session, and at most one page's manager owns it.
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (page->didReceiveRemoteCommand(type, argument, targetSession))
             return;
     }
@@ -2879,7 +3024,7 @@ void WebProcess::didReceiveRemoteCommand(PlatformMediaSession::RemoteControlComm
     // The elected session went away or stopped accepting commands between the election and now. Fall back to
     // local re-selection rather than drop the command. Best effort only: m_pageMap has no stable order, and a
     // page can have a manager of its own, so there is no cross-page current-session order to follow here.
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (page->didReceiveRemoteCommand(type, argument, std::nullopt))
             return;
     }
@@ -2909,6 +3054,7 @@ void WebProcess::commitOffscreenCanvasPlaceholderFrame(WebCore::PlaceholderRende
 
 void WebProcess::releaseTransferredImageBuffer(WebCore::ImageBufferTransferIdentifier identifier)
 {
+    assertIsMainRunLoop();
     // The buffer went with the GPU process if there is no connection to it.
     if (RefPtr gpuProcessConnection = existingGPUProcessConnection())
         gpuProcessConnection->connection().send(Messages::GPUConnectionToWebProcess::ReleaseTransferredImageBuffer(identifier), 0);

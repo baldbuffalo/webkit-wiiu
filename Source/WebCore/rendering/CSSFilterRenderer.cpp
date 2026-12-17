@@ -116,6 +116,15 @@ static bool isIdentityReferenceFilter(const Style::FilterReference& filterRefere
     return SVGFilterRenderer::isIdentity(*filterElement);
 }
 
+static bool hasFEImageTaintingOriginReferenceFilter(const Style::FilterReference& filterReference, const RenderElement& renderer, SecurityOrigin& origin)
+{
+    RefPtr filterElement = referenceFilterElement(filterReference, renderer);
+    if (!filterElement)
+        return false;
+
+    return SVGFilterRenderer::hasFEImageTaintingOrigin(*filterElement, origin);
+}
+
 static IntOutsets calculateReferenceFilterOutsets(const Style::FilterReference& filterReference, const RenderElement& renderer, const FloatRect& targetBoundingBox)
 {
     RefPtr filterElement = referenceFilterElement(filterReference, renderer);
@@ -134,7 +143,17 @@ static RefPtr<SVGFilterRenderer> createReferenceFilter(const CSSFilterRenderer& 
     RefPtr contextElement = dynamicDowncast<SVGElement>(renderer.element());
 
     auto geometry = filter.geometry();
-    geometry.filterRegion = SVGLengthContext::resolveRectangle(contextElement.get(), *filterElement, filterElement->filterUnits(), filter.referenceBox());
+    auto referenceBox = geometry.referenceBox;
+
+    // Resolve filter x/y/w/h per filterUnits, producing a filterRegion in painting coords.
+    // The reference box is the border box for both filterUnits values.
+    // https://github.com/w3c/csswg-drafts/issues/13964
+    if (filterElement->filterUnits() == SVGUnitTypes::SVG_UNIT_TYPE_OBJECTBOUNDINGBOX)
+        geometry.filterRegion = SVGLengthContext::resolveRectangle(contextElement.get(), *filterElement, filterElement->filterUnits(), referenceBox);
+    else {
+        geometry.filterRegion = SVGLengthContext::resolveRectangle(contextElement.get(), *filterElement, filterElement->filterUnits(), FloatRect({ }, referenceBox.size()));
+        geometry.filterRegion.moveBy(geometry.userSpaceOffset);
+    }
     if (geometry.filterRegion.isEmpty())
         return nullptr;
 
@@ -151,10 +170,10 @@ RefPtr<FilterFunction> CSSFilterRenderer::buildFilterFunction(RenderElement& ren
             return createReferenceFilter(*this, filterReference, renderer, preferredRenderingModes, renderingOptions, destinationContext);
         },
         [&](const Style::BlurFunction& blurFunction) -> RefPtr<FilterFunction> {
-            return Style::evaluate<Ref<FilterEffect>>(blurFunction, renderer.style());
+            return Style::evaluate<Ref<FilterEffect>>(blurFunction, protect(renderer.style()));
         },
         [&](const Style::DropShadowFunction& dropShadowFunction) -> RefPtr<FilterFunction> {
-            return Style::evaluate<Ref<FilterEffect>>(dropShadowFunction, renderer.style());
+            return Style::evaluate<Ref<FilterEffect>>(dropShadowFunction, protect(renderer.style()));
         },
         []<CSSValueID C, typename T>(const FunctionNotation<C, T>& filterFunction) -> RefPtr<FilterFunction> {
             return Style::evaluate<Ref<FilterEffect>>(filterFunction);
@@ -244,7 +263,7 @@ void CSSFilterRenderer::expandFilterRegionForSVGReferences()
     setFilterScale(minScale);
 
     for (auto& function : m_functions) {
-        if (RefPtr svgFilter = dynamicDowncast<SVGFilterRenderer>(function))
+        if (auto* svgFilter = dynamicDowncast<SVGFilterRenderer>(function))
             svgFilter->setFilterScale(minScale);
     }
 
@@ -256,7 +275,7 @@ void CSSFilterRenderer::computeEnclosingFilterRegion(OptionSet<FilterRenderingOp
 #if USE(CORE_IMAGE)
     auto enclosingFilterRegion = filterRegion();
     for (auto& function : m_functions) {
-        if (RefPtr filter = dynamicDowncast<Filter>(function))
+        if (auto* filter = dynamicDowncast<Filter>(function))
             enclosingFilterRegion.unite(filter->filterRegion());
     }
     setEnclosingFilterRegion(enclosingFilterRegion);
@@ -264,7 +283,7 @@ void CSSFilterRenderer::computeEnclosingFilterRegion(OptionSet<FilterRenderingOp
     if (renderingOptions.contains(FilterRenderingOption::ApplyToSVGRenderer)) {
         // Propagate to inner filters so CoreImage coordinate spaces stay consistent across the chain.
         for (auto& function : m_functions) {
-            if (RefPtr filter = dynamicDowncast<Filter>(function))
+            if (auto* filter = dynamicDowncast<Filter>(function))
                 filter->setEnclosingFilterRegion(enclosingFilterRegion);
         }
     }
@@ -322,7 +341,7 @@ void CSSFilterRenderer::setFilterRegion(const FloatRect& filterRegion)
 
 bool CSSFilterRenderer::isIdentity(const RenderElement& renderer, const Style::Filter& filter)
 {
-    if (filter.hasFilterThatShouldBeRestrictedBySecurityOrigin())
+    if (!renderer.isSVGLayerAwareDescendantRenderer() && filter.hasFilterThatShouldBeRestrictedBySecurityOrigin())
         return false;
 
     for (auto& value : filter) {
@@ -339,6 +358,19 @@ bool CSSFilterRenderer::isIdentity(const RenderElement& renderer, const Style::F
     }
 
     return true;
+}
+
+bool CSSFilterRenderer::hasFEImageTaintingOrigin(const RenderElement& renderer, const Style::Filter& filter)
+{
+    Ref origin = protect(renderer.document())->securityOrigin();
+    return std::ranges::any_of(filter, [&](auto& value) {
+        return WTF::switchOn(value,
+            [&](const Style::FilterReference& filterReference) {
+                return hasFEImageTaintingOriginReferenceFilter(filterReference, renderer, origin);
+            },
+            [](const auto&) { return false; }
+        );
+    });
 }
 
 IntOutsets CSSFilterRenderer::calculateOutsets(const RenderElement& renderer, const Style::Filter& filter, const FloatRect& targetBoundingBox)

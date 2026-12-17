@@ -74,8 +74,10 @@ class DriverUniform
     TIntermTyped *getAdvancedBlendEquation() const;
     TIntermTyped *getNumSamples() const;
     TIntermTyped *getClipDistancesEnabled() const;
+    TIntermTyped *getLastPreRasterizationStage() const;
     TIntermTyped *getTransformDepth() const;
     TIntermTyped *getAlphaToCoverage() const;
+    TIntermTyped *getSampleCoverageMask() const;
     TIntermTyped *getLayeredFramebuffer() const;
     TIntermTyped *getTransformXY() const;
 

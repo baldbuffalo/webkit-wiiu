@@ -71,14 +71,15 @@ import itertools
 import json
 import logging
 import mimetypes
+import re
 from pathlib import PurePath
 from typing import Optional
 
 from webkitscmpy.local.git import Git
 
 from webkitpy.common.host import Host
-from webkitpy.common.system.filesystem import FileSystem
 from webkitpy.common.webkit_finder import WebKitFinder
+from webkitpy.layout_tests.controllers.layout_test_finder import supported_test_extensions
 from webkitpy.layout_tests.controllers.layout_test_finder_legacy import LayoutTestFinder
 from webkitpy.w3c.common import TEMPLATED_TEST_GLOBAL_SUFFIXES, TEMPLATED_TEST_HEADER, WPT_GH_URL, WPTPaths, case_mismatches
 from webkitpy.w3c.test_converter import convert_for_webkit
@@ -134,8 +135,7 @@ To import a web-platform-tests suite from a local checkout in ~/dev/wpt:
     parser.add_argument('-a', '--all', action='store_true', default=False,
                         help='Import all tests. By default, only manual, reftests, JS and crash tests are imported.')
 
-    fs = FileSystem()
-    parser.add_argument('-d', '--dest-dir', dest='destination', default=fs.join('imported', 'w3c'),
+    parser.add_argument('-d', '--dest-dir', dest='destination', default=None,
                         help='Import into a specified directory relative to the LayoutTests root. By default, imports into imported/w3c')
 
     parser.add_argument('-s', '--src-dir', dest='source', default=None,
@@ -172,8 +172,8 @@ class TestImporter(object):
         webkit_finder = WebKitFinder(self.filesystem)
         self._webkit_root = webkit_finder.webkit_base()
 
-        self.destination_directory = self.port.path_from_webkit_base('LayoutTests', options.destination)
         self.tests_w3c_relative_path = self.filesystem.join('imported', 'w3c')
+        self.destination_directory = self.port.path_from_webkit_base('LayoutTests', options.destination or self.tests_w3c_relative_path)
         self.layout_tests_path = self.port.path_from_webkit_base('LayoutTests')
         self.layout_tests_w3c_path = self.filesystem.join(self.layout_tests_path, self.tests_w3c_relative_path)
         self.tests_download_path = WPTPaths.checkout_directory(webkit_finder)
@@ -194,6 +194,7 @@ class TestImporter(object):
         self._slow_tests = []
 
         self._to_skip_new_directories = set()
+        self._removed_webkit_test_runner_options = {}
 
     def do_import(self):
         finder = WebKitFinder(self.filesystem)
@@ -266,8 +267,6 @@ class TestImporter(object):
         for test_path in test_paths:
             self.remove_dangling_expectations(test_path)
 
-        self.generate_git_submodules_description_for_all_repositories()
-
         self.test_downloader().update_import_expectations(
             self.test_paths, self._to_skip_new_directories
         )
@@ -284,13 +283,12 @@ class TestImporter(object):
 
         fs = self.filesystem
         directory_abs = fs.abspath(directory)
-        d = PurePath(directory)
 
         if not fs.isdir(directory):
             _log.error(f"{directory_abs} is not a directory")
             return None
 
-        if fs.isfile(str(d / "resources" / "testharness.js")) and fs.isfile(str(d / "wpt")):
+        if fs.isfile(fs.join(directory, "resources", "testharness.js")) and fs.isfile(fs.join(directory, "wpt")):
             # For historic reasons, we require the directory be called
             # web-platform-tests. (We should ultimately remove this restriction, but
             # this is future work.)
@@ -300,10 +298,10 @@ class TestImporter(object):
             # workaround this will do.
             temp_parent = str(fs.mkdtemp())
 
-            fs.symlink(str(d), fs.join(temp_parent, "web-platform-tests"))
+            fs.symlink(directory, fs.join(temp_parent, "web-platform-tests"))
             return temp_parent
 
-        if fs.isdir(str(d / "web-platform-tests")):
+        if fs.isdir(fs.join(directory, "web-platform-tests")):
             # This is historically what we required, and we should keep supporting this.
             return directory
 
@@ -313,14 +311,6 @@ class TestImporter(object):
             "appear to be web-platform-tests"
         )
         return None
-
-    def generate_git_submodules_description_for_all_repositories(self):
-        for test_repository in self._test_downloader.test_repositories:
-            if 'generate_init_py' in test_repository['import_options']:
-                self.write_init_py(self.filesystem.join(self.destination_directory, test_repository['name'], '__init__.py'))
-
-    def write_init_py(self, filepath):
-        self.filesystem.write_text_file(filepath, '# This file is required for Python to search this directory for modules.')
 
     def test_downloader(self):
         if not self._test_downloader:
@@ -348,13 +338,13 @@ class TestImporter(object):
             if parent in paths_to_skip_new_directories:
                 if parent != rel_path:
                     to_skip = parent / rel_path.relative_to(parent).parts[0]
-                    full_to_skip = str(self.source_directory / to_skip)
+                    full_to_skip = self.filesystem.join(self.source_directory, *to_skip.parts)
                     assert self.filesystem.exists(full_to_skip)
                     if not self.filesystem.isdir(full_to_skip):
                         # Files directly under skip-new-directories _are_ imported.
                         assert rel_path == to_skip
                         return False
-                    self._to_skip_new_directories.add(str(to_skip))
+                    self._to_skip_new_directories.add(to_skip.as_posix())
                 return True
 
             if parent in paths_to_skip:
@@ -378,7 +368,13 @@ class TestImporter(object):
     def clean_destination_directory(self, filename):
         directory = self.filesystem.join(self.destination_directory, filename)
         for relative_path in self.filesystem.files_under(directory, file_filter=self._should_remove_before_importing):
-            self.filesystem.remove(self.filesystem.join(directory, relative_path))
+            path = self.filesystem.join(directory, relative_path)
+            # Remember the options of files that the import can give them back to.
+            if relative_path.endswith(supported_test_extensions):
+                options = self._webkit_test_runner_options(path)
+                if options:
+                    self._removed_webkit_test_runner_options[self.filesystem.normpath(path)] = options
+            self.filesystem.remove(path)
 
     def remove_dangling_expectations(self, filename):
         #FIXME: Clean also the expected files stored in all platform specific folders.
@@ -497,7 +493,7 @@ class TestImporter(object):
 
     def _webkit_test_runner_options(self, path):
         if not(self.filesystem.isfile(path)):
-            return ''
+            return self._removed_webkit_test_runner_options.get(self.filesystem.normpath(path), '')
 
         options_prefix = '<!-- webkit-test-runner'
         contents = ''
@@ -508,9 +504,9 @@ class TestImporter(object):
 
         if not len(contents):
             return ''
-        first_line = contents[0]
-
-        return first_line[first_line.index(options_prefix):] if options_prefix in first_line else ''
+        # Keep the whitespace before the options, so that importing an unchanged first line keeps it unchanged.
+        match = re.search(r'\s*' + re.escape(options_prefix) + r'.*\Z', contents[0])
+        return match.group(0) if match else ''
 
     def _add_webkit_test_runner_options_to_content(self, content, webkit_test_runner_options):
         lines = content.split('\n')
@@ -543,7 +539,8 @@ class TestImporter(object):
     def _read_environments_and_variants_for_template_test(self, filepath):
         environments = []
         variants = []
-        lines = self.filesystem.read_text_file(filepath).split('\n')
+        # Some tests are deliberately not UTF-8 (e.g. workers/semantics/encodings); only the ASCII META lines matter here.
+        lines = self.filesystem.read_text_file(filepath, errors='replace').split('\n')
         for line in lines:
             if line.startswith('//') and 'META: variant=' in line:
                 variant = line.split('META: variant=', 1)[1].strip()
@@ -686,9 +683,6 @@ class TestImporter(object):
                         prefixed_properties.extend(set(converted_file[0]) - set(prefixed_properties))
 
                         self.filesystem.write_binary_file(new_filepath, converted_file[1])
-                elif orig_filepath.endswith('__init__.py') and not self.filesystem.getsize(orig_filepath):
-                    # Some bots dislike empty __init__.py.
-                    self.write_init_py(new_filepath)
                 elif 'html' in str(mimetype[0]):
                     self._copy_html_file(orig_filepath, new_filepath)
                 else:

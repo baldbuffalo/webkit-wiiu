@@ -177,6 +177,7 @@ add_library(Skia STATIC
     src/core/SkPath.cpp
     src/core/SkPathBuilder.cpp
     src/core/SkPathData.cpp
+    src/core/SkPathDump.cpp
     src/core/SkPathEffect.cpp
     src/core/SkPathIter.cpp
     src/core/SkPathMeasure.cpp
@@ -989,11 +990,17 @@ WEBKIT_ADD_TARGET_CXX_FLAGS(Skia
     -Wno-nontrivial-memcall
     -Wno-undef
     -Wno-uninitialized
+    -Wno-unused-but-set-variable
     -Wno-unused-parameter
 )
 
 if (WIN32)
     WEBKIT_ADD_TARGET_CXX_FLAGS(Skia -Wno-unused-variable)
+endif ()
+
+# Skia uses a plain CMake target, so WebKit's library macros do not instrument it.
+if (ENABLE_LLVM_PROFILE_GENERATION AND PGO_COMPILE_OPTIONS)
+    target_compile_options(Skia PRIVATE ${PGO_COMPILE_OPTIONS})
 endif ()
 
 target_include_directories(Skia

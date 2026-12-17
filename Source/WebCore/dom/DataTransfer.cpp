@@ -37,6 +37,7 @@
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
 #include "DocumentView.h"
+#include "DragController.h"
 #include "DragData.h"
 #include "Editor.h"
 #include "FileList.h"
@@ -69,10 +70,10 @@ class DragImageLoader final : public CachedImageClient, public RefCounted<DragIm
     WTF_MAKE_TZONE_ALLOCATED(DragImageLoader);
     WTF_MAKE_NONCOPYABLE(DragImageLoader);
 public:
-    static Ref<DragImageLoader> LEGACY_NODELETE create(DataTransfer&, const Document&);
+    NODELETE static Ref<DragImageLoader> create(DataTransfer&, const Document&);
     void startLoading(CachedResourceHandle<CachedImage>&);
     void stopLoading(CachedResourceHandle<CachedImage>&);
-    void LEGACY_NODELETE moveToDataTransfer(DataTransfer&);
+    NODELETE void moveToDataTransfer(DataTransfer&);
 
     // CachedResourceClient.
     void ref() const final { RefCounted::ref(); }
@@ -329,7 +330,7 @@ void DataTransfer::setDataFromItemList(Document& document, const String& type, c
     if (type == "text/html"_s)
         sanitizedData = sanitizeMarkup(data, &document);
     else if (type == "text/uri-list"_s) {
-        auto url = URL({ }, data);
+        auto url = URL({ }, data.impl());
         if (url.isValid())
             sanitizedData = url.string();
     } else if (type == textPlainContentTypeAtom())
@@ -350,6 +351,8 @@ void DataTransfer::setDataFromItemList(Document& document, const String& type, c
 void DataTransfer::updateFileList(ScriptExecutionContext* context)
 {
     ASSERT(canWriteData());
+    if (!m_fileList)
+        return;
 
     m_fileList->m_files = filesFromPasteboardAndItemList(context);
 }
@@ -488,7 +491,7 @@ struct PasteboardFileTypeReader final : PasteboardFileReader {
 
 bool DataTransfer::hasFileOfType(const String& type)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(canReadTypes());
+    RELEASE_ASSERT(canReadTypes());
     PasteboardFileTypeReader reader;
     m_pasteboard->read(reader);
     return reader.types.contains(type);
@@ -496,7 +499,7 @@ bool DataTransfer::hasFileOfType(const String& type)
 
 bool DataTransfer::hasStringOfType(Document& document, const String& type)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(canReadTypes());
+    RELEASE_ASSERT(canReadTypes());
 
     return !type.isNull() && types(document).contains(type);
 }
@@ -600,9 +603,11 @@ void DataTransfer::setDragImage(Ref<Element>&& element, int x, int y)
 
     CachedResourceHandle<CachedImage> image;
     float density = 1;
+    ImageRenditionOptions rendition;
     if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element); imageElement && !imageElement->isConnected()) {
         image = imageElement->cachedImage();
         density = imageElement->currentPixelDensity();
+        rendition = imageElement->renditionOptionsForSourceImage();
     }
 
     m_dragLocation = IntPoint(x, y);
@@ -612,6 +617,7 @@ void DataTransfer::setDragImage(Ref<Element>&& element, int x, int y)
         dragImageLoader->stopLoading(m_dragImage);
     m_dragImage = image;
     m_dragImageDensity = density;
+    m_dragImageRendition = WTF::move(rendition);
     if (m_dragImage) {
         if (!m_dragImageLoader)
             m_dragImageLoader = DragImageLoader::create(*this, document);
@@ -633,8 +639,7 @@ void DataTransfer::updateDragImage(const Document* document)
     if (!m_shouldUpdateDragImage)
         return;
 
-    IntPoint computedHotSpot;
-    auto computedImage = DragImage { createDragImage(document, computedHotSpot) };
+    auto [computedImage, computedHotSpot] = createDragImage(document);
     if (!computedImage)
         return;
 
@@ -646,36 +651,35 @@ RefPtr<Element> DataTransfer::dragImageElement() const
     return m_dragImageElement;
 }
 
-DragImageRef DataTransfer::createDragImage(const Document* document, IntPoint& location) const
+std::pair<DragImage, IntPoint> DataTransfer::createDragImage(const Document* document) const
 {
     if (m_dragImage) {
         // FIXME; Sizing images for DataTransfer is not fully specified. See https://github.com/whatwg/html/issues/13099.
 
         Ref image = *protect(m_dragImage)->image();
-        RefPtr nativeImage = image->currentNativeImage(DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(image->naturalDimensions()));
+        RefPtr nativeImage = image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { std::nullopt, m_dragImageDensity }.resolve(image->naturalDimensions()), m_dragImageRendition });
         if (!nativeImage)
-            return nullptr;
+            return { };
 
-        DragImageRef result = createDragImageFromImage(*nativeImage, document && document->view() ? protect(document->view())->hostWindow() : nullptr, document ? document->deviceScaleFactor() : 1.0f);
-        location = platformAdjustDragImageHotSpot(m_dragLocation, dragImageSize(result));
-        return result;
+        auto result = DragImage::create(*nativeImage, document && document->view() ? protect(document->view())->hostWindow() : nullptr, document ? document->deviceScaleFactor() : 1.0f);
+        auto hotSpot = DragImage::platformAdjustDragImageHotSpot(m_dragLocation, result.size());
+        return { WTF::move(result), hotSpot };
     }
 
     if (m_dragImageElement) {
         RefPtr frame = m_dragImageElement->document().frame();
         if (!frame)
-            return nullptr;
+            return { };
 
         IntRect imageRect;
         IntRect elementRect;
-        DragImageRef result = createDragImageForImage(*frame, dragImageElement().releaseNonNull(), imageRect, elementRect);
-        location = platformAdjustDragImageHotSpot(m_dragLocation + (elementRect.location() - imageRect.location()), imageRect.size());
-        return result;
+        auto result = DragController::dragImageForImage(*frame, dragImageElement().releaseNonNull(), imageRect, elementRect);
+        auto hotSpot = DragImage::platformAdjustDragImageHotSpot(m_dragLocation + (elementRect.location() - imageRect.location()), imageRect.size());
+        return { WTF::move(result), hotSpot };
     }
 
     // We do not have enough information to create a drag image, use the default icon.
-    location = m_dragLocation;
-    return nullptr;
+    return { DragImage { }, m_dragLocation };
 }
 
 Ref<DragImageLoader> DragImageLoader::create(DataTransfer& dataTransfer, const Document& document)
@@ -823,8 +827,9 @@ void DataTransfer::setEffectAllowed(const String& effect)
     m_effectAllowed = effect;
 }
 
-void DataTransfer::moveDragState(Ref<DataTransfer>&& other)
+void DataTransfer::moveDragState(Ref<DataTransfer>&& otherMoveIn)
 {
+    const Ref other = WTF::move(otherMoveIn);
     RELEASE_ASSERT(is<StaticPasteboard>(other->pasteboard()));
     other->commitToPasteboard(*m_pasteboard);
 
@@ -832,6 +837,7 @@ void DataTransfer::moveDragState(Ref<DataTransfer>&& other)
     m_effectAllowed = other->m_effectAllowed;
     m_dragLocation = other->m_dragLocation;
     m_dragImage = other->m_dragImage;
+    m_dragImageRendition = WTF::move(other->m_dragImageRendition);
     m_dragImageElement = WTF::move(other->m_dragImageElement);
     m_dragImageLoader = WTF::move(other->m_dragImageLoader);
     if (auto* dragImageLoader = m_dragImageLoader.get())

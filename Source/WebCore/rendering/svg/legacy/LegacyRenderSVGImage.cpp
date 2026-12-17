@@ -30,11 +30,12 @@
 #include "FloatQuad.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
+#include "ImageDrawDescriptor.h"
 #include "LayoutRepainter.h"
 #include "LegacyRenderSVGResource.h"
+#include "OutlinePainter.h"
 #include "PointerEventsHitRules.h"
 #include "RenderElementInlines.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderObjectInlines.h"
 #include "SVGElementTypeHelpers.h"
@@ -44,42 +45,36 @@
 #include "SVGResources.h"
 #include "SVGResourcesCache.h"
 #include "SVGVisitedRendererTracking.h"
-#include "StyleImageDrawingExtras.h"
+#include <wtf/ScopedLambda.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-#include <WebKitAdditions/AXCustomColorModeController.h>
-#endif
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGImage);
 
-LegacyRenderSVGImage::LegacyRenderSVGImage(SVGImageElement& element, Style::ComputedStyle&& style)
+LegacyRenderSVGImage::LegacyRenderSVGImage(SVGImageElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : LegacyRenderSVGModelObject(Type::LegacySVGImage, element, WTF::move(style), SVGModelObjectFlag::UsesBoundaryCaching)
-    , m_imageResource(makeUniqueRef<RenderImageResource>())
 {
-    imageResource().initialize(*this);
     ASSERT(isLegacyRenderSVGImage());
 }
 
 LegacyRenderSVGImage::~LegacyRenderSVGImage() = default;
 
-void LegacyRenderSVGImage::notifyFinished(CachedResource& newImage, const NetworkLoadMetrics& metrics, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
+void LegacyRenderSVGImage::imageFinishedLoading(const Style::Image& image)
 {
     if (renderTreeBeingDestroyed())
         return;
 
-    if (RefPtr image = dynamicDowncast<SVGImageElement>(LegacyRenderSVGModelObject::element()))
-        protect(page())->didFinishLoadingImageForSVGImage(*image);
+    if (RefPtr imageElement = dynamicDowncast<SVGImageElement>(LegacyRenderSVGModelObject::element()))
+        protect(page())->didFinishLoadingImageForSVGImage(*imageElement);
 
-    LegacyRenderSVGModelObject::notifyFinished(newImage, metrics, loadWillContinueInAnotherProcess);
+    LegacyRenderSVGModelObject::imageFinishedLoading(image);
 }
 
 void LegacyRenderSVGImage::willBeDestroyed()
 {
-    imageResource().willBeDestroyed();
+    loadedImageWillBeDestroyed(m_styleImage.get());
     LegacyRenderSVGModelObject::willBeDestroyed();
 }
 
@@ -90,7 +85,7 @@ SVGImageElement& LegacyRenderSVGImage::imageElement() const
 
 FloatRect LegacyRenderSVGImage::calculateObjectBoundingBox() const
 {
-    return calculateSVGImageObjectBoundingBox(imageElement(), style(), imageResource().cachedImage());
+    return calculateSVGImageObjectBoundingBox(protect(imageElement()), protect(style()), protect(cachedImage()));
 }
 
 bool LegacyRenderSVGImage::updateImageViewport()
@@ -135,7 +130,7 @@ void LegacyRenderSVGImage::layout()
 
     // If our bounds changed, notify the parents.
     if (transformOrBoundariesUpdate) {
-        if (CheckedPtr parent = this->parent())
+        if (auto* parent = this->parent())
             parent->invalidateCachedBoundaries();
     }
 
@@ -149,12 +144,12 @@ void LegacyRenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint&)
         if (usedStyle().visibility() == UsedVisibility::Hidden || m_objectBoundingBox.isEmpty())
             return;
 
-        paintInfo.eventRegionContext()->unite(FloatRoundedRect(strokeBoundingBox()), *this, style(), false);
+        protect(paintInfo.eventRegionContext())->unite(FloatRoundedRect(strokeBoundingBox()), *this, protect(style()), false);
         return;
     }
 
     if (paintInfo.context().paintingDisabled() || paintInfo.phase != PaintPhase::Foreground
-        || usedStyle().visibility() == UsedVisibility::Hidden || !imageResource().cachedImage())
+        || usedStyle().visibility() == UsedVisibility::Hidden || !cachedImage())
         return;
 
     FloatRect boundingBox = repaintRectInLocalCoordinates();
@@ -176,50 +171,29 @@ void LegacyRenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint&)
         }
     }
 
-    if (style().hasOutline())
-        paintOutline(childPaintInfo, IntRect(boundingBox));
+    if (protect(style())->hasOutline())
+        Paint::OutlinePainter { childPaintInfo }.paintOutline(*this, IntRect(boundingBox));
 }
 
 void LegacyRenderSVGImage::paintForeground(PaintInfo& paintInfo)
 {
-    RefPtr styleImage = imageResource().styleImage();
+    RefPtr styleImage = m_styleImage;
     if (!styleImage || !styleImage->canDraw(*this))
+        return;
+
+    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(protect(document())->securityOrigin())))
         return;
 
     auto placement = calculateSVGImagePlacement(*styleImage, *this, imageElement().preserveAspectRatio(), m_objectBoundingBox);
     auto destRect = placement.destination;
     auto srcRect = placement.source;
 
-    auto concreteObjectSize = ConcreteObjectSize::fixed(placement.imageRenderingRectangle.size());
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    auto invertContent = [&] {
-        if (styleImage->drawsSVGImage())
-            return AXCustomColorModeController::shouldInvertSVGImage(*this, *styleImage);
-
-        return AXCustomColorModeController::shouldInvertContentImage(*this, destRect.size());
-    };
-#endif
-
-    ImageDrawingOptions options = {
-        imageOrientation(),
-        styleImage->interpolationQualityForImageDraw(paintInfo.context(), *this, concreteObjectSize, styleImage.get(), LayoutSize(destRect.size())),
-        settings().imageSubsamplingEnabled() ? AllowImageSubsampling::Yes : AllowImageSubsampling::No,
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        invertContent() ? InvertContent::Yes : InvertContent::No,
-#endif
-        settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No,
-        IgnoreRootPreserveAspectRatio::Yes,
-        settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
-        paintInfo.paintBehavior.contains(PaintBehavior::DrawsHDRContent) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
-        style().dynamicRangeLimit().toPlatformDynamicRangeLimit()
-    };
-
     auto& context = paintInfo.context();
-    styleImage->draw(context, *this, concreteObjectSize, destRect, srcRect, options);
+    auto descriptor = calculateSVGImageDrawDescriptor(*styleImage, *this, context, placement.imageRenderingRectangle.size(), destRect.size(), paintInfo.paintBehavior);
+    styleImage->draw(context, *this, descriptor, destRect, srcRect);
 
-    if (RefPtr cachedImage = imageResource().cachedImage(); cachedImage && !context.paintingDisabled())
-        protect(document())->didPaintImage(imageElement(), cachedImage, destRect);
+    if (RefPtr image = cachedImage(); image && !context.paintingDisabled())
+        protect(document())->didPaintImage(protect(imageElement()), image, destRect);
 }
 
 void LegacyRenderSVGImage::invalidateBufferedForeground()
@@ -259,7 +233,14 @@ bool LegacyRenderSVGImage::nodeAtFloatPoint(const HitTestRequest& request, HitTe
     return false;
 }
 
-void LegacyRenderSVGImage::imageChanged(WrappedImagePtr, const IntRect*)
+void LegacyRenderSVGImage::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>& function)
+{
+    LegacyRenderSVGModelObject::forEachStyleImage(function);
+    if (RefPtr image = m_styleImage)
+        function(*image);
+}
+
+void LegacyRenderSVGImage::imageChanged(const Style::Image&, const IntRect*)
 {
     if (!parent())
         return;
@@ -281,9 +262,9 @@ void LegacyRenderSVGImage::imageChanged(WrappedImagePtr, const IntRect*)
 
     repaint();
 
-    if (RefPtr image = imageResource().cachedImage(); image && image->currentFrameIsComplete()) {
+    if (RefPtr image = cachedImage(); image && image->currentFrameIsComplete()) {
         if (auto styleable = Styleable::fromRenderer(*this))
-            protect(document())->didLoadImage(protect(styleable->element).get(), image);
+            protect(document())->didLoadImage(styleable->element, image);
     }
 }
 

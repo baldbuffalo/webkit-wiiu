@@ -39,13 +39,13 @@ public:
     ServiceWorkerRegistrationKey() = default;
     WEBCORE_EXPORT ServiceWorkerRegistrationKey(SecurityOriginData&& topOrigin, URL&& scope);
 
-    WEBCORE_EXPORT static ServiceWorkerRegistrationKey LEGACY_NODELETE emptyKey();
+    NODELETE WEBCORE_EXPORT static ServiceWorkerRegistrationKey emptyKey();
 
     friend bool operator==(const ServiceWorkerRegistrationKey&, const ServiceWorkerRegistrationKey&) = default;
     bool isEmpty() const { return *this == emptyKey(); }
     WEBCORE_EXPORT bool isMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const;
     bool originIsMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const;
-    size_t scopeLength() const { return m_scope.string().length(); }
+    size_t scopeLength() const { return length(m_scope.string()); }
 
     WEBCORE_EXPORT ClientOrigin clientOrigin() const;
     const SecurityOriginData& topOrigin() const LIFETIME_BOUND { return m_topOrigin; }

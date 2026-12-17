@@ -58,6 +58,7 @@
 #include <wtf/Hasher.h>
 #include <wtf/Int128.h>
 #include <wtf/MathExtras.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -435,7 +436,7 @@ private:
 };
 
 template<typename D>
-static std::span<D> LEGACY_NODELETE normalize(std::span<D> x)
+NODELETE static std::span<D> normalize(std::span<D> x)
 {
     while (!x.empty() && !x.back())
         x = x.first(x.size() - 1);
@@ -2593,7 +2594,7 @@ public:
     }
 
 private:
-    static ALWAYS_INLINE Digit LEGACY_NODELETE calculateInverse(Digit d)
+    NODELETE static ALWAYS_INLINE Digit calculateInverse(Digit d)
     {
         ASSERT(d & (1ULL << (digitBits - 1))); // d is already normalized.
         TwoDigit limit = ~static_cast<TwoDigit>(0);
@@ -5400,6 +5401,12 @@ String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOO
     unsigned length = x->length();
     bool sign = x->sign();
 
+    if (length == 1 && radix == 10) {
+        if (sign)
+            return makeString('-', x->digit(0));
+        return makeString(x->digit(0));
+    }
+
     uint8_t maxBitsPerChar = maxBitsPerCharTable[radix];
     uint64_t maximumCharactersRequired = calculateMaximumCharactersRequired(length, radix, x->digit(length - 1), sign);
 
@@ -6207,14 +6214,6 @@ uint64_t JSBigInt::toBigUInt64Heap(JSBigInt* bigInt)
 std::optional<uint64_t> JSBigInt::tryToBigUInt64(JSValue bigInt)
 {
     ASSERT(bigInt.isBigInt());
-#if USE(BIGINT32)
-    if (bigInt.isBigInt32()) {
-        int32_t value = bigInt.bigInt32AsInt32();
-        if (value < 0)
-            return std::nullopt;
-        return static_cast<uint64_t>(value);
-    }
-#endif
     JSBigInt* heapBigInt = bigInt.asHeapBigInt();
     if (heapBigInt->sign())
         return std::nullopt;
@@ -6224,10 +6223,6 @@ std::optional<uint64_t> JSBigInt::tryToBigUInt64(JSValue bigInt)
 std::optional<int64_t> JSBigInt::tryToBigInt64(JSValue bigInt)
 {
     ASSERT(bigInt.isBigInt());
-#if USE(BIGINT32)
-    if (bigInt.isBigInt32())
-        return static_cast<int64_t>(bigInt.bigInt32AsInt32());
-#endif
     JSBigInt* heapBigInt = bigInt.asHeapBigInt();
     auto magnitude = heapBigInt->tryAbsoluteValueAsUInt64();
     if (!magnitude)
@@ -6238,7 +6233,7 @@ std::optional<int64_t> JSBigInt::tryToBigInt64(JSValue bigInt)
     return static_cast<int64_t>(toBigUInt64Heap(heapBigInt));
 }
 
-static ALWAYS_INLINE unsigned LEGACY_NODELETE computeHash(JSBigInt::Digit* digits, unsigned length, bool sign)
+NODELETE static ALWAYS_INLINE unsigned computeHash(JSBigInt::Digit* digits, unsigned length, bool sign)
 {
     Hasher hasher;
     WTF::add(hasher, sign);

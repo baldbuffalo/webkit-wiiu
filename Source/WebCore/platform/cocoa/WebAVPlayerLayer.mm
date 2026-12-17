@@ -85,6 +85,7 @@ private:
     std::unique_ptr<WebCore::WebAVPlayerLayerPresentationModelClient> _presentationModelClient;
     NSEdgeInsets _legibleContentInsets;
     BOOL _showingCaptionPreview;
+    BOOL _resolvesVideoSublayerBoundsSynchronously;
 #if !RELEASE_LOG_DISABLED
     uint64_t _logIdentifier;
 #endif
@@ -227,7 +228,7 @@ private:
 // constant value to use for a custom `areEssentiallyEqual` where we will
 // bail out of -resolveBounds if the _targetVideoFrame is essentially equal
 // to the current video frame.
-static bool LEGACY_NODELETE areFramesEssentiallyEqualWithTolerance(const WebCore::FloatRect& a, const WebCore::FloatRect& b)
+NODELETE static bool areFramesEssentiallyEqualWithTolerance(const WebCore::FloatRect& a, const WebCore::FloatRect& b)
 {
     static constexpr double frameValueDeltaTolerance { 0.01 };
     WebCore::FloatRect delta { WebCore::FloatPoint { a.location() - b.location() }, a.size() - b.size() };
@@ -260,6 +261,12 @@ static bool LEGACY_NODELETE areFramesEssentiallyEqualWithTolerance(const WebCore
         [_captionsLayer setFrame:captionsFrame];
         if (auto model = _presentationModel.get())
             model->setTextTrackRepresentationBounds(enclosingIntRect(captionsFrame));
+    }
+
+    if (_resolvesVideoSublayerBoundsSynchronously) {
+        OBJC_INFO_LOG(OBJC_LOGIDENTIFIER, "sublayer resolves synchronously; calling -resolveBounds");
+        [self resolveBounds];
+        return;
     }
 
     float videoAspectRatio = self.videoDimensions.width / self.videoDimensions.height;
@@ -302,10 +309,10 @@ static bool LEGACY_NODELETE areFramesEssentiallyEqualWithTolerance(const WebCore
 
     OBJC_DEBUG_LOG(OBJC_LOGIDENTIFIER, "self.bounds: ", WebCore::FloatRect(self.bounds), ", targetVideoFrame: ", _targetVideoFrame, ", transform: [", transform.a, ", ", transform.d, "]");
 
-    NSTimeInterval animationDuration = [CATransaction animationDuration];
-    RunLoop::mainSingleton().dispatch([self, strongSelf = retainPtr(self), animationDuration] {
+    NSTimeInterval resolveDelay = [_videoSublayer animationKeys].count ? [CATransaction animationDuration] + 0.1 : 0;
+    RunLoop::mainSingleton().dispatch([self, strongSelf = retainPtr(self), resolveDelay] {
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resolveBounds) object:nil];
-        [self performSelector:@selector(resolveBounds) withObject:nil afterDelay:animationDuration + 0.1];
+        [self performSelector:@selector(resolveBounds) withObject:nil afterDelay:resolveDelay];
     });
 }
 

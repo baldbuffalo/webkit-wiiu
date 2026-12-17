@@ -52,6 +52,7 @@
 #include "B3WasmStructSetValue.h"
 #include <array>
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/CommaPrinter.h>
 #include <wtf/ListDump.h>
 #include <wtf/StackTrace.h>
@@ -61,7 +62,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Value);
 
@@ -272,7 +273,7 @@ void Value::dumpChildren(CommaPrinter& comma, PrintStream& out) const
 void Value::deepDump(const Procedure* proc, PrintStream& out) const
 {
     if (proc && m_type.isTuple())
-        out.print(listDump(proc->tupleForType(m_type)));
+        out.print(listDump(borrow(proc->tupleForType(m_type))));
     else
         out.print(m_type);
     out.print(" "_s, dumpPrefix, m_index, " = "_s, m_kind);
@@ -676,7 +677,11 @@ constexpr Effects constantEffectsForOpcode(Opcode opcode)
     case Store16:
     case Store:
     case MemoryMove:
-    case MemoryFill:
+    case MemoryFill8:
+    case MemoryFill16:
+    case MemoryFill32:
+    case MemoryFill64:
+    case MemoryFill128:
     case AtomicWeakCAS:
     case AtomicStrongCAS:
     case AtomicXchgAdd:
@@ -806,7 +811,11 @@ Effects Value::effectsSlow() const
         result.controlDependent = true;
         break;
     }
-    case MemoryFill: {
+    case MemoryFill8:
+    case MemoryFill16:
+    case MemoryFill32:
+    case MemoryFill64:
+    case MemoryFill128: {
         const auto* memory = as<BulkMemoryValue>();
         result.writes = memory->writeRange();
         result.controlDependent = true;
@@ -1133,7 +1142,11 @@ ValueKey Value::key() const
     case WasmArraySet:
     case WasmArrayNew:
     case MemoryMove:
-    case MemoryFill:
+    case MemoryFill8:
+    case MemoryFill16:
+    case MemoryFill32:
+    case MemoryFill64:
+    case MemoryFill128:
     case Fence:
     case CCall:
     case Patchpoint:
@@ -1295,7 +1308,7 @@ void Value::badKind(Kind kind, unsigned numArgs)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

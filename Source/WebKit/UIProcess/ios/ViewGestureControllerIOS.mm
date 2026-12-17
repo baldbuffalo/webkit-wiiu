@@ -281,8 +281,10 @@ void ViewGestureController::beginSwipeGesture(_UINavigationInteractiveTransition
             return true;
         }();
 
-        if (canUseSnapshot)
+        if (canUseSnapshot) {
             [m_snapshotView layer].contents = protect(snapshot->asLayerContents()).get();
+            m_isShowingSwipeSnapshotImage = true;
+        }
 
         WebCore::Color coreColor = snapshot->backgroundColor();
         if (coreColor.isValid())
@@ -357,7 +359,7 @@ void ViewGestureController::willEndSwipeGesture(WebBackForwardListItem& targetIt
 
     RefPtr currentItem = m_webPageProxyForBackForwardListForCurrentSwipe->backForwardList().currentItem();
     // The main frame will not be navigated so hide the snapshot right away.
-    if (currentItem && currentItem->itemIsClone(targetItem)) {
+    if (!m_pendingNavigation || (currentItem && currentItem->itemIsClone(targetItem))) {
         removeSwipeSnapshot();
         return;
     }
@@ -494,6 +496,7 @@ void ViewGestureController::resetState()
 {
     [m_snapshotView removeFromSuperview];
     m_snapshotView = nullptr;
+    m_isShowingSwipeSnapshotImage = false;
     
     m_snapshotRemovalTargetRenderTreeSize = 0;
 
@@ -524,7 +527,6 @@ bool ViewGestureController::beginSimulatedSwipeInDirectionForTesting(SwipeDirect
 
     _UINavigationInteractiveTransitionBase *transition = [m_swipeInteractiveTransitionDelegate transitionForDirection:direction];
     beginSwipeGesture(transition, direction);
-    [transition _stopInteractiveTransition];
 
     return true;
 }
@@ -532,7 +534,7 @@ bool ViewGestureController::beginSimulatedSwipeInDirectionForTesting(SwipeDirect
 bool ViewGestureController::completeSimulatedSwipeInDirectionForTesting(SwipeDirection direction)
 {
     _UINavigationInteractiveTransitionBase *transition = [m_swipeInteractiveTransitionDelegate transitionForDirection:direction];
-    [transition _completeStoppedInteractiveTransition];
+    [transition finishInteractiveTransition];
 
     return true;
 }

@@ -39,6 +39,7 @@
 #include <WebCore/Site.h>
 #include <WebCore/WorkerFetchResult.h>
 #include <WebCore/WorkerOptions.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -57,12 +58,17 @@ PAL::SessionID WebSharedWorkerServer::sessionID()
     return m_session->sessionID();
 }
 
+bool WebSharedWorkerServer::processTerminationDelayEnabled() const
+{
+    return m_session->remoteWorkerProcessTerminationDelayEnabled();
+}
+
 void WebSharedWorkerServer::requestSharedWorker(WebCore::SharedWorkerKey&& sharedWorkerKey, WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier, WebCore::TransferredMessagePort&& port, WebCore::WorkerOptions&& workerOptions)
 {
     Ref sharedWorker = m_sharedWorkers.ensure(sharedWorkerKey, [&] {
         return WebSharedWorker::create(*this, sharedWorkerKey, workerOptions);
     }).iterator->value;
-    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::requestSharedWorker: sharedWorkerObjectIdentifier=%" PRIVATE_LOG_STRING ", sharedWorkerIdentifier=%" PRIu64, sharedWorkerObjectIdentifier.toString().utf8(), sharedWorker->identifier().toUInt64());
+    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::requestSharedWorker: sharedWorkerObjectIdentifier=%" PRIVATE_LOG_STRING ", sharedWorkerIdentifier=%" PRIu64, sharedWorkerObjectIdentifier.toString(), sharedWorker->identifier().toUInt64());
 
     if (sharedWorker->workerOptions().type != workerOptions.type || sharedWorker->workerOptions().credentials != workerOptions.credentials) {
         RELEASE_LOG_ERROR(SharedWorker, "WebSharedWorkerServer::requestSharedWorker: A worker already exists with this name but has different type / credentials");
@@ -134,7 +140,7 @@ void WebSharedWorkerServer::didFinishFetchingSharedWorkerScript(WebSharedWorker&
     sharedWorker.setInitializationData(WTF::move(initializationData));
     sharedWorker.setFetchResult(WTF::move(fetchResult));
 
-    auto workerCOEP = sharedWorker.fetchResult().crossOriginEmbedderPolicy.value;
+    auto workerCOEP = WebCore::contextConnectionCrossOriginEmbedderPolicyValue(sharedWorker.fetchResult().crossOriginEmbedderPolicy.value);
     if (RefPtr connection = m_contextConnections.get({ sharedWorker.topRegistrableDomain(), workerCOEP }))
         sharedWorker.didCreateContextConnection(*connection);
     else
@@ -143,7 +149,7 @@ void WebSharedWorkerServer::didFinishFetchingSharedWorkerScript(WebSharedWorker&
 
 bool WebSharedWorkerServer::needsContextConnectionForRegistrableDomain(const WebCore::RegistrableDomain& registrableDomain) const
 {
-    for (auto& sharedWorker : m_sharedWorkers.values()) {
+    for (auto& sharedWorker : borrow(m_sharedWorkers).values()) {
         if (registrableDomain == sharedWorker->topRegistrableDomain())
             return true;
     }
@@ -152,6 +158,7 @@ bool WebSharedWorkerServer::needsContextConnectionForRegistrableDomain(const Web
 
 void WebSharedWorkerServer::createContextConnection(const WebCore::Site& site, std::optional<WebCore::ProcessIdentifier> requestingProcessIdentifier, WebCore::CrossOriginEmbedderPolicyValue workerCrossOriginEmbedderPolicy)
 {
+    workerCrossOriginEmbedderPolicy = WebCore::contextConnectionCrossOriginEmbedderPolicyValue(workerCrossOriginEmbedderPolicy);
     ContextConnectionKey key { site.domain(), workerCrossOriginEmbedderPolicy };
     ASSERT(!m_contextConnections.contains(key));
     if (m_pendingContextConnectionDomains.contains(key))
@@ -160,7 +167,7 @@ void WebSharedWorkerServer::createContextConnection(const WebCore::Site& site, s
     RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::createContextConnection will create a connection");
 
     m_pendingContextConnectionDomains.add(key);
-    protect(m_session->networkProcess().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::EstablishRemoteWorkerContextConnectionToNetworkProcess { RemoteWorkerType::SharedWorker, site, requestingProcessIdentifier, std::nullopt, m_session->sessionID(), workerCrossOriginEmbedderPolicy }, [weakThis = WeakPtr { *this }, site, workerCrossOriginEmbedderPolicy] (auto remoteProcessIdentifier) {
+    protect(protect(NetworkProcess::singleton())->parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::EstablishRemoteWorkerContextConnectionToNetworkProcess { RemoteWorkerType::SharedWorker, site, requestingProcessIdentifier, std::nullopt, m_session->sessionID(), workerCrossOriginEmbedderPolicy }, [weakThis = WeakPtr { *this }, site, workerCrossOriginEmbedderPolicy](auto remoteProcessIdentifier) {
         CheckedPtr checkedThis = weakThis.get();
         if (!checkedThis)
             return;
@@ -183,8 +190,7 @@ void WebSharedWorkerServer::addContextConnection(WebSharedWorkerServerToContextC
     RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::addContextConnection(%p) webProcessIdentifier=%" PRIu64, &contextConnection, contextConnection.webProcessIdentifier() ? contextConnection.webProcessIdentifier()->toUInt64() : 0);
 
     ContextConnectionKey key { contextConnection.registrableDomain(), contextConnection.crossOriginEmbedderPolicyValue() };
-    auto result = m_contextConnections.add(key, contextConnection);
-    if (!result.isNewEntry)
+    if (!m_contextConnections.add(key, contextConnection).isNewEntry)
         return;
 
     contextConnectionCreated(contextConnection);
@@ -203,8 +209,15 @@ void WebSharedWorkerServer::removeContextConnection(WebSharedWorkerServerToConte
     m_contextConnections.remove(key);
 
     if (auto& sharedWorkerObjects = contextConnection.sharedWorkerObjects(); !sharedWorkerObjects.isEmpty()) {
-        auto requestingProcessIdentifier = sharedWorkerObjects.begin()->key;
-        createContextConnection(site, requestingProcessIdentifier, coep);
+        std::optional<WebCore::ProcessIdentifier> requestingProcessIdentifier;
+        for (auto processIdentifier : borrow(sharedWorkerObjects).keys()) {
+            if (m_connections.contains(processIdentifier)) {
+                requestingProcessIdentifier = processIdentifier;
+                break;
+            }
+        }
+        if (requestingProcessIdentifier)
+            createContextConnection(site, requestingProcessIdentifier, coep);
     }
 }
 
@@ -213,22 +226,24 @@ void WebSharedWorkerServer::contextConnectionCreated(WebSharedWorkerServerToCont
     RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::contextConnectionCreated(%p) webProcessIdentifier=%" PRIu64, &contextConnection, contextConnection.webProcessIdentifier() ? contextConnection.webProcessIdentifier()->toUInt64() : 0);
     auto& registrableDomain = contextConnection.registrableDomain();
     auto coep = contextConnection.crossOriginEmbedderPolicyValue();
-    for (auto& sharedWorker : m_sharedWorkers.values()) {
+    for (auto& sharedWorker : borrow(m_sharedWorkers).values()) {
         if (registrableDomain != sharedWorker->topRegistrableDomain())
             continue;
         if (!sharedWorker->didFinishFetching())
             continue;
-        if (sharedWorker->fetchResult().crossOriginEmbedderPolicy.value != coep)
+        if (WebCore::contextConnectionCrossOriginEmbedderPolicyValue(sharedWorker->fetchResult().crossOriginEmbedderPolicy.value) != coep)
             continue;
 
         sharedWorker->didCreateContextConnection(contextConnection);
     }
+
+    contextConnection.startIdleTerminationTimerIfNeeded();
 }
 
 void WebSharedWorkerServer::sharedWorkerObjectIsGoingAway(const WebCore::SharedWorkerKey& sharedWorkerKey, WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
     RefPtr sharedWorker = m_sharedWorkers.get(sharedWorkerKey);
-    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::sharedWorkerObjectIsGoingAway: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString().utf8(), sharedWorker.get());
+    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::sharedWorkerObjectIsGoingAway: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString(), sharedWorker.get());
     if (!sharedWorker)
         return;
 
@@ -242,7 +257,7 @@ void WebSharedWorkerServer::sharedWorkerObjectIsGoingAway(const WebCore::SharedW
 void WebSharedWorkerServer::suspendForBackForwardCache(const WebCore::SharedWorkerKey& sharedWorkerKey, WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
     RefPtr sharedWorker = m_sharedWorkers.get(sharedWorkerKey);
-    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::suspendForBackForwardCache: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString().utf8(), sharedWorker.get());
+    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::suspendForBackForwardCache: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString(), sharedWorker.get());
     if (!sharedWorker)
         return;
 
@@ -252,7 +267,7 @@ void WebSharedWorkerServer::suspendForBackForwardCache(const WebCore::SharedWork
 void WebSharedWorkerServer::resumeForBackForwardCache(const WebCore::SharedWorkerKey& sharedWorkerKey, WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
     RefPtr sharedWorker = m_sharedWorkers.get(sharedWorkerKey);
-    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::resumeForBackForwardCache: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString().utf8(), sharedWorker.get());
+    RELEASE_LOG(SharedWorker, "WebSharedWorkerServer::resumeForBackForwardCache: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING ", sharedWorker=%p", sharedWorkerObjectIdentifier.toString(), sharedWorker.get());
     if (!sharedWorker)
         return;
 
@@ -300,7 +315,7 @@ void WebSharedWorkerServer::removeConnection(WebCore::ProcessIdentifier processI
 
 WebSharedWorkerServerToContextConnection* WebSharedWorkerServer::contextConnectionForRegistrableDomain(const WebCore::RegistrableDomain& domain, WebCore::CrossOriginEmbedderPolicyValue coep) const
 {
-    return m_contextConnections.get({ domain, coep });
+    return m_contextConnections.get({ domain, WebCore::contextConnectionCrossOriginEmbedderPolicyValue(coep) });
 }
 
 void WebSharedWorkerServer::forEachContextConnectionForRegistrableDomain(const WebCore::RegistrableDomain& domain, NOESCAPE const Function<void(WebSharedWorkerServerToContextConnection&)>& callback)

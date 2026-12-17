@@ -27,8 +27,6 @@
 
 #include <wtf/Platform.h>
 
-#if !PLATFORM(COCOA) || !__has_feature(modules) || (defined(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP) && WK_SUPPORTS_SWIFT_OBJCXX_INTEROP)
-
 #include <wtf/HashTable.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefCounted.h>
@@ -63,7 +61,6 @@ public:
         AuthenticationChallenge,
         AuthenticationDecisionListener,
         CaptionUserPreferencesTestingModeToken,
-        CertificateInfo,
         ContextMenuItem,
         Credential,
         Data,
@@ -73,8 +70,6 @@ public:
         Image,
         PageHandle,
         ProtectionSpace,
-        RenderLayer,
-        RenderObject,
         ResourceLoadInfo,
         SecurityOrigin,
         SessionState,
@@ -109,8 +104,6 @@ public:
         AutomationSession,
         BackForwardList,
         BackForwardListItem,
-        CacheManager,
-        ColorPickerResultListener,
         ContentRuleList,
         ContentRuleListAction,
         ContentRuleListStore,
@@ -134,7 +127,6 @@ public:
         FrameInfo,
         FramePolicyListener,
         FrameTreeNode,
-        FullScreenManager,
         GeolocationManager,
         GeolocationPermissionRequest,
         HTTPCookieStore,
@@ -148,8 +140,6 @@ public:
 #if ENABLE(INSPECTOR_EXTENSIONS)
         InspectorExtension,
 #endif
-        KeyValueStorageManager,
-        MediaCacheManager,
         MessageListener,
         Navigation,
         NavigationAction,
@@ -159,17 +149,13 @@ public:
         NotificationManager,
         NotificationPermissionRequest,
         OpenPanelParameters,
-        OpenPanelResultListener,
-        OriginDataManager,
         Page,
         PageConfiguration,
         PageGroup,
         ProcessPool,
         ProcessPoolConfiguration,
-        PluginSiteDataManager,
         Preferences,
         RequestStorageAccessConfirmResultListener,
-        ResourceLoadStatisticsStore,
         ResourceLoadStatisticsFirstParty,
         ResourceLoadStatisticsThirdParty,
         RunBeforeUnloadConfirmPanelResultListener,
@@ -185,7 +171,6 @@ public:
         UserInitiatedAction,
         UserMediaPermissionCheck,
         UserMediaPermissionRequest,
-        ViewportAttributes,
         VisitedLinkStore,
 #if ENABLE(WK_WEB_EXTENSIONS)
         WebExtension,
@@ -201,7 +186,6 @@ public:
         WebExtensionSidebar,
 #endif
 #endif
-        WebResourceLoadStatisticsManager,
         WebPushDaemonConnection,
         WebPushMessage,
         WebPushSubscriptionData,
@@ -222,8 +206,6 @@ public:
 
         // Bundle types
         Bundle,
-        BundleBackForwardList,
-        BundleBackForwardListItem,
         BundleCSSStyleDeclarationHandle,
         BundleDOMWindowExtension,
         BundleFrame,
@@ -238,10 +220,6 @@ public:
         // Platform specific
         EditCommandProxy,
         View,
-#if USE(SOUP)
-        SoupRequestManager,
-        SoupCustomProtocolRequestManager,
-#endif
     };
 
     virtual ~Object() = default;
@@ -257,7 +235,7 @@ public:
         new (&wrapper._apiObject) T(std::forward<Args>(args)...);
     }
 
-    id wrapper() const { return (__bridge id)m_wrapper; }
+    id CLANG_POINTER_CONVERSION wrapper() const { return (__bridge id)m_wrapper; }
 #endif
 
     void ref() const;
@@ -286,7 +264,7 @@ private:
     // Derived classes must override operator new and call newObject().
     void* operator new(size_t) = delete;
 
-    CFTypeRef m_wrapper;
+    const CFTypeRef m_wrapper;
 #endif // DELEGATE_REF_COUNTING_TO_COCOA
 #if ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS) && DELEGATE_REF_COUNTING_TO_COCOA
 } SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
@@ -347,5 +325,3 @@ inline void derefObject(API::Object* WTF_NONNULL obj)
 SPECIALIZE_TYPE_TRAITS_BEGIN(API::ClassName) \
 static bool isType(const API::Object& object) { return object.type() == API::Object::Type::ClassName; } \
 SPECIALIZE_TYPE_TRAITS_END()
-
-#endif // !PLATFORM(COCOA) || !__has_feature(modules) || (defined(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP) && WK_SUPPORTS_SWIFT_OBJCXX_INTEROP)

@@ -35,9 +35,7 @@
 #include "ScopedArguments.h"
 #include "SymbolTableInlines.h"
 
-namespace JSC {
-
-namespace CommonSlowPaths {
+namespace JSC::CommonSlowPaths {
 
 template<typename Metadata>
 void cacheGlobalLexicalVar(CodeBlock* codeBlock, Metadata& metadata, JSGlobalLexicalEnvironment* globalLexicalEnvironment, const Identifier& ident)
@@ -243,7 +241,7 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
         if (baseValue.isCell()) [[likely]] {
             auto* baseCell = baseValue.asCell();
             auto* structure = baseCell->structure();
-            if (structure->id() == enumerator->cachedStructureID() && !structure->isWatchingReplacement() && !structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto()) {
+            if (structure->id() == enumerator->cachedStructureIDForNamesAndOffsets() && !structure->isWatchingReplacement() && !structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
                 scope.release();
@@ -275,4 +273,4 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-}} // namespace JSC::CommonSlowPaths
+} // namespace JSC::CommonSlowPaths

@@ -47,6 +47,7 @@
 #include <WebCore/JSWebKitNodeSnapshot.h>
 #include <WebCore/ScriptWrappableInlines.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 
 #if PLATFORM(COCOA)
 #include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -56,7 +57,7 @@ namespace WebKit {
 
 class JavaScriptEvaluationResult::JSExtractor {
 public:
-    Map LEGACY_NODELETE takeMap() { return WTF::move(m_map); }
+    NODELETE Map takeMap() { return WTF::move(m_map); }
     std::optional<JSObjectID> addObjectToMap(JSGlobalContextRef, JSValueRef, size_t nestingLevel);
     bool processContainersWithoutRecursion(JSGlobalContextRef);
 
@@ -91,7 +92,7 @@ private:
 
 class JavaScriptEvaluationResult::APIExtractor {
 public:
-    Map LEGACY_NODELETE takeMap() { return WTF::move(m_map); }
+    NODELETE Map takeMap() { return WTF::move(m_map); }
     JSObjectID addObjectToMap(API::Object&);
     bool failed() const { return m_failed; }
 private:
@@ -197,9 +198,8 @@ std::optional<JavaScriptEvaluationResult> JavaScriptEvaluationResult::extract(AP
 
 JSObjectID JavaScriptEvaluationResult::APIExtractor::addObjectToMap(API::Object& object)
 {
-    auto it = m_objectsInMap.find(object);
-    if (it != m_objectsInMap.end())
-        return it->value;
+    if (auto existingIdentifier = m_objectsInMap.getOptional(object))
+        return *existingIdentifier;
 
     auto identifier = JSObjectID::generate();
     m_objectsInMap.set(object, identifier);
@@ -216,7 +216,7 @@ RefPtr<API::Object> JavaScriptEvaluationResult::toAPI()
         instantiatedObjects.add(identifier, inserter.toAPI(WTF::move(value)));
 
     for (auto [vector, array] : inserter.takeArrays()) {
-        for (auto identifier : vector) {
+        for (auto identifier : borrow(vector)) {
             if (RefPtr object = instantiatedObjects.get(identifier))
                 Ref { array }->append(object.releaseNonNull());
         }
@@ -242,9 +242,8 @@ std::optional<JSObjectID> JavaScriptEvaluationResult::JSExtractor::addObjectToMa
     ASSERT(context);
     ASSERT(rootValue);
 
-    auto it = m_valuesInMap.find({ context, rootValue });
-    if (it != m_valuesInMap.end())
-        return it->value;
+    if (auto existingIdentifier = m_valuesInMap.getOptional({ context, rootValue }))
+        return *existingIdentifier;
 
     auto identifier = JSObjectID::generate();
 
@@ -258,8 +257,8 @@ std::optional<JSObjectID> JavaScriptEvaluationResult::JSExtractor::addObjectToMa
         m_unprocessedContainers.append(PendingContainer { identifier, { context, rootValue }, nestingLevel, PendingContainer::ContainerType::Dictionary });
 
     m_valuesInMap.set({ context, rootValue }, identifier);
-    auto result = m_map.set(identifier, WTF::move(*extractedValue));
-    ASSERT_UNUSED(result, result.isNewEntry);
+    bool isNewEntry = m_map.set(identifier, WTF::move(*extractedValue)).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 
     return identifier;
 }

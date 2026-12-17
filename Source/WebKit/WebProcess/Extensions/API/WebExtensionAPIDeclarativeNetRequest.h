@@ -49,9 +49,11 @@ public:
 
     void updateDynamicRules(NSDictionary *options, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void getDynamicRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&&);
+    void getDynamicRuleIds(Ref<WebExtensionCallbackHandler>&&);
 
     void updateSessionRules(NSDictionary *options, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void getSessionRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&&);
+    void getSessionRuleIds(Ref<WebExtensionCallbackHandler>&&);
 
     void getMatchedRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
@@ -62,9 +64,12 @@ public:
     double maxNumberOfEnabledRulesets() const { return webExtensionDeclarativeNetRequestMaximumNumberOfEnabledRulesets; }
     double maxNumberOfDynamicAndSessionRules() const { return webExtensionDeclarativeNetRequestMaximumNumberOfDynamicAndSessionRules; }
 
+    NODELETE NSDictionary *resourceType();
+    NODELETE NSDictionary *unsupportedRegexReason();
+
 #if ENABLE(DNR_ON_RULE_MATCHED_DEBUG)
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
-    WebExtensionAPIEvent& onRuleMatchedDebug();
+    WebExtensionAPIEvent& onRuleMatchedDebug() LIFETIME_BOUND;
 
 private:
     const RefPtr<WebExtensionAPIEvent> m_onRuleMatchedDebug;

@@ -188,7 +188,7 @@ bool IsKnownAnglePresentMode(VkPresentModeKHR mode)
     }
 }
 
-angle::Result InitImageHelper(DisplayVk *displayVk,
+angle::Result InitImageHelper(ThreadSafeDisplayVk *displayVk,
                               EGLint width,
                               EGLint height,
                               const vk::Format &vkFormat,
@@ -266,7 +266,7 @@ VkColorSpaceKHR MapEglColorSpaceToVkColorSpace(vk::Renderer *renderer, EGLenum E
     }
 }
 
-angle::Result LockSurfaceImpl(DisplayVk *displayVk,
+angle::Result LockSurfaceImpl(ThreadSafeDisplayVk *displayVk,
                               vk::ImageHelper *image,
                               vk::BufferHelper &lockBufferHelper,
                               EGLint width,
@@ -336,7 +336,7 @@ angle::Result LockSurfaceImpl(DisplayVk *displayVk,
     return angle::Result::Continue;
 }
 
-angle::Result UnlockSurfaceImpl(DisplayVk *displayVk,
+angle::Result UnlockSurfaceImpl(ThreadSafeDisplayVk *displayVk,
                                 vk::ImageHelper *image,
                                 vk::BufferHelper &lockBufferHelper,
                                 EGLint width,
@@ -390,7 +390,7 @@ VkRectLayerKHR ToVkRectLayer(const EGLint *eglRect,
     return rect;
 }
 
-angle::Result GetPresentModes(DisplayVk *displayVk,
+angle::Result GetPresentModes(ThreadSafeDisplayVk *displayVk,
                               VkPhysicalDevice physicalDevice,
                               VkSurfaceKHR surface,
                               std::vector<vk::PresentMode> *outPresentModes)
@@ -583,12 +583,25 @@ bool AreAllFencesSignaled(VkDevice device, const std::vector<vk::Fence> &fences)
     return true;
 }
 impl::FramebufferIndex GetSwapchainImageFramebufferIndex(vk::FramebufferFetchMode fetchMode,
-                                                         gl::SrgbWriteControlMode writeControlMode)
+                                                         gl::SrgbWriteControlMode writeControlMode,
+                                                         bool isLegacyDitherEnabled)
 {
-    impl::SwapchainImageFramebufferDesc desc;
+    impl::SwapchainImageFramebufferDesc desc = {};
     SetBitField(desc.framebufferFetchMode, fetchMode);
     SetBitField(desc.writeControlMode, writeControlMode);
+    SetBitField(desc.isLegacyDitherEnabled, isLegacyDitherEnabled);
     return desc.index;
+}
+
+void CollectFramebuffersGarbage(vk::Renderer *renderer,
+                                const vk::ResourceUse &use,
+                                impl::SwapchainImageFramebuffers *framebuffers)
+{
+    for (auto &entry : *framebuffers)
+    {
+        renderer->collectGarbage(use, &entry.second);
+    }
+    framebuffers->clear();
 }
 }  // namespace
 
@@ -600,10 +613,10 @@ SurfaceVk::SurfaceVk(const egl::SurfaceState &surfaceState)
 
 SurfaceVk::~SurfaceVk() {}
 
-void SurfaceVk::destroy(const egl::Display *display)
+void SurfaceVk::destroy(const egl::ThreadSafeDisplay *display)
 {
-    DisplayVk *displayVk   = vk::GetImpl(display);
-    vk::Renderer *renderer = displayVk->getRenderer();
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    vk::Renderer *renderer         = displayVk->getRenderer();
 
     mColorRenderTarget.destroy(renderer);
     mDepthStencilRenderTarget.destroy(renderer);
@@ -642,14 +655,14 @@ gl::Extents SurfaceVk::getSize() const
 }
 
 OffscreenSurfaceVk::AttachmentImage::AttachmentImage(SurfaceVk *surfaceVk)
-    : imageObserverBinding(surfaceVk, kAnySurfaceImageSubjectIndex)
+    : image(VK_IMAGE_TYPE_2D), imageObserverBinding(surfaceVk, kAnySurfaceImageSubjectIndex)
 {
     imageObserverBinding.bind(&image);
 }
 
 OffscreenSurfaceVk::AttachmentImage::~AttachmentImage() = default;
 
-angle::Result OffscreenSurfaceVk::AttachmentImage::initialize(DisplayVk *displayVk,
+angle::Result OffscreenSurfaceVk::AttachmentImage::initialize(ThreadSafeDisplayVk *displayVk,
                                                               EGLint width,
                                                               EGLint height,
                                                               const vk::Format &vkFormat,
@@ -675,10 +688,10 @@ angle::Result OffscreenSurfaceVk::AttachmentImage::initialize(DisplayVk *display
     return angle::Result::Continue;
 }
 
-void OffscreenSurfaceVk::AttachmentImage::destroy(const egl::Display *display)
+void OffscreenSurfaceVk::AttachmentImage::destroy(const egl::ThreadSafeDisplay *display)
 {
-    DisplayVk *displayVk   = vk::GetImpl(display);
-    vk::Renderer *renderer = displayVk->getRenderer();
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    vk::Renderer *renderer         = displayVk->getRenderer();
     // Front end must ensure all usage has been submitted.
     imageViews.release(renderer, image.getResourceUse());
     image.releaseImage(renderer);
@@ -699,14 +712,14 @@ OffscreenSurfaceVk::OffscreenSurfaceVk(const egl::SurfaceState &surfaceState,
 
 OffscreenSurfaceVk::~OffscreenSurfaceVk() {}
 
-egl::Error OffscreenSurfaceVk::initialize(const egl::Display *display)
+egl::Error OffscreenSurfaceVk::initialize(const egl::ThreadSafeDisplay *display)
 {
-    DisplayVk *displayVk = vk::GetImpl(display);
-    angle::Result result = initializeImpl(displayVk);
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    angle::Result result           = initializeImpl(displayVk);
     return angle::ToEGL(result, EGL_BAD_SURFACE);
 }
 
-angle::Result OffscreenSurfaceVk::initializeImpl(DisplayVk *displayVk)
+angle::Result OffscreenSurfaceVk::initializeImpl(ThreadSafeDisplayVk *displayVk)
 {
     vk::Renderer *renderer    = displayVk->getRenderer();
     const egl::Config *config = mState.config;
@@ -755,7 +768,7 @@ angle::Result OffscreenSurfaceVk::initializeImpl(DisplayVk *displayVk)
     return angle::Result::Continue;
 }
 
-void OffscreenSurfaceVk::destroy(const egl::Display *display)
+void OffscreenSurfaceVk::destroy(const egl::ThreadSafeDisplay *display)
 {
     mColorAttachment.destroy(display);
     mDepthStencilAttachment.destroy(display);
@@ -826,7 +839,8 @@ egl::Error OffscreenSurfaceVk::getMscRate(EGLint * /*numerator*/, EGLint * /*den
     return egl::Error(EGL_BAD_ACCESS);
 }
 
-void OffscreenSurfaceVk::setSwapInterval(const egl::Display *display, EGLint /*interval*/) {}
+void OffscreenSurfaceVk::setSwapInterval(const egl::ThreadSafeDisplay *display, EGLint /*interval*/)
+{}
 
 EGLint OffscreenSurfaceVk::isPostSubBufferSupported() const
 {
@@ -874,7 +888,7 @@ vk::ImageHelper *OffscreenSurfaceVk::getColorAttachmentImage()
     return &mColorAttachment.image;
 }
 
-egl::Error OffscreenSurfaceVk::lockSurface(const egl::Display *display,
+egl::Error OffscreenSurfaceVk::lockSurface(const egl::ThreadSafeDisplay *display,
                                            EGLint usageHint,
                                            bool preservePixels,
                                            uint8_t **bufferPtrOut,
@@ -891,7 +905,8 @@ egl::Error OffscreenSurfaceVk::lockSurface(const egl::Display *display,
     return angle::ToEGL(result, EGL_BAD_ACCESS);
 }
 
-egl::Error OffscreenSurfaceVk::unlockSurface(const egl::Display *display, bool preservePixels)
+egl::Error OffscreenSurfaceVk::unlockSurface(const egl::ThreadSafeDisplay *display,
+                                             bool preservePixels)
 {
     vk::ImageHelper *image = &mColorAttachment.image;
     ASSERT(image->valid());
@@ -1047,7 +1062,9 @@ WindowSurfaceVk::WindowSurfaceVk(const egl::SurfaceState &surfaceState, EGLNativ
       mCompositeAlpha(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR),
       mSurfaceColorSpace(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR),
       mCurrentSwapchainImageIndex(0),
+      mDepthStencilImage(VK_IMAGE_TYPE_2D),
       mDepthStencilImageBinding(this, kAnySurfaceImageSubjectIndex),
+      mAncillaryColorImage(VK_IMAGE_TYPE_2D),
       mAncillaryColorImageBinding(this, kAnySurfaceImageSubjectIndex),
       mFrameCount(1),
       mPreserveStartFrame(kNeverPreserved),
@@ -1078,12 +1095,12 @@ WindowSurfaceVk::~WindowSurfaceVk()
     ASSERT(mLastSwapchain == VK_NULL_HANDLE);
 }
 
-void WindowSurfaceVk::destroy(const egl::Display *display)
+void WindowSurfaceVk::destroy(const egl::ThreadSafeDisplay *display)
 {
-    DisplayVk *displayVk   = vk::GetImpl(display);
-    vk::Renderer *renderer = displayVk->getRenderer();
-    VkDevice device        = renderer->getDevice();
-    VkInstance instance    = renderer->getInstance();
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    vk::Renderer *renderer         = displayVk->getRenderer();
+    VkDevice device                = renderer->getDevice();
+    VkInstance instance            = renderer->getInstance();
 
     // flush the pipe.
     (void)finish(displayVk);
@@ -1133,41 +1150,19 @@ void WindowSurfaceVk::destroy(const egl::Display *display)
     // Call parent class to destroy any resources parent owns.
     SurfaceVk::destroy(display);
 
-    // Destroy the surface without holding the EGL lock.  This works around a specific deadlock
-    // in Android.  On this platform:
-    //
-    // - For EGL applications, parts of surface creation and destruction are handled by the
-    //   platform, and parts of it are done by the native EGL driver.  Namely, on surface
-    //   destruction, native_window_api_disconnect is called outside the EGL driver.
-    // - For Vulkan applications, vkDestroySurfaceKHR takes full responsibility for destroying
-    //   the surface, including calling native_window_api_disconnect.
-    //
-    // Unfortunately, native_window_api_disconnect may use EGL sync objects and can lead to
-    // calling into the EGL driver.  For ANGLE, this is particularly problematic because it is
-    // simultaneously a Vulkan application and the EGL driver, causing `vkDestroySurfaceKHR` to
-    // call back into ANGLE and attempt to reacquire the EGL lock.
-    //
-    // Since there are no users of the surface when calling vkDestroySurfaceKHR, it is safe for
-    // ANGLE to destroy it without holding the EGL lock, effectively simulating the situation
-    // for EGL applications, where native_window_api_disconnect is called after the EGL driver
-    // has returned.
     if (mSurface)
     {
-        egl::Display::GetCurrentThreadUnlockedTailCall()->add(
-            [surface = mSurface, instance](void *resultOut) {
-                ANGLE_TRACE_EVENT0("gpu.angle", "WindowSurfaceVk::destroy:vkDestroySurfaceKHR");
-                ANGLE_UNUSED_VARIABLE(resultOut);
-                VK_CALL(vkDestroySurfaceKHR, instance, surface, nullptr);
-            });
+        ANGLE_TRACE_EVENT0("gpu.angle", "WindowSurfaceVk::destroy:vkDestroySurfaceKHR");
+        VK_CALL(vkDestroySurfaceKHR, instance, mSurface, nullptr);
         mSurface = VK_NULL_HANDLE;
     }
 }
 
-egl::Error WindowSurfaceVk::initialize(const egl::Display *display)
+egl::Error WindowSurfaceVk::initialize(const egl::ThreadSafeDisplay *display)
 {
-    DisplayVk *displayVk = vk::GetImpl(display);
-    bool anyMatches      = false;
-    angle::Result result = initializeImpl(displayVk, &anyMatches);
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    bool anyMatches                = false;
+    angle::Result result           = initializeImpl(displayVk, &anyMatches);
     if (result == angle::Result::Continue && !anyMatches)
     {
         return angle::ToEGL(angle::Result::Stop, EGL_BAD_MATCH);
@@ -1236,7 +1231,7 @@ angle::FormatID WindowSurfaceVk::getActualFormatID(vk::Renderer *renderer)
     return actualFormatID;
 }
 
-bool WindowSurfaceVk::updateColorSpace(DisplayVk *displayVk)
+bool WindowSurfaceVk::updateColorSpace(ThreadSafeDisplayVk *displayVk)
 {
     vk::Renderer *renderer = displayVk->getRenderer();
 
@@ -1260,7 +1255,7 @@ bool WindowSurfaceVk::updateColorSpace(DisplayVk *displayVk)
                                                              mSurfaceColorSpace);
 }
 
-angle::Result WindowSurfaceVk::initializeImpl(DisplayVk *displayVk, bool *anyMatchesOut)
+angle::Result WindowSurfaceVk::initializeImpl(ThreadSafeDisplayVk *displayVk, bool *anyMatchesOut)
 {
     mRenderer = displayVk->getRenderer();
 
@@ -1654,7 +1649,7 @@ void WindowSurfaceVk::createSwapchainImages(uint32_t imageCount)
 
     for (uint32_t index = 0; index < imageCount; ++index)
     {
-        mSwapchainImages[index].image  = std::make_unique<vk::ImageHelper>();
+        mSwapchainImages[index].image  = std::make_unique<vk::ImageHelper>(VK_IMAGE_TYPE_2D);
         mSwapchainImageBindings[index] = angle::ObserverBinding(this, kAnySurfaceImageSubjectIndex);
         mSwapchainImageBindings[index].bind(mSwapchainImages[index].image.get());
     }
@@ -1805,8 +1800,6 @@ angle::Result WindowSurfaceVk::createSwapchain(vk::ErrorContext *context)
     // Old swapchain is retired regardless if the below call fails or not.
     mLastSwapchain = VK_NULL_HANDLE;
 
-    // TODO: Once EGL_SWAP_BEHAVIOR_PRESERVED_BIT is supported, the contents of the old swapchain
-    // need to carry over to the new one.  http://anglebug.com/42261637
     VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
     ANGLE_VK_TRY(context,
                  VK_CALL(vkCreateSwapchainKHR, device, &swapchainInfo, nullptr, &newSwapchain));
@@ -1842,7 +1835,36 @@ angle::Result WindowSurfaceVk::createSwapchain(vk::ErrorContext *context)
 
     const bool robustInit = mState.isRobustResourceInitEnabled();
 
-    if (samples > 1 || (mPreserveOnSwap && !isSharedPresentMode()))
+    // EGL_BUFFER_PRESERVED: if the ancillary color image holding the preserved contents was kept
+    // across swapchain recreation, reuse it so that the preserved contents survive.  It can only be
+    // reused if the surface size, pre-rotation and format are unchanged; otherwise the contents are
+    // undefined anyway (e.g. resize) and a new image is created.
+    if (hasAncillaryColor())
+    {
+        const VkExtent3D ancillaryExtents = mAncillaryColorImage.getRotatedExtents();
+        const bool canReuseAncillaryColor =
+            samples == 1 && mPreserveOnSwap && !isSharedPresentMode() &&
+            mAncillaryColorImage.getSamples() == 1 &&
+            mAncillaryColorImagePreTransform ==
+                static_cast<VkSurfaceTransformFlagsKHR>(getPreTransform()) &&
+            mAncillaryColorImage.getActualFormatID() == actualFormatID &&
+            ancillaryExtents.width == vkExtents.width &&
+            ancillaryExtents.height == vkExtents.height;
+
+        if (canReuseAncillaryColor)
+        {
+            // Point the color render target to the preserved ancillary color image.
+            mColorRenderTarget.init(&mAncillaryColorImage, &mAncillaryColorImageViews, nullptr,
+                                    nullptr, gl::OwnerLevel(0), gl::OwnerLayer(0), 1,
+                                    RenderTargetTransience::Default);
+        }
+        else
+        {
+            releaseAncillaryColorImage(renderer);
+        }
+    }
+
+    if (!hasAncillaryColor() && (samples > 1 || (mPreserveOnSwap && !isSharedPresentMode())))
     {
         ANGLE_TRY(createAncillaryColorImage(context));
     }
@@ -1916,8 +1938,12 @@ angle::Result WindowSurfaceVk::createAncillaryColorImage(vk::ErrorContext *conte
 {
     vk::Renderer *renderer = context->getRenderer();
 
+    // Remember the transform the image is created with, to know if it can be reused across
+    // swapchain recreation.
+    mAncillaryColorImagePreTransform = getPreTransform();
+
     gl::Extents swapchainExtents(std::max(mWidth, 1), std::max(mHeight, 1), 1);
-    if (Is90DegreeRotation(getPreTransform()))
+    if (Is90DegreeRotation(mAncillaryColorImagePreTransform))
     {
         std::swap(swapchainExtents.width, swapchainExtents.height);
     }
@@ -1946,9 +1972,9 @@ angle::Result WindowSurfaceVk::createAncillaryColorImage(vk::ErrorContext *conte
     // If single-sampled but the EGL_SWAP_BEHAVIOR is PRESERVED, an ancillary color image is
     // used as well.
     ANGLE_TRY(mAncillaryColorImage.initAncillarySwapchain(
-        context, gl::TextureType::_2D, vkExtents, Is90DegreeRotation(getPreTransform()),
-        intendedFormatID, actualFormatID, samples, usage, gl::OwnerLevel(0), 1, 1, robustInit,
-        mState.hasProtectedContent()));
+        context, gl::TextureType::_2D, vkExtents,
+        Is90DegreeRotation(mAncillaryColorImagePreTransform), intendedFormatID, actualFormatID,
+        samples, usage, gl::OwnerLevel(0), 1, 1, robustInit, mState.hasProtectedContent()));
     ANGLE_TRY(mAncillaryColorImage.initMemoryAndNonZeroFillIfNeeded(
         context, mState.hasProtectedContent(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         vk::MemoryAllocationType::SwapchainMSAAImage));
@@ -1968,6 +1994,19 @@ bool WindowSurfaceVk::isMultisampledSurface() const
 bool WindowSurfaceVk::hasAncillaryColor() const
 {
     return mAncillaryColorImage.valid();
+}
+
+void WindowSurfaceVk::releaseAncillaryColorImage(vk::Renderer *renderer)
+{
+    ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
+    CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                               &mAncillaryFramebuffers);
+    mAncillaryColorImageViews.release(renderer, mAncillaryColorImage.getResourceUse());
+    mAncillaryColorImage.releaseImage(renderer);
+    mAncillaryColorImage.releaseStagedUpdates(renderer);
+
+    // The contents of the surface are lost, so the buffer age must be 0 until the next frame.
+    mPreserveStartFrame = mFrameCount;
 }
 
 angle::Result WindowSurfaceVk::queryAndAdjustSurfaceCaps(
@@ -2214,11 +2253,22 @@ void WindowSurfaceVk::releaseSwapchainImages(vk::Renderer *renderer)
 
     if (hasAncillaryColor())
     {
-        ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
-        renderer->collectGarbage(mAncillaryColorImage.getResourceUse(), &mAncillaryFramebuffer);
-        mAncillaryColorImageViews.release(renderer, mAncillaryColorImage.getResourceUse());
-        mAncillaryColorImage.releaseImage(renderer);
-        mAncillaryColorImage.releaseStagedUpdates(renderer);
+        // With EGL_BUFFER_PRESERVED on a single-sampled surface, the ancillary color image holds
+        // the preserved contents of the surface and must not be released.
+        const bool keepAncillaryColor =
+            !isMultisampledSurface() && mPreserveOnSwap && !isSharedPresentMode();
+        if (keepAncillaryColor)
+        {
+            // Keep the image and its views holding the preserved contents; it will be reused by
+            // createSwapchain() if compatible.
+            ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
+            CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                                       &mAncillaryFramebuffers);
+        }
+        else
+        {
+            releaseAncillaryColorImage(renderer);
+        }
     }
 
     mSwapchainImageBindings.clear();
@@ -2229,10 +2279,7 @@ void WindowSurfaceVk::releaseSwapchainImages(vk::Renderer *renderer)
         ASSERT(swapchainImage.image->getRenderPassUsage().empty());
 
         const vk::ResourceUse &use = swapchainImage.image->getResourceUse();
-        for (auto &entry : swapchainImage.framebuffers)
-        {
-            renderer->collectGarbage(use, &entry.second);
-        }
+        CollectFramebuffersGarbage(renderer, use, &swapchainImage.framebuffers);
 
         swapchainImage.imageViews.release(renderer, use);
         // swapchain image must not have ANI semaphore assigned here, since acquired image must be
@@ -2266,7 +2313,7 @@ angle::Result WindowSurfaceVk::finish(vk::ErrorContext *context)
     return renderer->finishResourceUse(context, mUse);
 }
 
-void WindowSurfaceVk::destroySwapchainImages(DisplayVk *displayVk)
+void WindowSurfaceVk::destroySwapchainImages(ThreadSafeDisplayVk *displayVk)
 {
     vk::Renderer *renderer = displayVk->getRenderer();
     VkDevice device        = displayVk->getDevice();
@@ -2275,7 +2322,11 @@ void WindowSurfaceVk::destroySwapchainImages(DisplayVk *displayVk)
     mDepthStencilImageViews.destroy(device);
     mAncillaryColorImage.destroy(renderer);
     mAncillaryColorImageViews.destroy(device);
-    mAncillaryFramebuffer.destroy(device);
+    for (auto &entry : mAncillaryFramebuffers)
+    {
+        entry.second.destroy(device);
+    }
+    mAncillaryFramebuffers.clear();
 
     for (SwapchainImage &swapchainImage : mSwapchainImages)
     {
@@ -2456,25 +2507,18 @@ angle::Result WindowSurfaceVk::checkSwapchainOutOfDate(vk::ErrorContext *context
     return angle::Result::Continue;
 }
 
-vk::Framebuffer &WindowSurfaceVk::chooseFramebuffer()
+vk::Framebuffer &WindowSurfaceVk::chooseFramebuffer(vk::FramebufferFetchMode fetchMode,
+                                                    gl::SrgbWriteControlMode writeControlMode,
+                                                    bool isLegacyDitherEnabled)
 {
-    if (hasAncillaryColor())
-    {
-        return mAncillaryFramebuffer;
-    }
-
-    // Choose which framebuffer to use based on fetch and write control,
-    // so it will have a matching renderpass
+    // Choose which framebuffer to use based on fetch, write control, and legacy dithering, so it
+    // will have a matching renderpass.  This applies to both the ancillary color image (which is
+    // used if multisampling or preserved swap behavior is enabled) and the swapchain images.
     FramebufferIndex index =
-        GetSwapchainImageFramebufferIndex(mFramebufferFetchMode, mWriteControlMode);
+        GetSwapchainImageFramebufferIndex(fetchMode, writeControlMode, isLegacyDitherEnabled);
     SwapchainImageFramebuffers &framebuffers =
-        mSwapchainImages[mCurrentSwapchainImageIndex].framebuffers;
-
-    if (!framebuffers.contains(index))
-    {
-        framebuffers[index] = vk::Framebuffer();
-    }
-    ASSERT(framebuffers.contains(index));
+        hasAncillaryColor() ? mAncillaryFramebuffers
+                            : mSwapchainImages[mCurrentSwapchainImageIndex].framebuffers;
 
     return framebuffers[index];
 }
@@ -2690,7 +2734,8 @@ angle::Result WindowSurfaceVk::prePresentSubmit(ContextVk *contextVk,
     if (!mPreserveOnSwap && hasAncillaryColor() && !isMultisampledSurface())
     {
         ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
-        renderer->collectGarbage(mAncillaryColorImage.getResourceUse(), &mAncillaryFramebuffer);
+        CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                                   &mAncillaryFramebuffers);
         mAncillaryColorImageViews.release(renderer, mAncillaryColorImage.getResourceUse());
         mAncillaryColorImage.releaseImage(renderer);
         mAncillaryColorImage.releaseStagedUpdates(renderer);
@@ -3351,7 +3396,7 @@ void WindowSurfaceVk::setDesiredSwapInterval(EGLint interval)
     // swapchain will be recreated.
 }
 
-void WindowSurfaceVk::setSwapInterval(const egl::Display *display, EGLint interval)
+void WindowSurfaceVk::setSwapInterval(const egl::ThreadSafeDisplay *display, EGLint interval)
 {
     // Don't let setSwapInterval change presentation mode if using SHARED present.
     if (!isSharedPresentModeDesired())
@@ -3406,7 +3451,7 @@ gl::Extents WindowSurfaceVk::getSize() const
     return gl::Extents(mWidth, mHeight, 1);
 }
 
-egl::Error WindowSurfaceVk::getUserSize(const egl::Display *display,
+egl::Error WindowSurfaceVk::getUserSize(const egl::ThreadSafeDisplay *display,
                                         EGLint *width,
                                         EGLint *height) const
 {
@@ -3504,6 +3549,7 @@ EGLint WindowSurfaceVk::getSwapBehavior() const
 angle::Result WindowSurfaceVk::getCurrentFramebuffer(ContextVk *contextVk,
                                                      vk::FramebufferFetchMode fetchMode,
                                                      gl::SrgbWriteControlMode writeControlMode,
+                                                     bool isLegacyDitherEnabled,
                                                      const vk::RenderPass &compatibleRenderPass,
                                                      vk::Framebuffer *framebufferOut)
 {
@@ -3514,14 +3560,10 @@ angle::Result WindowSurfaceVk::getCurrentFramebuffer(ContextVk *contextVk,
     ASSERT(mSizeState == SurfaceSizeState::Resolved);
     ASSERT(mSwapchain != VK_NULL_HANDLE);
 
-    // Track the new fetch mode
-    mFramebufferFetchMode = fetchMode;
-    // Track the new write control mode
-    mWriteControlMode = writeControlMode;
-
     SwapchainImage &swapchainImage = mSwapchainImages[mCurrentSwapchainImageIndex];
 
-    vk::Framebuffer *currentFramebuffer = &chooseFramebuffer();
+    vk::Framebuffer *currentFramebuffer =
+        &chooseFramebuffer(fetchMode, writeControlMode, isLegacyDitherEnabled);
     if (currentFramebuffer->valid())
     {
         // Validation layers should detect if the render pass is really compatible.
@@ -3741,7 +3783,7 @@ bool WindowSurfaceVk::supportsSingleRenderBuffer() const
     return supportsPresentMode(vk::PresentMode::SharedDemandRefreshKHR);
 }
 
-egl::Error WindowSurfaceVk::lockSurface(const egl::Display *display,
+egl::Error WindowSurfaceVk::lockSurface(const egl::ThreadSafeDisplay *display,
                                         EGLint usageHint,
                                         bool preservePixels,
                                         uint8_t **bufferPtrOut,
@@ -3749,7 +3791,7 @@ egl::Error WindowSurfaceVk::lockSurface(const egl::Display *display,
 {
     ANGLE_TRACE_EVENT0("gpu.angle", "WindowSurfaceVk::lockSurface");
 
-    DisplayVk *displayVk = vk::GetImpl(display);
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
 
     if (mAcquireOperation.state != ImageAcquireState::Ready)
     {
@@ -3768,7 +3810,8 @@ egl::Error WindowSurfaceVk::lockSurface(const egl::Display *display,
     return angle::ToEGL(result, EGL_BAD_ACCESS);
 }
 
-egl::Error WindowSurfaceVk::unlockSurface(const egl::Display *display, bool preservePixels)
+egl::Error WindowSurfaceVk::unlockSurface(const egl::ThreadSafeDisplay *display,
+                                          bool preservePixels)
 {
     ASSERT(mAcquireOperation.state == ImageAcquireState::Ready);
 
@@ -3800,16 +3843,16 @@ void WindowSurfaceVk::detachFromFramebuffer(gl::Framebuffer *framebuffer)
     framebufferVk->setBackbuffer(nullptr);
 }
 
-egl::Error WindowSurfaceVk::getCompressionRate(const egl::Display *display,
+egl::Error WindowSurfaceVk::getCompressionRate(const egl::ThreadSafeDisplay *display,
                                                const gl::Context *context,
                                                EGLint *rate)
 {
     ASSERT(mSwapchain != VK_NULL_HANDLE);
     ASSERT(!mSwapchainImages.empty());
 
-    DisplayVk *displayVk   = vk::GetImpl(display);
-    ContextVk *contextVk   = vk::GetImpl(context);
-    vk::Renderer *renderer = displayVk->getRenderer();
+    ThreadSafeDisplayVk *displayVk = vk::GetImpl(display);
+    ContextVk *contextVk           = vk::GetImpl(context);
+    vk::Renderer *renderer         = displayVk->getRenderer();
 
     ANGLE_TRACE_EVENT0("gpu.angle", "getCompressionRate");
 
@@ -3854,15 +3897,12 @@ void WindowSurfaceVk::onSubjectStateChange(angle::SubjectIndex index, angle::Sub
         // Free all cached VkFramebuffers
         if (hasAncillaryColor())
         {
-            mRenderer->collectGarbage(use, &mAncillaryFramebuffer);
+            CollectFramebuffersGarbage(mRenderer, use, &mAncillaryFramebuffers);
         }
 
         for (auto &image : mSwapchainImages)
         {
-            for (auto &entry : image.framebuffers)
-            {
-                mRenderer->collectGarbage(use, &entry.second);
-            }
+            CollectFramebuffersGarbage(mRenderer, use, &image.framebuffers);
         }
 
         // Release ImageViews

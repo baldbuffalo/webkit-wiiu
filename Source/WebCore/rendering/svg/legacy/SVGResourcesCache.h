@@ -21,6 +21,7 @@
 
 #include "RenderStyleConstants.h"
 #include <memory>
+#include <wtf/CheckedRef.h>
 #include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
@@ -59,7 +60,7 @@ public:
     // Called from all SVG renderers layout() methods.
     static void clientLayoutChanged(RenderElement&);
 
-    // Called from all SVG renderers styleDidChange() methods.
+    // Called from StyleChangeInvalidation::updateReferencedResourcesAfterChange().
     static void clientStyleChanged(RenderElement&, Style::Difference, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle);
 
     // Called from LegacyRenderSVGResourceContainer::willBeDestroyed().
@@ -73,8 +74,8 @@ public:
     private:
         void setStyle(const Style::ComputedStyle&);
 
-        RenderElement& m_renderer;
-        const Style::ComputedStyle& m_scopedStyle;
+        const CheckedRef<RenderElement> m_renderer;
+        const CheckedRef<const Style::ComputedStyle> m_scopedStyle;
         bool m_needsNewStyle { false };
     };
 

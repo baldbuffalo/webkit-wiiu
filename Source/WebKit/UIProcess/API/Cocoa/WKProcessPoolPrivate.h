@@ -24,6 +24,7 @@
  */
 
 #import <WebKit/WKBase.h>
+#import <WebKit/WKNavigationDelegatePrivate.h>
 #import <WebKit/WKProcessPool.h>
 #import <WebKit/WKSecurityOrigin.h>
 
@@ -51,6 +52,12 @@ typedef NS_ENUM(NSInteger, _WKWebContentProcessState) {
     _WKWebContentProcessStateActive,
 } WK_API_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2));
 
+typedef NS_ENUM(NSInteger, _WKAXAuthenticationTestingMode) {
+    _WKAXAuthenticationTestingModeDefault,
+    _WKAXAuthenticationTestingModeAllow,
+    _WKAXAuthenticationTestingModeDeny,
+} WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 @interface _WKProcessInfo : NSObject
 @property (nonatomic, readonly) pid_t pid;
@@ -69,6 +76,7 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 @property (nonatomic, readonly) NSTimeInterval totalForegroundTime;
 @property (nonatomic, readonly) NSTimeInterval totalBackgroundTime;
 @property (nonatomic, readonly) NSTimeInterval totalSuspendedTime;
+@property (nonatomic, readonly) BOOL enhancedSecurity WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 @end
 
 @interface WKProcessPool ()
@@ -95,8 +103,8 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 - (void)_setObjectsForBundleParametersWithDictionary:(NSDictionary *)dictionary WK_API_AVAILABLE(macos(10.12), ios(10.0));
 
 #if !TARGET_OS_IPHONE
-- (void)_resetPluginLoadClientPolicies:(NSDictionary *)policies WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13, WK_MAC_TBA));
-@property (nonatomic, readonly, copy) NSDictionary *_pluginLoadClientPolicies WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13, WK_MAC_TBA));
+- (void)_resetPluginLoadClientPolicies:(NSDictionary *)policies WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13, 27.3));
+@property (nonatomic, readonly, copy) NSDictionary *_pluginLoadClientPolicies WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13, 27.3));
 #endif
 
 @property (nonatomic, weak, setter=_setDownloadDelegate:) id <_WKDownloadDelegate> _downloadDelegate WK_API_DEPRECATED_WITH_REPLACEMENT("WKDownload.downloadDelegate", macos(10.10, 12.0), ios(8.0, 15.0));
@@ -135,7 +143,7 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 
 // Test only.
 - (NSSet<NSNumber *> *)_prewarmedProcessIdentifiersForTesting WK_API_AVAILABLE(macos(26.4), ios(26.4));
-- (NSSet<NSNumber *> *)_crossOriginIsolatedProcessIdentifiersForTesting WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA));
+- (NSSet<NSNumber *> *)_crossOriginIsolatedProcessIdentifiersForTesting WK_API_AVAILABLE(macos(27.3), ios(27.3));
 - (void)_countWebPagesInAllProcessesForTesting:(void(^)(unsigned))completionHandler WK_API_AVAILABLE(macos(26.4), ios(26.4));
 
 - (void)_terminateAllWebContentProcesses;
@@ -146,10 +154,12 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 - (size_t)_webProcessCountIgnoringPrewarmed WK_API_AVAILABLE(macos(10.14), ios(12.0));
 - (size_t)_webProcessCountIgnoringPrewarmedAndCached WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
 - (NSUInteger)_prewarmedProcessCountLimit WK_API_AVAILABLE(macos(27.0), ios(27.0));
-- (size_t)_pluginProcessCount WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13.4, WK_MAC_TBA), ios(11.3, WK_IOS_TBA));
+- (size_t)_pluginProcessCount WK_API_DEPRECATED("NPAPI plugins are no longer supported", macos(10.13.4, 27.3), ios(11.3, 27.3));
 - (size_t)_serviceWorkerProcessCount WK_API_AVAILABLE(macos(10.14), ios(12.0));
 - (void)_isJITDisabledInAllRemoteWorkerProcesses:(void(^)(BOOL))completionHandler;
 - (void)_makeNextWebProcessLaunchFailForTesting WK_API_AVAILABLE(macos(10.14), ios(12.0));
+// Overrides the answer when a web content process asks whether an assistive technology may access it.
+- (void)_setAXAuthenticationModeForTesting:(_WKAXAuthenticationTestingMode)mode WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 - (NSUInteger)_maximumSuspendedPageCount WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
 - (NSUInteger)_processCacheCapacity WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
 - (NSUInteger)_processCacheSize WK_API_AVAILABLE(macos(10.15), ios(13.0));
@@ -159,7 +169,12 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 - (pid_t)_gpuProcessIdentifier WK_API_AVAILABLE(macos(12.0), ios(15.0));
 - (BOOL)_hasAudibleMediaActivity WK_API_AVAILABLE(macos(13.0), ios(16.0));
 - (BOOL)_requestWebProcessTermination:(pid_t)pid WK_API_AVAILABLE(macos(12.0), ios(15.0));
+- (BOOL)_requestWebProcessTerminationForTesting:(pid_t)pid reason:(_WKProcessTerminationReason)reason WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (BOOL)_detectAndHandleTerminationForTesting:(pid_t)pid WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 - (BOOL)_isWebProcessSuspended:(pid_t)pid;
+- (void)_setWebProcessTerminationHandlerForTesting:(void (^)(pid_t processIdentifier, NSString *reason))handler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)_sendMemoryPressureEventToWebProcessesForTesting:(BOOL)critical WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)_setGPUProcessSimulatedMemoryPressureForTesting:(BOOL)isUnderMemoryPressure WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 // Test only. Returns web processes running web pages (does not include web processes running service workers)
 - (size_t)_webPageContentProcessCount WK_API_AVAILABLE(macos(10.13.4), ios(11.3));
@@ -168,7 +183,6 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 + (void)_forceGameControllerFramework WK_API_AVAILABLE(macos(10.13), ios(11.0));
 + (void)_setLinkedOnOrAfterEverythingForTesting WK_API_AVAILABLE(macos(12.0), ios(15.0));
 + (void)_crashOnMessageCheckFailureForTesting WK_API_AVAILABLE(macos(15.4), ios(18.4), visionos(2.4));
-+ (void)_forceUseSharedMemoryForSendingForTesting:(BOOL)force WK_API_AVAILABLE(macos(27.0), ios(27.0), visionos(27.0));
 + (void)_setLinkedOnOrBeforeEverythingForTesting WK_API_AVAILABLE(macos(12.0), ios(15.0));
 + (void)_setCaptivePortalModeEnabledGloballyForTesting:(BOOL)isEnabled WK_API_AVAILABLE(macos(13.0), ios(16.0));
 + (void)_clearCaptivePortalModeEnabledGloballyForTesting WK_API_AVAILABLE(macos(13.0), ios(16.0));
@@ -179,11 +193,13 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 + (void)_setEnableMetalShaderValidationInNewGPUProcessesForTesting:(BOOL)enable WK_API_AVAILABLE(macos(15.4), ios(18.4), visionos(2.4));
 + (BOOL)_isMetalDebugDeviceEnabledInGPUProcessForTesting WK_API_AVAILABLE(macos(15.4), ios(18.4), visionos(2.4));
 + (BOOL)_isMetalShaderValidationEnabledInGPUProcessForTesting WK_API_AVAILABLE(macos(15.4), ios(18.4), visionos(2.4));
++ (void)_setGPUProcessShutdownPreventingScopeTimeoutForTesting:(NSTimeInterval)timeout WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 - (void)_preconnectToServer:(NSURL *)serverURL WK_API_DEPRECATED_WITH_REPLACEMENT("WKWebView._preconnectToServer", macos(10.13.4, 10.15.4), ios(11.3, 13.4));
 
 // Test only.
 - (void)_getActivePagesOriginsInWebProcessForTesting:(pid_t)pid completionHandler:(void(^)(NSArray<NSString *> *))completionHandler WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
+- (void)_getUnhandledMessagesInWebProcessForTesting:(pid_t)pid completionHandler:(void(^)(NSNumber *count, NSArray<NSString *> *names))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 - (void)_clearPermanentCredentialsForProtectionSpace:(NSURLProtectionSpace *)protectionSpace WK_API_AVAILABLE(macos(10.15), ios(13.0));
 
 @property (nonatomic, getter=_isCookieStoragePartitioningEnabled, setter=_setCookieStoragePartitioningEnabled:) BOOL _cookieStoragePartitioningEnabled WK_API_DEPRECATED("Partitioned cookies are no longer supported", macos(10.12.3, 10.14.4), ios(10.3, 12.2));
@@ -199,6 +215,7 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
 - (void)_setUsesOnlyHIDGamepadProviderForTesting:(BOOL)usesHIDProvider WK_API_AVAILABLE(macos(11.0), ios(14.0));
 - (void)_setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:(BOOL)hasEntitlement WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 - (void)_clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)_setIsSystemApplicationForTesting:(BOOL)isSystemApp WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 + (_WKProcessInfo *)_gpuProcessInfo WK_API_AVAILABLE(macos(14.5));
 + (NSArray<_WKProcessInfo *> *)_networkingProcessInfo WK_API_AVAILABLE(macos(14.5));

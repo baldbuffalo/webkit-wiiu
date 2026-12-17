@@ -60,7 +60,7 @@ Ref<SharedTask<MarkedBlock::Handle*()>> IsoCellSet::parallelNotEmptyMarkedBlockS
         {
             if (m_done)
                 return nullptr;
-            m_directory.assertIsMutatorOrMutatorIsStopped();
+            m_directory.assertMayAccessBitsUnlocked();
             Locker locker { m_lock };
             auto bits = m_directory.markingNotEmptyBitsView() & m_set.m_blocksWithBits;
             m_index = bits.findBit(m_index, true);
@@ -88,8 +88,11 @@ NEVER_INLINE WTF::BitSet<MarkedBlock::atomsPerBlock>* IsoCellSet::addSlow(unsign
     auto& bitsPtrRef = m_bits[blockIndex];
     auto* bits = bitsPtrRef.get();
     if (!bits) {
-        bitsPtrRef = makeUnique<WTF::BitSet<MarkedBlock::atomsPerBlock>>();
-        bits = bitsPtrRef.get();
+        // add() reads the pointer without the lock, so the zeroed words must be visible before it is.
+        auto newBits = makeUnique<WTF::BitSet<MarkedBlock::atomsPerBlock>>();
+        bits = newBits.get();
+        WTF::storeStoreFence();
+        bitsPtrRef = WTF::move(newBits);
         WTF::storeStoreFence();
         m_blocksWithBits[blockIndex] = true;
     }

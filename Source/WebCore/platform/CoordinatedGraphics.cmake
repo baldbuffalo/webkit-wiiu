@@ -17,6 +17,8 @@ list(APPEND WebCore_SOURCES
     page/scrolling/coordinated/ScrollingTreeScrollingNodeDelegateCoordinated.cpp
     page/scrolling/coordinated/ScrollingTreeStickyNodeCoordinated.cpp
 
+    platform/graphics/GraphicsLayerTransform.cpp
+
     platform/graphics/coordinated/AcceleratedAnimation.cpp
     platform/graphics/coordinated/AcceleratedAnimations.cpp
     platform/graphics/coordinated/CoordinatedAnimatedBackingStoreClient.cpp
@@ -44,14 +46,12 @@ if (USE_TEXTURE_MAPPER)
 
     list(APPEND WebCore_SOURCES
         platform/graphics/texmap/coordinated/CoordinatedBackingStore.cpp
+        platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxyTextureMapper.cpp
         platform/graphics/texmap/coordinated/CoordinatedBackingStoreTile.cpp
         platform/graphics/texmap/coordinated/CoordinatedImageBackingStoreTextureMapper.cpp
-        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferDMABufTextureMapper.cpp
-        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferExternalOES.cpp
         platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
         platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferRGB.cpp
-        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideoTextureMapper.cpp
-        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
+        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerTextureMapper.cpp
     )
 
     list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
@@ -72,6 +72,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/coordinated/CoordinatedPlatformLayer.h
     platform/graphics/coordinated/CoordinatedPlatformLayerBuffer.h
     platform/graphics/coordinated/CoordinatedPlatformLayerBufferProxy.h
+    platform/graphics/coordinated/CoordinatedPlatformLayerBufferSkiaImage.h
     platform/graphics/coordinated/CoordinatedTileBuffer.h
     platform/graphics/coordinated/CoordinatedTileManager.h
     platform/graphics/coordinated/GraphicsContextGLCoordinated.h

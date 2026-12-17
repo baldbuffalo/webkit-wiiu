@@ -37,7 +37,7 @@ class RenderMedia : public RenderImage {
     WTF_MAKE_TZONE_ALLOCATED(RenderMedia);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMedia);
 public:
-    RenderMedia(Type, HTMLMediaElement&, Style::ComputedStyle&&);
+    RenderMedia(Type, HTMLMediaElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMedia();
 
     inline HTMLMediaElement& mediaElement() const; // Defined in RenderMediaInlines.h
@@ -46,7 +46,6 @@ public:
 
 protected:
     void layout() override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     void visibleInViewportStateChanged() override { }
 
@@ -57,7 +56,7 @@ private:
 
     ASCIILiteral renderName() const override { return "RenderMedia"_s; }
     bool isImage() const final { return false; }
-    void paintReplaced(PaintInfo&, const LayoutPoint&) override;
+    void paintReplaced(PaintInfo&, const LayoutPoint&) const override;
 };
 
 } // namespace WebCore

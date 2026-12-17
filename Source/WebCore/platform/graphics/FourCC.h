@@ -35,7 +35,7 @@ struct FourCC {
     constexpr FourCC(uint32_t value) : value { value } { }
     constexpr FourCC(std::span<const char, 5> nullTerminatedString);
     constexpr std::array<char, 5> string() const;
-    static std::optional<FourCC> LEGACY_NODELETE fromString(StringView);
+    NODELETE WEBCORE_EXPORT static std::optional<FourCC> fromString(StringView);
     friend constexpr bool operator==(FourCC, FourCC) = default;
 
     uint32_t value { 0 };
@@ -69,7 +69,7 @@ namespace WTF {
 template<typename> struct LogArgument;
 
 template<> struct LogArgument<WebCore::FourCC> {
-    static String toString(const WebCore::FourCC& code) { return String::fromLatin1(code.string().data()); }
+    static RefPtr<StringImpl> toString(const WebCore::FourCC& code) { return StringImpl::fromLatin1(code.string().data()); }
 };
 
 } // namespace WTF

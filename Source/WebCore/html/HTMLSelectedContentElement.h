@@ -51,11 +51,9 @@ private:
     void removingSteps(RemovalType, ContainerNode&) final;
     void movingSteps(MovingType, ContainerNode&) final;
 
-    RefPtr<HTMLSelectElement> recalculateDisabledness();
-    void updateFromSelect();
+    RefPtr<HTMLSelectElement> updateOwningSelect();
 
     bool m_isDisabled { false };
-    bool m_hasPendingUpdate { false };
     WeakPtr<HTMLSelectElement, WeakPtrImplWithEventTargetData> m_owningSelect;
 };
 

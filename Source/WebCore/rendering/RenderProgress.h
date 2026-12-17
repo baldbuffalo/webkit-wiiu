@@ -26,25 +26,25 @@
 
 namespace WebCore {
 
-class HTMLProgressElement;
+class RenderTreeUpdater;
 
 class RenderProgress final : public RenderBlockFlow {
     WTF_MAKE_TZONE_ALLOCATED(RenderProgress);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderProgress);
+    friend class RenderTreeUpdater;
 public:
-    RenderProgress(HTMLElement&, Style::ComputedStyle&&);
+    RenderProgress(HTMLElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderProgress();
 
     double position() const { return m_position; }
     double animationProgress() const;
     MonotonicTime animationStartTime() const { return m_animationStartTime; }
 
-    bool LEGACY_NODELETE isDeterminate() const;
-    void updateFromElement() override;
-
-    HTMLProgressElement* LEGACY_NODELETE progressElement() const;
+    NODELETE bool isDeterminate() const;
 
 private:
+    void setPosition(double);
+
     ASCIILiteral renderName() const override { return "RenderProgress"_s; }
     LogicalExtentComputedValues computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const override;
 

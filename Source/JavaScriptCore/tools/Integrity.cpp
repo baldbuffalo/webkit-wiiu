@@ -40,8 +40,7 @@
 #include <wtf/darwin/OSLogPrintStream.h>
 #endif
 
-namespace JSC {
-namespace Integrity {
+namespace JSC::Integrity {
 
 namespace IntegrityInternal {
 static constexpr bool verbose = false;
@@ -50,14 +49,10 @@ static constexpr bool verbose = false;
 PrintStream& logFile()
 {
 #if OS(DARWIN)
-    static PrintStream* s_file;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        // We want to use OS_LOG_TYPE_ERROR because we want to guarantee that the log makes it into
-        // the file system, and is not potentially stuck in some memory buffer. Integrity audit logs
-        // are used for debugging error states. So, this is an appropriate use of OS_LOG_TYPE_ERROR.
-        s_file = OSLogPrintStream::open("com.apple.JavaScriptCore", "Integrity", OS_LOG_TYPE_ERROR).release();
-    });
+    // We want to use OS_LOG_TYPE_ERROR because we want to guarantee that the log makes it into
+    // the file system, and is not potentially stuck in some memory buffer. Integrity audit logs
+    // are used for debugging error states. So, this is an appropriate use of OS_LOG_TYPE_ERROR.
+    static PrintStream* s_file = OSLogPrintStream::open("com.apple.JavaScriptCore", "Integrity", OS_LOG_TYPE_ERROR).release();
     return *s_file;
 #else
     return WTF::dataFile();
@@ -266,10 +261,12 @@ bool Analyzer::analyzeCell(VM& vm, JSCell* cell, Analyzer::Action action)
         AUDIT_VERIFY(!Gigacage::contains(cell), "cell %p cell.type %d", cell, cellType);
 
     WeakSet& weakSet = cell->cellContainer().weakSet();
-    AUDIT_VERIFY(!weakSet.m_currentBlock || isSanePointer(weakSet.m_currentBlock),
-        "cell %p cell.type %d weakSet.currentBlock %p", cell, cell->type(), weakSet.m_currentBlock);
-    AUDIT_VERIFY(!weakSet.m_nextAllocator || isSanePointer(weakSet.m_nextAllocator),
-        "cell %p cell.type %d weakSet.nextAllocator %p", cell, cell->type(), weakSet.m_nextAllocator);
+    WeakBlock* currentBlock = weakSet.currentBlockForAudit();
+    WeakBlock* nextAllocator = weakSet.nextAllocatorForAudit();
+    AUDIT_VERIFY(!currentBlock || isSanePointer(currentBlock),
+        "cell %p cell.type %d weakSet.currentBlock %p", cell, cell->type(), currentBlock);
+    AUDIT_VERIFY(!nextAllocator || isSanePointer(nextAllocator),
+        "cell %p cell.type %d weakSet.nextAllocator %p", cell, cell->type(), nextAllocator);
 
     // If we're currently destructing the cell, then we can't rely on its
     // structure being good. Skip the following tests which rely on structure.
@@ -371,5 +368,4 @@ JSGlobalObject* doAudit(JSGlobalObject* globalObject)
     return globalObject;
 }
 
-} // namespace Integrity
-} // namespace JSC
+} // namespace JSC::Integrity

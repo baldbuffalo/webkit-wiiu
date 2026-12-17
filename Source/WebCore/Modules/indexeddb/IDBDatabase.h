@@ -45,7 +45,6 @@ class IDBResultData;
 class IDBTransaction;
 class IDBTransactionInfo;
 
-struct EventNames;
 
 class IDBDatabase final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<IDBDatabase>, public EventTarget, public IDBActiveDOMObject {
     WTF_MAKE_TZONE_ALLOCATED(IDBDatabase);
@@ -55,8 +54,8 @@ public:
     virtual ~IDBDatabase();
 
     // IDBDatabase IDL
-    const String LEGACY_NODELETE name() const;
-    uint64_t LEGACY_NODELETE version() const;
+    NODELETE const String name() const;
+    NODELETE uint64_t version() const;
     Ref<DOMStringList> objectStoreNames() const;
 
     struct ObjectStoreParameters {
@@ -79,7 +78,7 @@ public:
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::IDBDatabase; }
-    ScriptExecutionContext* LEGACY_NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
     void refEventTarget() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
     void derefEventTarget() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
 
@@ -89,7 +88,7 @@ public:
 
     IDBDatabaseInfo& info() LIFETIME_BOUND { return m_info; }
     IDBDatabaseConnectionIdentifier databaseConnectionIdentifier() const { return m_databaseConnectionIdentifier; }
-    std::optional<ScriptExecutionContextIdentifier> LEGACY_NODELETE scriptExecutionContextIdentifier() const;
+    NODELETE std::optional<ScriptExecutionContextIdentifier> scriptExecutionContextIdentifier() const;
 
     Ref<IDBTransaction> startVersionChangeTransaction(const IDBTransactionInfo&, IDBOpenDBRequest&);
     void didStartTransaction(IDBTransaction&);
@@ -103,7 +102,7 @@ public:
     void didCloseFromServer(const IDBError&);
     void connectionToServerLost(const IDBError&);
 
-    IDBClient::IDBConnectionProxy& connectionProxy() { return m_connectionProxy.get(); }
+    IDBClient::IDBConnectionProxy& connectionProxy() LIFETIME_BOUND { return m_connectionProxy.get(); }
 
     void didCreateIndexInfo(const IDBIndexInfo&);
     void didDeleteIndexInfo(const IDBIndexInfo&);
@@ -138,7 +137,6 @@ private:
     HashMap<IDBResourceIdentifier, Ref<IDBTransaction>> m_committingTransactions;
     HashMap<IDBResourceIdentifier, Ref<IDBTransaction>> m_abortingTransactions;
     
-    const EventNames& m_eventNames; // Need to cache this so we can use it from GC threads.
     std::atomic<bool> m_isContextSuspended { false };
 };
 

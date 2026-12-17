@@ -32,9 +32,7 @@
 #include <JavaScriptCore/GPRInfo.h>
 #include <JavaScriptCore/JITOperations.h>
 
-namespace JSC {
-
-namespace BaselineJITRegisters {
+namespace JSC::BaselineJITRegisters {
 
 namespace Call {
     static constexpr GPRReg calleeGPR { GPRInfo::regT0 };
@@ -42,15 +40,13 @@ namespace Call {
     static constexpr GPRReg callTargetGPR { GPRInfo::regT5 };
 }
 
-namespace CallDirectEval {
-    namespace SlowPath {
-        static constexpr GPRReg calleeFrameGPR { GPRInfo::regT0 };
-        static constexpr GPRReg scopeGPR { GPRInfo::regT1 };
-        static constexpr GPRReg thisValueGPR { GPRInfo::regT2 };
-        static constexpr GPRReg codeBlockGPR { GPRInfo::regT3 };
-        static constexpr GPRReg bytecodeIndexGPR { GPRInfo::regT4 };
-        static_assert(noOverlap(calleeFrameGPR, scopeGPR, thisValueGPR, codeBlockGPR, bytecodeIndexGPR), "Required for call to slow operation");
-    }
+namespace CallDirectEval::SlowPath {
+    static constexpr GPRReg calleeFrameGPR { GPRInfo::regT0 };
+    static constexpr GPRReg scopeGPR { GPRInfo::regT1 };
+    static constexpr GPRReg thisValueGPR { GPRInfo::regT2 };
+    static constexpr GPRReg codeBlockGPR { GPRInfo::regT3 };
+    static constexpr GPRReg bytecodeIndexGPR { GPRInfo::regT4 };
+    static_assert(noOverlap(calleeFrameGPR, scopeGPR, thisValueGPR, codeBlockGPR, bytecodeIndexGPR), "Required for call to slow operation");
 }
 
 namespace CheckTraps {
@@ -74,7 +70,8 @@ namespace Instanceof {
     static constexpr GPRReg propertyCacheGPR { preferredArgumentGPR<SlowOperation, 2>() };
     static constexpr auto scratchRegisters = allocatedScratchRegisters<GPRInfo, valueGPR, protoGPR, propertyCacheGPR, GPRInfo::handlerGPR>;
     static constexpr GPRReg scratch1GPR { scratchRegisters[0] };
-    static_assert(noOverlap(propertyCacheGPR, valueGPR, protoGPR, GPRInfo::handlerGPR, scratch1GPR), "Required for call to slow operation");
+    static constexpr GPRReg scratch2GPR { scratchRegisters[1] };
+    static_assert(noOverlap(propertyCacheGPR, valueGPR, protoGPR, GPRInfo::handlerGPR, scratch1GPR, scratch2GPR), "Required for call to slow operation");
     static_assert(noOverlap(resultGPR, propertyCacheGPR));
 
     namespace Custom {
@@ -317,6 +314,9 @@ namespace InById {
     using GetById::baseGPR;
     using GetById::propertyCacheGPR;
     using GetById::scratch1GPR;
+    using GetById::scratch2GPR;
+    using GetById::scratch3GPR;
+    using GetById::scratch4GPR;
     static_assert(noOverlap(resultGPR, propertyCacheGPR));
 }
 
@@ -327,6 +327,8 @@ namespace InByVal {
     using GetByVal::propertyCacheGPR;
     using GetByVal::profileGPR;
     using GetByVal::scratch1GPR;
+    using GetByVal::scratch2GPR;
+    using GetByVal::scratch3GPR;
     static_assert(noOverlap(resultGPR, propertyCacheGPR));
 }
 
@@ -370,8 +372,6 @@ namespace PrivateBrand {
     static_assert(noOverlap(baseGPR, propertyGPR, propertyCacheGPR), "Required for DataIC");
 }
 
-} // namespace BaselineJITRegisters
-
-} // namespace JSC
+} // namespace JSC::BaselineJITRegisters
 
 #endif // ENABLE(JIT)

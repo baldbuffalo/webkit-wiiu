@@ -41,11 +41,11 @@
 #import "WebKit2Initialize.h"
 #import "WebPageProxy.h"
 #import "WebPreferencesDefinitions.h"
+#import "WebProcessProxy.h"
 #import "WebURLSchemeHandlerCocoa.h"
 #import "_WKApplicationManifestInternal.h"
 #import "_WKVisitedLinkStoreInternal.h"
 #import <WebCore/Settings.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <WebKit/WKProcessPool.h>
 #import <WebKit/WKRetainPtr.h>
 #import <WebKit/WKUserContentController.h>
@@ -116,11 +116,10 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKWebViewConfiguration);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKWebViewConfiguration.class, self))
-        return;
-
     protect(*_pageConfiguration)->API::PageConfiguration::~PageConfiguration();
 
     [super dealloc];
@@ -177,6 +176,20 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     return _pageConfiguration->ignoresViewportScaleLimits();
 }
 
+#else // PLATFORM(IOS_FAMILY)
+
+- (WKUserInterfaceDirectionPolicy)userInterfaceDirectionPolicy
+{
+    return _pageConfiguration->userInterfaceDirectionPolicy() == WebCore::UserInterfaceDirectionPolicy::System ? WKUserInterfaceDirectionPolicySystem : WKUserInterfaceDirectionPolicyContent;
+}
+
+- (void)setUserInterfaceDirectionPolicy:(WKUserInterfaceDirectionPolicy)policy
+{
+    return _pageConfiguration->setUserInterfaceDirectionPolicy(policy == WKUserInterfaceDirectionPolicySystem ? WebCore::UserInterfaceDirectionPolicy::System : WebCore::UserInterfaceDirectionPolicy::Content);
+}
+
+#endif // PLATFORM(IOS_FAMILY)
+
 - (void)setDataDetectorTypes:(WKDataDetectorTypes)types
 {
 #if ENABLE(DATA_DETECTION)
@@ -192,20 +205,6 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     return WKDataDetectorTypeNone;
 #endif
 }
-
-#else // PLATFORM(IOS_FAMILY)
-
-- (WKUserInterfaceDirectionPolicy)userInterfaceDirectionPolicy
-{
-    return _pageConfiguration->userInterfaceDirectionPolicy() == WebCore::UserInterfaceDirectionPolicy::System ? WKUserInterfaceDirectionPolicySystem : WKUserInterfaceDirectionPolicyContent;
-}
-
-- (void)setUserInterfaceDirectionPolicy:(WKUserInterfaceDirectionPolicy)policy
-{
-    return _pageConfiguration->setUserInterfaceDirectionPolicy(policy == WKUserInterfaceDirectionPolicySystem ? WebCore::UserInterfaceDirectionPolicy::System : WebCore::UserInterfaceDirectionPolicy::Content);
-}
-
-#endif // PLATFORM(IOS_FAMILY)
 
 - (NSString *)description
 {
@@ -229,6 +228,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
     [coder encodeObject:self.websiteDataStore forKey:@"websiteDataStore"];
 
     [coder encodeBool:self.suppressesIncrementalRendering forKey:@"suppressesIncrementalRendering"];
+    [coder encodeBool:protect(*_pageConfiguration)->didEnableSiteIsolation() forKey:@"didEnableSiteIsolation"];
 
     if (auto& applicationNameForUserAgent = _pageConfiguration->applicationNameForUserAgent())
         [coder encodeObject:applicationNameForUserAgent->createNSString().get() forKey:@"applicationNameForUserAgent"];
@@ -237,8 +237,8 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
     [coder encodeBool:self._drawsBackground forKey:@"drawsBackground"];
 
-#if PLATFORM(IOS_FAMILY)
     [coder encodeInteger:self.dataDetectorTypes forKey:@"dataDetectorTypes"];
+#if PLATFORM(IOS_FAMILY)
     [coder encodeBool:self.allowsInlineMediaPlayback forKey:@"allowsInlineMediaPlayback"];
     [coder encodeBool:self._allowsInlineMediaPlaybackAfterFullscreen forKey:@"allowsInlineMediaPlaybackAfterFullscreen"];
     [coder encodeBool:self.mediaTypesRequiringUserActionForPlayback forKey:@"mediaTypesRequiringUserActionForPlayback"];
@@ -279,6 +279,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     self.websiteDataStore = [coder decodeObjectOfClass:[WKWebsiteDataStore class] forKey:@"websiteDataStore"];
 
     self.suppressesIncrementalRendering = [coder decodeBoolForKey:@"suppressesIncrementalRendering"];
+    if ([coder decodeBoolForKey:@"didEnableSiteIsolation"])
+        [self enableSiteIsolation];
 
     if ([coder containsValueForKey:@"applicationNameForUserAgent"])
         self.applicationNameForUserAgent = [coder decodeObjectOfClass:[NSString class] forKey:@"applicationNameForUserAgent"];
@@ -288,8 +290,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if ([coder containsValueForKey:@"drawsBackground"])
         self._drawsBackground = [coder decodeBoolForKey:@"drawsBackground"];
 
-#if PLATFORM(IOS_FAMILY)
     self.dataDetectorTypes = [coder decodeIntegerForKey:@"dataDetectorTypes"];
+#if PLATFORM(IOS_FAMILY)
     self.allowsInlineMediaPlayback = [coder decodeBoolForKey:@"allowsInlineMediaPlayback"];
     self._allowsInlineMediaPlaybackAfterFullscreen = [coder decodeBoolForKey:@"allowsInlineMediaPlaybackAfterFullscreen"];
     self.mediaTypesRequiringUserActionForPlayback = [coder decodeBoolForKey:@"mediaTypesRequiringUserActionForPlayback"];
@@ -373,7 +375,52 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)setPreferences:(WKPreferences *)preferences
 {
-    protect(*_pageConfiguration)->setPreferences(preferences ? preferences->_preferences.get() : nullptr);
+    Ref pageConfiguration = *_pageConfiguration;
+    RefPtr newPreferences = preferences ? preferences->_preferences.get() : nullptr;
+
+    if (pageConfiguration->didEnableSiteIsolation() && newPreferences && newPreferences->hasPages() && !newPreferences->siteIsolationEnabled()) {
+        RELEASE_LOG_FAULT(API, "-[WKWebViewConfiguration setPreferences:] has no effect because site isolation is enabled for this configuration, and the preferences are in use by a web view without site isolation");
+        return;
+    }
+
+    pageConfiguration->setPreferences(newPreferences.get());
+
+    if (pageConfiguration->didEnableSiteIsolation())
+        [self enableSiteIsolation];
+}
+
+- (void)enableSiteIsolation
+{
+    Ref pageConfiguration = *_pageConfiguration;
+    Ref preferences = pageConfiguration->preferences();
+    if (preferences->siteIsolationEnabled()) {
+        pageConfiguration->setDidEnableSiteIsolation();
+        return;
+    }
+
+    if (preferences->hasPages()) {
+        RELEASE_LOG_FAULT(API, "-[WKWebViewConfiguration enableSiteIsolation] has no effect because the configuration's preferences are already in use by a web view");
+        return;
+    }
+
+    // A web view "related" to another one shares its process and browsing context group, so it can
+    // only opt-in to site isolation if that web view also already does.
+    RefPtr relatedPage = pageConfiguration->relatedPage();
+    auto& openerInfo = pageConfiguration->openerInfo();
+    bool relatedPageUsesSiteIsolation = !relatedPage || protect(relatedPage->preferences())->siteIsolationEnabled();
+    bool openerUsesSiteIsolation = !openerInfo || openerInfo->process->sharedPreferencesForWebProcessValue().siteIsolationEnabled;
+    if (!relatedPageUsesSiteIsolation || !openerUsesSiteIsolation) {
+        RELEASE_LOG_FAULT(API, "-[WKWebViewConfiguration enableSiteIsolation] has no effect because the configuration is for a web view related to a web view without site isolation");
+        return;
+    }
+
+    pageConfiguration->setDidEnableSiteIsolation();
+    preferences->setSiteIsolationEnabled(true);
+}
+
+- (BOOL)isSiteIsolationEnabled
+{
+    return self._webPreferences->siteIsolationEnabled();
 }
 
 - (WKUserContentController *)userContentController
@@ -529,7 +576,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     protect(*_pageConfiguration)->setDefaultWebsitePolicies(defaultWebpagePreferences ? defaultWebpagePreferences->_websitePolicies.get() : nullptr);
 }
 
-SUPPRESS_NODELETE static NSString *LEGACY_NODELETE defaultApplicationNameForUserAgent()
+NODELETE SUPPRESS_NODELETE static NSString *defaultApplicationNameForUserAgent()
 {
 #if PLATFORM(IOS_FAMILY)
     return @"Mobile/15E148";
@@ -568,7 +615,7 @@ SUPPRESS_NODELETE static NSString *LEGACY_NODELETE defaultApplicationNameForUser
     if ([WKWebView handlesURLScheme:urlScheme])
         [NSException raise:NSInvalidArgumentException format:@"'%@' is a URL scheme that WKWebView handles natively", urlScheme];
 
-    auto canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
+    std::optional<String> canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
     if (!canonicalScheme)
         [NSException raise:NSInvalidArgumentException format:@"'%@' is not a valid URL scheme", urlScheme];
 
@@ -580,7 +627,7 @@ SUPPRESS_NODELETE static NSString *LEGACY_NODELETE defaultApplicationNameForUser
 
 - (id <WKURLSchemeHandler>)urlSchemeHandlerForURLScheme:(NSString *)urlScheme
 {
-    auto canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
+    std::optional<String> canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
     if (!canonicalScheme)
         return nil;
 
@@ -596,7 +643,7 @@ SUPPRESS_NODELETE static NSString *LEGACY_NODELETE defaultApplicationNameForUser
     if ([WKWebView handlesURLScheme:urlScheme])
         return NO;
 
-    auto canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
+    std::optional<String> canonicalScheme = WTF::URLParser::maybeCanonicalizeScheme(String(urlScheme));
     if (!canonicalScheme)
         return NO;
 
@@ -1097,8 +1144,7 @@ static WebKit::AttributionOverrideTesting toAttributionOverrideTesting(_WKAttrib
 - (void)_setMaskedURLSchemes:(NSSet<NSString *> *)schemes
 {
     HashSet<String> set;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *scheme in schemes)
+    for (NSString *scheme in schemes)
         set.add(scheme);
     protect(*_pageConfiguration)->setMaskedURLSchemes(WTF::move(set));
 }
@@ -1118,8 +1164,7 @@ static WebKit::AttributionOverrideTesting toAttributionOverrideTesting(_WKAttrib
     if (!hosts)
         return protect(*_pageConfiguration)->setAllowedNetworkHosts(std::nullopt);
     MemoryCompactLookupOnlyRobinHoodHashSet<String> set;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *host in hosts)
+    for (NSString *host in hosts)
         set.add(host);
     protect(*_pageConfiguration)->setAllowedNetworkHosts(WTF::move(set));
 }

@@ -36,6 +36,7 @@ namespace
 #define PREMULTIPLY_ALPHA_CONSTANT_NAME @"kPremultiplyAlpha"
 #define UNMULTIPLY_ALPHA_CONSTANT_NAME @"kUnmultiplyAlpha"
 #define TRANSFORM_LINEAR_TO_SRGB_CONSTANT_NAME @"kTransformLinearToSrgb"
+#define SOURCE_IS_YUV_CONSTANT_NAME @"kSourceIsYUV"
 #define SOURCE_TEXTURE_TYPE_CONSTANT_NAME @"kSourceTextureType"
 #define SOURCE_TEXTURE2_TYPE_CONSTANT_NAME @"kSourceTexture2Type"
 #define COPY_FORMAT_TYPE_CONSTANT_NAME @"kCopyFormatType"
@@ -58,8 +59,19 @@ struct BlitParamsUniform
     int srcLevel         = 0;
     int srcLayer         = 0;
     uint8_t dstLuminance = 0;  // dest texture is luminace
-    uint8_t padding[7];
+    uint8_t srcSwapXY    = 0;  // swap x and y of the interpolated source texture coordinates
+    uint8_t padding[6];
+    // Row-major YCbCr->RGB matrix used when kSourceIsYUV: rgb[i] = dot(row[i], float4(y,cb,cr,1)).
+    float yuvMatrix[3][4] = {};
+    // Scale from the luma texture coordinates to the chroma texture coordinates.
+    float chromaTexCoordScale[2] = {1.0f, 1.0f};
+    float padding2[2]            = {};
 };
+// The layout must match BlitParams in blit.metal, where float2 and float4 have their size as the
+// alignment.
+static_assert(offsetof(BlitParamsUniform, yuvMatrix) == 32);
+static_assert(offsetof(BlitParamsUniform, chromaTexCoordScale) == 80);
+static_assert(sizeof(BlitParamsUniform) == 96);
 
 struct BlitStencilToBufferParamsUniform
 {
@@ -228,8 +240,7 @@ constexpr angle::FormatID kSupportedPixelUnpackFormats[] = {
 struct ScopedDisableOcclusionQuery
 {
     ScopedDisableOcclusionQuery(ContextMtl *contextMtl, RenderCommandEncoder *encoder)
-        : mEncoder(encoder),
-          mOcclusionQueryIsEnabled(contextMtl->isOcclusionQueryEnabledInRenderPass())
+        : mEncoder(encoder), mOcclusionQueryIsEnabled(contextMtl->hasActiveOcclusionQuery())
     {
         if (!mOcclusionQueryIsEnabled)
         {
@@ -238,7 +249,7 @@ struct ScopedDisableOcclusionQuery
 #ifndef NDEBUG
         encoder->pushDebugGroup(@"Disabled OcclusionQuery");
 #endif
-        contextMtl->disableOcclusionQueryInRenderPass();
+        contextMtl->disableActiveOcclusionQueryInRenderPass();
     }
     ~ScopedDisableOcclusionQuery()
     {
@@ -623,11 +634,35 @@ void SetupBlitWithDrawUniformData(RenderCommandEncoder *cmdEncoder,
     {
         const ColorBlitParams *colorParams = static_cast<const ColorBlitParams *>(&params);
         uniformParams.dstLuminance         = colorParams->dstLuminance ? 1 : 0;
+        if (colorParams->srcIsYUV)
+        {
+            static_assert(sizeof(uniformParams.yuvMatrix) == 12 * sizeof(float));
+            memcpy(uniformParams.yuvMatrix, colorParams->yuvMatrix.data(),
+                   sizeof(uniformParams.yuvMatrix));
+            uniformParams.chromaTexCoordScale[0] = colorParams->yuvChromaTexCoordScale[0];
+            uniformParams.chromaTexCoordScale[1] = colorParams->yuvChromaTexCoordScale[1];
+        }
     }
 
     float u0, v0, u1, v1;
     GetBlitTexCoords(params.srcNormalizedCoords, params.srcYFlipped, params.unpackFlipX,
                      params.unpackFlipY, &u0, &v0, &u1, &v1);
+
+    if (isColorBlit)
+    {
+        const ColorBlitParams *colorParams = static_cast<const ColorBlitParams *>(&params);
+        if (colorParams->srcInvertY)
+        {
+            v0 = 1.0f - v0;
+            v1 = 1.0f - v1;
+        }
+        if (colorParams->srcInvertX)
+        {
+            u0 = 1.0f - u0;
+            u1 = 1.0f - u1;
+        }
+        uniformParams.srcSwapXY = colorParams->srcSwapXY ? 1 : 0;
+    }
 
     if (params.dstFlipX)
     {
@@ -673,6 +708,16 @@ void SetupCommonBlitWithDrawStates(const gl::Context *context,
     if (params.src)
     {
         cmdEncoder->setFragmentTexture(params.src, 0);
+    }
+
+    // Bind the chroma plane for multiplanar YUV color blits.
+    if (isColorBlit)
+    {
+        const ColorBlitParams *colorParams = static_cast<const ColorBlitParams *>(&params);
+        if (colorParams->srcIsYUV && colorParams->srcYUVChroma)
+        {
+            cmdEncoder->setFragmentTexture(colorParams->srcYUVChroma, 2);
+        }
     }
 
     // Uniform
@@ -735,6 +780,60 @@ ANGLE_INLINE void SetPipelineState(ComputeCommandEncoder *encoder,
     encoder->setComputePipelineState(pipeline);
 }
 
+bool NeedTempCopyForDepthStencilBlit(ContextMtl *contextMtl,
+                                     const TextureRef &texture,
+                                     MipmapNativeLevel level,
+                                     uint32_t slice)
+{
+    // TODO(b/343734719): Simulator has bug in parentRelativeSlice() so skip this step
+    // on simulator.
+    if (contextMtl->getDisplay()->isSimulator() ||
+        !contextMtl->getDisplay()->getFeatures().useTempCopyForDepthStencilBlit.enabled || !texture)
+    {
+        return false;
+    }
+    auto [parent, rootLevel, rootSlice] = texture->getRootParentAndRelativeLevelSlice(level, slice);
+    // Sampling from non-zero mip or slice on a depth/stencil texture might have driver bugs.
+    return rootLevel > kZeroNativeMipLevel || rootSlice > 0;
+}
+
+std::tuple<TextureRef, NormalizedCoords> GetTempCopyForDepthStencilBlit(
+    ContextMtl *contextMtl,
+    mtl::BlitCommandEncoder *blitEncoder,
+    const TextureRef &srcTexture,
+    MipmapNativeLevel srcLevel,
+    uint32_t srcLayer,
+    const NormalizedCoords &srcNormalizedCoords,
+    bool isStencil)
+{
+    auto [rootTexture, rootLevel, rootSlice] =
+        srcTexture->getRootParentAndRelativeLevelSlice(srcLevel, srcLayer);
+
+    TextureRef readableCopy =
+        rootTexture->getReadableCopy(contextMtl, blitEncoder, rootLevel.get(), rootSlice);
+
+    if (isStencil)
+    {
+        // Metal cannot create standalone textures with view-only formats like X24_Stencil8 or
+        // X32_Stencil8. If srcTexture is a stencil view of a packed depth/stencil texture, we must
+        // create the readable copy from its parent texture and then obtain its stencil view.
+        readableCopy = readableCopy->getStencilView();
+    }
+
+    // srcNormalizedCoords is normalized against the source texture level's size. We need to
+    // map it to the readableCopy's size, which only guarantees it is big enough to store the
+    // data and does not always exactly match the source level's size (e.g. for mips > 0).
+    float scaleX = static_cast<float>(srcTexture->width(srcLevel)) / readableCopy->widthAt0();
+    float scaleY = static_cast<float>(srcTexture->height(srcLevel)) / readableCopy->heightAt0();
+    NormalizedCoords newCoords = srcNormalizedCoords;
+    newCoords.v[0] *= scaleX;
+    newCoords.v[1] *= scaleY;
+    newCoords.v[2] *= scaleX;
+    newCoords.v[3] *= scaleY;
+
+    return {readableCopy, newCoords};
+}
+
 }  // namespace
 
 NormalizedCoords::NormalizedCoords() : v{0.0f, 0.0f, 1.0f, 1.0f} {}
@@ -776,6 +875,8 @@ StencilBlitViaBufferParams::StencilBlitViaBufferParams(const DepthStencilBlitPar
     unpackFlipX         = srcParams.unpackFlipX;
     unpackFlipY         = srcParams.unpackFlipY;
 
+    srcLevel   = srcParams.srcLevel;
+    srcLayer   = srcParams.srcLayer;
     srcStencil = srcParams.srcStencil;
 }
 
@@ -861,13 +962,90 @@ angle::Result RenderUtils::blitDepthStencilWithDraw(const gl::Context *context,
                                                     RenderCommandEncoder *cmdEncoder,
                                                     const DepthStencilBlitParams &params)
 {
-    return mDepthStencilBlitUtils.blitDepthStencilWithDraw(context, cmdEncoder, params);
+    if (!params.src && !params.srcStencil)
+    {
+        return angle::Result::Continue;
+    }
+
+    ContextMtl *contextMtl = GetImpl(context);
+    bool needTempCopyForDepth =
+        NeedTempCopyForDepthStencilBlit(contextMtl, params.src, params.srcLevel, params.srcLayer);
+    bool needTempCopyForStencil = NeedTempCopyForDepthStencilBlit(contextMtl, params.srcStencil,
+                                                                  params.srcLevel, params.srcLayer);
+    if (!needTempCopyForDepth && !needTempCopyForStencil)
+    {
+        return mDepthStencilBlitUtils.blitDepthStencilWithDraw(context, cmdEncoder, params);
+    }
+
+    mtl::BlitCommandEncoder *blitEncoder =
+        contextMtl->getBlitCommandEncoderWithoutEndingRenderEncoder();
+
+    // Blit depth and stencil separately in case only one of them needs a temporary copy (leading
+    // to different srcLevel/srcLayer values).
+    if (params.src)
+    {
+        DepthStencilBlitParams depthOnlyParams = params;
+        depthOnlyParams.srcStencil             = nullptr;
+        if (needTempCopyForDepth)
+        {
+            std::tie(depthOnlyParams.src, depthOnlyParams.srcNormalizedCoords) =
+                GetTempCopyForDepthStencilBlit(contextMtl, blitEncoder, params.src, params.srcLevel,
+                                               params.srcLayer, params.srcNormalizedCoords,
+                                               /*isStencil=*/false);
+            depthOnlyParams.srcLevel = mtl::kZeroNativeMipLevel;
+            depthOnlyParams.srcLayer = 0;
+        }
+        ANGLE_TRY(
+            mDepthStencilBlitUtils.blitDepthStencilWithDraw(context, cmdEncoder, depthOnlyParams));
+    }
+
+    if (params.srcStencil)
+    {
+        DepthStencilBlitParams stencilOnlyParams = params;
+        stencilOnlyParams.src                    = nullptr;
+        if (needTempCopyForStencil)
+        {
+            std::tie(stencilOnlyParams.srcStencil, stencilOnlyParams.srcNormalizedCoords) =
+                GetTempCopyForDepthStencilBlit(contextMtl, blitEncoder, params.srcStencil,
+                                               params.srcLevel, params.srcLayer,
+                                               params.srcNormalizedCoords, /*isStencil=*/true);
+            stencilOnlyParams.srcLevel = mtl::kZeroNativeMipLevel;
+            stencilOnlyParams.srcLayer = 0;
+        }
+        ANGLE_TRY(mDepthStencilBlitUtils.blitDepthStencilWithDraw(context, cmdEncoder,
+                                                                  stencilOnlyParams));
+    }
+
+    return angle::Result::Continue;
 }
 
 angle::Result RenderUtils::blitStencilViaCopyBuffer(const gl::Context *context,
                                                     const StencilBlitViaBufferParams &params)
 {
-    return mDepthStencilBlitUtils.blitStencilViaCopyBuffer(context, params);
+    if (!params.srcStencil || !params.dstStencil)
+    {
+        return angle::Result::Continue;
+    }
+
+    ContextMtl *contextMtl = GetImpl(context);
+    if (!NeedTempCopyForDepthStencilBlit(contextMtl, params.srcStencil, params.srcLevel,
+                                         params.srcLayer))
+    {
+        return mDepthStencilBlitUtils.blitStencilViaCopyBuffer(context, params);
+    }
+
+    mtl::BlitCommandEncoder *blitEncoder =
+        contextMtl->getBlitCommandEncoderWithoutEndingRenderEncoder();
+
+    StencilBlitViaBufferParams tempCopyParams = params;
+    std::tie(tempCopyParams.srcStencil, tempCopyParams.srcNormalizedCoords) =
+        GetTempCopyForDepthStencilBlit(contextMtl, blitEncoder, params.srcStencil, params.srcLevel,
+                                       params.srcLayer, params.srcNormalizedCoords,
+                                       /*isStencil=*/true);
+    tempCopyParams.srcLevel = mtl::kZeroNativeMipLevel;
+    tempCopyParams.srcLayer = 0;
+
+    return mDepthStencilBlitUtils.blitStencilViaCopyBuffer(context, tempCopyParams);
 }
 
 angle::Result RenderUtils::convertIndexBufferGPU(ContextMtl *contextMtl,
@@ -1228,6 +1406,7 @@ angle::Result ColorBlitUtils::ensureShadersInitialized(
             bool unmultiplyAlpha       = key.unmultiplyAlpha;
             bool premultiplyAlpha      = key.premultiplyAlpha;
             bool transformLinearToSrgb = key.transformLinearToSrgb;
+            bool srcIsYUV              = key.srcIsYUV;
             // Set alpha multiply flags
             [funcConstants setConstantValue:&unmultiplyAlpha
                                        type:MTLDataTypeBool
@@ -1238,6 +1417,9 @@ angle::Result ColorBlitUtils::ensureShadersInitialized(
             [funcConstants setConstantValue:&transformLinearToSrgb
                                        type:MTLDataTypeBool
                                    withName:TRANSFORM_LINEAR_TO_SRGB_CONSTANT_NAME];
+            [funcConstants setConstantValue:&srcIsYUV
+                                       type:MTLDataTypeBool
+                                   withName:SOURCE_IS_YUV_CONSTANT_NAME];
 
             uint32_t numColorAttachments = key.numColorAttachments;
             // We create blit shader pipeline cache for each number of color outputs.
@@ -1280,7 +1462,7 @@ angle::Result ColorBlitUtils::getColorBlitRenderPipelineState(
 
     ShaderKey key(GetShaderTextureType(params.src), renderPassDesc.numColorAttachments,
                   params.unpackUnmultiplyAlpha, params.unpackPremultiplyAlpha,
-                  params.transformLinearToSrgb);
+                  params.transformLinearToSrgb, params.srcIsYUV);
 
     angle::ObjCPtr<id<MTLFunction>> *fragmentShader = &mBlitFragmentShaders[key];
     ANGLE_TRY(ensureShadersInitialized(contextMtl, key, fragmentShader));
@@ -2209,7 +2391,7 @@ angle::Result VisibilityResultUtils::combineVisibilityResult(ContextMtl *context
     cmdEncoder->setComputePipelineState(pipeline);
 
     CombineVisibilityResultUniform options;
-    // Offset is viewed as 64-bit unit (ushort4) in compute shader.
+    // Offset is viewed as 64 bit unit in compute shader.
     options.startOffset = static_cast<uint32_t>(startOffset / kOcclusionQueryResultSize);
     options.numOffsets  = static_cast<uint32_t>(numOffsets);
 

@@ -99,7 +99,7 @@ NSURL *WebExtensionAPIExtension::getURL(NSString *resourcePath, NSString **outEx
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extension/getURL
 
-    return URL { extensionContext().baseURL(), resourcePath }.createNSURL().autorelease();
+    return URL { extensionContext().baseURL(), StringImpl::create(resourcePath).get() }.createNSURL().autorelease();
 }
 
 JSValue *WebExtensionAPIExtension::getBackgroundPage(JSContextRef context)
@@ -154,6 +154,18 @@ NSArray *WebExtensionAPIExtension::getViews(JSContextRef context, NSDictionary *
     return [result copy];
 }
 
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPIExtension::viewType()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extension/ViewType
+
+    static NSDictionary *types = @{
+        @"POPUP": popupKey,
+        @"TAB": tabKey,
+    };
+
+    return types;
+}
+
 bool WebExtensionAPIExtension::isInIncognitoContext(WebPage& page)
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extension/inIncognitoContext
@@ -169,8 +181,9 @@ bool WebExtensionAPIExtension::isInIncognitoContext(WebPage& page)
     return page.usesEphemeralSession();
 }
 
-void WebExtensionAPIExtension::isAllowedFileSchemeAccess(Ref<WebExtensionCallbackHandler>&& callback)
+void WebExtensionAPIExtension::isAllowedFileSchemeAccess(Ref<WebExtensionCallbackHandler>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extension/isAllowedFileSchemeAccess
     // FIXME: rdar://problem/58428135 Consider allowing file URL access if the user opted in explicitly in some way.
 

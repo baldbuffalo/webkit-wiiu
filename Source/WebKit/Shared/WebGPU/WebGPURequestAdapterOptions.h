@@ -25,19 +25,14 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include <WebCore/WebGPUCppAPI.h>
-#include <optional>
 
 namespace WebKit::WebGPU {
 
-struct RequestAdapterOptions {
-    std::optional<::WebGPU::PowerPreference> powerPreference;
-    bool forceFallbackAdapter { false };
-    bool xrCompatible { false };
-};
+using RequestAdapterOptions = ::WebGPU::RequestAdapterOptions;
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

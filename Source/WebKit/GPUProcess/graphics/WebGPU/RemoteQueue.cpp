@@ -26,17 +26,21 @@
 #include "config.h"
 #include "RemoteQueue.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
+#include "Logging.h"
 #include "RemoteBufferProxy.h"
 #include "RemoteGPU.h"
 #include "RemoteQueueMessages.h"
 #include "StreamServerConnection.h"
+#include "WebGPUDescriptorDeserializers.h"
 #include "WebGPUObjectHeap.h"
 #include <WebCore/SharedMemory.h>
 #include <WebCore/WebGPUCppAPI.h>
 #include <WebCore/WebGPUImageCopyExternalImage.h>
 #include <WebCore/WebGPUImageCopyTextureTagged.h>
+#include <wtf/Borrow.h>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
@@ -45,6 +49,8 @@
 #include <WebCore/MediaPlayer.h>
 #include <WebCore/VideoFrame.h>
 #endif
+
+#define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_streamConnection)
 
 namespace WebKit {
 
@@ -55,12 +61,12 @@ static void keepAliveUntilSubmittedWorkDone(::WebGPU::Queue& backing, RefPtr<Web
 {
     if (!data || data->size() < ::WebGPU::largeBufferSize)
         return;
-    backing.onSubmittedWorkDone([data = WTF::move(data)]() mutable {
+    backing.onSubmittedWorkDone([data = WTF::move(data)](bool) mutable {
         data = nullptr;
     });
 }
 
-RemoteQueue::RemoteQueue([[maybe_unused]] GPUConnectionToWebProcess& gpuConnectionToWebProcess, ::WebGPU::Queue& queue, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUIdentifier identifier)
+RemoteQueue::RemoteQueue([[maybe_unused]] GPUConnectionToWebProcess& gpuConnectionToWebProcess, ::WebGPU::Queue& queue, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, WebGPUQueueIdentifier identifier)
     : m_backing(queue)
     , m_objectHeap(objectHeap)
     , m_streamConnection(WTF::move(streamConnection))
@@ -89,12 +95,12 @@ void RemoteQueue::stopListeningForIPC()
     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteQueue::messageReceiverName(), m_identifier.toUInt64());
 }
 
-void RemoteQueue::submit(Vector<WebGPUIdentifier>&& commandBuffers)
+void RemoteQueue::submit(Vector<WebGPUCommandBufferIdentifier>&& commandBuffersMoveIn)
 {
-    Vector<Ref<::WebGPU::CommandBuffer>> convertedCommandBuffers;
-    convertedCommandBuffers.reserveInitialCapacity(commandBuffers.size());
-    for (WebGPUIdentifier identifier : commandBuffers) {
-        auto convertedCommandBuffer = protect(m_objectHeap)->convertCommandBufferFromBacking(identifier);
+    const auto commandBuffers = WTF::move(commandBuffersMoveIn);
+    Vector<Ref<::WebGPU::CommandBuffer>> convertedCommandBuffers(ReserveCapacityTag { }, commandBuffers.size());
+    for (WebGPUCommandBufferIdentifier identifier : commandBuffers) {
+        auto convertedCommandBuffer = protect(m_objectHeap)->get(identifier);
         ASSERT(convertedCommandBuffer);
         if (!convertedCommandBuffer)
             return;
@@ -103,21 +109,19 @@ void RemoteQueue::submit(Vector<WebGPUIdentifier>&& commandBuffers)
     protect(m_backing)->submit(WTF::move(convertedCommandBuffers));
 }
 
-void RemoteQueue::onSubmittedWorkDone(CompletionHandler<void()>&& callback)
+void RemoteQueue::onSubmittedWorkDone(CompletionHandler<void(bool)>&& callback)
 {
-    protect(m_backing)->onSubmittedWorkDone([callback = WTF::move(callback)] () mutable {
-        callback();
-    });
+    protect(m_backing)->onSubmittedWorkDone(WTF::move(callback));
 }
 
 void RemoteQueue::writeBuffer(
-    WebGPUIdentifier buffer,
+    WebGPUBufferIdentifier buffer,
     uint64_t bufferOffset,
     std::optional<WebCore::SharedMemoryHandle>&& dataHandle,
     CompletionHandler<void(bool)>&& completionHandler)
 {
     auto data = dataHandle ? WebCore::SharedMemory::map(WTF::move(*dataHandle), WebCore::SharedMemory::Protection::ReadOnly) : nullptr;
-    auto convertedBuffer = protect(m_objectHeap)->convertBufferFromBacking(buffer);
+    auto convertedBuffer = protect(m_objectHeap)->get(buffer);
     ASSERT(convertedBuffer);
     if (!convertedBuffer || !data || data->size() <= WebGPU::maxCrossProcessResourceCopySize) {
         completionHandler(false);
@@ -131,16 +135,18 @@ void RemoteQueue::writeBuffer(
 }
 
 void RemoteQueue::writeBufferWithCopy(
-    WebGPUIdentifier buffer,
+    WebGPUBufferIdentifier buffer,
     uint64_t bufferOffset,
-    Vector<uint8_t>&& data)
+    Vector<uint8_t>&& dataMoveIn)
 {
+    const auto data = WTF::move(dataMoveIn);
     Ref objectHeap = m_objectHeap.get();
-    auto convertedBuffer = objectHeap->convertBufferFromBacking(buffer);
+    auto convertedBuffer = objectHeap->get(buffer);
     ASSERT(convertedBuffer);
     if (!convertedBuffer)
         return;
 
+    MESSAGE_CHECK(data.size() <= WebGPU::maxCrossProcessResourceCopySize);
     protect(m_backing)->writeBuffer(protect(*convertedBuffer), bufferOffset, data.span());
 }
 
@@ -153,36 +159,34 @@ void RemoteQueue::writeTexture(
 {
     auto data = dataHandle ? WebCore::SharedMemory::map(WTF::move(*dataHandle), WebCore::SharedMemory::Protection::ReadOnly) : nullptr;
     Ref objectHeap = m_objectHeap.get();
-    auto convertedDestination = objectHeap->convertFromBacking(destination);
+    auto convertedDestination = deserialize(objectHeap, destination);
     ASSERT(convertedDestination);
-    auto convertedDataLayout = objectHeap->convertFromBacking(dataLayout);
-    ASSERT(convertedDataLayout);
-    if (!convertedDestination || !convertedDataLayout || !data || data->size() <= WebGPU::maxCrossProcessResourceCopySize) {
+    if (!convertedDestination || !data || data->size() <= WebGPU::maxCrossProcessResourceCopySize) {
         completionHandler(false);
         return;
     }
 
     Ref backing = protect(m_backing);
-    backing->writeTexture(*convertedDestination, data->span(), *convertedDataLayout, size);
+    backing->writeTexture(*convertedDestination, data->span(), dataLayout, size);
     keepAliveUntilSubmittedWorkDone(backing, WTF::move(data));
     completionHandler(true);
 }
 
 void RemoteQueue::writeTextureWithCopy(
     const WebGPU::ImageCopyTexture& destination,
-    Vector<uint8_t>&& data,
+    Vector<uint8_t>&& dataMoveIn,
     const WebGPU::ImageDataLayout& dataLayout,
     const WebGPU::Extent3D& size)
 {
+    const auto data = WTF::move(dataMoveIn);
     Ref objectHeap = m_objectHeap.get();
-    auto convertedDestination = objectHeap->convertFromBacking(destination);
+    auto convertedDestination = deserialize(objectHeap, destination);
     ASSERT(convertedDestination);
-    auto convertedDataLayout = objectHeap->convertFromBacking(dataLayout);
-    ASSERT(convertedDataLayout);
-    if (!convertedDestination || !convertedDataLayout)
+    if (!convertedDestination)
         return;
 
-    protect(m_backing)->writeTexture(*convertedDestination, data.span(), *convertedDataLayout, size);
+    MESSAGE_CHECK(data.size() <= WebGPU::maxCrossProcessResourceCopySize);
+    protect(m_backing)->writeTexture(*convertedDestination, data.span(), dataLayout, size);
 }
 
 void RemoteQueue::copyExternalImageToTexture(
@@ -199,14 +203,14 @@ void RemoteQueue::copyExternalImageToTexture(
     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
 
     Ref objectHeap = m_objectHeap.get();
-    auto convertedSource = objectHeap->convertFromBacking(source);
+    auto convertedSource = deserialize(objectHeap, source);
     ASSERT(convertedSource);
-    auto convertedDestination = objectHeap->convertFromBacking(destination);
+    auto convertedDestination = deserialize(objectHeap, destination);
     ASSERT(convertedDestination);
     if (!convertedSource || !convertedDestination)
         return;
 
-    // ConvertFromBackingContext cannot resolve the source, because only RemoteGPU can reach the
+    // deserialize() cannot resolve the source, because only RemoteGPU can reach the
     // RemoteRenderingBackend which owns the ImageBuffer.
     if (source.imageBufferIdentifier) {
         RefPtr sourceImageBuffer = protect(m_gpu)->imageBuffer(*source.imageBufferIdentifier);
@@ -217,6 +221,61 @@ void RemoteQueue::copyExternalImageToTexture(
 
     if (RefPtr gpu = protect(m_gpu)->backing())
         gpu->copyExternalImageToTexture(protect(m_backing), *convertedSource, *convertedDestination, copySize);
+}
+
+static std::optional<uint32_t> externalImageDataBytesPerTexel(::WebGPU::TextureFormat format)
+{
+    switch (format) {
+    case ::WebGPU::TextureFormat::Rgba8unorm:
+    case ::WebGPU::TextureFormat::Bgra8unorm:
+        return 4;
+    case ::WebGPU::TextureFormat::Rgba16float:
+    case ::WebGPU::TextureFormat::Rgba16unorm:
+        return 8;
+    default:
+        return std::nullopt;
+    }
+}
+
+void RemoteQueue::copyExternalImageDataToTexture(
+    const WebGPU::ImageCopyExternalImageData& source,
+    Vector<uint32_t>&& data,
+    const WebGPU::ImageCopyTextureTagged& destination,
+    const WebGPU::Extent3D& copySize)
+{
+    Borrow borrowedData = data;
+    auto byteSpan = asBytes(borrowedData->span());
+    MESSAGE_CHECK(byteSpan.size() <= WebGPU::maxCrossProcessResourceCopySize);
+    MESSAGE_CHECK(source.width && source.height && source.width <= WebCore::maxWebGPUExternalImageDataDimension && source.height <= WebCore::maxWebGPUExternalImageDataDimension && source.bytesPerRow);
+    auto bytesPerTexel = externalImageDataBytesPerTexel(source.format);
+    MESSAGE_CHECK(bytesPerTexel.has_value());
+    MESSAGE_CHECK(!(source.bytesPerRow % *bytesPerTexel));
+    constexpr uint64_t maxMetalReplaceRegionRowPixels = 32767;
+    MESSAGE_CHECK(source.bytesPerRow < maxMetalReplaceRegionRowPixels * *bytesPerTexel);
+    CheckedUint64 minimumBytesPerRow = CheckedUint64 { source.width } * *bytesPerTexel;
+    MESSAGE_CHECK(!minimumBytesPerRow.hasOverflowed() && source.bytesPerRow >= minimumBytesPerRow.value());
+    CheckedUint64 requiredBytes = CheckedUint64 { source.height - 1 } * source.bytesPerRow + minimumBytesPerRow;
+    MESSAGE_CHECK(!requiredBytes.hasOverflowed() && byteSpan.size() >= requiredBytes.value());
+
+    Ref objectHeap = m_objectHeap;
+    auto convertedDestination = deserialize(objectHeap, destination);
+    ASSERT(convertedDestination);
+    if (!convertedDestination)
+        return;
+
+    WebCore::WebGPUExternalImageSource externalSource;
+    externalSource.origin = source.origin;
+    externalSource.flipY = source.flipY;
+    externalSource.premultipliedAlpha = source.premultipliedAlpha;
+    externalSource.pixelData = byteSpan;
+    externalSource.pixelDataBytesPerRow = source.bytesPerRow;
+    externalSource.pixelDataSize = { source.width, source.height };
+    externalSource.pixelDataFormat = source.format;
+    externalSource.pixelDataHasAlpha = source.hasAlpha;
+    externalSource.pixelDataColorSpace = source.isDisplayP3 ? ::WebGPU::PredefinedColorSpace::DisplayP3 : ::WebGPU::PredefinedColorSpace::SRGB;
+
+    if (RefPtr gpu = protect(m_gpu)->backing())
+        gpu->copyExternalImageToTexture(protect(m_backing), externalSource, *convertedDestination, copySize);
 }
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
@@ -235,6 +294,8 @@ void RemoteQueue::copyExternalImageFromVideoFrameToTexture(
     const WebGPU::ImageCopyTextureTagged& destination,
     const WebGPU::Extent3D& copySize)
 {
+    MESSAGE_CHECK(source.sourceSize.width() >= 0 && source.sourceSize.height() >= 0);
+
     // Resolved the same way RemoteDevice resolves an external texture's frame: a shared frame is read
     // out of the shared video frame memory, and a media player identifier is asked for the frame it is
     // showing right now.
@@ -257,6 +318,8 @@ void RemoteQueue::copyExternalImageFromVideoFrameToTexture(
             connection->performWithMediaPlayerOnMainThread(*source.mediaIdentifier, [&](auto& player) mutable {
                 if (auto videoFrame = player.videoFrameForCurrentTime())
                     takeFrame(*videoFrame);
+                auto naturalSize = player.naturalSize();
+                source.sourceSize = { clampTo<int>(clampToUnsigned(naturalSize.width())), clampTo<int>(clampToUnsigned(naturalSize.height())) };
             });
         }
     }
@@ -267,9 +330,9 @@ void RemoteQueue::copyExternalImageFromVideoFrameToTexture(
         return;
 
     Ref objectHeap = m_objectHeap.get();
-    auto convertedSource = objectHeap->convertFromBacking(source, WTF::move(pixelBuffer), rotation, isMirrored);
+    auto convertedSource = deserialize(objectHeap, source, WTF::move(pixelBuffer), rotation, isMirrored);
     ASSERT(convertedSource);
-    auto convertedDestination = objectHeap->convertFromBacking(destination);
+    auto convertedDestination = deserialize(objectHeap, destination);
     ASSERT(convertedDestination);
     if (!convertedSource || !convertedDestination)
         return;
@@ -286,4 +349,4 @@ void RemoteQueue::setLabel(String&& label)
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

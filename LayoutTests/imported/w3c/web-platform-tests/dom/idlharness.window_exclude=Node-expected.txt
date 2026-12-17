@@ -32,7 +32,7 @@ PASS XPathEvaluator includes XPathEvaluatorBase: member names are unique
 PASS Document includes GlobalEventHandlers: member names are unique
 PASS HTMLElement includes GlobalEventHandlers: member names are unique
 PASS HTMLElement includes ElementContentEditable: member names are unique
-PASS HTMLElement includes HTMLOrSVGElement: member names are unique
+PASS HTMLElement includes HTMLOrSVGOrMathMLElement: member names are unique
 PASS Window includes GlobalEventHandlers: member names are unique
 PASS Window includes WindowEventHandlers: member names are unique
 PASS Window includes WindowOrWorkerGlobalScope: member names are unique
@@ -604,9 +604,9 @@ PASS ShadowRoot interface: existence and properties of interface prototype objec
 PASS ShadowRoot interface: existence and properties of interface prototype object's @@unscopables property
 PASS ShadowRoot interface: attribute mode
 PASS ShadowRoot interface: attribute delegatesFocus
+PASS ShadowRoot interface: attribute serializable
 PASS ShadowRoot interface: attribute slotAssignment
 PASS ShadowRoot interface: attribute clonable
-PASS ShadowRoot interface: attribute serializable
 PASS ShadowRoot interface: attribute host
 PASS ShadowRoot interface: attribute onslotchange
 PASS ShadowRoot interface: attribute customElementRegistry
@@ -630,8 +630,8 @@ PASS Element interface: attribute attributes
 PASS Element interface: operation getAttributeNames()
 PASS Element interface: operation getAttribute(DOMString)
 PASS Element interface: operation getAttributeNS(DOMString?, DOMString)
-PASS Element interface: operation setAttribute(DOMString, DOMString)
-PASS Element interface: operation setAttributeNS(DOMString?, DOMString, DOMString)
+PASS Element interface: operation setAttribute(DOMString, (TrustedType or DOMString))
+PASS Element interface: operation setAttributeNS(DOMString?, DOMString, (TrustedType or DOMString))
 PASS Element interface: operation removeAttribute(DOMString)
 PASS Element interface: operation removeAttributeNS(DOMString?, DOMString)
 PASS Element interface: operation toggleAttribute(DOMString, optional boolean)
@@ -690,10 +690,10 @@ PASS Element interface: element must inherit property "getAttribute(DOMString)" 
 PASS Element interface: calling getAttribute(DOMString) on element with too few arguments must throw TypeError
 PASS Element interface: element must inherit property "getAttributeNS(DOMString?, DOMString)" with the proper type
 PASS Element interface: calling getAttributeNS(DOMString?, DOMString) on element with too few arguments must throw TypeError
-PASS Element interface: element must inherit property "setAttribute(DOMString, DOMString)" with the proper type
-PASS Element interface: calling setAttribute(DOMString, DOMString) on element with too few arguments must throw TypeError
-PASS Element interface: element must inherit property "setAttributeNS(DOMString?, DOMString, DOMString)" with the proper type
-PASS Element interface: calling setAttributeNS(DOMString?, DOMString, DOMString) on element with too few arguments must throw TypeError
+PASS Element interface: element must inherit property "setAttribute(DOMString, (TrustedType or DOMString))" with the proper type
+PASS Element interface: calling setAttribute(DOMString, (TrustedType or DOMString)) on element with too few arguments must throw TypeError
+PASS Element interface: element must inherit property "setAttributeNS(DOMString?, DOMString, (TrustedType or DOMString))" with the proper type
+PASS Element interface: calling setAttributeNS(DOMString?, DOMString, (TrustedType or DOMString)) on element with too few arguments must throw TypeError
 PASS Element interface: element must inherit property "removeAttribute(DOMString)" with the proper type
 PASS Element interface: calling removeAttribute(DOMString) on element with too few arguments must throw TypeError
 PASS Element interface: element must inherit property "removeAttributeNS(DOMString?, DOMString)" with the proper type
@@ -886,9 +886,28 @@ PASS ProcessingInstruction interface: existence and properties of interface prot
 PASS ProcessingInstruction interface: existence and properties of interface prototype object's "constructor" property
 PASS ProcessingInstruction interface: existence and properties of interface prototype object's @@unscopables property
 PASS ProcessingInstruction interface: attribute target
+PASS ProcessingInstruction interface: operation hasAttributes()
+PASS ProcessingInstruction interface: operation getAttributeNames()
+PASS ProcessingInstruction interface: operation getAttribute(DOMString)
+PASS ProcessingInstruction interface: operation setAttribute(DOMString, DOMString)
+PASS ProcessingInstruction interface: operation removeAttribute(DOMString)
+PASS ProcessingInstruction interface: operation toggleAttribute(DOMString, optional boolean)
+PASS ProcessingInstruction interface: operation hasAttribute(DOMString)
 PASS ProcessingInstruction must be primary interface of xmlDoc.createProcessingInstruction("abc", "def")
 PASS Stringification of xmlDoc.createProcessingInstruction("abc", "def")
 PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "target" with the proper type
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "hasAttributes()" with the proper type
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "getAttributeNames()" with the proper type
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "getAttribute(DOMString)" with the proper type
+PASS ProcessingInstruction interface: calling getAttribute(DOMString) on xmlDoc.createProcessingInstruction("abc", "def") with too few arguments must throw TypeError
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "setAttribute(DOMString, DOMString)" with the proper type
+PASS ProcessingInstruction interface: calling setAttribute(DOMString, DOMString) on xmlDoc.createProcessingInstruction("abc", "def") with too few arguments must throw TypeError
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "removeAttribute(DOMString)" with the proper type
+PASS ProcessingInstruction interface: calling removeAttribute(DOMString) on xmlDoc.createProcessingInstruction("abc", "def") with too few arguments must throw TypeError
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "toggleAttribute(DOMString, optional boolean)" with the proper type
+PASS ProcessingInstruction interface: calling toggleAttribute(DOMString, optional boolean) on xmlDoc.createProcessingInstruction("abc", "def") with too few arguments must throw TypeError
+PASS ProcessingInstruction interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "hasAttribute(DOMString)" with the proper type
+PASS ProcessingInstruction interface: calling hasAttribute(DOMString) on xmlDoc.createProcessingInstruction("abc", "def") with too few arguments must throw TypeError
 PASS CharacterData interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "data" with the proper type
 PASS CharacterData interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "length" with the proper type
 PASS CharacterData interface: xmlDoc.createProcessingInstruction("abc", "def") must inherit property "substringData(unsigned long, unsigned long)" with the proper type
@@ -957,21 +976,27 @@ PASS AbstractRange interface object name
 PASS AbstractRange interface: existence and properties of interface prototype object
 PASS AbstractRange interface: existence and properties of interface prototype object's "constructor" property
 PASS AbstractRange interface: existence and properties of interface prototype object's @@unscopables property
-PASS AbstractRange interface: attribute startContainer
 PASS AbstractRange interface: attribute startOffset
-PASS AbstractRange interface: attribute endContainer
 PASS AbstractRange interface: attribute endOffset
 PASS AbstractRange interface: attribute collapsed
-PASS StaticRange interface: existence and properties of interface object
+FAIL NodeRange interface: existence and properties of interface object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface object length assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface object name assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface: existence and properties of interface prototype object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface: existence and properties of interface prototype object's "constructor" property assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface: existence and properties of interface prototype object's @@unscopables property assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface: attribute startContainer assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL NodeRange interface: attribute endContainer assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
+FAIL StaticRange interface: existence and properties of interface object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
 PASS StaticRange interface object length
 PASS StaticRange interface object name
-PASS StaticRange interface: existence and properties of interface prototype object
+FAIL StaticRange interface: existence and properties of interface prototype object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
 PASS StaticRange interface: existence and properties of interface prototype object's "constructor" property
 PASS StaticRange interface: existence and properties of interface prototype object's @@unscopables property
-PASS Range interface: existence and properties of interface object
+FAIL Range interface: existence and properties of interface object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
 PASS Range interface object length
 PASS Range interface object name
-PASS Range interface: existence and properties of interface prototype object
+FAIL Range interface: existence and properties of interface prototype object assert_own_property: self does not have own property "NodeRange" expected property "NodeRange" missing
 PASS Range interface: existence and properties of interface prototype object's "constructor" property
 PASS Range interface: existence and properties of interface prototype object's @@unscopables property
 PASS Range interface: attribute commonAncestorContainer
@@ -1046,9 +1071,9 @@ PASS Range interface: document.createRange() must inherit property "comparePoint
 PASS Range interface: calling comparePoint(Node, unsigned long) on document.createRange() with too few arguments must throw TypeError
 PASS Range interface: document.createRange() must inherit property "intersectsNode(Node)" with the proper type
 PASS Range interface: calling intersectsNode(Node) on document.createRange() with too few arguments must throw TypeError
-PASS AbstractRange interface: document.createRange() must inherit property "startContainer" with the proper type
+PASS NodeRange interface: document.createRange() must inherit property "startContainer" with the proper type
+PASS NodeRange interface: document.createRange() must inherit property "endContainer" with the proper type
 PASS AbstractRange interface: document.createRange() must inherit property "startOffset" with the proper type
-PASS AbstractRange interface: document.createRange() must inherit property "endContainer" with the proper type
 PASS AbstractRange interface: document.createRange() must inherit property "endOffset" with the proper type
 PASS AbstractRange interface: document.createRange() must inherit property "collapsed" with the proper type
 PASS Range must be primary interface of detachedRange
@@ -1093,9 +1118,9 @@ PASS Range interface: detachedRange must inherit property "comparePoint(Node, un
 PASS Range interface: calling comparePoint(Node, unsigned long) on detachedRange with too few arguments must throw TypeError
 PASS Range interface: detachedRange must inherit property "intersectsNode(Node)" with the proper type
 PASS Range interface: calling intersectsNode(Node) on detachedRange with too few arguments must throw TypeError
-PASS AbstractRange interface: detachedRange must inherit property "startContainer" with the proper type
+PASS NodeRange interface: detachedRange must inherit property "startContainer" with the proper type
+PASS NodeRange interface: detachedRange must inherit property "endContainer" with the proper type
 PASS AbstractRange interface: detachedRange must inherit property "startOffset" with the proper type
-PASS AbstractRange interface: detachedRange must inherit property "endContainer" with the proper type
 PASS AbstractRange interface: detachedRange must inherit property "endOffset" with the proper type
 PASS AbstractRange interface: detachedRange must inherit property "collapsed" with the proper type
 PASS NodeIterator interface: existence and properties of interface object

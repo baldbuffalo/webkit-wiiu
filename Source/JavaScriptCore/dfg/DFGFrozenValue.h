@@ -32,7 +32,7 @@
 #include "JSCast.h"
 #include "Structure.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -62,7 +62,7 @@ public:
         ASSERT(!!structure || (strength == WeakValue));
     }
     
-    static FrozenValue* LEGACY_NODELETE emptySingleton();
+    NODELETE static FrozenValue* emptySingleton();
     
     bool operator!() const { return !m_value; }
     
@@ -96,7 +96,7 @@ public:
     // The strength of the value itself. The structure is almost always weak.
     ValueStrength strength() const { return m_strength; }
 
-    String tryGetString(Graph&);
+    String tryGetString();
     
     void dumpInContext(PrintStream& out, DumpContext* context) const;
     void dump(PrintStream& out) const;
@@ -125,6 +125,6 @@ private:
     ValueStrength m_strength;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

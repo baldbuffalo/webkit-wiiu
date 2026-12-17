@@ -52,7 +52,7 @@
 #include "B3Validate.h"
 #include "CompilerTimingScope.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 void prepareForGeneration(Procedure& procedure)
 {
@@ -85,8 +85,7 @@ void generateToAir(Procedure& procedure)
     
     if (procedure.optLevel() >= 2) {
         reduceDoubleToFloat(procedure);
-        if (Options::useB3SpecializeSelect())
-            specializeSelect(procedure);
+        specializeSelect(procedure);
         reduceStrength(procedure, ReduceStrengthPass::Initial);
         if (Options::useB3HoistLoopInvariantValues())
             hoistLoopInvariantValues(procedure);
@@ -154,6 +153,6 @@ void generateToAir(Procedure& procedure)
     procedure.freeUnneededB3ValuesAfterLowering();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

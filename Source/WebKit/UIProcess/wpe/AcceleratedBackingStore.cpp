@@ -78,6 +78,10 @@ AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage, WPEView*
         auto& backingStore = *static_cast<AcceleratedBackingStore*>(userData);
         backingStore.bufferReleased(buffer);
     }), this);
+    g_signal_connect(m_wpeView.get(), "buffer-discarded", G_CALLBACK(+[](WPEView*, WPEBuffer* buffer, gpointer userData) {
+        auto& backingStore = *static_cast<AcceleratedBackingStore*>(userData);
+        backingStore.bufferDiscarded(buffer);
+    }), this);
     g_signal_connect(m_wpeView.get(), "notify::toplevel", G_CALLBACK(+[](WPEView* view, GParamSpec*, gpointer userData) {
         auto& backingStore = *static_cast<AcceleratedBackingStore*>(userData);
         backingStore.toplevelChanged();
@@ -99,9 +103,8 @@ void AcceleratedBackingStore::updateSurfaceID(uint64_t surfaceID)
         return;
 
     if (m_surfaceID) {
-        if (m_pendingBuffer) {
-            frameDone();
-            m_pendingBuffer = nullptr;
+        if (auto buffer = std::exchange(m_pendingBuffer, nullptr)) {
+            bufferDiscarded(buffer.get());
             m_pendingDamageRects = { };
         }
         m_buffers.clear();
@@ -129,8 +132,7 @@ void AcceleratedBackingStore::notifyBufferConfigurationIfNeeded()
 
     m_targetBufferCount.reset();
 
-    Vector<WPEBuffer*, 2> buffers;
-    buffers.reserveInitialCapacity(m_buffers.size());
+    Vector<WPEBuffer*, 2> buffers(ReserveCapacityTag { }, m_buffers.size());
     for (auto& value : m_buffers.values())
         buffers.append(value.get());
 
@@ -138,10 +140,9 @@ void AcceleratedBackingStore::notifyBufferConfigurationIfNeeded()
     wpe_view_buffers_changed(m_wpeView.get(), buffersSpan.data(), buffersSpan.size());
 }
 
-void AcceleratedBackingStore::didCreateDMABufBuffer(uint64_t id, WebCore::DMABufBufferAttributes&& dmaBufAttributes, RendererBufferFormat::Usage usage)
+void AcceleratedBackingStore::didCreateDMABufBuffer(RendererBufferIdentifier id, WebCore::DMABufBufferAttributes&& dmaBufAttributes, RendererBufferFormat::Usage usage)
 {
-    Vector<int> fileDescriptors;
-    fileDescriptors.reserveInitialCapacity(dmaBufAttributes.fds.size());
+    Vector<int> fileDescriptors(ReserveCapacityTag { }, dmaBufAttributes.fds.size());
     for (auto& fd : dmaBufAttributes.fds)
         fileDescriptors.append(fd.release());
     GRefPtr<WPEBuffer> buffer = adoptGRef(WPE_BUFFER(wpe_buffer_dma_buf_new(wpe_view_get_display(m_wpeView.get()), dmaBufAttributes.size.width(), dmaBufAttributes.size.height(), dmaBufAttributes.fourcc.value, dmaBufAttributes.fds.size(), fileDescriptors.mutableSpan().data(), dmaBufAttributes.offsets.mutableSpan().data(), dmaBufAttributes.strides.mutableSpan().data(), dmaBufAttributes.modifier)));
@@ -152,7 +153,7 @@ void AcceleratedBackingStore::didCreateDMABufBuffer(uint64_t id, WebCore::DMABuf
     notifyBufferConfigurationIfNeeded();
 }
 
-void AcceleratedBackingStore::didCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmap::Handle&& handle)
+void AcceleratedBackingStore::didCreateSHMBuffer(RendererBufferIdentifier id, WebCore::ShareableBitmap::Handle&& handle)
 {
     auto bitmap = WebCore::ShareableBitmap::create(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
     if (!bitmap)
@@ -173,7 +174,7 @@ void AcceleratedBackingStore::didCreateSHMBuffer(uint64_t id, WebCore::Shareable
 }
 
 #if OS(ANDROID)
-void AcceleratedBackingStore::didCreateAndroidBuffer(uint64_t id, RefPtr<AHardwareBuffer>&& hardwareBuffer)
+void AcceleratedBackingStore::didCreateAndroidBuffer(RendererBufferIdentifier id, RefPtr<AHardwareBuffer>&& hardwareBuffer)
 {
     RELEASE_ASSERT(hardwareBuffer);
 
@@ -185,7 +186,7 @@ void AcceleratedBackingStore::didCreateAndroidBuffer(uint64_t id, RefPtr<AHardwa
 }
 #endif // OS(ANDROID)
 
-void AcceleratedBackingStore::didDestroyBuffer(uint64_t id)
+void AcceleratedBackingStore::didDestroyBuffer(RendererBufferIdentifier id)
 {
     if (auto buffer = m_buffers.take(id))
         m_bufferIDs.remove(buffer.get());
@@ -193,7 +194,7 @@ void AcceleratedBackingStore::didDestroyBuffer(uint64_t id)
     notifyBufferConfigurationIfNeeded();
 }
 
-void AcceleratedBackingStore::frame(uint64_t bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD)
+void AcceleratedBackingStore::frame(RendererBufferIdentifier bufferID, Rects&& damageRects, WTF::UnixFileDescriptor&& renderingFenceFD)
 {
     ASSERT(!m_pendingBuffer);
     auto* buffer = m_buffers.get(bufferID);
@@ -291,8 +292,7 @@ void AcceleratedBackingStore::renderPendingBuffer()
     GUniqueOutPtr<GError> error;
     if (!wpe_view_render_buffer(m_wpeView.get(), m_pendingBuffer.get(), rects, m_pendingDamageRects.size(), &error.outPtr())) {
         g_warning("Failed to render frame: %s", error->message);
-        frameDone();
-        m_pendingBuffer = nullptr;
+        bufferDiscarded(std::exchange(m_pendingBuffer, nullptr).get());
     } else
         m_committedBuffer = WTF::move(m_pendingBuffer);
     m_pendingDamageRects = { };
@@ -311,12 +311,21 @@ void AcceleratedBackingStore::bufferRendered()
 
 void AcceleratedBackingStore::bufferReleased(WPEBuffer* buffer)
 {
-    if (auto id = m_bufferIDs.get(buffer)) {
+    if (auto id = m_bufferIDs.getOptional(buffer)) {
         auto releaseFence = UnixFileDescriptor { wpe_buffer_take_release_fence(buffer), UnixFileDescriptor::Adopt };
 
         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
-            legacyMainFrameProcess->send(Messages::AcceleratedSurface::ReleaseBuffer(id, WTF::move(releaseFence)), m_surfaceID);
+            legacyMainFrameProcess->send(Messages::AcceleratedSurface::ReleaseBuffer(*id, WTF::move(releaseFence)), m_surfaceID);
     }
+}
+
+void AcceleratedBackingStore::bufferDiscarded(WPEBuffer* buffer)
+{
+    if (auto id = m_bufferIDs.getOptional(buffer)) {
+        if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess)
+            legacyMainFrameProcess->send(Messages::AcceleratedSurface::DiscardBuffer(*id), m_surfaceID);
+    } else
+        frameDone();
 }
 
 void AcceleratedBackingStore::toplevelChanged()

@@ -25,9 +25,10 @@
 
 #import "config.h"
 
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/Test.h"
 #import "Helpers/Utilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
+#import "Helpers/cocoa/TestWKWebView.h"
 #import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/WKURLSchemeHandler.h>
 #import <WebKit/WKURLSchemeTask.h>
@@ -54,6 +55,8 @@ static bool shouldCallInspectorCloseReentrantly = false;
 static bool openURLExternallyCalled = false;
 static bool configurationForLocalInspectorCalled = false;
 static bool startURLSchemeTaskCalled = false;
+static bool disablingSiteIsolationRequested = false;
+static unsigned disablingSiteIsolationRequestCount = 0;
 
 static RetainPtr<SimpleURLSchemeHandler> sharedSimpleURLSchemeHandler;
 static RetainPtr<id <_WKInspectorDelegate>> sharedInspectorDelegate;
@@ -61,7 +64,6 @@ static RetainPtr<NSURL> urlToOpen;
 
 static void resetInspectorGlobalState()
 {
-    didAttachLocalInspectorCalled = false;
     inspectorFrontendLoadedCalled = false;
     willCloseLocalInspectorCalled = false;
     browserDomainEnabledForInspectorCalled = false;
@@ -70,6 +72,8 @@ static void resetInspectorGlobalState()
     openURLExternallyCalled = false;
     configurationForLocalInspectorCalled = false;
     startURLSchemeTaskCalled = false;
+    disablingSiteIsolationRequested = false;
+    disablingSiteIsolationRequestCount = 0;
 
     sharedSimpleURLSchemeHandler.clear();
     sharedInspectorDelegate.clear();
@@ -119,10 +123,27 @@ static void resetInspectorGlobalState()
 
 @end
 
-@interface UIDelegateForTesting : NSObject <WKUIDelegate>
+@interface SiteIsolationDisablingInspectorDelegate : InspectorDelegate
 @end
 
-@implementation UIDelegateForTesting
+@implementation SiteIsolationDisablingInspectorDelegate
+
+- (void)inspectorDidRequestDisablingSiteIsolation:(_WKInspector *)inspector
+{
+    EXPECT_TRUE(inspector.isConnected);
+    disablingSiteIsolationRequested = true;
+    ++disablingSiteIsolationRequestCount;
+}
+
+@end
+
+@interface UIDelegateForTesting : NSObject <WKUIDelegate>
+- (void)waitForDidAttachLocalInspector;
+@end
+
+@implementation UIDelegateForTesting {
+    bool _didAttachLocalInspector;
+}
 
 - (_WKInspectorConfiguration *)_webView:(WKWebView *)webView configurationForLocalInspector:(_WKInspector *)inspector
 {
@@ -141,7 +162,7 @@ static void resetInspectorGlobalState()
 {
     EXPECT_EQ(webView._inspector, inspector);
 
-    didAttachLocalInspectorCalled = true;
+    _didAttachLocalInspector = true;
 }
 
 - (void)_webView:(WKWebView *)webView willCloseLocalInspector:(_WKInspector *)inspector
@@ -163,6 +184,11 @@ static void resetInspectorGlobalState()
     browserDomainDisabledForInspectorCalled = true;
 }
 
+- (void)waitForDidAttachLocalInspector
+{
+    TestWebKitAPI::Util::run(&_didAttachLocalInspector);
+}
+
 @end
 
 TEST(WKInspectorDelegate, InspectorLifecycleCallbacks)
@@ -181,7 +207,7 @@ TEST(WKInspectorDelegate, InspectorLifecycleCallbacks)
 
     [[webView _inspector] show];
 
-    TestWebKitAPI::Util::run(&didAttachLocalInspectorCalled);
+    [uiDelegate waitForDidAttachLocalInspector];
     TestWebKitAPI::Util::run(&browserDomainEnabledForInspectorCalled);
 
     [[webView _inspector] close];
@@ -204,7 +230,7 @@ TEST(WKInspectorDelegate, InspectorCloseCalledReentrantly)
     EXPECT_FALSE(webView.get()._isBeingInspected);
 
     [[webView _inspector] show];
-    TestWebKitAPI::Util::run(&didAttachLocalInspectorCalled);
+    [uiDelegate waitForDidAttachLocalInspector];
 
     {
         SetForScope closeReentrantlyFromDelegate(shouldCallInspectorCloseReentrantly, true);
@@ -226,7 +252,7 @@ TEST(WKInspectorDelegate, ShowURLExternally)
     [webView loadHTMLString:@"<head><title>Test page to be inspected</title></head><body><p>Filler content</p></body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
 
     [[webView _inspector] show];
-    TestWebKitAPI::Util::run(&didAttachLocalInspectorCalled);
+    [uiDelegate waitForDidAttachLocalInspector];
     TestWebKitAPI::Util::run(&inspectorFrontendLoadedCalled);
 
     urlToOpen = [NSURL URLWithString:@"https://www.webkit.org/"];
@@ -256,7 +282,7 @@ TEST(WKInspectorDelegate, InspectorConfiguration)
 
     [[webView _inspector] show];
     TestWebKitAPI::Util::run(&configurationForLocalInspectorCalled);
-    TestWebKitAPI::Util::run(&didAttachLocalInspectorCalled);
+    [uiDelegate waitForDidAttachLocalInspector];
     TestWebKitAPI::Util::run(&inspectorFrontendLoadedCalled);
 
     urlToOpen = [NSURL URLWithString:@"testing:main1"];
@@ -266,6 +292,121 @@ TEST(WKInspectorDelegate, InspectorConfiguration)
 
     [[webView _inspector] close];
     TestWebKitAPI::Util::run(&willCloseLocalInspectorCalled);
+}
+
+static RetainPtr<WKWebView> showInspectorForPage(BOOL siteIsolationEnabled, id<_WKInspectorDelegate> inspectorDelegate)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    webViewConfiguration.get().preferences._developerExtrasEnabled = YES;
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"SiteIsolationEnabled", siteIsolationEnabled);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    [webView loadHTMLString:@"<head><title>Test page to be inspected</title></head><body><p>Filler content</p></body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
+
+    [webView _inspector].delegate = inspectorDelegate;
+    [[webView _inspector] show];
+    TestWebKitAPI::Util::run(&inspectorFrontendLoadedCalled);
+    return webView;
+}
+
+static id evaluateInFrontend(WKWebView *webView, NSString *script)
+{
+    return [[webView _inspector].inspectorWebView objectByEvaluatingJavaScript:script];
+}
+
+static bool frontendKnowsSiteIsolationDisablingIsAvailable(WKWebView *webView)
+{
+    return [evaluateInFrontend(webView, @"!!WI._siteIsolationDisablingAvailable") boolValue];
+}
+
+static bool frontendReceivedSiteIsolationDisablingAvailability(WKWebView *webView)
+{
+    return [evaluateInFrontend(webView, @"WI._siteIsolationDisablingAvailable !== undefined") boolValue];
+}
+
+static void requestDisablingSiteIsolationFromFrontend(WKWebView *webView)
+{
+    // The script's reply comes after the request it sends, so the request has been handled once this returns.
+    evaluateInFrontend(webView, @"InspectorFrontendHost.requestDisableSiteIsolation(); true");
+}
+
+TEST(WKInspectorDelegate, RequestDisablingSiteIsolation)
+{
+    resetInspectorGlobalState();
+
+    RetainPtr inspectorDelegate = adoptNS([SiteIsolationDisablingInspectorDelegate new]);
+    RetainPtr webView = showInspectorForPage(YES, inspectorDelegate.get());
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return frontendKnowsSiteIsolationDisablingIsAvailable(webView.get());
+    }));
+
+    requestDisablingSiteIsolationFromFrontend(webView.get());
+    EXPECT_TRUE(disablingSiteIsolationRequested);
+    EXPECT_EQ(disablingSiteIsolationRequestCount, 1u);
+}
+
+TEST(WKInspectorDelegate, RequestDisablingSiteIsolationWithoutDelegateSupport)
+{
+    resetInspectorGlobalState();
+
+    RetainPtr inspectorDelegate = adoptNS([InspectorDelegate new]);
+    RetainPtr webView = showInspectorForPage(YES, inspectorDelegate.get());
+
+    // The availability arrives after -inspectorFrontendLoaded:, so wait for it before checking its value.
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return frontendReceivedSiteIsolationDisablingAvailability(webView.get());
+    }));
+    EXPECT_FALSE(frontendKnowsSiteIsolationDisablingIsAvailable(webView.get()));
+
+    // The delegate doesn't implement the method, so the request is ignored.
+    requestDisablingSiteIsolationFromFrontend(webView.get());
+    EXPECT_FALSE(disablingSiteIsolationRequested);
+}
+
+TEST(WKInspectorDelegate, SiteIsolationDisablingAvailabilityFollowsDelegateChanges)
+{
+    resetInspectorGlobalState();
+
+    RetainPtr inspectorDelegate = adoptNS([InspectorDelegate new]);
+    RetainPtr siteIsolationDisablingInspectorDelegate = adoptNS([SiteIsolationDisablingInspectorDelegate new]);
+    RetainPtr webView = showInspectorForPage(YES, inspectorDelegate.get());
+
+    [webView _inspector].delegate = siteIsolationDisablingInspectorDelegate.get();
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return frontendKnowsSiteIsolationDisablingIsAvailable(webView.get());
+    }));
+
+    // A new inspector session gets the availability again.
+    inspectorFrontendLoadedCalled = false;
+    [[webView _inspector] close];
+    [[webView _inspector] show];
+    EXPECT_TRUE(TestWebKitAPI::Util::runFor(&inspectorFrontendLoadedCalled, 10_s));
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return frontendKnowsSiteIsolationDisablingIsAvailable(webView.get());
+    }));
+
+    [webView _inspector].delegate = inspectorDelegate.get();
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return !frontendKnowsSiteIsolationDisablingIsAvailable(webView.get());
+    }));
+}
+
+TEST(WKInspectorDelegate, RequestDisablingSiteIsolationWithoutSiteIsolation)
+{
+    resetInspectorGlobalState();
+
+    RetainPtr inspectorDelegate = adoptNS([SiteIsolationDisablingInspectorDelegate new]);
+    RetainPtr webView = showInspectorForPage(NO, inspectorDelegate.get());
+
+    // Without Site Isolation there are no frame targets, so this can only be checked once targets are available.
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [evaluateInFrontend(webView.get(), @"WI.targetsAvailable()") boolValue];
+    }));
+    EXPECT_FALSE([evaluateInFrontend(webView.get(), @"WI.isSiteIsolationEnabled()") boolValue]);
+
+    // Site Isolation is already off for the inspected page, so the request is ignored.
+    requestDisablingSiteIsolationFromFrontend(webView.get());
+    EXPECT_FALSE(disablingSiteIsolationRequested);
 }
 
 #endif // PLATFORM(MAC)

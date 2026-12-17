@@ -26,7 +26,7 @@
 #include "GraphicsContext.h"
 #include "HTMLInputElement.h"
 #include "HTMLNames.h"
-#include "LayoutIntegrationLineLayout.h"
+#include "NodeName.h"
 #include "PlatformRenderTheme.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBoxInlines.h"
@@ -35,6 +35,7 @@
 #include "RenderElementInlines.h"
 #include "RenderTheme.h"
 #include "RenderTreeBuilder.h"
+#include "RenderView.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -44,7 +45,7 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderButton);
 
-RenderButton::RenderButton(HTMLFormControlElement& element, Style::ComputedStyle&& style)
+RenderButton::RenderButton(HTMLFormControlElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderFlexibleBox(Type::Button, element, WTF::move(style))
 {
     ASSERT(isRenderButton());
@@ -52,7 +53,7 @@ RenderButton::RenderButton(HTMLFormControlElement& element, Style::ComputedStyle
 
 RenderButton::~RenderButton() = default;
 
-HTMLFormControlElement& LEGACY_NODELETE RenderButton::formControlElement() const
+NODELETE HTMLFormControlElement& RenderButton::formControlElement() const
 {
     return downcast<HTMLFormControlElement>(nodeForNonAnonymous());
 }
@@ -64,24 +65,13 @@ bool RenderButton::canBeSelectionLeaf() const
 
 bool RenderButton::hasLineIfEmpty() const
 {
-    return is<HTMLInputElement>(formControlElement());
+    return elementName() == ElementName::HTML_input;
 }
 
 void RenderButton::setInnerRenderer(RenderBlock& innerRenderer)
 {
     ASSERT(!m_inner.get());
     m_inner = innerRenderer;
-    updateAnonymousChildStyle(m_inner->mutableStyle());
-
-    if (m_inner && m_inner->layoutBox()) {
-        if (auto* inlineFormattingContextRoot = dynamicDowncast<RenderBlockFlow>(*m_inner); inlineFormattingContextRoot && inlineFormattingContextRoot->inlineLayout())
-            inlineFormattingContextRoot->inlineLayout()->rootStyleWillChange(*inlineFormattingContextRoot, inlineFormattingContextRoot->style());
-        if (auto* lineLayout = LayoutIntegration::LineLayout::containing(*m_inner))
-            lineLayout->styleWillChange(*m_inner, m_inner->style(), Style::DifferenceResult::Layout);
-        LayoutIntegration::LineLayout::updateStyle(*m_inner);
-        for (auto& child : childrenOfType<RenderText>(*m_inner))
-            LayoutIntegration::LineLayout::updateStyle(child);
-    }
 }
 
 void RenderButton::updateAnonymousChildStyle(Style::ComputedStyle& childStyle) const
@@ -102,15 +92,6 @@ void RenderButton::updateAnonymousChildStyle(Style::ComputedStyle& childStyle) c
     childStyle.setTextBoxTrim(style().textBoxTrim());
 }
 
-void RenderButton::updateFromElement()
-{
-    // If we're an input element, we may need to change our button text.
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(formControlElement())) {
-        String value = input->valueWithDefault();
-        setText(value);
-    }
-}
-
 void RenderButton::setText(const String& str)
 {
     if (!m_buttonText && str.isEmpty())
@@ -123,18 +104,20 @@ void RenderButton::setText(const String& str)
         if (RenderTreeBuilder::current())
             RenderTreeBuilder::current()->attach(*this, WTF::move(newButtonText));
         else
-            RenderTreeBuilder(*document().renderView()).attach(*this, WTF::move(newButtonText));
+            RenderTreeBuilder(*protect(document().renderView())).attach(*this, WTF::move(newButtonText));
         return;
     }
 
     if (!str.isEmpty()) {
-        m_buttonText->setText(str.impl());
+        protect(m_buttonText.get())->setText(str.impl());
         return;
     }
     if (RenderTreeBuilder::current())
-        RenderTreeBuilder::current()->destroy(*m_buttonText);
+        // The renderer is destroyed by this call, so it cannot be protected.
+        SUPPRESS_UNCHECKED_ARG RenderTreeBuilder::current()->destroy(*m_buttonText);
     else
-        RenderTreeBuilder(*document().renderView()).destroy(*m_buttonText);
+        // The renderer is destroyed by this call, so it cannot be protected.
+        SUPPRESS_UNCHECKED_ARG RenderTreeBuilder(*document().renderView()).destroy(*m_buttonText);
 }
 
 String RenderButton::text() const
@@ -149,7 +132,7 @@ bool RenderButton::canHaveGeneratedChildren() const
     // Input elements can't have generated children, but button elements can. We'll
     // write the code assuming any other button types that might emerge in the future
     // can also have children.
-    return !is<HTMLInputElement>(formControlElement());
+    return elementName() != ElementName::HTML_input;
 }
 
 LayoutRect RenderButton::controlClipRect(const LayoutPoint& additionalOffset) const
@@ -158,20 +141,10 @@ LayoutRect RenderButton::controlClipRect(const LayoutPoint& additionalOffset) co
     return LayoutRect(additionalOffset.x() + borderLeft(), additionalOffset.y() + borderTop(), borderBoxWidth() - borderLeft() - borderRight(), borderBoxHeight() - borderTop() - borderBottom());
 }
 
-#if PLATFORM(IOS_FAMILY)
-void RenderButton::layout()
-{
-    RenderFlexibleBox::layout();
-
-    // FIXME: We should not be adjusting styles during layout. See <rdar://problem/7675493>.
-    RenderThemeIOS::adjustRoundBorderRadius(mutableStyle(), *this);
-}
-#endif
-
 // Only clip overflow on input elements, to match other browsers.
 bool RenderButton::hasControlClip() const
 {
-    return is<HTMLInputElement>(formControlElement());
+    return elementName() == ElementName::HTML_input;
 }
 
 } // namespace WebCore

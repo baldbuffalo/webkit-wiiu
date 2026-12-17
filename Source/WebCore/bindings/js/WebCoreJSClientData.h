@@ -104,8 +104,13 @@ public:
 #if ENABLE(MEDIA_STREAM)
     JSC::IsoHeapCellType m_heapCellTypeForJSOverconstrainedError;
 #endif
+#if ENABLE(WEBGPU)
     JSC::IsoHeapCellType m_heapCellTypeForJSGPUPipelineError;
+#endif
     JSC::IsoHeapCellType m_heapCellTypeForJSWebTransportError;
+#if ENABLE(WEB_AUTHN)
+    JSC::IsoHeapCellType m_heapCellTypeForJSWebAuthnOperationException;
+#endif
 
 private:
     JSC::IsoSubspace m_domBuiltinConstructorSpace;
@@ -147,7 +152,7 @@ public:
     
     WEBCORE_EXPORT static void initNormalWorld(JSC::VM*, WorkerThreadType);
 
-    DOMWrapperWorld& normalWorldSingleton() { return *m_normalWorld; }
+    DOMWrapperWorld& normalWorldSingleton() LIFETIME_BOUND { return *m_normalWorld; }
 
     void getAllWorlds(Vector<Ref<DOMWrapperWorld>>&);
 
@@ -165,9 +170,9 @@ public:
 
     virtual String overrideSourceURL(const JSC::StackFrame&, const String& originalSourceURL) const;
 
-    JSHeapData& heapData() { return m_heapData.get(); }
+    JSHeapData& heapData() LIFETIME_BOUND { return m_heapData.get(); }
 
-    WebCoreBuiltinNames& builtinNames() LIFETIME_BOUND { return m_builtinNames; }
+    const WebCoreBuiltinNames& builtinNames() const { return WebCoreBuiltinNames::singleton(); }
     JSBuiltinFunctions& builtinFunctions() LIFETIME_BOUND { return m_builtinFunctions; }
 
     JSC::GCClient::IsoSubspace& domBuiltinConstructorSpace() LIFETIME_BOUND { return m_domBuiltinConstructorSpace; }
@@ -202,7 +207,6 @@ private:
     RefPtr<DOMWrapperWorld> m_normalWorld;
 
     JSBuiltinFunctions m_builtinFunctions;
-    WebCoreBuiltinNames m_builtinNames;
 
     // Declared before the client subspaces, which point into its subspaces, so that it outlives them.
     const UniqueRef<JSHeapData> m_heapData;
@@ -293,9 +297,9 @@ IGNORE_WARNINGS_END
     return clientSpace;
 }
 
-ALWAYS_INLINE WebCoreBuiltinNames& builtinNames(JSC::VM& vm)
+ALWAYS_INLINE const WebCoreBuiltinNames& builtinNames(JSC::VM&)
 {
-    return downcast<JSVMClientData>(vm.clientData)->builtinNames();
+    return WebCoreBuiltinNames::singleton();
 }
 
 } // namespace WebCore

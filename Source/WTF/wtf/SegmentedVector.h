@@ -36,7 +36,7 @@ namespace WTF {
 
     // An iterator for SegmentedVector. It supports only the pre ++ operator
     template <typename T, size_t SegmentSize, size_t InlineCapacity, SegmentedVectorGrowthPolicy GrowthPolicy, typename Malloc> class SegmentedVector;
-    template <typename T, size_t SegmentSize = 8, size_t InlineCapacity = 0, SegmentedVectorGrowthPolicy GrowthPolicy = SegmentedVectorGrowthPolicy::Constant, typename Malloc = SegmentedVectorMalloc> class SegmentedVectorIterator {
+    template <typename T, size_t SegmentSize = 8, size_t InlineCapacity = 0, SegmentedVectorGrowthPolicy GrowthPolicy = SegmentedVectorGrowthPolicy::Constant, typename Malloc = SegmentedVectorMalloc> class WTF_VIEW_TYPE SegmentedVectorIterator {
         WTF_MAKE_CONFIGURABLE_ALLOCATED(FastMalloc);
     private:
         friend class SegmentedVector<T, SegmentSize, InlineCapacity, GrowthPolicy, Malloc>;
@@ -96,7 +96,7 @@ namespace WTF {
     // of SegmentSize elements each. Vectors with inline storage are not
     // movable, as moving would invalidate pointers to elements stored inline.
     template <typename T, size_t SegmentSize, size_t InlineCapacity, SegmentedVectorGrowthPolicy GrowthPolicy, typename Malloc>
-    class SegmentedVector final {
+    class WTF_OWNER_TYPE SegmentedVector final {
         friend class SegmentedVectorIterator<T, SegmentSize, InlineCapacity, GrowthPolicy, Malloc>;
         WTF_MAKE_NONCOPYABLE(SegmentedVector);
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(SegmentedVector);
@@ -180,7 +180,7 @@ namespace WTF {
         }
 
         template<typename... Args>
-        ALWAYS_INLINE T& alloc(Args&&... args)
+        ALWAYS_INLINE T& alloc(Args&&... args) LIFETIME_BOUND
         {
             size_t newIndex = m_size++;
             if constexpr (hasInlineStorage) {

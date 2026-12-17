@@ -44,6 +44,7 @@
 #include "SVGElementTypeHelpers.h"
 #include "SVGGElement.h"
 #include "SVGNames.h"
+#include "SVGTSpanElement.h"
 #include "SVGTitleElement.h"
 #include "SVGUseElement.h"
 #include "TypedElementDescendantIteratorInlines.h"
@@ -391,7 +392,7 @@ AccessibilityRole AccessibilitySVGObject::determineAccessibilityRole()
         return AccessibilityRole::SVGText;
     if (m_renderer->isRenderSVGTextPath())
         return AccessibilityRole::SVGTextPath;
-    if (m_renderer->isRenderSVGTSpan())
+    if (is<SVGTSpanElement>(element))
         return AccessibilityRole::SVGTSpan;
     if (is<SVGAElement>(element)) {
         if (element->isLink() || hasClickHandler())
@@ -446,6 +447,9 @@ bool AccessibilitySVGObject::isRootWithAccessibleContent() const
 
     // This SVG hierarchy is accessible if any of its descendants is accessible.
     for (const Ref descendant : descendantsOfType<SVGElement>(*rootElement)) {
+        // The root's own <title> and <desc> name and describe the image; they are not content.
+        if ((is<SVGTitleElement>(descendant) || is<SVGDescElement>(descendant)) && descendant->parentNode() == rootElement.get())
+            continue;
         if (isAccessibleSVGElement(descendant.get()))
             return true;
     }

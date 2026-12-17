@@ -40,13 +40,13 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGInline);
     
-RenderSVGInline::RenderSVGInline(Type type, SVGGraphicsElement& element, Style::ComputedStyle&& style)
+RenderSVGInline::RenderSVGInline(Type type, SVGGraphicsElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBoxModelObject(type, element, WTF::move(style))
 {
     ASSERT(isRenderSVGInline());
 }
 
-RenderSVGInline::RenderSVGInline(Type type, Document& document, Style::ComputedStyle&& style)
+RenderSVGInline::RenderSVGInline(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBoxModelObject(type, document, WTF::move(style))
 {
     ASSERT(isRenderSVGInline());
@@ -69,7 +69,7 @@ bool RenderSVGInline::isChildAllowed(const RenderObject& child, const Style::Com
 
 FloatRect RenderSVGInline::objectBoundingBox() const
 {
-    if (auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
+    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
         return textAncestor->objectBoundingBox();
 
     return FloatRect();
@@ -77,7 +77,7 @@ FloatRect RenderSVGInline::objectBoundingBox() const
 
 FloatRect RenderSVGInline::strokeBoundingBox() const
 {
-    if (auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
+    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
         return textAncestor->strokeBoundingBox();
 
     return FloatRect();
@@ -85,7 +85,7 @@ FloatRect RenderSVGInline::strokeBoundingBox() const
 
 FloatRect RenderSVGInline::repaintRectInLocalCoordinates(RepaintRectCalculation repaintRectCalculation) const
 {
-    if (auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
+    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
         return textAncestor->repaintRectInLocalCoordinates(repaintRectCalculation);
 
     return FloatRect();
@@ -93,7 +93,7 @@ FloatRect RenderSVGInline::repaintRectInLocalCoordinates(RepaintRectCalculation 
 
 FloatRect RenderSVGInline::decoratedBoundingBox() const
 {
-    if (auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
+    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
         return textAncestor->decoratedBoundingBox();
 
     return { };
@@ -101,14 +101,14 @@ FloatRect RenderSVGInline::decoratedBoundingBox() const
 
 LayoutRect RenderSVGInline::clippedOverflowRect(const RenderLayerModelObject* repaintContainer, const VisibleRectContext& context) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::clippedOverflowRect(repaintContainer, context);
     return SVGRenderSupport::clippedOverflowRectForRepaint(*this, repaintContainer, context);
 }
 
 auto RenderSVGInline::rectsForRepaintingAfterLayout(const RenderLayerModelObject* repaintContainer, RepaintOutlineBounds repaintOutlineBounds) const -> RepaintRects
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::rectsForRepaintingAfterLayout(repaintContainer, repaintOutlineBounds);
 
     auto rects = RepaintRects { SVGRenderSupport::clippedOverflowRectForRepaint(*this, repaintContainer, visibleRectContextForRepaint()) };
@@ -120,7 +120,7 @@ auto RenderSVGInline::rectsForRepaintingAfterLayout(const RenderLayerModelObject
 
 std::optional<FloatRect> RenderSVGInline::computeFloatVisibleRectInContainer(const FloatRect& rect, const RenderLayerModelObject* container, const VisibleRectContext& context, VisibleRectState state) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         ASSERT_NOT_REACHED();
         return std::nullopt;
     }
@@ -129,7 +129,7 @@ std::optional<FloatRect> RenderSVGInline::computeFloatVisibleRectInContainer(con
 
 void RenderSVGInline::mapLocalToContainer(const RenderLayerModelObject* ancestorContainer, TransformState& transformState, OptionSet<MapCoordinatesMode> mode, bool* wasFixed) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         RenderBoxModelObject::mapLocalToContainer(ancestorContainer, transformState, mode, wasFixed);
         return;
     }
@@ -138,25 +138,25 @@ void RenderSVGInline::mapLocalToContainer(const RenderLayerModelObject* ancestor
 
 const RenderElement* RenderSVGInline::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::pushMappingToContainer(ancestorToStopAt, geometryMap);
     return SVGRenderSupport::pushMappingToContainer(*this, ancestorToStopAt, geometryMap);
 }
 
 void RenderSVGInline::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         RenderBoxModelObject::absoluteQuads(quads, wasFixed);
         return;
     }
 
-    auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this);
+    CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this);
     if (!textAncestor)
         return;
 
     FloatRect textBoundingBox = textAncestor->strokeBoundingBox();
     for (auto& box : InlineIterator::inlineBoxesFor(*this)) {
-        auto boxRect = box.visualRectIgnoringBlockDirection();
+        auto boxRect = box.blockStartRelativePhysicalRect();
         boxRect.moveBy(textBoundingBox.location());
         quads.append(localToAbsoluteQuad(boxRect, MapCoordinatesMode::UseTransforms, wasFixed));
     }
@@ -172,24 +172,10 @@ void RenderSVGInline::absoluteQuadsForSelection(Vector<FloatQuad>& quads) const
 
 void RenderSVGInline::willBeDestroyed()
 {
-    if (!document().settings().layerBasedSVGEngineEnabled())
+    if (!pageSettings().layerBasedSVGEngineEnabled)
         SVGResourcesCache::clientDestroyed(*this);
 
     RenderBoxModelObject::willBeDestroyed();
-}
-
-void RenderSVGInline::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    if (document().settings().layerBasedSVGEngineEnabled()) {
-        RenderBoxModelObject::styleDidChange(diff, oldStyle);
-        return;
-    }
-
-    if (diff == Style::DifferenceResult::Layout)
-        invalidateCachedBoundaries();
-    RenderBoxModelObject::styleDidChange(diff, oldStyle);
-    if (!isAnonymous())
-        SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, style());
 }
 
 bool RenderSVGInline::needsHasSVGTransformFlags() const
@@ -203,7 +189,7 @@ void RenderSVGInline::updateFromStyle()
 {
     RenderBoxModelObject::updateFromStyle();
 
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         updateHasSVGTransformFlags();
 
         if (style().vectorEffect() == VectorEffect::NonScalingStroke)

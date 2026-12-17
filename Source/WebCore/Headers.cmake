@@ -153,8 +153,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/WebGPU/WebGPUDepthStencilState.h
     Modules/WebGPU/WebGPUDevice.h
     Modules/WebGPU/WebGPUDeviceDescriptor.h
-    Modules/WebGPU/WebGPUDeviceLostInfo.h
-    Modules/WebGPU/WebGPUError.h
     Modules/WebGPU/WebGPUExternalTextureDescriptor.h
     Modules/WebGPU/WebGPUFragmentState.h
     Modules/WebGPU/WebGPUImageCopyExternalImage.h
@@ -176,7 +174,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/WebGPU/WebGPUValidationError.h
     Modules/WebGPU/WebGPUVertexBufferLayout.h
     Modules/WebGPU/WebGPUVertexState.h
-    Modules/WebGPU/WebGPUXRLayerBacking.h
 
     Modules/WebGPU/Implementation/WebGPUCompositorIntegrationImpl.h
     Modules/WebGPU/Implementation/WebGPUCreateImpl.h
@@ -211,6 +208,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/applepay/ApplePayPaymentTokenContext.h
     Modules/applepay/ApplePayRecurringPaymentDateUnit.h
     Modules/applepay/ApplePayRecurringPaymentRequest.h
+    Modules/applepay/ApplePayReferenceRequest.h
     Modules/applepay/ApplePaySessionPaymentRequest.h
     Modules/applepay/ApplePaySetupConfiguration.h
     Modules/applepay/ApplePaySetupFeatureTypeWebCore.h
@@ -280,6 +278,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/encryptedmedia/legacy/LegacyCDMPrivate.h
     Modules/encryptedmedia/legacy/LegacyCDMPrivateClearKey.h
 
+    Modules/fetch/DeferredFetchIdentifier.h
     Modules/fetch/FetchBodyConsumer.h
     Modules/fetch/FetchBodySource.h
     Modules/fetch/FetchHeaders.h
@@ -319,6 +318,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/gamepad/GamepadHapticEffectType.h
     Modules/gamepad/NavigatorGamepad.h
 
+    Modules/geolocation/AccuracyMode.h
     Modules/geolocation/Geolocation.h
     Modules/geolocation/GeolocationClient.h
     Modules/geolocation/GeolocationController.h
@@ -343,8 +343,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/identity/DigitalCredentialGetRequest.h
     Modules/identity/DigitalCredentialPresentationProtocol.h
     Modules/identity/DigitalCredentialRequestOptions.h
-    Modules/identity/DigitalCredentialsMobileDocumentRequestData.h
-    Modules/identity/DigitalCredentialsOpenID4VPRequestData.h
     Modules/identity/DigitalCredentialsRequestData.h
     Modules/identity/DigitalCredentialsRequestDataBuilder.h
     Modules/identity/DigitalCredentialsResponseData.h
@@ -431,6 +429,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/indexeddb/shared/IDBTransactionInfo.h
     Modules/indexeddb/shared/IndexKey.h
 
+    Modules/mediasession/CallToActionLabel.h
     Modules/mediasession/MediaImage.h
     Modules/mediasession/MediaMetadata.h
     Modules/mediasession/MediaMetadataInit.h
@@ -439,6 +438,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/mediasession/MediaSessionAction.h
     Modules/mediasession/MediaSessionActionDetails.h
     Modules/mediasession/MediaSessionActionHandler.h
+    Modules/mediasession/MediaSessionActionHandlerOptions.h
     Modules/mediasession/MediaSessionArtworkSizing.h
     Modules/mediasession/MediaSessionCoordinator.h
     Modules/mediasession/MediaSessionCoordinatorPrivate.h
@@ -529,7 +529,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/permissions/PermissionState.h
     Modules/permissions/Permissions.h
 
-    Modules/phonenumberpossession/AggregatorResponseDataFields.h
     Modules/phonenumberpossession/PhoneNumberPossessionCoordinatorClient.h
     Modules/phonenumberpossession/PhoneNumberPossessionRequest.h
     Modules/phonenumberpossession/PhoneNumberPossessionResponse.h
@@ -551,7 +550,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/push-api/PushSubscriptionJSON.h
     Modules/push-api/PushSubscriptionOptionsInit.h
     Modules/push-api/PushSubscriptionOwner.h
-
 
     Modules/reporting/DeprecationReportBody.h
     Modules/reporting/Report.h
@@ -640,6 +638,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/webauthn/UserVerificationRequirement.h
     Modules/webauthn/WebAuthenticationConstants.h
     Modules/webauthn/WebAuthenticationUtils.h
+    Modules/webauthn/WebAuthnOperationErrorCode.h
     Modules/webauthn/WellKnownOriginList.h
 
     Modules/webauthn/apdu/ApduCommand.h
@@ -694,7 +693,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/websockets/WebSocketFrame.h
     Modules/websockets/WebSocketHandshake.h
     Modules/websockets/WebSocketIdentifier.h
-    Modules/websockets/WorkerThreadableWebSocketChannel.h
 
     Modules/webtransport/WebTransportCongestionControl.h
     Modules/webtransport/WebTransportConnectionInfo.h
@@ -733,7 +731,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     accessibility/AXObjectCache.h
     accessibility/AXObjectCacheInlines.h
     accessibility/AXObjectTypes.h
-    accessibility/AXObjectRareData.h
     accessibility/AXRemoteFrame.h
     accessibility/AXSearchManager.h
     accessibility/AXStitchGroup.h
@@ -742,7 +739,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     accessibility/AXTextStateChangeIntent.h
     accessibility/AXTreeStore.h
     accessibility/AXTreeStoreInlines.h
-    accessibility/AXUtilities.h
     accessibility/AccessibilityMenuListPopup.h
     accessibility/AccessibilityMockObject.h
     accessibility/AccessibilityNodeObject.h
@@ -752,7 +748,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     accessibility/AccessibilityRenderObject.h
     accessibility/AccessibilityRole.h
     accessibility/AccessibilityScrollView.h
-    accessibility/AccessibilitySearchCriteriaIPC.h
     accessibility/ForcedAccessibilityValue.h
     accessibility/isolatedtree/AXIsolatedObject.h
     accessibility/isolatedtree/AXIsolatedTree.h
@@ -762,12 +757,13 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     animation/AnimationEffect.h
     animation/AnimationEffectPhase.h
     animation/AnimationEffectTiming.h
-    animation/AnimationEventBase.h
     animation/AnimationFrameRatePreset.h
     animation/AnimationMalloc.h
     animation/AnimationPlaybackEventInit.h
     animation/AnimationTimeline.h
     animation/AnimationTimelinesController.h
+    animation/AnimationTrigger.h
+    animation/AnimationTriggerAction.h
     animation/BasicEffectTiming.h
     animation/CSSAnimation.h
     animation/CompositeOperation.h
@@ -782,7 +778,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     animation/KeyframeAnimationOptions.h
     animation/KeyframeEffect.h
     animation/KeyframeEffectOptions.h
-    animation/KeyframeEffectStack.h
     animation/KeyframeInterpolation.h
     animation/OptionalEffectTiming.h
     animation/PlaybackDirection.h
@@ -794,6 +789,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     animation/StyleOriginatedAnimation.h
     animation/TimelineRangeOffset.h
     animation/TimelineRangeValue.h
+    animation/TimelineTrigger.h
+    animation/TimelineTriggerRange.h
+    animation/TimelineTriggerRangeInit.h
     animation/ViewTimeline.h
     animation/WebAnimation.h
     animation/WebAnimationTime.h
@@ -865,7 +863,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     bindings/js/JSNodeListCustom.h
     bindings/js/JSStyleSheetCustom.h
     bindings/js/JSValueInWrappedObject.h
-    bindings/js/JSValueInWrappedObjectInlines.h
     bindings/js/JSWindowProxy.h
     bindings/js/ModuleScriptLoader.h
     bindings/js/NonSerializedDataToken.h
@@ -885,8 +882,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     bindings/js/WebCoreOpaqueRootInlines.h
     bindings/js/WebCoreTypedArrayController.h
     bindings/js/WindowProxy.h
-
-    bridge/jsc/BridgeJSC.h
 
     bridge/runtime_root.h
 
@@ -965,7 +960,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     crypto/parameters/CryptoAlgorithmPbkdf2ParamsInit.h
     crypto/parameters/CryptoAlgorithmRsaHashedImportParamsInit.h
     crypto/parameters/CryptoAlgorithmRsaHashedKeyGenParamsInit.h
-    crypto/parameters/CryptoAlgorithmRsaKeyGenParams.h
     crypto/parameters/CryptoAlgorithmRsaKeyGenParamsInit.h
     crypto/parameters/CryptoAlgorithmRsaOaepParamsInit.h
     crypto/parameters/CryptoAlgorithmRsaPssParamsInit.h
@@ -1005,7 +999,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/CSSUnits.h
     css/CSSValue.h
     css/CSSValueList.h
-    css/CSSValuePair.h
     css/CSSValuePool.h
     css/CSSVariableData.h
     css/CSSWideKeyword.h
@@ -1028,12 +1021,10 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/StyleSheetList.h
 
     css/calc/CSSCalcOperator.h
-    css/calc/CSSCalcRandomCachingKey.h
     css/calc/CSSCalcRandomSharing.h
     css/calc/CSSCalcSymbolTable.h
     css/calc/CSSCalcTree.h
     css/calc/CSSCalcType.h
-    css/calc/CSSCalcValue.h
 
     css/deprecated-cssom/DeprecatedCSSOMCounter.h
     css/deprecated-cssom/DeprecatedCSSOMPrimitiveValue.h
@@ -1102,11 +1093,13 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/values/grid/CSSGridTrackSize.h
 
     css/values/images/CSSGradient.h
+    css/values/images/CSSGradientColorInterpolationMethod.h
 
     css/values/link-params/CSSLinkParameter.h
 
     css/values/motion/CSSRayFunction.h
 
+    css/values/primitives/CSSCoordinatePair.h
     css/values/primitives/CSSCustomIdent.h
     css/values/primitives/CSSDeclarationValue.h
     css/values/primitives/CSSKeyword.h
@@ -1130,6 +1123,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/values/primitives/CSSTypeSpecifier.h
     css/values/primitives/CSSURL.h
     css/values/primitives/CSSURLModifiers.h
+    css/values/primitives/CSSURLProvenance.h
     css/values/primitives/CSSUnevaluatedCalc.h
 
     css/values/shapes/CSSBasicShape.h
@@ -1254,6 +1248,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     dom/FullscreenOptions.h
     dom/GCReachableRef.h
     dom/ImageOverlay.h
+    dom/ImmersiveElement.h
     dom/ImportNodeOptions.h
     dom/InlineStyleSheetOwner.h
     dom/IsSecureContext.h
@@ -1262,9 +1257,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     dom/LiveNodeListInlines.h
     dom/LoadableClassicScript.h
     dom/LoadableScript.h
-    dom/LoadableScriptClient.h
     dom/LoadableScriptError.h
-    dom/LocalNameWithNamespace.h
     dom/MessagePort.h
     dom/MessagePortIdentifier.h
     dom/ModuleFetchParameters.h
@@ -1447,11 +1440,11 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     history/CachedFramePlatformData.h
     history/CachedPage.h
     history/HistoryItem.h
-    history/ProcessSwapDisposition.h
 
     html/Allowlist.h
     html/AnchorElementFunctions.h
     html/AttachmentAssociatedElement.h
+    html/AttachmentIcon.h
     html/Autocapitalize.h
     html/AutocapitalizeTypes.h
     html/Autofill.h
@@ -1513,7 +1506,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     html/HTMLLinkElement.h
     html/HTMLMapElement.h
     html/HTMLMarqueeElement.h
-    html/HTMLMaybeFormAssociatedCustomElement.h
     html/HTMLMediaElement.h
     html/HTMLMediaElementEnums.h
     html/HTMLMediaElementIdentifier.h
@@ -1563,7 +1555,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     html/MediaControllerInterface.h
     html/MediaDocument.h
     html/MediaElementSession.h
-    html/MediaEncryptedEventInit.h
     html/MediaError.h
     html/OffscreenCanvas.h
     html/Origin.h
@@ -1588,11 +1579,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     html/canvas/PlaceholderRenderingContextIdentifier.h
     html/canvas/PlaceholderRenderingContextSource.h
     html/canvas/PredefinedColorSpace.h
-    html/canvas/WebGLAny.h
     html/canvas/WebGLBuffer.h
     html/canvas/WebGLContextAttributes.h
     html/canvas/WebGLExtension.h
-    html/canvas/WebGLExtensionAny.h
     html/canvas/WebGLFramebuffer.h
     html/canvas/WebGLObject.h
     html/canvas/WebGLProgram.h
@@ -1631,6 +1620,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     inspector/CommandLineAPIHost.h
     inspector/DebuggerPauseSessionIdentifier.h
+    inspector/EmulationOverrides.h
     inspector/FrameInspectorController.h
     inspector/InspectorBackendClient.h
     inspector/InspectorDebuggableType.h
@@ -1648,6 +1638,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     inspector/InspectorResourceUtilities.h
     inspector/InspectorWebAgentBase.h
     inspector/LegacyWebSocketInspectorInstrumentation.h
+    inspector/NetworkInterception.h
     inspector/PageInspectorController.h
     inspector/UncachedLoadType.h
     inspector/WebInjectedScriptManager.h
@@ -1669,7 +1660,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     layout/formattingContexts/block/BlockFormattingState.h
     layout/formattingContexts/block/BlockLayoutState.h
 
-
     layout/formattingContexts/flex/FlexFormattingContext.h
     layout/formattingContexts/flex/FlexFormattingUtils.h
     layout/formattingContexts/flex/FlexLayoutState.h
@@ -1677,6 +1667,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     layout/formattingContexts/grid/AxisConstraint.h
     layout/formattingContexts/grid/GridAreaLines.h
+    layout/formattingContexts/grid/GridContainerBaselines.h
     layout/formattingContexts/grid/GridFormattingContext.h
     layout/formattingContexts/grid/GridLayoutConstraints.h
     layout/formattingContexts/grid/GridTypeAliases.h
@@ -1713,9 +1704,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     layout/formattingContexts/inline/ruby/RubyFormattingContext.h
 
-    layout/formattingContexts/inline/text/TextBreakingPositionContext.h
     layout/formattingContexts/inline/text/TextUtil.h
-
 
     layout/integration/LayoutIntegrationBoxGeometryUpdater.h
     layout/integration/LayoutIntegrationBoxTreeUpdater.h
@@ -1725,6 +1714,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     layout/integration/flex/FlexItemContentCache.h
     layout/integration/flex/LayoutIntegrationFlexLayout.h
 
+    layout/integration/grid/LayoutIntegrationGridContent.h
     layout/integration/grid/LayoutIntegrationGridLayout.h
     layout/integration/inline/InlineIteratorBox.h
     layout/integration/inline/InlineIteratorLineBox.h
@@ -1753,6 +1743,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/COEPInheritenceViolationReportBody.h
     loader/CORPViolationReportBody.h
     loader/CanvasActivityRecord.h
+    loader/ContentExtensionEnablement.h
     loader/ContentFilter.h
     loader/ContentFilterClient.h
     loader/CookieChangeListener.h
@@ -1788,7 +1779,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/FrameNetworkingContext.h
     loader/HTTPHeaderField.h
     loader/HistoryController.h
-    loader/ImageLoader.h
     loader/LinkHeader.h
     loader/LinkLoader.h
     loader/LinkLoaderClient.h
@@ -1846,6 +1836,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/archive/ArchiveResource.h
     loader/archive/ArchiveResourceCollection.h
     loader/archive/mhtml/MHTMLArchive.h
+
+    loader/cache/CachePolicy.h
     loader/cache/CachedCSSStyleSheet.h
     loader/cache/CachedFontLoadRequest.h
     loader/cache/CachedImage.h
@@ -1857,13 +1849,32 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/cache/CachedResourceHandle.h
     loader/cache/CachedResourceLoader.h
     loader/cache/CachedResourceRequest.h
-    loader/cache/CachedSVGDocument.h
-    loader/cache/CachedSVGDocumentClient.h
-    loader/cache/CachedSVGDocumentReference.h
     loader/cache/CachedStyleSheetClient.h
     loader/cache/KeepaliveRequestTracker.h
     loader/cache/MemoryCache.h
     loader/cache/TrustedFonts.h
+    loader/cache/VisibleInViewportState.h
+
+    loader/images/DrawableImage.h
+    loader/images/Image.h
+    loader/images/ImageAdapter.h
+    loader/images/ImageAnimationTimeline.h
+    loader/images/ImageContentSettings.h
+    loader/images/ImageDrawDescriptor.h
+    loader/images/ImageDrawDescriptorTypes.h
+    loader/images/ImageObserver.h
+    loader/images/ImageRenditionOptions.h
+
+    loader/images/bitmap/BitmapImage.h
+    loader/images/bitmap/ImageSource.h
+
+    loader/images/sizing/ConcreteObjectSize.h
+    loader/images/sizing/DefaultSizing.h
+    loader/images/sizing/ImageSizingContext.h
+    loader/images/sizing/NaturalDimensions.h
+    loader/images/sizing/ObjectSizeNegotiation.h
+
+    loader/images/svg/SVGImage.h
 
     page/ActivityState.h
     page/ActivityStateChangeObserver.h
@@ -1880,6 +1891,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/CaptionUserPreferencesMediaAF.h
     page/Chrome.h
     page/ChromeClient.h
+    page/ColorAppearance.h
     page/ClientOrigin.h
     page/ContextMenuClient.h
     page/ContextMenuContext.h
@@ -1902,9 +1914,11 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/DiagnosticLoggingKeys.h
     page/DiagnosticLoggingResultType.h
     page/DisabledAdaptations.h
+    page/DocumentURLMutationData.h
     page/DragActions.h
     page/DragClient.h
     page/DragController.h
+    page/DragItem.h
     page/DummySpeechRecognitionProvider.h
     page/EditorClient.h
     page/ElementTargetingController.h
@@ -1932,7 +1946,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/ImageAnalysisQueue.h
     page/ImmediateActionStage.h
     page/InteractionRegion.h
-    page/IntersectionObserverMarginBox.h
+    page/InteractiveModelElementHitTestResult.h
     page/IsLoggedIn.h
     page/LayoutMilestone.h
     page/LinkDecorationFilteringData.h
@@ -1981,6 +1995,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/QuirkBehaviors.h
     page/QuirkMatchPattern.h
     page/QuirkSelectors.h
+    page/QuirkTable.h
     page/Quirks.h
     page/QuirksData.h
     page/RemoteDOMWindow.h
@@ -1990,7 +2005,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/RemoteFrameLayoutInfo.h
     page/RemoteFrameView.h
     page/RemoteUserInputEventData.h
-    page/RuntimeQuirkTable.h
     page/ScreenOrientationLockType.h
     page/ScreenOrientationType.h
     page/ScriptTrackingPrivacyCategory.h
@@ -2116,7 +2130,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/ColorChooserClient.h
     platform/CommonAtomStrings.h
     platform/ContentFilterUnblockHandler.h
-    platform/ContentType.h
     platform/ContextMenu.h
     platform/ContextMenuItem.h
     platform/Cookie.h
@@ -2134,7 +2147,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/DragData.h
     platform/DragEventTargetData.h
     platform/DragImage.h
-    platform/DragItem.h
     platform/EventTrackingRegions.h
     platform/FileChooser.h
     platform/FileMonitor.h
@@ -2160,6 +2172,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/LowPowerModeNotifier.h
     platform/MIMETypeRegistry.h
     platform/MainThreadSharedTimer.h
+    platform/MediaChannelLayout.h
     platform/MediaDescription.h
     platform/MediaPromiseTypes.h
     platform/MediaSample.h
@@ -2180,6 +2193,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/PODInterval.h
     platform/PODIntervalTree.h
     platform/PODRedBlackTree.h
+    platform/PacedMediaSamplesDecoder.h
     platform/PageIdentifier.h
     platform/Pasteboard.h
     platform/PasteboardContext.h
@@ -2187,7 +2201,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/PasteboardItemInfo.h
     platform/PasteboardStrategy.h
     platform/PasteboardWriterData.h
-    platform/PictureInPictureObserver.h
     platform/PictureInPictureSupport.h
     platform/PlaneLayout.h
     platform/PlatformContentFilter.h
@@ -2386,16 +2399,18 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/AudioVideoRenderer.h
     platform/graphics/BezierUtilities.h
     platform/graphics/BifurcatedGraphicsContext.h
-    platform/graphics/BitmapImage.h
     platform/graphics/CachedSubimage.h
     platform/graphics/Color.h
     platform/graphics/ColorBlending.h
+    platform/graphics/ColorChromaticAdaptation.h
     platform/graphics/ColorComponents.h
     platform/graphics/ColorConversion.h
+    platform/graphics/ColorGamutMapping.h
     platform/graphics/ColorHash.h
     platform/graphics/ColorInterpolation.h
     platform/graphics/ColorInterpolationMethod.h
     platform/graphics/ColorMatrix.h
+    platform/graphics/ColorMissingComponents.h
     platform/graphics/ColorModels.h
     platform/graphics/ColorNormalization.h
     platform/graphics/ColorSerialization.h
@@ -2404,17 +2419,15 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/ColorTransferFunctions.h
     platform/graphics/ColorTypes.h
     platform/graphics/ColorUtilities.h
+    platform/graphics/ColorWhitePoint.h
     platform/graphics/ComplexTextController.h
-    platform/graphics/ConcreteObjectSize.h
-    platform/graphics/ContentTypeUtilities.h
     platform/graphics/ContentsFormat.h
     platform/graphics/CopyImageOptions.h
     platform/graphics/CornerRadii.h
-    platform/graphics/CornerShapeUtilities.h
     platform/graphics/Damage.h
     platform/graphics/DashArray.h
+    platform/graphics/DebugText.h
     platform/graphics/DecodingOptions.h
-    platform/graphics/DefaultSizing.h
     platform/graphics/DisplayRefreshMonitor.h
     platform/graphics/DisplayRefreshMonitorClient.h
     platform/graphics/DisplayRefreshMonitorFactory.h
@@ -2434,8 +2447,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/FloatRoundedRect.h
     platform/graphics/FloatSegment.h
     platform/graphics/FloatSize.h
-    platform/graphics/FloatSizeHash.h
     platform/graphics/Font.h
+    platform/graphics/FontAccessor.h
     platform/graphics/FontBase.h
     platform/graphics/FontBaseline.h
     platform/graphics/FontCache.h
@@ -2448,10 +2461,10 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/FontCreationContext.h
     platform/graphics/FontCustomPlatformData.h
     platform/graphics/FontDescription.h
+    platform/graphics/FontDescriptionKey.h
     platform/graphics/FontFamilySpecificationNull.h
     platform/graphics/FontFeatureValues.h
     platform/graphics/FontGenericFamilies.h
-    platform/graphics/FontInlines.h
     platform/graphics/FontMetrics.h
     platform/graphics/FontMetricsOverrides.h
     platform/graphics/FontPalette.h
@@ -2465,6 +2478,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/FontSizeAdjust.h
     platform/graphics/FontTaggedSettings.h
     platform/graphics/FourCC.h
+    platform/graphics/FreeformGradient.h
+    platform/graphics/FreeformGradientRenderer.h
     platform/graphics/GainMap.h
     platform/graphics/GCGLExtension.h
     platform/graphics/GCGLSpan.h
@@ -2503,27 +2518,19 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/HEVCUtilities.h
     platform/graphics/HostingContext.h
     platform/graphics/Icon.h
-    platform/graphics/Image.h
-    platform/graphics/ImageAdapter.h
     platform/graphics/ImageBackingStore.h
     platform/graphics/ImageBuffer.h
     platform/graphics/ImageBufferAllocator.h
     platform/graphics/ImageBufferBackend.h
     platform/graphics/ImageBufferParameters.h
-    platform/graphics/ImageBufferDisplayListBackend.h
     platform/graphics/ImageBufferFormat.h
     platform/graphics/ImageBufferResourceLimits.h
     platform/graphics/ImageBufferTransferIdentifier.h
     platform/graphics/ImageDecoder.h
     platform/graphics/ImageDecoderIdentifier.h
-    platform/graphics/ImageDrawingExtras.h
-    platform/graphics/ImageDrawingOptions.h
     platform/graphics/ImageFrame.h
-    platform/graphics/ImageObserver.h
     platform/graphics/ImageOrientation.h
     platform/graphics/ImageResolution.h
-    platform/graphics/ImageSizingContext.h
-    platform/graphics/ImageSource.h
     platform/graphics/ImageTypes.h
     platform/graphics/ImageUtilities.h
     platform/graphics/ImmersiveVideoMetadata.h
@@ -2548,6 +2555,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/LegacyCDMSession.h
     platform/graphics/MIMESniffer.h
     platform/graphics/MIMETypeCache.h
+    platform/graphics/MIMETypeUtilities.h
     platform/graphics/MediaPlaybackTarget.h
     platform/graphics/MediaPlaybackTargetClient.h
     platform/graphics/MediaPlaybackTargetPicker.h
@@ -2557,20 +2565,19 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/MediaPlayerIdentifier.h
     platform/graphics/MediaPlayerPrivate.h
     platform/graphics/MediaReorderQueue.h
-    platform/graphics/MediaResourceSniffer.h
     platform/graphics/MediaSampleConverter.h
     platform/graphics/MediaSourceConfiguration.h
     platform/graphics/MediaSourcePrivate.h
-    platform/graphics/MediaSourcePrivateClient.h
     platform/graphics/MediaTimeUpdateData.h
     platform/graphics/MediaUsageInfo.h
+    platform/graphics/MeshGradient.h
+    platform/graphics/MeshGradientRenderer.h
+    platform/graphics/MeshGradientRendererCPU.h
     platform/graphics/Model.h
     platform/graphics/ModelContext.h
     platform/graphics/NativeImage.h
-    platform/graphics/NaturalDimensions.h
     platform/graphics/NullGraphicsContext.h
     platform/graphics/NullImageBufferBackend.h
-    platform/graphics/ObjectSizeNegotiation.h
     platform/graphics/Path.h
     platform/graphics/PathElement.h
     platform/graphics/PathImpl.h
@@ -2584,6 +2591,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/PixelBufferFormat.h
     platform/graphics/PixelFormat.h
     platform/graphics/PlaceholderFrameIdentifier.h
+    platform/graphics/PlanarImageConverter.h
     platform/graphics/PlatformAudioTrackConfiguration.h
     platform/graphics/PlatformColorSpace.h
     platform/graphics/PlatformDisplay.h
@@ -2607,6 +2615,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/PlatformVideoTrackConfiguration.h
     platform/graphics/PlatformVideoTransferCharacteristics.h
     platform/graphics/Polygon4D.h
+    platform/graphics/RasterDrawingOptions.h
     platform/graphics/Region.h
     platform/graphics/RenderingMode.h
     platform/graphics/RenderingResource.h
@@ -2615,9 +2624,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/ScreenDataOverrides.h
     platform/graphics/ShareableBitmap.h
     platform/graphics/ShareableBitmapHandle.h
+    platform/graphics/SharedPDFDocument.h
 
     platform/graphics/ShouldLocalizeAxisNames.h
-    platform/graphics/SizedImage.h
     platform/graphics/SourceBrush.h
     platform/graphics/SourceBrushLogicalGradient.h
     platform/graphics/SourceBufferPrivate.h
@@ -2630,6 +2639,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/TabSize.h
     platform/graphics/TextMeasurementCache.h
     platform/graphics/TextRun.h
+    platform/graphics/TextShaper.h
+    platform/graphics/TextShapingResult.h
     platform/graphics/TextShapingResultAndDisplayList.h
     platform/graphics/TextTrackRepresentation.h
     platform/graphics/TileGridIdentifier.h
@@ -2680,7 +2691,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/coretext/DrawGlyphsRecorder.h
 
     platform/graphics/cv/CVUtilities.h
-    platform/graphics/cv/GraphicsContextGLCV.h
     platform/graphics/cv/ImageRotationSessionVT.h
     platform/graphics/cv/ImageTransferSessionVT.h
     platform/graphics/cv/PixelBufferConformerCV.h
@@ -2691,6 +2701,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/displaylists/DisplayListItems.h
     platform/graphics/displaylists/DisplayListRecorder.h
     platform/graphics/displaylists/DisplayListRecorderImpl.h
+    platform/graphics/displaylists/DisplayListResourceCache.h
 
     platform/graphics/egl/BitmapTexture.h
     platform/graphics/egl/BitmapTexturePool.h
@@ -2747,7 +2758,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/iso/ISOTrackEncryptionBox.h
     platform/graphics/iso/ISOVTTCue.h
 
-    platform/graphics/opentype/OpenTypeMathData.h
     platform/graphics/opentype/OpenTypeVerticalData.h
 
     platform/graphics/re/DynamicContentScalingResourceCache.h
@@ -2768,7 +2778,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/transforms/TransformationMatrix.h
     platform/graphics/transforms/TranslateTransformOperation.h
 
-
     platform/mediacapabilities/PlatformMediaCapabilitiesAudioConfiguration.h
     platform/mediacapabilities/PlatformMediaCapabilitiesColorGamut.h
     platform/mediacapabilities/PlatformMediaCapabilitiesDecodingInfo.h
@@ -2785,7 +2794,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediacapabilities/PlatformMediaEngineConfigurationFactory.h
 
     platform/mediarecorder/MediaRecorderPrivateAVFImpl.h
-    platform/mediarecorder/MediaRecorderPrivateOptions.h
     platform/mediarecorder/MediaRecorderPrivateWriter.h
 
     platform/mediastream/AudioMediaStreamTrackRenderer.h
@@ -2816,7 +2824,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediastream/RTCDataChannelRemoteSourceConnection.h
     platform/mediastream/RTCDataChannelState.h
     platform/mediastream/RTCIceConnectionState.h
-    platform/mediastream/RTCPeerConnectionHandlerClient.h
     platform/mediastream/RTCPriorityType.h
     platform/mediastream/RTCRtpCapabilities.h
     platform/mediastream/RealtimeIncomingVideoSource.h
@@ -2883,13 +2890,14 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/network/HTTPParsers.h
     platform/network/HTTPSByDefaultMode.h
     platform/network/HTTPStatusCodes.h
+    platform/network/IncludesCredentials.h
+    platform/network/MIMEType.h
     platform/network/NetworkLoadInformation.h
     platform/network/NetworkLoadMetrics.h
     platform/network/NetworkStateNotifier.h
     platform/network/NetworkingContext.h
     platform/network/OrganizationStorageAccessPromptQuirk.h
     platform/network/ParsedContentRange.h
-    platform/network/ParsedContentType.h
     platform/network/PendingStreamIdentifier.h
     platform/network/PendingStreamState.h
     platform/network/ProtectionSpace.h
@@ -2932,6 +2940,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/text/TextChecking.h
     platform/text/TextCheckingRequestIdentifier.h
     platform/text/TextFlags.h
+    platform/text/TextRenderingPolicies.h
     platform/text/TextSpacing.h
     platform/text/UnicodeBidi.h
     platform/text/WritingMode.h
@@ -2940,45 +2949,38 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/video-codecs/VideoCodecType.h
 
     platform/xr/PlatformXR.h
+    platform/xr/XRAnchorIdentifier.h
     platform/xr/XRHitTestSourceIdentifier.h
 
     plugins/PluginData.h
     plugins/PluginInfoProvider.h
     plugins/PluginViewBase.h
 
-    rendering/AccessibilityRegionContext.h
     rendering/BaselineAlignment.h
     rendering/BreakablePositions.h
     rendering/CSSFilterRenderer.h
     rendering/CSSValueKey.h
     rendering/CaretRectComputation.h
     rendering/ClipRect.h
-    rendering/EllipsisBoxPainter.h
     rendering/EventRegion.h
-    rendering/FloatingObjects.h
     rendering/GapRects.h
     rendering/GlyphDisplayListCacheRemoval.h
     rendering/HitTestLocation.h
     rendering/HitTestRequest.h
     rendering/HitTestResult.h
     rendering/HitTestSource.h
+    rendering/ImageMap.h
     rendering/LayerAncestorClippingStack.h
     rendering/LayerFragment.h
     rendering/LayoutRepainter.h
     rendering/LineClampUpdater.h
     rendering/MarkedText.h
     rendering/MotionPath.h
-    rendering/NinePieceGeometry.h
-    rendering/OrderIterator.h
     rendering/OverlapTestRequestClient.h
     rendering/Pagination.h
-    rendering/PaintFrequencyTracker.h
-    rendering/PaintInfo.h
-    rendering/PaintPhase.h
     rendering/PathOperation.h
     rendering/PlatformRenderTheme.h
     rendering/RegionContext.h
-    rendering/RelayoutScopeForScrollbarChange.h
     rendering/RenderAttachment.h
     rendering/RenderBlock.h
     rendering/RenderBlockFlow.h
@@ -2988,15 +2990,14 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/RenderBoxModelObjectInlines.h
     rendering/RenderElement.h
     rendering/RenderElementInlines.h
-    rendering/RenderElementStyleInlines.h
     rendering/RenderEmbeddedObject.h
     rendering/RenderFlexibleBox.h
     rendering/RenderFrame.h
     rendering/RenderFrameBase.h
+    rendering/RenderHTMLCanvas.h
     rendering/RenderHighlight.h
     rendering/RenderIFrame.h
     rendering/RenderImage.h
-    rendering/RenderImageResource.h
     rendering/RenderLayer.h
     rendering/ScrollbarUpdateScope.h
     rendering/RenderLayerBacking.h
@@ -3024,20 +3025,23 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/RenderTextControl.h
     rendering/RenderTheme.h
     rendering/RenderTreeAsText.h
-    rendering/RenderTreeOrder.h
+    rendering/RenderTreeDocumentState.h
+    rendering/RenderTreePageSettings.h
     rendering/RenderVideo.h
     rendering/RenderVideoInlines.h
     rendering/RenderView.h
     rendering/RenderWidget.h
     rendering/RepaintRectCalculation.h
-    rendering/ReplacedElementIntrinsicSizing.h
-    rendering/ReplacedElementSizing.h
     rendering/SubtreeScrollbarChangesState.h
 
     rendering/TextBoxSelectableRange.h
     rendering/TransformOperationData.h
     rendering/VisibleRectContext.h
 
+    rendering/paint/EllipsisBoxPainter.h
+    rendering/paint/PaintFrequencyTracker.h
+    rendering/paint/PaintInfo.h
+    rendering/paint/PaintPhase.h
 
     rendering/shapes/LayoutShape.h
     rendering/shapes/PathLayoutShape.h
@@ -3056,6 +3060,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/style/RenderStyleConstants.h
     rendering/style/StyleContentAlignmentData.h
     rendering/style/StyleSelfAlignmentData.h
+    rendering/style/UsedInsetEdge.h
+    rendering/style/UsedMarginEdge.h
     rendering/style/UsedStyle.h
     rendering/style/UsedStyleReferenceSize.h
 
@@ -3063,7 +3069,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/svg/RenderSVGModelObject.h
     rendering/svg/SVGBoundingBoxComputation.h
     rendering/svg/SVGRenderSupport.h
-    rendering/svg/SVGTextLayoutAttributes.h
     rendering/svg/SVGTextMetrics.h
 
     rendering/svg/legacy/LegacyRenderSVGModelObject.h
@@ -3180,14 +3185,12 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/animations/StyleSingleAnimationTimeline.h
     style/values/animations/StyleSingleAnimationTrigger.h
 
-    style/values/backgrounds/StyleBackgroundImageSizing.h
     style/values/backgrounds/StyleBackgroundLayer.h
     style/values/backgrounds/StyleBackgroundLayers.h
     style/values/backgrounds/StyleBackgroundSize.h
     style/values/backgrounds/StyleBorderImage.h
     style/values/backgrounds/StyleBorderImageOutset.h
     style/values/backgrounds/StyleBorderImageRepeat.h
-    style/values/backgrounds/StyleBorderImageSizing.h
     style/values/backgrounds/StyleBorderImageSlice.h
     style/values/backgrounds/StyleBorderImageSource.h
     style/values/backgrounds/StyleBorderImageWidth.h
@@ -3196,6 +3199,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/backgrounds/StyleRepeatStyle.h
 
     style/values/borders/StyleBorderRadius.h
+    style/values/borders/StyleBorderShape.h
     style/values/borders/StyleBoxShadow.h
     style/values/borders/StyleCornerShapeValue.h
     style/values/borders/StyleShadow.h
@@ -3212,7 +3216,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     style/values/color/StyleColor.h
     style/values/color/StyleColorOptions.h
-    style/values/color/StyleCurrentAccentColor.h
     style/values/color/StyleCurrentColor.h
     style/values/color/StyleDynamicRangeLimit.h
     style/values/color/StyleDynamicRangeLimitMix.h
@@ -3267,7 +3270,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/fonts/StyleFontFamily.h
     style/values/fonts/StyleFontFamilyName.h
     style/values/fonts/StyleFontFeatureSettings.h
-    style/values/fonts/StyleFontMetricsOverride.h
     style/values/fonts/StyleFontPalette.h
     style/values/fonts/StyleFontSizeAdjust.h
     style/values/fonts/StyleFontStyle.h
@@ -3295,7 +3297,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/grid/StyleGridTrackSizingDirection.h
 
     style/values/images/StyleGradient.h
-    style/values/images/StyleImageDrawingExtras.h
+    style/values/images/StyleGradientColorInterpolationMethod.h
     style/values/images/StyleImageOrNone.h
     style/values/images/StyleImageOrientation.h
     style/values/images/StyleImageWrapper.h
@@ -3303,6 +3305,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/images/StyleObjectViewBox.h
 
     style/values/images/kinds/StyleImage.h
+    style/values/images/kinds/StyleImageClient.h
+    style/values/images/kinds/StyleImageClientSet.h
 
     style/values/inline/StyleLineFitEdge.h
     style/values/inline/StyleLineHeight.h
@@ -3318,7 +3322,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/lists/StyleCounterIncrement.h
     style/values/lists/StyleCounterReset.h
     style/values/lists/StyleCounterSet.h
-    style/values/lists/StyleListStyleImageSizing.h
     style/values/lists/StyleListStyleType.h
 
     style/values/masking/StyleClip.h
@@ -3326,11 +3329,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/masking/StyleMaskBorder.h
     style/values/masking/StyleMaskBorderOutset.h
     style/values/masking/StyleMaskBorderRepeat.h
-    style/values/masking/StyleMaskBorderSizing.h
     style/values/masking/StyleMaskBorderSlice.h
     style/values/masking/StyleMaskBorderSource.h
     style/values/masking/StyleMaskBorderWidth.h
-    style/values/masking/StyleMaskImageSizing.h
     style/values/masking/StyleMaskLayer.h
     style/values/masking/StyleMaskLayers.h
     style/values/masking/StyleMaskMode.h
@@ -3367,14 +3368,16 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/overflow/StyleScrollbarGutter.h
     style/values/overflow/StyleTextOverflow.h
 
+    style/values/page/StylePageName.h
     style/values/page/StylePageSize.h
 
     style/values/pointerevents/StyleTouchAction.h
 
     style/values/position/StyleInset.h
+    style/values/position/StylePositionType.h
 
     style/values/primitives/StyleCalcSizeValue+Evaluation.h
-    style/values/primitives/StyleCalcSizeValue.h
+    style/values/primitives/StyleCoordinatePair.h
     style/values/primitives/StyleCustomIdent.h
     style/values/primitives/StyleDeclarationValue.h
     style/values/primitives/StyleCoordinatedValueList.h
@@ -3388,17 +3391,14 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/primitives/StylePrimitiveNumericTypes+Calculation.h
     style/values/primitives/StylePrimitiveNumericTypes+Evaluation.h
     style/values/primitives/StylePrimitiveNumericTypes+EvaluationMinimum.h
-    style/values/primitives/StylePrimitiveNumericTypes+Rounding.h
     style/values/primitives/StylePrimitiveNumericTypes.h
     style/values/primitives/StyleRatio.h
     style/values/primitives/StyleSizeOrKeyword.h
-    style/values/primitives/StyleSnapLengthAsBorderWidth.h
     style/values/primitives/StyleString.h
     style/values/primitives/StyleTypeSpecifier.h
     style/values/primitives/StyleURL.h
     style/values/primitives/StyleUnevaluatedCalcSize.h
     style/values/primitives/StyleUnevaluatedCalculation.h
-    style/values/primitives/StyleValueHandleMap.h
 
     style/values/rhythm/StyleBlockStepSize.h
 
@@ -3435,7 +3435,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/shapes/StyleShapeImageThreshold.h
     style/values/shapes/StyleShapeMargin.h
     style/values/shapes/StyleShapeOutside.h
-    style/values/shapes/StyleShapeOutsideSizing.h
     style/values/shapes/StyleWindRuleComputation.h
     style/values/shapes/StyleXywhFunction.h
 
@@ -3446,7 +3445,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/sizing/StyleMaximumSize.h
     style/values/sizing/StyleMinimumSize.h
     style/values/sizing/StylePreferredSize.h
-    style/values/sizing/StyleSizing.h
 
     style/values/spatial/StyleEnvironmentMap.h
 
@@ -3516,7 +3514,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/ui/StyleAccentColor.h
     style/values/ui/StyleCaretColor.h
     style/values/ui/StyleCursor.h
-    style/values/ui/StyleCursorSizing.h
     style/values/ui/StyleResize.h
 
     style/values/view-transitions/StyleViewTransitionClass.h
@@ -3531,7 +3528,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     svg/SVGDocument.h
     svg/SVGElement.h
     svg/SVGLengthList.h
-    svg/SVGLengthValue.h
     svg/SVGNumberList.h
     svg/SVGParserUtilities.h
     svg/SVGParsingError.h
@@ -3543,14 +3539,10 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     svg/SVGTests.h
     svg/SVGUnitTypes.h
 
-
-    svg/graphics/SVGImage.h
-
     svg/graphics/filters/SVGFilterExpression.h
     svg/graphics/filters/SVGFilterRenderer.h
 
     svg/properties/SVGList.h
-    svg/properties/SVGPrimitiveList.h
     svg/properties/SVGProperty.h
     svg/properties/SVGPropertyOwner.h
     svg/properties/SVGPropertyTraits.h
@@ -3561,6 +3553,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     testing/MockGamepad.h
     testing/MockGamepadProvider.h
     testing/MockParentalControlsURLFilter.h
+    testing/MockPhoneNumberPossessionConfiguration.h
     testing/MockWebAuthenticationConfiguration.h
     testing/js/WebCoreTestSupport.h
 
@@ -3719,7 +3712,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     ${WebCore_DERIVED_SOURCES_DIR}/MathMLNames.h
     ${WebCore_DERIVED_SOURCES_DIR}/Namespace.h
     ${WebCore_DERIVED_SOURCES_DIR}/NodeName.h
-    ${WebCore_DERIVED_SOURCES_DIR}/QuirkBehaviorDefinitions.h
     ${WebCore_DERIVED_SOURCES_DIR}/QuirkBehaviorID.h
     ${WebCore_DERIVED_SOURCES_DIR}/QuirksAccessors.h
     ${WebCore_DERIVED_SOURCES_DIR}/SVGNames.h
@@ -3741,7 +3733,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 # FIXME: Eventually add all non-installed headers to this list, so that the
 # per-directory -I paths can be removed.
 set(WebCore_PROJECT_HEADERS
+    Modules/webauthn/WebAuthnOperationException.h
     loader/cache/CachedCSSStyleSheet.h
-
     platform/graphics/FloatPolygon.h
 )

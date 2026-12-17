@@ -41,6 +41,7 @@
 #include "SecurityOrigin.h"
 #include "URLKeepingBlobAlive.h"
 #include <mutex>
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadQueue.h>
 #include <wtf/CrossThreadTask.h>
 #include <wtf/HashCountedSet.h>
@@ -56,13 +57,13 @@ namespace WebCore {
 
 using BlobURLOriginMap = HashMap<String, Ref<SecurityOrigin>>;
 
-static BlobURLOriginMap& LEGACY_NODELETE originMap()
+NODELETE static BlobURLOriginMap& originMap()
 {
     static MainThreadNeverDestroyed<BlobURLOriginMap> map;
     return map;
 }
 
-static HashCountedSet<String>& LEGACY_NODELETE blobURLReferencesMap()
+NODELETE static HashCountedSet<String>& blobURLReferencesMap()
 {
     static MainThreadNeverDestroyed<HashCountedSet<String>> map;
     return map;
@@ -82,7 +83,7 @@ static void addToOriginMapIfNecessary(const URL& url, RefPtr<SecurityOrigin>&& o
     if (!origin || !isBlobURLContainingNullOrigin(url))
         return;
 
-    auto urlWithoutFragment = url.stringWithoutFragmentIdentifier();
+    String urlWithoutFragment = url.stringWithoutFragmentIdentifier();
     originMap().add(urlWithoutFragment, origin.releaseNonNull());
     blobURLReferencesMap().add(urlWithoutFragment);
 };
@@ -109,7 +110,7 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
         return;
     }
-    for (auto& part : blobParts)
+    for (auto& part : borrow(blobParts))
         part.detachFromCurrentThread();
     callOnMainThread([url = url.isolatedCopy(), blobParts = WTF::move(blobParts), contentType = contentType.isolatedCopy()]() mutable {
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
@@ -118,11 +119,11 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
 
 static void unregisterBlobURLOriginIfNecessaryOnMainThread(const URL& url)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!isBlobURLContainingNullOrigin(url))
         return;
 
-    auto urlWithoutFragment = url.stringWithoutFragmentIdentifier();
+    String urlWithoutFragment = url.stringWithoutFragmentIdentifier();
     if (blobURLReferencesMap().remove(urlWithoutFragment))
         originMap().remove(urlWithoutFragment);
 }

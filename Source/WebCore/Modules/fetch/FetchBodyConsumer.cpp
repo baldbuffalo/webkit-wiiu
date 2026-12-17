@@ -41,7 +41,9 @@
 #include "JSDOMConvertStrings.h"
 #include "JSDOMFormData.h"
 #include "JSDOMPromiseDeferred.h"
+#include "MIMEType.h"
 #include "TextResourceDecoder.h"
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URLParser.h>
 #include <wtf/text/MakeString.h>
@@ -55,18 +57,12 @@ static inline Ref<Blob> blobFromData(ScriptExecutionContext* context, Vector<uin
 }
 
 // https://mimesniff.spec.whatwg.org/#http-quoted-string-token-code-point
-static bool LEGACY_NODELETE isHTTPQuotedStringTokenCodePoint(char16_t c)
+NODELETE static bool isHTTPQuotedStringTokenCodePoint(char16_t c)
 {
     return c == 0x09
         || (c >= 0x20 && c <= 0x7E)
         || (c >= 0x80 && c <= 0xFF);
 }
-
-struct MimeType {
-    String type;
-    String subtype;
-    HashMap<String, String> parameters;
-};
 
 static HashMap<String, String> parseParameters(StringView input, size_t position)
 {
@@ -110,26 +106,6 @@ static HashMap<String, String> parseParameters(StringView input, size_t position
         }
     }
     return parameters;
-}
-
-// https://mimesniff.spec.whatwg.org/#parsing-a-mime-type
-static std::optional<MimeType> parseMIMEType(const String& contentType)
-{
-    String input = contentType.trim(isASCIIWhitespaceWithoutFF<char16_t>);
-    size_t slashIndex = input.find('/');
-    if (slashIndex == notFound)
-        return std::nullopt;
-
-    String type = input.left(slashIndex);
-    if (!type.length() || !isValidHTTPToken(type))
-        return std::nullopt;
-    
-    size_t semicolonIndex = input.find(';', slashIndex);
-    String subtype = input.substring(slashIndex + 1, semicolonIndex - slashIndex - 1).trim(isASCIIWhitespaceWithoutFF<char16_t>);
-    if (!subtype.length() || !isValidHTTPToken(subtype))
-        return std::nullopt;
-
-    return {{ WTF::move(type), WTF::move(subtype), parseParameters(StringView(input), semicolonIndex + 1) }};
 }
 
 FetchBodyConsumer::FetchBodyConsumer(Type type)
@@ -189,22 +165,21 @@ RefPtr<DOMFormData> FetchBodyConsumer::packageFormData(ScriptExecutionContext* c
         return true;
     };
     
-    auto parseMultipartBoundary = [] (const std::optional<MimeType>& mimeType) -> std::optional<String> {
+    auto parseMultipartBoundary = [](const std::optional<MIMEType>& mimeType) -> std::optional<String> {
         if (!mimeType)
             return std::nullopt;
-        if (equalLettersIgnoringASCIICase(mimeType->type, "multipart"_s) && equalLettersIgnoringASCIICase(mimeType->subtype, "form-data"_s)) {
-            auto iterator = mimeType->parameters.find<HashTranslatorASCIILiteral>("boundary"_s);
-            if (iterator != mimeType->parameters.end())
-                return iterator->value;
+        if (mimeType->essence() == "multipart/form-data"_s) {
+            if (auto boundary = mimeType->parameter("boundary"_s); !boundary.isNull())
+                return boundary;
         }
         return std::nullopt;
     };
 
     auto form = DOMFormData::create(context, PAL::UTF8Encoding());
-    auto mimeType = parseMIMEType(contentType);
+    auto mimeType = MIMEType::parse(contentType);
     if (auto multipartBoundary = parseMultipartBoundary(mimeType)) {
         auto boundaryWithDashes = makeString("--"_s, *multipartBoundary);
-        auto boundary = boundaryWithDashes.utf8();
+        auto boundary = makeUTF8CString(boundaryWithDashes);
         size_t boundaryLength = boundary.length();
 
         size_t currentBoundaryIndex = find(data, byteCast<uint8_t>(boundary.span()));
@@ -231,18 +206,19 @@ RefPtr<DOMFormData> FetchBodyConsumer::packageFormData(ScriptExecutionContext* c
             if (!spanHasPrefix(data, "\r\n"_span))
                 return nullptr;
         }
-    } else if (mimeType && equalLettersIgnoringASCIICase(mimeType->type, "application"_s) && equalLettersIgnoringASCIICase(mimeType->subtype, "x-www-form-urlencoded"_s)) {
+    } else if (mimeType && mimeType->essence() == "application/x-www-form-urlencoded"_s) {
         auto dataString = String::fromUTF8(data);
         for (auto& pair : WTF::URLParser::parseURLEncodedForm(dataString))
-            form->append(pair.key, pair.value);
+            form->append(pair.key.get(), pair.value.get());
     } else
         return nullptr;
 
     return form;
 }
 
-static void resolveWithTypeAndData(Ref<DeferredPromise>&& promise, FetchBodyConsumer::Type type, const String& contentType, std::span<const uint8_t> data)
+static void resolveWithTypeAndData(Ref<DeferredPromise>&& promiseMoveIn, FetchBodyConsumer::Type type, const String& contentType, std::span<const uint8_t> data)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = promise->scriptExecutionContext();
 
     switch (type) {
@@ -371,8 +347,9 @@ void FetchBodyConsumer::extract(ReadableStream& stream, ReadableStreamToSharedBu
     protect(m_sink)->pipeFrom(stream);
 }
 
-void FetchBodyConsumer::resolve(Ref<DeferredPromise>&& promise, const String& contentType, FetchBodyOwner* owner, ReadableStream* stream)
+void FetchBodyConsumer::resolve(Ref<DeferredPromise>&& promiseMoveIn, const String& contentType, FetchBodyOwner* owner, ReadableStream* stream)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (stream) {
         ASSERT(!m_sink);
         m_sink = ReadableStreamToSharedBufferSink::create([promise = WTF::move(promise), data = SharedBufferBuilder(), type = m_type, contentType](auto&& result) mutable {
@@ -487,18 +464,16 @@ Ref<Blob> FetchBodyConsumer::takeAsBlob(ScriptExecutionContext* context, const S
         return Blob::create(context, buffer->extractData(), normalizedContentType);
 
     size_t packedBufferSize = std::min(buffer->size(), MinimumBlobSize);
-    Vector<uint8_t> packedBuffer;
-    packedBuffer.reserveInitialCapacity(packedBufferSize);
+    Vector<uint8_t> packedBuffer(ReserveCapacityTag { }, packedBufferSize);
 
-    Vector<Ref<SharedBuffer>> segments;
-    segments.reserveInitialCapacity(buffer->segmentsCount());
+    Vector<Ref<SharedBuffer>> segments(ReserveCapacityTag { }, buffer->segmentsCount());
     buffer->forEachSegmentAsSharedBuffer([&](Ref<SharedBuffer>&& sharedBuffer) {
         segments.append(WTF::move(sharedBuffer));
     });
     buffer = nullptr; // So that the segments above hold each a single refcount to allow extractData to move the content.
 
     SharedBufferBuilder bufferBuilder;
-    for (auto&& segment : segments) {
+    for (auto&& segment : borrow(segments)) {
         if (segment->size() >= MinimumBlobSize) {
             if (packedBuffer.size()) {
                 bufferBuilder.append(std::exchange(packedBuffer, { }));
@@ -549,8 +524,9 @@ void FetchBodyConsumer::resetConsumePromise()
     m_userGestureToken = nullptr;
 }
 
-void FetchBodyConsumer::setSource(Ref<FetchBodySource>&& source)
+void FetchBodyConsumer::setSource(Ref<FetchBodySource>&& sourceMoveIn)
 {
+    const Ref source = WTF::move(sourceMoveIn);
     m_source = source.copyRef();
     if (m_buffer)
         source->enqueue(m_buffer.takeBufferAsArrayBuffer());

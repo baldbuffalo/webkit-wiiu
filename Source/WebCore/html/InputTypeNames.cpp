@@ -26,9 +26,7 @@
 #include "HTMLNames.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace WebCore {
-
-namespace InputTypeNames {
+namespace WebCore::InputTypeNames {
 
 // The type names must be lowercased because they will be the return values of
 // input.type and input.type must be lowercase according to DOM Level 2.
@@ -52,8 +50,7 @@ const AtomString& color()
 
 const AtomString& date()
 {
-    static MainThreadNeverDestroyed<const AtomString> name("date"_s);
-    return name;
+    return dateAtom();
 }
 
 const AtomString& datetimelocal()
@@ -87,14 +84,12 @@ const AtomString& image()
 
 const AtomString& month()
 {
-    static MainThreadNeverDestroyed<const AtomString> name("month"_s);
-    return name;
+    return monthAtom();
 }
 
 const AtomString& number()
 {
-    static MainThreadNeverDestroyed<const AtomString> name("number"_s);
-    return name;
+    return numberAtom();
 }
 
 const AtomString& password()
@@ -142,8 +137,7 @@ const AtomString& text()
 
 const AtomString& time()
 {
-    static MainThreadNeverDestroyed<const AtomString> name("time"_s);
-    return name;
+    return timeAtom();
 }
 
 const AtomString& url()
@@ -153,10 +147,7 @@ const AtomString& url()
 
 const AtomString& week()
 {
-    static MainThreadNeverDestroyed<const AtomString> name("week"_s);
-    return name;
+    return weekAtom();
 }
 
 } // namespace WebCore::InputTypeNames
-
-} // namespace WebCore

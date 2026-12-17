@@ -49,14 +49,10 @@
 #include <wtf/WorkQueue.h>
 #include <wtf/posix/POSIXExtras.h>
 
-#if ENABLE(LIBPAS_JIT_HEAP)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <bmalloc/jit_heap.h>
 #include <bmalloc/jit_heap_config.h>
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-#else
-#include <wtf/MetaAllocator.h>
-#endif
 
 #if HAVE(IOS_JIT_RESTRICTIONS) || HAVE(MAC_JIT_RESTRICTIONS)
 #include <wtf/cocoa/Entitlements.h>
@@ -67,6 +63,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <wtf/spi/cocoa/MachVMSPI.h>
+#include <wtf/spi/darwin/SandboxSPI.h>
 #endif
 
 #if USE(INLINE_JIT_PERMISSIONS_API)
@@ -81,14 +78,12 @@ using namespace WTF;
 #if OS(DARWIN) && CPU(ARM64)
 // We already rely on page size being CeilingOnPageSize elsewhere (e.g. MarkedBlock).
 // Just use the constexpr CeilingOnPageSize for better efficiency.
-static inline constexpr size_t LEGACY_NODELETE executablePageSize() { return CeilingOnPageSize; }
+NODELETE static inline constexpr size_t executablePageSize() { return CeilingOnPageSize; }
 #else
 static inline size_t executablePageSize() { return WTF::pageSize(); }
 #endif
 
-#if ENABLE(LIBPAS_JIT_HEAP)
 static constexpr size_t minimumPoolSizeForSegregatedHeap = 256 * MB;
-#endif
 
 #if defined(FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB) && FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB > 0
 static constexpr size_t fixedExecutableMemoryPoolSize = FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB * MB;
@@ -118,19 +113,17 @@ static_assert(fixedExecutableMemoryPoolSize <= MacroAssembler::nearJumpRange, "E
 
 static constexpr double executablePoolReservationFraction = 0.25;
 
-#if ENABLE(LIBPAS_JIT_HEAP)
 // This size is derived from jit_config's medium table size.
 static constexpr size_t minimumExecutablePoolReservationSize = 256 * KB;
 static_assert(fixedExecutableMemoryPoolSize * executablePoolReservationFraction >= minimumExecutablePoolReservationSize);
 static_assert(fixedExecutableMemoryPoolSize < 4 * GB, "ExecutableMemoryHandle assumes it is less than 4GB");
-#endif
 
 #if HAVE(KDEBUG_H)
 // 325696c8-e7cc-11ee-9f4e-325096b39f47
 static constexpr WTF::UUID jscJITNamespace = WTF::UUID::createConstant(0x325696c8e7cc11eeULL, 0x9f4e325096b39f47ULL);
 #endif
 
-static bool LEGACY_NODELETE isJITEnabled()
+NODELETE static bool isJITEnabled()
 {
     bool jitEnabled = !g_jscConfig.jitDisabled;
 #if HAVE(IOS_JIT_RESTRICTIONS)
@@ -139,6 +132,11 @@ static bool LEGACY_NODELETE isJITEnabled()
     jitEnabled = jitEnabled && processHasEntitlement("com.apple.security.cs.allow-jit"_s);
 #endif
     return jitEnabled;
+}
+
+bool ExecutableAllocator::isJITAllowedForProcess()
+{
+    return isJITEnabled();
 }
 
 void ExecutableAllocator::disableJIT()
@@ -180,7 +178,12 @@ void ExecutableAllocator::disableJIT()
         int flags = MAP_PRIVATE | MAP_ANON | (Options::useJITCage() ? MAP_EXECUTABLE_FOR_JIT_WITH_JIT_CAGE : MAP_EXECUTABLE_FOR_JIT);
         void* allocation = mmap(nullptr, size, protection, flags, fd, 0);
         const void* executableMemoryAllocationFailure = reinterpret_cast<void*>(-1);
-        RELEASE_ASSERT_WITH_MESSAGE(allocation && allocation != executableMemoryAllocationFailure, "We should not have allocated executable memory before disabling the JIT.");
+        if (allocation == executableMemoryAllocationFailure) {
+            // An older OS sandbox profile can still deny JIT memory, so there is nothing to consume.
+            RELEASE_ASSERT_WITH_MESSAGE(sandbox_check(getpid(), "dynamic-code-generation", static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_NONE | SANDBOX_CHECK_NO_REPORT)) == 1, "Allocating executable memory should only fail here when the sandbox denies dynamic-code-generation.");
+            return;
+        }
+        RELEASE_ASSERT_WITH_MESSAGE(allocation, "We should not have allocated executable memory before disabling the JIT.");
         RELEASE_ASSERT_WITH_MESSAGE(!munmap(allocation, size), "Unmapping executable memory should succeed so we do not have any executable memory in the address space");
         RELEASE_ASSERT_WITH_MESSAGE(mmap(nullptr, size, protection, flags, fd, 0) == executableMemoryAllocationFailure, "Allocating executable memory should fail after disableJIT() is called.");
     }
@@ -356,10 +359,8 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
 
     if (Options::jitMemoryReservationSize()) {
         reservation.size = Options::jitMemoryReservationSize();
-#if ENABLE(LIBPAS_JIT_HEAP)
         if (reservation.size * executablePoolReservationFraction < minimumExecutablePoolReservationSize)
             reservation.size += minimumExecutablePoolReservationSize;
-#endif
     }
     reservation.size = std::max(roundUpToMultipleOf(executablePageSize(), reservation.size), executablePageSize() * 2);
 
@@ -367,10 +368,8 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
     RELEASE_ASSERT(reservation.size <= MacroAssembler::nearJumpRange, "Executable pool size is too large for near jump/call without JUMP_ISLANDS");
 #endif
 
-#if ENABLE(LIBPAS_JIT_HEAP)
     if (reservation.size < minimumPoolSizeForSegregatedHeap)
         jit_heap_runtime_config.max_segregated_object_size = 0;
-#endif
 
     auto tryCreatePageReservation = [] (size_t reservationSize, void* hintAddress) {
 #if OS(LINUX)
@@ -526,13 +525,12 @@ public:
         m_reservation.deallocate();
     }
 
-    void* LEGACY_NODELETE memoryStart() { return g_jscConfig.startExecutableMemory; }
-    void* LEGACY_NODELETE memoryEnd() { return g_jscConfig.endExecutableMemory; }
+    NODELETE void* memoryStart() { return g_jscConfig.startExecutableMemory; }
+    NODELETE void* memoryEnd() { return g_jscConfig.endExecutableMemory; }
     bool isValid() { return !!m_reservation; }
 
     RefPtr<ExecutableMemoryHandle> allocate(size_t sizeInBytes)
     {
-#if ENABLE(LIBPAS_JIT_HEAP)
         Vector<void*, 0> randomAllocations;
         if (Options::useRandomizingExecutableIslandAllocation()) [[unlikely]] {
             // Let's fragment the executable memory agressively
@@ -564,79 +562,34 @@ public:
                 jit_heap_deallocate(randomAllocations[i]);
         }
         return result;
-#elif ENABLE(JUMP_ISLANDS)
-        Locker locker { getLock() };
-
-        unsigned start = 0;
-        if (Options::useRandomizingExecutableIslandAllocation()) [[unlikely]]
-            start = cryptographicallyRandomNumber<uint32_t>() % m_allocators.size();
-
-        unsigned i = start;
-        while (true) {
-            RegionAllocator& allocator = m_allocators[i];
-            if (RefPtr<ExecutableMemoryHandle> result = allocator.allocate(locker, sizeInBytes))
-                return result;
-            i = (i + 1) % m_allocators.size();
-            if (i == start)
-                break;
-        }
-        return nullptr;
-#else
-        return m_allocator.allocate(sizeInBytes);
-#endif
     }
 
     Lock& getLock() WTF_RETURNS_LOCK(m_lock) { return m_lock; }
 
-#if ENABLE(LIBPAS_JIT_HEAP)
-    void LEGACY_NODELETE shrinkBytesAllocated(size_t oldSizeInBytes, size_t newSizeInBytes)
+    NODELETE void shrinkBytesAllocated(size_t oldSizeInBytes, size_t newSizeInBytes)
     {
         m_bytesAllocated.fetch_add(newSizeInBytes - oldSizeInBytes, std::memory_order_relaxed);
     }
-#endif
 
     // Non atomic
-    size_t LEGACY_NODELETE bytesAllocated()
+    NODELETE size_t bytesAllocated()
     {
-#if ENABLE(LIBPAS_JIT_HEAP)
         return m_bytesAllocated.load(std::memory_order_relaxed);
-#else
-        size_t result = 0;
-        forEachAllocator([&] (Allocator& allocator) {
-            result += allocator.bytesAllocated();
-        });
-        return result;
-#endif
     }
 
-    size_t LEGACY_NODELETE bytesReserved() const
+    NODELETE size_t bytesReserved() const
     {
         return m_bytesReserved;
     }
 
-    size_t LEGACY_NODELETE bytesAvailable()
+    NODELETE size_t bytesAvailable()
     {
         size_t bytesReserved = this->bytesReserved();
-#if ENABLE(LIBPAS_JIT_HEAP)
         size_t nonAvailableSize = static_cast<size_t>(bytesReserved * executablePoolReservationFraction);
         if (nonAvailableSize < minimumExecutablePoolReservationSize)
             return bytesReserved - minimumExecutablePoolReservationSize;
         return bytesReserved - nonAvailableSize;
-#else
-        return static_cast<size_t>(bytesReserved * (1 - executablePoolReservationFraction));
-#endif
     }
-
-#if !ENABLE(LIBPAS_JIT_HEAP)
-    size_t bytesCommitted()
-    {
-        size_t result = 0;
-        forEachAllocator([&] (Allocator& allocator) {
-            result += allocator.bytesCommitted();
-        });
-        return result;
-    }
-#endif
 
     bool isInAllocatedMemory(const AbstractLocker& locker, void* address)
     {
@@ -648,15 +601,6 @@ public:
         return m_allocator.isInAllocatedMemory(locker, address);
 #endif
     }
-
-#if ENABLE(META_ALLOCATOR_PROFILE)
-    void dumpProfile()
-    {
-        forEachAllocator([&] (Allocator& allocator) {
-            allocator.dumpProfile();
-        });
-    }
-#endif
 
 #if ENABLE(MPROTECT_RX_TO_RWX)
     static std::pair<size_t, size_t> pageRangeForWrittenRegion(const void* start, size_t sizeInBytes, size_t pageSize)
@@ -713,22 +657,6 @@ public:
     }
 #endif
 
-#if !ENABLE(LIBPAS_JIT_HEAP)
-    MetaAllocator::Statistics currentStatistics()
-    {
-        Locker locker { getLock() };
-        MetaAllocator::Statistics result { 0, 0, 0 };
-        forEachAllocator([&] (Allocator& allocator) {
-            auto allocatorStats = allocator.currentStatistics(locker);
-            result.bytesAllocated += allocatorStats.bytesAllocated;
-            result.bytesReserved += allocatorStats.bytesReserved;
-            result.bytesCommitted += allocatorStats.bytesCommitted;
-        });
-        return result;
-    }
-#endif // !ENABLE(LIBPAS_JIT_HEAP)
-
-#if ENABLE(LIBPAS_JIT_HEAP)
     void handleWillBeReleased(ExecutableMemoryHandle& handle, size_t sizeInBytes)
     {
         m_bytesAllocated.fetch_sub(sizeInBytes, std::memory_order_relaxed);
@@ -742,7 +670,6 @@ public:
         UNUSED_PARAM(handle);
 #endif // ENABLE(JUMP_ISLANDS) -> so end of !ENABLE(JUMP_ISLANDS)
     }
-#endif // ENABLE(LIBPAS_JIT_HEAP)
 
 #if ENABLE(JUMP_ISLANDS)
     void handleWillBeReleased(const Locker<Lock>& locker, ExecutableMemoryHandle& handle)
@@ -869,27 +796,13 @@ private:
 #endif // ENABLE(JUMP_ISLANDS)
 
 private:
-    class Allocator
-#if !ENABLE(LIBPAS_JIT_HEAP)
-        : public MetaAllocator
-#endif
-    {
-#if !ENABLE(LIBPAS_JIT_HEAP)
-        using Base = MetaAllocator;
-#endif
+    class Allocator {
     public:
         Allocator(FixedVMPoolExecutableAllocator& allocator)
-#if !ENABLE(LIBPAS_JIT_HEAP)
-            : Base(allocator.getLock(), jitAllocationGranule, executablePageSize()) // round up all allocations to 32 bytes
-            ,
-#else
-            :
-#endif
-            m_fixedAllocator(allocator)
+            : m_fixedAllocator(allocator)
         {
         }
 
-#if ENABLE(LIBPAS_JIT_HEAP)
         void addFreshFreeSpace(void* start, size_t sizeInBytes)
         {
             RELEASE_ASSERT(!m_start);
@@ -899,36 +812,15 @@ private:
             jit_heap_add_fresh_memory(pas_range_create(m_start, m_end));
         }
 
-        bool LEGACY_NODELETE isInAllocatedMemory(const AbstractLocker&, void* address)
+        NODELETE bool isInAllocatedMemory(const AbstractLocker&, void* address)
         {
             uintptr_t addressAsInt = reinterpret_cast<uintptr_t>(address);
             return addressAsInt >= m_start && addressAsInt < m_end;
         }
-#endif // ENABLE(LIBPAS_JIT_HEAP)
-
-#if !ENABLE(LIBPAS_JIT_HEAP)
-        FreeSpacePtr allocateNewSpace(size_t&) override
-        {
-            // We're operating in a fixed pool, so new allocation is always prohibited.
-            return nullptr;
-        }
-
-        void notifyNeedPage(void* page, size_t count) override
-        {
-            m_fixedAllocator.m_reservation.commit(page, executablePageSize() * count);
-        }
-
-        void notifyPageIsFree(void* page, size_t count) override
-        {
-            m_fixedAllocator.m_reservation.decommit(page, executablePageSize() * count);
-        }
-#endif // !ENABLE(LIBPAS_JIT_HEAP)
 
         FixedVMPoolExecutableAllocator& m_fixedAllocator;
-#if ENABLE(LIBPAS_JIT_HEAP)
         uintptr_t m_start { 0 };
         uintptr_t m_end { 0 };
-#endif // ENABLE(LIBPAS_JIT_HEAP)
     };
 
 #if ENABLE(JUMP_ISLANDS)
@@ -957,33 +849,24 @@ private:
         //  | jit allocations -->   <-- islands |
         //  -------------------------------------
 
-        uintptr_t LEGACY_NODELETE start() { return reinterpret_cast<uintptr_t>(m_start); }
-        uintptr_t LEGACY_NODELETE islandBegin() { return reinterpret_cast<uintptr_t>(m_islandBegin); }
-        uintptr_t LEGACY_NODELETE end() { return reinterpret_cast<uintptr_t>(m_end); }
+        NODELETE uintptr_t start() { return reinterpret_cast<uintptr_t>(m_start); }
+        NODELETE uintptr_t islandBegin() { return reinterpret_cast<uintptr_t>(m_islandBegin); }
+        NODELETE uintptr_t end() { return reinterpret_cast<uintptr_t>(m_end); }
 
-        size_t LEGACY_NODELETE maxIslandsInThisRegion() { return (end() - islandBegin()) / islandSizeInBytes; }
+        NODELETE size_t maxIslandsInThisRegion() { return (end() - islandBegin()) / islandSizeInBytes; }
 
-        uintptr_t LEGACY_NODELETE allocatorSize()
+        NODELETE uintptr_t allocatorSize()
         {
             return islandBegin() - start();
         }
 
-        size_t LEGACY_NODELETE islandsPerPage()
+        NODELETE size_t islandsPerPage()
         {
             size_t islandsPerPage = executablePageSize() / islandSizeInBytes;
             ASSERT(islandsPerPage * islandSizeInBytes == executablePageSize());
             ASSERT(isPowerOfTwo(islandsPerPage));
             return islandsPerPage;
         }
-
-#if !ENABLE(LIBPAS_JIT_HEAP)
-        void release(const Locker<Lock>& locker, MetaAllocatorHandle& handle) final
-        {
-            AssemblyCommentRegistry::singleton().unregisterCodeRange(handle.start().untaggedPtr(), handle.end().untaggedPtr());
-            m_fixedAllocator.handleWillBeReleased(locker, handle);
-            Base::release(locker, handle);
-        }
-#endif
 
         void* allocateIsland()
         {
@@ -1023,7 +906,7 @@ private:
             CRASH();
         }
 
-        std::optional<size_t> LEGACY_NODELETE islandBit(uintptr_t island)
+        NODELETE std::optional<size_t> islandBit(uintptr_t island)
         {
             uintptr_t end = this->end();
             if (islandBegin() <= island && island < end)
@@ -1031,7 +914,7 @@ private:
             return std::nullopt;
         }
 
-        void LEGACY_NODELETE freeIsland(uintptr_t island)
+        NODELETE void freeIsland(uintptr_t island)
         {
             RELEASE_ASSERT(islandBegin() <= island && island < end());
             size_t bit = islandBit(island).value();
@@ -1039,7 +922,7 @@ private:
             islandBits[bit] = false;
         }
 
-        bool LEGACY_NODELETE isInAllocatedMemory(const AbstractLocker& locker, void* address)
+        NODELETE bool isInAllocatedMemory(const AbstractLocker& locker, void* address)
         {
             if (Base::isInAllocatedMemory(locker, address))
                 return true;
@@ -1063,7 +946,7 @@ private:
 #endif // ENABLE(JUMP_ISLANDS)
 
     template <typename Function>
-    void LEGACY_NODELETE forEachAllocator(Function function)
+    NODELETE void forEachAllocator(Function function)
     {
 #if ENABLE(JUMP_ISLANDS)
         for (RegionAllocator& allocator : m_allocators) {
@@ -1086,7 +969,7 @@ private:
         WTF_MAKE_TZONE_ALLOCATED(Islands);
         WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(Islands);
     public:
-        void* LEGACY_NODELETE key() { return jumpSourceLocation.dataLocation(); }
+        NODELETE void* key() { return jumpSourceLocation.dataLocation(); }
         CodeLocationLabel<ExecutableMemoryPtrTag> jumpSourceLocation;
         Vector<CodeLocationLabel<ExecutableMemoryPtrTag>> jumpIslands;
     };
@@ -1108,9 +991,7 @@ private:
 #endif
 
     size_t m_bytesReserved { 0 };
-#if ENABLE(LIBPAS_JIT_HEAP)
     std::atomic<size_t> m_bytesAllocated { 0 };
-#endif
 };
 
 #if ENABLE(JUMP_ISLANDS)
@@ -1167,12 +1048,7 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
     FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
     if (!allocator)
         return Base::allocate(sizeInBytes, effort);
-#if !ENABLE(LIBPAS_JIT_HEAP)
-    if (Options::logExecutableAllocation()) {
-        MetaAllocator::Statistics stats = allocator->currentStatistics();
-        dataLog("Allocating ", sizeInBytes, " bytes of executable memory with ", stats.bytesAllocated, " bytes allocated, ", stats.bytesReserved, " bytes reserved, and ", stats.bytesCommitted, " committed.\n");
-    }
-#endif
+    dataLogLnIf(Options::logExecutableAllocation(), "Allocating ", sizeInBytes, " bytes of executable memory with ", allocator->bytesAllocated(), " bytes allocated and ", allocator->bytesReserved(), " bytes reserved.");
 
     if (effort != JITCompilationCanFail && Options::reportMustSucceedExecutableAllocations()) {
         dataLog("Allocating ", sizeInBytes, " bytes of executable memory with JITCompilationMustSucceed.\n");
@@ -1188,8 +1064,7 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
         size_t bytesAllocated = allocator->bytesAllocated() + sizeInBytes;
         size_t bytesAvailable = allocator->bytesAvailable();
         if (bytesAllocated > bytesAvailable) {
-            if (Options::logExecutableAllocation())
-                dataLog("Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.\n");
+            dataLogLnIf(Options::logExecutableAllocation(), "Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.");
             return nullptr;
         }
     }
@@ -1230,25 +1105,8 @@ Lock& ExecutableAllocator::getLock() const
 
 size_t ExecutableAllocator::committedByteCount()
 {
-#if ENABLE(LIBPAS_JIT_HEAP)
     return Base::committedByteCount();
-#else // ENABLE(LIBPAS_JIT_HEAP) -> so start of !ENABLE(LIBPAS_JIT_HEAP)
-    FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
-    if (!allocator)
-        return Base::committedByteCount();
-    return allocator->bytesCommitted();
-#endif // ENABLE(LIBPAS_JIT_HEAP) -> so end of !ENABLE(LIBPAS_JIT_HEAP)
 }
-
-#if ENABLE(META_ALLOCATOR_PROFILE)
-void ExecutableAllocator::dumpProfile()
-{
-    FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
-    if (!allocator)
-        return;
-    allocator->dumpProfile();
-}
-#endif
 
 #if ENABLE(JUMP_ISLANDS)
 void* ExecutableAllocator::getJumpIslandToUsingJITMemcpy(void* from, void* newDestination)
@@ -1320,7 +1178,7 @@ void dumpJITMemory(const void* dst, const void* src, size_t size)
             if (fd == -1) {
                 String path { Options::dumpJITMemoryPath() };
                 path = makeStringByReplacingAll(path, "%pid"_s, String::number(getCurrentProcessID()));
-                fd = posixOpen(FileSystem::fileSystemRepresentation(path), O_CREAT | O_TRUNC | O_APPEND | O_WRONLY | O_EXLOCK | O_NONBLOCK, 0666);
+                fd = posixOpen(FileSystem::fileSystemRepresentation(path.impl()), O_CREAT | O_TRUNC | O_APPEND | O_WRONLY | O_EXLOCK | O_NONBLOCK, 0666);
                 RELEASE_ASSERT(fd != -1);
             }
             auto writeSpan = buffer->mutableSpan().first(offset);
@@ -1396,7 +1254,6 @@ void* performJITMemcpyWithMProtect(void *dst, const void *src, size_t n)
 }
 #endif
 
-#if ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
 RefPtr<ExecutableMemoryHandle> ExecutableMemoryHandle::createImpl(size_t sizeInBytes)
 {
     void* key = jit_heap_try_allocate(sizeInBytes);
@@ -1429,13 +1286,14 @@ void ExecutableMemoryHandle::shrink(size_t newSizeInBytes)
         allocator->shrinkBytesAllocated(oldSizeInBytes, sizeInBytes());
     }
 }
-#endif // ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
 
 } // namespace JSC
 
 #endif // ENABLE(JIT)
 
 namespace JSC {
+
+IGNORE_WARNINGS_BEGIN("unused-but-set-global")
 
 // Keep this pointer in a mutable global variable to help Leaks find it.
 // But we do not use this pointer.
@@ -1453,5 +1311,7 @@ ExecutableAllocator& ExecutableAllocator::singleton()
     ASSERT(g_jscConfig.executableAllocator);
     return *g_jscConfig.executableAllocator;
 }
+
+IGNORE_WARNINGS_END
 
 } // namespace JSC

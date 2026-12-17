@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 #include <optional>
@@ -38,11 +38,11 @@ namespace WebKit::WebGPU {
 using PipelineConstantValue = double; // May represent WGSL’s bool, f32, i32, u32.
 
 struct ProgrammableStage {
-    WebGPUIdentifier module;
+    WebGPUShaderModuleIdentifier module;
     String entryPoint;
     Vector<KeyValuePair<String, PipelineConstantValue>> constants;
 };
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

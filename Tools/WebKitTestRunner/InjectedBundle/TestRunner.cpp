@@ -39,7 +39,6 @@
 #include <WebCore/ResourceLoadObserver.h>
 #include <WebKit/WKBase.h>
 #include <WebKit/WKBundle.h>
-#include <WebKit/WKBundleBackForwardList.h>
 #include <WebKit/WKBundleFrame.h>
 #include <WebKit/WKBundleFramePrivate.h>
 #include <WebKit/WKBundlePage.h>
@@ -220,7 +219,7 @@ void TestRunner::waitUntilDone()
         [[maybe_unused]] WTF::String testURL = "(unknown test)"_s;
         if (WKURLRef url = m_testURL.get())
             testURL = toWTFString(adoptWK(WKURLCopyString(url)));
-        LOG_ERROR("(%s) testRunner.waitUntilDone() called after test has terminated. Possibly an async handler was not awaited.", testURL.utf8());
+        LOG_ERROR("(%s) testRunner.waitUntilDone() called after test has terminated. Possibly an async handler was not awaited.", testURL);
         return;
     }
 
@@ -392,6 +391,14 @@ void TestRunner::setVirtualWalletBehavior(JSStringRef action, JSStringRef protoc
         { "Protocol", toWK(protocol) },
         { "ResponseJSON", toWK(responseJSON) },
     }));
+}
+
+double TestRunner::textScaleFactorForContentSizeCategory(JSStringRef contentSizeCategory)
+{
+    auto result = postSynchronousMessageWithReturnValue("TextScaleFactorForContentSizeCategory", toWK(contentSizeCategory));
+    if (!result || WKGetTypeID(result.get()) != WKDoubleGetTypeID())
+        return 1;
+    return WKDoubleGetValue(static_cast<WKDoubleRef>(result.get()));
 }
 
 RefPtr<OpaqueJSString> TestRunner::lastAddedBackgroundFetchIdentifier() const
@@ -764,10 +771,20 @@ void TestRunner::simulateClickBackgroundFetch(JSStringRef identifier)
     postSynchronousPageMessageWithReturnValue("SimulateClickBackgroundFetch", toWK(identifier));
 }
 
-void TestRunner::setGeolocationPermission(bool enabled)
+GeolocationPermissionOptions* toGeolocationPermissionOptions(JSContextRef context, JSValueRef argument)
+{
+    if (!JSValueIsObject(context, argument))
+        return nullptr;
+
+    static GeolocationPermissionOptions options;
+    options.approximate = booleanProperty(context, (JSObjectRef)argument, "approximate", false);
+    return &options;
+}
+
+void TestRunner::setGeolocationPermission(bool enabled, GeolocationPermissionOptions* options)
 {
     // FIXME: This should be done by frame.
-    InjectedBundle::singleton().setGeolocationPermission(enabled);
+    InjectedBundle::singleton().setGeolocationPermission(enabled, options && options->approximate);
 }
 
 void TestRunner::setScreenWakeLockPermission(bool enabled)
@@ -1063,6 +1080,11 @@ void TestRunner::setStatisticsCrossSiteLoadWithLinkDecoration(JSStringRef fromHo
         { "ToHost", toWK(toHost) },
         { "WasFiltered", adoptWK(WKBooleanCreate(wasFiltered)) },
     }));
+}
+
+void TestRunner::setStatisticsLinkDecorationFilteringData(JSStringRef queryParameter)
+{
+    postSynchronousMessage("SetStatisticsLinkDecorationFilteringData", toWK(queryParameter));
 }
 
 void TestRunner::setStatisticsTimeToLiveUserInteraction(double seconds)
@@ -1576,6 +1598,11 @@ bool TestRunner::didLoadNonAppInitiatedRequest()
     return postSynchronousPageMessageReturningBoolean("DidLoadNonAppInitiatedRequest");
 }
 
+bool TestRunner::isDisplayCaptureCapabilityActive()
+{
+    return postSynchronousPageMessageReturningBoolean("IsDisplayCaptureCapabilityActive");
+}
+
 void TestRunner::setIsSpeechRecognitionPermissionGranted(bool granted)
 {
     postSynchronousPageMessage("SetIsSpeechRecognitionPermissionGranted", granted);
@@ -1597,11 +1624,6 @@ void TestRunner::dumpBackForwardList()
     postSynchronousPageMessage("DumpBackForwardList");
 }
 
-bool TestRunner::shouldDumpBackForwardListsForAllWindows() const
-{
-    return postSynchronousPageMessageReturningBoolean("ShouldDumpBackForwardListsForAllWindows");
-}
-
 void TestRunner::dumpChildFrameScrollPositions()
 {
     postSynchronousPageMessage("DumpChildFrameScrollPositions");
@@ -1615,6 +1637,11 @@ bool TestRunner::shouldDumpAllFrameScrollPositions() const
 void TestRunner::setHasMouseDeviceForTesting(bool hasMouseDevice)
 {
     postSynchronousPageMessage("SetHasMouseDeviceForTesting", hasMouseDevice);
+}
+
+void TestRunner::setHasFakePaymentUIForTesting(bool hasFakePaymentUI)
+{
+    postSynchronousPageMessage("SetHasFakePaymentUIForTesting", hasFakePaymentUI);
 }
 
 void TestRunner::exitImmersive()

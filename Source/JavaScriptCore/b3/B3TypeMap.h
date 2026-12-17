@@ -34,14 +34,14 @@
 IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 #endif
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 template<typename T>
 class TypeMap {
 public:
     TypeMap() = default;
     
-    T& at(Type type)
+    T& at(Type type) LIFETIME_BOUND
     {
         switch (type.kind()) {
         case Void:
@@ -67,7 +67,7 @@ public:
         return std::bit_cast<TypeMap*>(this)->at(type);
     }
     
-    T& operator[](Type type)
+    T& operator[](Type type) LIFETIME_BOUND
     {
         return at(type);
     }
@@ -99,7 +99,7 @@ private:
     T m_tuple { };
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #if !ASSERT_ENABLED
 IGNORE_RETURN_TYPE_WARNINGS_END

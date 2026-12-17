@@ -32,10 +32,13 @@
 #include "TransactionID.h"
 #include <WebCore/Color.h>
 #include <WebCore/FixedContainerEdges.h>
+#include <WebCore/FrameIdentifier.h>
 #include <WebCore/LayoutMilestone.h>
 #include <WebCore/LayoutUnit.h>
+#include <WebCore/PageIdentifier.h>
 #include <WebCore/ViewportArguments.h>
 #include <optional>
+#include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
 
 #if !defined(NDEBUG) || !LOG_DISABLED
@@ -67,12 +70,16 @@ struct MainFrameData {
     WebCore::Color pageExtendedBackgroundColor;
     WebCore::Color sampledPageTopColor;
     std::optional<WebCore::FixedContainerEdges> fixedContainerEdges;
+    bool topFixedContainerEdgeIsLocked { false };
 
 #if PLATFORM(MAC)
     Markable<WebCore::PlatformLayerIdentifier> pageScalingLayerID; // Only used for non-delegated scaling.
     Markable<WebCore::PlatformLayerIdentifier> scrolledContentsLayerID;
     Markable<WebCore::PlatformLayerIdentifier> mainFrameClipLayerID;
 #endif
+    Markable<WebCore::PlatformLayerIdentifier> findOverlayRootContentsLayerID;
+    Markable<WebCore::PlatformLayerIdentifier> documentOverlayRootLayerID;
+    bool usesUIProcessFindOverlay { false };
 
     double pageScaleFactor { 1 };
     double minimumScaleFactor { 1 };
@@ -83,12 +90,12 @@ struct MainFrameData {
     OptionSet<WebCore::LayoutMilestone> newlyReachedPaintingMilestones;
     bool scaleWasSetByUIProcess { false };
     bool allowsUserScaling { false };
-    bool avoidsUnsafeArea { true };
     bool viewportMetaTagWidthWasExplicit { false };
     bool viewportMetaTagCameFromImageDocument { false };
     bool isInStableState { false };
     bool hasMainThreadScrollDrivenAnimations { false };
     WebCore::InteractiveWidgetValue viewportMetaTagInteractiveWidget { WebCore::InteractiveWidgetValue::ResizesVisual };
+    WebCore::ViewportFitEdges viewportFitEdges;
 
 #if PLATFORM(IOS_FAMILY)
     std::optional<DynamicViewportSizeUpdateID> dynamicViewportSizeUpdateID;
@@ -100,7 +107,7 @@ struct MainFrameData {
 };
 
 struct RemoteLayerTreeCommitBundle {
-    using RootFrameData = std::pair<RemoteLayerTreeTransaction, RemoteScrollingCoordinatorTransaction>;
+    using RootFrameData = std::pair<UniqueRef<RemoteLayerTreeTransaction>, RemoteScrollingCoordinatorTransaction>;
 
     Vector<RootFrameData> transactions;
     PageData pageData;
@@ -109,7 +116,10 @@ struct RemoteLayerTreeCommitBundle {
     std::optional<EditorState> editorState;
 
     TransactionID transactionID;
+    WebCore::PageIdentifier webPageID;
     MonotonicTime startTime;
+
+    Vector<std::pair<WebCore::FrameIdentifier, WebCore::FixedContainerEdges>> fixedContainerEdges;
 
 #if !defined(NDEBUG) || !LOG_DISABLED
     String description() const;

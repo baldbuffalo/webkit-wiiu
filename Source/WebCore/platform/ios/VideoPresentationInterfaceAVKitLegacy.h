@@ -52,7 +52,7 @@ public:
     WEBCORE_EXPORT void hasVideoChanged(bool) final;
 
 #if !RELEASE_LOG_DISABLED
-    ASCIILiteral logClassName() const { return "VideoPresentationInterfaceAVKitLegacy"_s; };
+    ASCIILiteral logClassName() const final { return "VideoPresentationInterfaceAVKitLegacy"_s; };
 #endif
 
     WEBCORE_EXPORT AVPlayerViewController *avPlayerViewController() const final;
@@ -68,10 +68,25 @@ public:
     // VideoFullscreenCaptions:
     WEBCORE_EXPORT void setupCaptionsLayer(CALayer *parent, const WebCore::FloatSize&) final;
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    WEBCORE_EXPORT void callToActionChanged(std::optional<CallToActionLabel>) final;
+
+    void didTapCallToAction();
+    std::optional<CallToActionLabel> callToActionLabel() const { return m_callToActionLabel; }
+    const String& callToActionInterstitialIdentifier() const { return m_callToActionInterstitialIdentifier; }
+    double callToActionInterstitialStartTime() const { return m_callToActionInterstitialStartTime; }
+#endif
+
 private:
     WEBCORE_EXPORT VideoPresentationInterfaceAVKitLegacy(PlaybackSessionInterfaceCocoa&);
 
-    WebAVPlayerLayer *fullscreenPlayerLayer() const;
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    void startCallToActionInterstitial();
+    void endCallToActionInterstitial();
+#endif
+
+    WebAVPlayerLayer *fullscreenPlayerLayer() const final;
+    bool supportsProjectionSubstitution() const final { return true; }
 
     void updateRouteSharingPolicy() final;
     void setupPlayerViewController() final;
@@ -89,6 +104,11 @@ private:
 
     const RetainPtr<WebAVPlayerViewControllerDelegate> m_playerViewControllerDelegate;
     RetainPtr<WebAVPlayerViewController> m_playerViewController;
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    std::optional<CallToActionLabel> m_callToActionLabel;
+    String m_callToActionInterstitialIdentifier;
+    double m_callToActionInterstitialStartTime { 0 };
+#endif
 };
 
 } // namespace WebCore

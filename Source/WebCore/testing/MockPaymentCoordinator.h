@@ -30,6 +30,7 @@
 #include "ApplePayInstallmentConfigurationWebCore.h"
 #include "ApplePayLaterAvailability.h"
 #include "ApplePayLineItem.h"
+#include "ApplePayReferenceRequest.h"
 #include "ApplePaySetupConfiguration.h"
 #include "ApplePayShippingContactEditingMode.h"
 #include "ApplePayShippingMethod.h"
@@ -68,8 +69,21 @@ public:
 #endif
     void acceptPayment();
     void cancelPayment();
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    void completeDelegatedWebCheckoutPayment();
+    bool delegateValidationCompleted() const { return m_delegateValidationCompleted; }
+    const String& completedDelegateSession() const LIFETIME_BOUND { return m_completedDelegateSession; }
+    const String& delegatedWebCheckoutOriginatingURL() const LIFETIME_BOUND { return m_delegatedWebCheckoutOriginatingURL; }
+#endif
 
     void addSetupFeature(ApplePaySetupFeatureState, ApplePaySetupFeatureType, bool supportsInstallments);
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    void setReferenceSessionToken(String&& token) { m_referenceSessionToken = WTF::move(token); }
+    const ApplePayReferenceRequest& referenceSessionRequest() const LIFETIME_BOUND { return m_referenceSessionRequest; }
+    bool referenceSessionShouldDiscloseCapability() const { return m_referenceSessionShouldDiscloseCapability; }
+#endif
+
     const ApplePaySetupConfiguration& setupConfiguration() const LIFETIME_BOUND { return m_setupConfiguration; }
 
     const ApplePayLineItem& total() const LIFETIME_BOUND { return m_total; }
@@ -145,11 +159,18 @@ private:
     void completePaymentSession(ApplePayPaymentAuthorizationResult&&) final;
     void abortPaymentSession() final;
     void cancelPaymentSession() final;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    bool showDelegatedWebCheckoutUI(const URL&, const Vector<URL>&) final;
+    void completeDelegateValidation(const std::optional<String>&) final;
+#endif
 
     bool isMockPaymentCoordinator() const final { return true; }
 
     void getSetupFeatures(const ApplePaySetupConfiguration&, const URL&, CompletionHandler<void(Vector<Ref<ApplePaySetupFeature>>&&)>&&) final;
     void beginApplePaySetup(const ApplePaySetupConfiguration&, const URL&, Vector<Ref<ApplePaySetupFeature>>&&, CompletionHandler<void(bool)>&&) final;
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    void prepareReferenceSession(const ApplePayReferenceRequest&, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&&) final;
+#endif
 
     void dispatchIfShowing(Function<void()>&&);
 
@@ -159,6 +180,11 @@ private:
     uint64_t m_hideCount { 0 };
     bool m_canMakePayments { true };
     bool m_canMakePaymentsWithActiveCard { true };
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    String m_referenceSessionToken;
+    ApplePayReferenceRequest m_referenceSessionRequest;
+    bool m_referenceSessionShouldDiscloseCapability { false };
+#endif
     MockPaymentAddress m_shippingAddress;
     ApplePayLineItem m_total;
     Vector<ApplePayLineItem> m_lineItems;
@@ -211,6 +237,13 @@ private:
 
 #if ENABLE(APPLE_PAY_DELEGATED_REQUEST)
     std::optional<bool> m_isDelegatedRequest;
+#endif
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    String m_delegatedWebCheckoutOriginatingURL;
+    String m_completedDelegateSession;
+    bool m_delegateValidationCompleted { false };
+    bool m_showingDelegatedWebCheckout { false };
 #endif
 };
 

@@ -39,9 +39,6 @@
 #include "EventTarget.h"
 #include "FormData.h"
 #include "Frame.h"
-#include "GPUComputePipeline.h"
-#include "GPUDevice.h"
-#include "GPURenderPipeline.h"
 #include "HitTestResult.h"
 #include "InspectorInstrumentationPublic.h"
 #include "InstrumentingAgents.h"
@@ -70,7 +67,14 @@
 #include "WebGLRenderingContextBase.h"
 #endif
 
+#if ENABLE(WEBGPU)
+#include "GPUComputePipeline.h"
+#include "GPUDevice.h"
+#include "GPURenderPipeline.h"
+#endif
+
 namespace Inspector {
+
 class ConsoleMessage;
 class ScriptArguments;
 class ScriptCallStack;
@@ -78,6 +82,7 @@ class ScriptCallStack;
 
 namespace WebCore {
 
+class CSSStyleSheet;
 class CachedResource;
 class CharacterData;
 class LocalDOMWindow;
@@ -97,6 +102,7 @@ class LocalFrame;
 class LocalFrameView;
 class NetworkLoadMetrics;
 class Node;
+class PerformanceMeasure;
 class PseudoElement;
 class RegisteredEventListener;
 class RenderLayer;
@@ -110,7 +116,6 @@ class ServiceWorkerGlobalScope;
 class ShadowRoot;
 class FragmentedSharedBuffer;
 class TimerBase;
-class WebKitNamedFlow;
 class WebSocketChannel;
 class WorkerOrWorkletGlobalScope;
 
@@ -128,9 +133,16 @@ enum class StorageType : uint8_t;
 struct ComputedEffectTiming;
 struct WebSocketFrame;
 
+enum class StyleSheetMutation : uint8_t {
+    DeclarationOrMedia,
+    RuleAppend,
+    Other,
+};
+
 class InspectorInstrumentation {
 public:
     static void didClearWindowObjectInWorld(LocalFrame&, DOMWrapperWorld&);
+    static void willDestroyJSWindowProxy(LocalFrame&, JSC::JSGlobalObject&);
     static bool isDebuggerPaused(LocalFrame*);
 
     static int identifierForNode(Node&);
@@ -154,6 +166,7 @@ public:
     static void fontDataChanged(Document&);
     static void mediaQueryResultChanged(Document&);
     static void activeStyleSheetsUpdated(Document&);
+    static void didMutateStyleSheet(CSSStyleSheet&, StyleSheetMutation);
     static void didPushShadowRoot(Element& host, ShadowRoot&);
     static void willPopShadowRoot(Element& host, ShadowRoot&);
     static void didChangeAssignedSlot(Node&);
@@ -161,11 +174,6 @@ public:
     static void didChangeCustomElementState(Element&);
     static void pseudoElementCreated(Page*, PseudoElement&);
     static void pseudoElementDestroyed(Page*, PseudoElement&);
-    static void didCreateNamedFlow(Document*, WebKitNamedFlow&);
-    static void willRemoveNamedFlow(Document*, WebKitNamedFlow&);
-    static void didChangeRegionOverset(Document&, WebKitNamedFlow&);
-    static void didRegisterNamedFlowContentElement(Document&, WebKitNamedFlow&, Node& contentElement, Node* nextContentElement = nullptr);
-    static void didUnregisterNamedFlowContentElement(Document&, WebKitNamedFlow&, Node& contentElement);
 
     static void mouseDidMoveOverElement(Page&, const HitTestResult&, OptionSet<PlatformEventModifier>);
     static void mouseDidMoveOverRemoteFrame(LocalFrame&);
@@ -208,6 +216,7 @@ public:
     static void willLayout(LocalFrame&);
     static void didLayout(LocalFrame&, const RenderElement&, const Vector<FloatQuad>&);
     static void didScroll(Page&);
+    static void didScroll(LocalFrame&);
     static void willComposite(LocalFrame&);
     static void didComposite(LocalFrame&);
     static void willPaint(RenderObject&);
@@ -222,12 +231,13 @@ public:
     static void flexibleBoxRendererWrappedToNextLine(const RenderObject&, size_t lineStartItemIndex);
 
     static void willSendRequest(LocalFrame*, ResourceLoaderIdentifier, DocumentLoader*, ResourceRequest&, const ResourceResponse& redirectResponse, const CachedResource*, ResourceLoader*);
-    static void didLoadResourceFromMemoryCache(Page&, DocumentLoader*, CachedResource*);
+    static void didLoadResourceFromMemoryCache(LocalFrame&, DocumentLoader*, CachedResource*, const URL&);
     static void didReceiveResourceResponse(LocalFrame&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceResponse&, ResourceLoader*);
     static void didReceiveThreadableLoaderResponse(Document&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveData(LocalFrame*, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&);
+    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
+    static void didReceiveMainResourceError(LocalFrame&);
 
     static void willSendRequest(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, ResourceRequest&);
     static void didReceiveResourceResponse(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, const ResourceResponse&);
@@ -250,7 +260,9 @@ public:
     static void didReceiveScriptResponse(ScriptExecutionContext&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFired(LocalFrame&);
     static void loadEventFired(LocalFrame*);
+    static void frameAttached(LocalFrame&);
     static void frameDetachedFromParent(LocalFrame&);
+    static void didNavigateWithinPage(LocalFrame&);
     static void didCommitLoad(LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChanged(Document&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdated(LocalFrame&);
@@ -293,11 +305,14 @@ public:
     static void stopProfiling(LocalFrame&, const String& title);
     static void stopProfiling(WorkerOrWorkletGlobalScope&, const String& title);
     static void consoleStartRecordingCanvas(CanvasRenderingContext&, JSC::JSGlobalObject&, JSC::JSObject* options);
-    static void consoleStartRecordingCanvas(GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvas(CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
+    static void consoleStartRecordingCanvas(GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvas(GPUDevice&);
+#endif
 
     static void performanceMark(ScriptExecutionContext&, const String&, std::optional<MonotonicTime>);
+    static void performanceMeasure(ScriptExecutionContext&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
 
     static void didEnqueueFirstContentfulPaint(ScriptExecutionContext&);
     static void didEnqueueLargestContentfulPaint(ScriptExecutionContext&, const LargestContentfulPaint&);
@@ -312,6 +327,7 @@ public:
 
     static void didDispatchDOMStorageEvent(Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
+    static String workerBootstrapScript(ScriptExecutionContext&);
     static bool shouldWaitForDebuggerOnStart(ScriptExecutionContext&);
     static void workerStarted(WorkerInspectorProxy&);
     static void workerTerminated(WorkerInspectorProxy&);
@@ -341,6 +357,7 @@ public:
     static bool isWebGLProgramDisabled(WebGLRenderingContextBase&, WebGLProgram&);
     static bool isWebGLProgramHighlighted(WebGLRenderingContextBase&, WebGLProgram&);
 #endif
+#if ENABLE(WEBGPU)
     static void didCreateWebGPUDevice(GPUDevice&);
     static void willDestroyWebGPUDevice(GPUDevice&);
     static void didChangeWebGPUDeviceLabel(GPUDevice&);
@@ -354,8 +371,11 @@ public:
     static void willDestroyWebGPURenderPipeline(GPURenderPipeline&);
     static bool isWebGPURenderPipelineDisabled(GPURenderPipeline&);
     static RefPtr<::WebGPU::RenderPipeline> renderPipelineForWebGPUHighlighting(GPURenderPipeline&, unsigned canvasColorAttachmentMask);
+#endif
 
     static void willApplyKeyframeEffect(const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
+    static void didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
+    static void willDestroyStyleOriginatedAnimation(StyleOriginatedAnimation&);
     static void didChangeWebAnimationName(WebAnimation&);
     static void didSetWebAnimationEffect(WebAnimation&);
     static void didChangeWebAnimationEffectTiming(WebAnimation&);
@@ -363,8 +383,8 @@ public:
     static void didCreateWebAnimation(WebAnimation&);
     static void willDestroyWebAnimation(WebAnimation&);
 
-    static void layerTreeDidChange(Page*);
-    static void renderLayerDestroyed(Page*, const RenderLayer&);
+    static void layerTreeDidChange(LocalFrame&);
+    static void renderLayerDestroyed(LocalFrame&, const RenderLayer&);
 
     static void frontendCreated();
     static void frontendDeleted();
@@ -384,6 +404,7 @@ public:
 
 private:
     static void didClearWindowObjectInWorldImpl(InstrumentingAgents&, LocalFrame&, DOMWrapperWorld&);
+    static void willDestroyJSWindowProxyImpl(InstrumentingAgents&, LocalFrame&, JSC::JSGlobalObject&);
     static bool isDebuggerPausedImpl(InstrumentingAgents&);
 
     static int identifierForNodeImpl(InstrumentingAgents&, Node&);
@@ -407,6 +428,7 @@ private:
     static void fontDataChangedImpl(InstrumentingAgents&, Document&);
     static void mediaQueryResultChangedImpl(InstrumentingAgents&, Document&);
     static void activeStyleSheetsUpdatedImpl(InstrumentingAgents&, Document&);
+    static void didMutateStyleSheetImpl(CSSStyleSheet&, StyleSheetMutation);
     static void didPushShadowRootImpl(InstrumentingAgents&, Element& host, ShadowRoot&);
     static void willPopShadowRootImpl(InstrumentingAgents&, Element& host, ShadowRoot&);
     static void didChangeAssignedSlotImpl(InstrumentingAgents&, Node&);
@@ -414,11 +436,6 @@ private:
     static void didChangeCustomElementStateImpl(InstrumentingAgents&, Element&);
     static void pseudoElementCreatedImpl(InstrumentingAgents&, PseudoElement&);
     static void pseudoElementDestroyedImpl(InstrumentingAgents&, PseudoElement&);
-    static void didCreateNamedFlowImpl(InstrumentingAgents&, Document*, WebKitNamedFlow&);
-    static void willRemoveNamedFlowImpl(InstrumentingAgents&, Document*, WebKitNamedFlow&);
-    static void didChangeRegionOversetImpl(InstrumentingAgents&, Document&, WebKitNamedFlow&);
-    static void didRegisterNamedFlowContentElementImpl(InstrumentingAgents&, Document&, WebKitNamedFlow&, Node& contentElement, Node* nextContentElement = nullptr);
-    static void didUnregisterNamedFlowContentElementImpl(InstrumentingAgents&, Document&, WebKitNamedFlow&, Node& contentElement);
 
     static void mouseDidMoveOverElementImpl(InstrumentingAgents&, const HitTestResult&, OptionSet<PlatformEventModifier>);
     static void mouseDidMoveOverRemoteFrameImpl(InstrumentingAgents&, LocalFrame&);
@@ -475,12 +492,13 @@ private:
     static void willSendRequestImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, ResourceRequest&, const ResourceResponse& redirectResponse, const CachedResource*, ResourceLoader*);
     static void willSendRequestOfTypeImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, ResourceRequest&, Inspector::UncachedLoadType);
     static void markResourceAsCachedImpl(InstrumentingAgents&, ResourceLoaderIdentifier);
-    static void didLoadResourceFromMemoryCacheImpl(InstrumentingAgents&, DocumentLoader*, CachedResource*);
+    static void didLoadResourceFromMemoryCacheImpl(InstrumentingAgents&, DocumentLoader*, CachedResource*, const URL&);
     static void didReceiveResourceResponseImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceResponse&, ResourceLoader*);
     static void didReceiveThreadableLoaderResponseImpl(InstrumentingAgents&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveDataImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&);
+    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&, LoadWillContinueInAnotherProcess);
+    static void didReceiveMainResourceErrorImpl(InstrumentingAgents&, LocalFrame&);
     static void willLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void didLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void scriptImportedImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const String& sourceString);
@@ -488,7 +506,9 @@ private:
     static void didReceiveScriptResponseImpl(InstrumentingAgents&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFiredImpl(InstrumentingAgents&, LocalFrame&);
     static void loadEventFiredImpl(InstrumentingAgents&, LocalFrame*);
+    static void frameAttachedImpl(InstrumentingAgents&, LocalFrame&);
     static void frameDetachedFromParentImpl(InstrumentingAgents&, LocalFrame&);
+    static void didNavigateWithinPageImpl(InstrumentingAgents&, LocalFrame&);
     static void didCommitLoadImpl(InstrumentingAgents&, LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChangedImpl(InstrumentingAgents&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdatedImpl(InstrumentingAgents&, LocalFrame&);
@@ -520,11 +540,14 @@ private:
     static void startProfilingImpl(InstrumentingAgents&, const String& title);
     static void stopProfilingImpl(InstrumentingAgents&, const String& title);
     static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, CanvasRenderingContext&, JSC::JSGlobalObject&, JSC::JSObject* options);
-    static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvasImpl(InstrumentingAgents&, CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
+    static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&);
+#endif
 
     static void performanceMarkImpl(InstrumentingAgents&, const String& label, std::optional<MonotonicTime>);
+    static void performanceMeasureImpl(InstrumentingAgents&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
     static void didEnqueueFirstContentfulPaintImpl(InstrumentingAgents&);
     static void didEnqueueLargestContentfulPaintImpl(InstrumentingAgents&, const LargestContentfulPaint&);
 
@@ -538,6 +561,7 @@ private:
 
     static void didDispatchDOMStorageEventImpl(InstrumentingAgents&, Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
+    static String workerBootstrapScriptImpl(InstrumentingAgents&);
     static bool shouldWaitForDebuggerOnStartImpl(InstrumentingAgents&);
     static void workerStartedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
     static void workerTerminatedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
@@ -552,7 +576,7 @@ private:
     static void didReceiveWebSocketFrameErrorImpl(InstrumentingAgents&, WebSocketChannelIdentifier, const String&);
 
 #if ENABLE(RESOURCE_USAGE)
-    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Critical);
+    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Page&, Critical);
 #endif
 
     static void didChangeCSSCanvasClientNodesImpl(InstrumentingAgents&, CanvasBase&);
@@ -567,6 +591,7 @@ private:
     static bool isWebGLProgramDisabledImpl(InstrumentingAgents&, WebGLProgram&);
     static bool isWebGLProgramHighlightedImpl(InstrumentingAgents&, WebGLProgram&);
 #endif
+#if ENABLE(WEBGPU)
     static void didCreateWebGPUDeviceImpl(InstrumentingAgents&, GPUDevice&);
     static void willDestroyWebGPUDeviceImpl(InstrumentingAgents&, GPUDevice&);
     static void didChangeWebGPUDeviceLabelImpl(InstrumentingAgents&, GPUDevice&);
@@ -580,8 +605,11 @@ private:
     static void didChangeWebGPURenderPipelineLabelImpl(InstrumentingAgents&, GPURenderPipeline&);
     static bool isWebGPURenderPipelineDisabledImpl(InstrumentingAgents&, GPURenderPipeline&);
     static RefPtr<::WebGPU::RenderPipeline> renderPipelineForWebGPUHighlightingImpl(InstrumentingAgents&, GPURenderPipeline&, unsigned canvasColorAttachmentMask);
+#endif
 
     static void willApplyKeyframeEffectImpl(InstrumentingAgents&, const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
+    static void didChangeStyleOriginatedAnimationPhaseImpl(InstrumentingAgents&, StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
+    static void willDestroyStyleOriginatedAnimationImpl(InstrumentingAgents&, StyleOriginatedAnimation&);
     static void didChangeWebAnimationNameImpl(InstrumentingAgents&, WebAnimation&);
     static void didSetWebAnimationEffectImpl(InstrumentingAgents&, WebAnimation&);
     static void didChangeWebAnimationEffectTimingImpl(InstrumentingAgents&, WebAnimation&);
@@ -592,24 +620,33 @@ private:
     static void layerTreeDidChangeImpl(InstrumentingAgents&);
     static void renderLayerDestroyedImpl(InstrumentingAgents&, const RenderLayer&);
 
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(Page&);
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(const LocalFrame&);
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(const LocalFrameView&);
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(WorkerOrWorkletGlobalScope&);
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(ServiceWorkerGlobalScope&);
-    static InstrumentingAgents& LEGACY_NODELETE instrumentingAgents(const RenderObject&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(Page&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(const LocalFrame&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(const LocalFrameView&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(WorkerOrWorkletGlobalScope&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(ServiceWorkerGlobalScope&);
+    NODELETE static InstrumentingAgents& instrumentingAgents(const RenderObject&);
 
     static InstrumentingAgents* instrumentingAgents(const LocalFrame*);
     static InstrumentingAgents* instrumentingAgents(ScriptExecutionContext&);
-    static InstrumentingAgents* LEGACY_NODELETE instrumentingAgents(Document&);
+    NODELETE static InstrumentingAgents* instrumentingAgents(Document&);
+    static InstrumentingAgents* instrumentingAgentsForFrameOrPage(Document&);
     static InstrumentingAgents* instrumentingAgents(Document*);
     static InstrumentingAgents* instrumentingAgents(WorkerOrWorkletGlobalScope*);
+    static InstrumentingAgents* instrumentingAgentsForWebSocket(Document*);
+    static InstrumentingAgents* instrumentingAgentsForAnimationOf(KeyframeEffect&);
 };
 
 inline void InspectorInstrumentation::didClearWindowObjectInWorld(LocalFrame& frame, DOMWrapperWorld& world)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     didClearWindowObjectInWorldImpl(protect(instrumentingAgents(frame)), frame, world);
+}
+
+inline void InspectorInstrumentation::willDestroyJSWindowProxy(LocalFrame& frame, JSC::JSGlobalObject& globalObject)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    willDestroyJSWindowProxyImpl(protect(instrumentingAgents(frame)), frame, globalObject);
 }
 
 inline bool InspectorInstrumentation::isDebuggerPaused(LocalFrame* frame)
@@ -757,6 +794,12 @@ inline void InspectorInstrumentation::activeStyleSheetsUpdated(Document& documen
         activeStyleSheetsUpdatedImpl(*agents, document);
 }
 
+inline void InspectorInstrumentation::didMutateStyleSheet(CSSStyleSheet& styleSheet, StyleSheetMutation mutation)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didMutateStyleSheetImpl(styleSheet, mutation);
+}
+
 inline void InspectorInstrumentation::didPushShadowRoot(Element& host, ShadowRoot& root)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -804,41 +847,6 @@ inline void InspectorInstrumentation::pseudoElementDestroyed(Page* page, PseudoE
     FAST_RETURN_IF_NO_FRONTENDS(void());
     if (RefPtr agents = instrumentingAgents(page))
         pseudoElementDestroyedImpl(*agents, pseudoElement);
-}
-
-inline void InspectorInstrumentation::didCreateNamedFlow(Document* document, WebKitNamedFlow& namedFlow)
-{
-    FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
-        didCreateNamedFlowImpl(*agents, document, namedFlow);
-}
-
-inline void InspectorInstrumentation::willRemoveNamedFlow(Document* document, WebKitNamedFlow& namedFlow)
-{
-    FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
-        willRemoveNamedFlowImpl(*agents, document, namedFlow);
-}
-
-inline void InspectorInstrumentation::didChangeRegionOverset(Document& document, WebKitNamedFlow& namedFlow)
-{
-    FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
-        didChangeRegionOversetImpl(*agents, document, namedFlow);
-}
-
-inline void InspectorInstrumentation::didRegisterNamedFlowContentElement(Document& document, WebKitNamedFlow& namedFlow, Node& contentElement, Node* nextContentElement)
-{
-    FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
-        didRegisterNamedFlowContentElementImpl(*agents, document, namedFlow, contentElement, nextContentElement);
-}
-
-inline void InspectorInstrumentation::didUnregisterNamedFlowContentElement(Document& document, WebKitNamedFlow& namedFlow, Node& contentElement)
-{
-    FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
-        didUnregisterNamedFlowContentElementImpl(*agents, document, namedFlow, contentElement);
 }
 
 inline void InspectorInstrumentation::mouseDidMoveOverElement(Page& page, const HitTestResult& result, OptionSet<PlatformEventModifier> modifiers)
@@ -1102,6 +1110,12 @@ inline void InspectorInstrumentation::didScroll(Page& page)
     didScrollImpl(protect(instrumentingAgents(page)));
 }
 
+inline void InspectorInstrumentation::didScroll(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didScrollImpl(protect(instrumentingAgents(frame)));
+}
+
 inline void InspectorInstrumentation::willComposite(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -1129,21 +1143,21 @@ inline void InspectorInstrumentation::didPaint(RenderObject& renderer, const Lay
 inline void InspectorInstrumentation::willRecalculateStyle(Document& document)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForFrameOrPage(document))
         willRecalculateStyleImpl(*agents);
 }
 
 inline void InspectorInstrumentation::didRecalculateStyle(Document& document)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForFrameOrPage(document))
         didRecalculateStyleImpl(*agents, document);
 }
 
 inline void InspectorInstrumentation::didScheduleStyleRecalculation(Document& document)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForFrameOrPage(document))
         didScheduleStyleRecalculationImpl(*agents, document);
 }
 
@@ -1191,10 +1205,10 @@ inline void InspectorInstrumentation::willSendRequestOfType(LocalFrame* frame, R
         willSendRequestOfTypeImpl(*agents, identifier, loader, request, loadType);
 }
 
-inline void InspectorInstrumentation::didLoadResourceFromMemoryCache(Page& page, DocumentLoader* loader, CachedResource* resource)
+inline void InspectorInstrumentation::didLoadResourceFromMemoryCache(LocalFrame& frame, DocumentLoader* loader, CachedResource* resource, const URL& url)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    didLoadResourceFromMemoryCacheImpl(protect(instrumentingAgents(page)), loader, resource);
+    didLoadResourceFromMemoryCacheImpl(protect(instrumentingAgents(frame)), loader, resource, url);
 }
 
 inline void InspectorInstrumentation::didReceiveResourceResponse(LocalFrame& frame, ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceResponse& response, ResourceLoader* resourceLoader)
@@ -1240,15 +1254,21 @@ inline void InspectorInstrumentation::didFinishLoading(ServiceWorkerGlobalScope&
     didFinishLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, networkLoadMetrics, nullptr);
 }
 
-inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error)
+inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (RefPtr agents = instrumentingAgents(frame))
-        didFailLoadingImpl(*agents, identifier, loader, error);
+        didFailLoadingImpl(*agents, identifier, loader, error, loadWillContinueInAnotherProcess);
+}
+
+inline void InspectorInstrumentation::didReceiveMainResourceError(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didReceiveMainResourceErrorImpl(protect(instrumentingAgents(frame)), frame);
 }
 
 inline void InspectorInstrumentation::didFailLoading(ServiceWorkerGlobalScope& globalScope, ResourceLoaderIdentifier identifier, const ResourceError& error)
 {
-    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error);
+    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error, LoadWillContinueInAnotherProcess::No);
 }
 
 inline void InspectorInstrumentation::continueAfterXFrameOptionsDenied(LocalFrame& frame, ResourceLoaderIdentifier identifier, DocumentLoader& loader, const ResourceResponse& response)
@@ -1317,10 +1337,22 @@ inline void InspectorInstrumentation::loadEventFired(LocalFrame* frame)
         loadEventFiredImpl(*agents, frame);
 }
 
+inline void InspectorInstrumentation::frameAttached(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    frameAttachedImpl(protect(instrumentingAgents(frame)), frame);
+}
+
 inline void InspectorInstrumentation::frameDetachedFromParent(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     frameDetachedFromParentImpl(protect(instrumentingAgents(frame)), frame);
+}
+
+inline void InspectorInstrumentation::didNavigateWithinPage(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didNavigateWithinPageImpl(protect(instrumentingAgents(frame)), frame);
 }
 
 inline void InspectorInstrumentation::didCommitLoad(LocalFrame& frame, DocumentLoader* loader)
@@ -1426,6 +1458,14 @@ inline void InspectorInstrumentation::didDispatchDOMStorageEvent(Page& page, con
     didDispatchDOMStorageEventImpl(protect(instrumentingAgents(page)), page, key, oldValue, newValue, storageType, securityOrigin);
 }
 
+inline String InspectorInstrumentation::workerBootstrapScript(ScriptExecutionContext& context)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(String());
+    if (RefPtr agents = instrumentingAgents(context))
+        return workerBootstrapScriptImpl(*agents);
+    return { };
+}
+
 inline bool InspectorInstrumentation::shouldWaitForDebuggerOnStart(ScriptExecutionContext& context)
 {
     FAST_RETURN_IF_NO_FRONTENDS(false);
@@ -1451,56 +1491,56 @@ inline void InspectorInstrumentation::workerTerminated(WorkerInspectorProxy& pro
 inline void InspectorInstrumentation::didCreateWebSocket(Document* document, WebSocketChannelIdentifier identifier, const URL& requestURL)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didCreateWebSocketImpl(*agents, identifier, requestURL);
 }
 
 inline void InspectorInstrumentation::willSendWebSocketHandshakeRequest(Document* document, WebSocketChannelIdentifier identifier, ResourceRequest& request)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         willSendWebSocketHandshakeRequestImpl(*agents, identifier, request);
 }
 
 inline void InspectorInstrumentation::didSendWebSocketHandshakeRequest(Document* document, WebSocketChannelIdentifier identifier, const ResourceRequest& request)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didSendWebSocketHandshakeRequestImpl(*agents, identifier, request);
 }
 
 inline void InspectorInstrumentation::didReceiveWebSocketHandshakeResponse(Document* document, WebSocketChannelIdentifier identifier, const ResourceResponse& response)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didReceiveWebSocketHandshakeResponseImpl(*agents, identifier, response);
 }
 
 inline void InspectorInstrumentation::didCloseWebSocket(Document* document, WebSocketChannelIdentifier identifier)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didCloseWebSocketImpl(*agents, identifier);
 }
 
 inline void InspectorInstrumentation::didReceiveWebSocketFrame(Document* document, WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didReceiveWebSocketFrameImpl(*agents, identifier, frame);
 }
 
 inline void InspectorInstrumentation::didReceiveWebSocketFrameError(Document* document, WebSocketChannelIdentifier identifier, const String& errorMessage)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didReceiveWebSocketFrameErrorImpl(*agents, identifier, errorMessage);
 }
 
 inline void InspectorInstrumentation::didSendWebSocketFrame(Document* document, WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(document))
+    if (RefPtr agents = instrumentingAgentsForWebSocket(document))
         didSendWebSocketFrameImpl(*agents, identifier, frame);
 }
 
@@ -1508,7 +1548,7 @@ inline void InspectorInstrumentation::didSendWebSocketFrame(Document* document, 
 inline void InspectorInstrumentation::didHandleMemoryPressure(Page& page, Critical critical)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), critical);
+    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), page, critical);
 }
 #endif
 
@@ -1579,6 +1619,7 @@ inline bool InspectorInstrumentation::isWebGLProgramHighlighted(WebGLRenderingCo
 }
 #endif
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::didCreateWebGPUDevice(GPUDevice& device)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -1683,12 +1724,27 @@ inline RefPtr<::WebGPU::RenderPipeline> InspectorInstrumentation::renderPipeline
     }
     return nullptr;
 }
+#endif // ENABLE(WEBGPU)
 
 inline void InspectorInstrumentation::willApplyKeyframeEffect(const Styleable& target, KeyframeEffect& effect, const ComputedEffectTiming& computedTiming)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(target.element.document()))
+    if (RefPtr agents = instrumentingAgentsForAnimationOf(effect))
         willApplyKeyframeEffectImpl(*agents, target, effect, computedTiming);
+}
+
+inline void InspectorInstrumentation::didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation& animation, AnimationEffectPhase previousPhase, AnimationEffectPhase phase)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    if (RefPtr agents = instrumentingAgents(protect(animation.scriptExecutionContext())))
+        didChangeStyleOriginatedAnimationPhaseImpl(*agents, animation, previousPhase, phase);
+}
+
+inline void InspectorInstrumentation::willDestroyStyleOriginatedAnimation(StyleOriginatedAnimation& animation)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    if (RefPtr agents = instrumentingAgents(protect(animation.scriptExecutionContext())))
+        willDestroyStyleOriginatedAnimationImpl(*agents, animation);
 }
 
 inline void InspectorInstrumentation::didChangeWebAnimationName(WebAnimation& animation)
@@ -1848,11 +1904,13 @@ inline void InspectorInstrumentation::consoleStartRecordingCanvas(CanvasRenderin
         consoleStartRecordingCanvasImpl(*agents, context, exec, options);
 }
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::consoleStartRecordingCanvas(GPUDevice& device, JSC::JSGlobalObject& exec, JSC::JSObject* options)
 {
     if (RefPtr agents = instrumentingAgents(protect(device.scriptExecutionContext())))
         consoleStartRecordingCanvasImpl(*agents, device, exec, options);
 }
+#endif
 
 inline void InspectorInstrumentation::consoleStopRecordingCanvas(CanvasRenderingContext& context)
 {
@@ -1860,17 +1918,26 @@ inline void InspectorInstrumentation::consoleStopRecordingCanvas(CanvasRendering
         consoleStopRecordingCanvasImpl(*agents, context);
 }
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::consoleStopRecordingCanvas(GPUDevice& device)
 {
     if (RefPtr agents = instrumentingAgents(protect(device.scriptExecutionContext())))
         consoleStopRecordingCanvasImpl(*agents, device);
 }
+#endif
 
 inline void InspectorInstrumentation::performanceMark(ScriptExecutionContext& context, const String& label, std::optional<MonotonicTime> startTime)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     if (RefPtr agents = instrumentingAgents(context))
         performanceMarkImpl(*agents, label, WTF::move(startTime));
+}
+
+inline void InspectorInstrumentation::performanceMeasure(ScriptExecutionContext& context, PerformanceMeasure& entry, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject& globalObject)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    if (RefPtr agents = instrumentingAgents(context))
+        performanceMeasureImpl(*agents, entry, startTime, endTime, globalObject);
 }
 
 inline void InspectorInstrumentation::didEnqueueFirstContentfulPaint(ScriptExecutionContext& context)
@@ -1929,18 +1996,16 @@ inline void InspectorInstrumentation::didFireObserverCallback(ScriptExecutionCon
         didFireObserverCallbackImpl(*agents);
 }
 
-inline void InspectorInstrumentation::layerTreeDidChange(Page* page)
+inline void InspectorInstrumentation::layerTreeDidChange(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(page))
-        layerTreeDidChangeImpl(*agents);
+    layerTreeDidChangeImpl(protect(instrumentingAgents(frame)));
 }
 
-inline void InspectorInstrumentation::renderLayerDestroyed(Page* page, const RenderLayer& renderLayer)
+inline void InspectorInstrumentation::renderLayerDestroyed(LocalFrame& frame, const RenderLayer& renderLayer)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(page))
-        renderLayerDestroyedImpl(*agents, renderLayer);
+    renderLayerDestroyedImpl(protect(instrumentingAgents(frame)), renderLayer);
 }
 
 inline InstrumentingAgents* InspectorInstrumentation::instrumentingAgents(ScriptExecutionContext* context)

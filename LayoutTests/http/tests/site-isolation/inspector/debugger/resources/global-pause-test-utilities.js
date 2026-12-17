@@ -56,17 +56,30 @@ window.GlobalPause = {
     },
 
     // Skip provisional targets and the inserting process: an evaluate there fires the pause DebuggerManager asks new targets for.
-    async waitForFrameTarget(urlSubstring, excludedProcesses = [])
+    async waitForFrameTarget(urlSubstring, excludedProcesses = [], timeout = 20000)
     {
-        for (let i = 0; i < 50; ++i) {
+        let deadline = Date.now() + timeout;
+        do {
             for (let target of WI.targets.filter((t) => t.type === WI.TargetType.Frame && !t.isProvisional && !excludedProcesses.includes(GlobalPause.processIdentifier(t)))) {
                 let url = await Promise.race([GlobalPause.evaluate(target, "document.location.href").catch(() => ""), GlobalPause.sleep(1000).then(() => "")]);
                 if (url.includes(urlSubstring))
                     return target;
             }
             await GlobalPause.sleep(100);
-        }
+        } while (Date.now() < deadline);
         return null;
+    },
+
+    awaitSessionEvent(predicate)
+    {
+        return new Promise((resolve) => {
+            let listener = WI.debuggerManager.addEventListener(WI.DebuggerManager.Event.PauseSessionChanged, (event) => {
+                if (!predicate(event.data))
+                    return;
+                WI.debuggerManager.removeEventListener(WI.DebuggerManager.Event.PauseSessionChanged, listener);
+                resolve(event.data);
+            });
+        });
     },
 
     processIdentifier(target)

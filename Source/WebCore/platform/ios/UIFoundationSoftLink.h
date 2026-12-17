@@ -32,7 +32,6 @@
 
 SOFT_LINK_FRAMEWORK_FOR_HEADER(WebCore, UIFoundation)
 
-SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSColor)
 SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSTextAttachment)
 SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSMutableParagraphStyle)
 SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSTextList)
@@ -41,6 +40,8 @@ SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSTextTable)
 SOFT_LINK_CLASS_FOR_HEADER(WebCore, NSTextTab)
 
 SPECIALIZE_OBJC_TYPE_TRAITS(NSTextAttachment, WebCore::getNSTextAttachmentClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(NSTextTab, WebCore::getNSTextTabClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(NSTextTable, WebCore::getNSTextTableClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(NSTextTableBlock, WebCore::getNSTextTableBlockClassSingleton())
 
 #if ENABLE(MULTI_REPRESENTATION_HEIC)

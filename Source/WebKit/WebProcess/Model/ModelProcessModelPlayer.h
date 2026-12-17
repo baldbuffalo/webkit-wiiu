@@ -40,6 +40,13 @@
 #import <wtf/Compiler.h>
 #import <wtf/HashMap.h>
 
+#if ENABLE(SPATIAL_PORTAL)
+#import <WebCore/PlatformLayerIdentifier.h>
+#import <WebCore/PortalTransform.h>
+#import <wtf/MachSendRight.h>
+#import <wtf/RunLoop.h>
+#endif
+
 namespace WebKit {
 
 class ModelProcessModelPlayer
@@ -58,6 +65,10 @@ public:
     void didUnload();
 
     void disableUnloadDelayForTesting();
+
+#if ENABLE(SPATIAL_PORTAL)
+    void portalInteractionRegionContextsDidChange(WebPage&, WebCore::PlatformLayerIdentifier);
+#endif
 
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess() const { return WebProcess::singleton().sharedPreferencesForWebProcess(); }
     const SharedPreferencesForWebProcess& sharedPreferencesForWebProcessValue() const { return WebProcess::singleton().sharedPreferencesForWebProcessValue(); }
@@ -78,7 +89,7 @@ private:
         std::optional<Seconds> pendingCurrentTime;
         std::optional<MonotonicTime> clockTimestampOfLastCurrentTimeSet;
     };
-    NodeAnimationState& ensureAnimationState(WebCore::NodeIdentifier);
+    NodeAnimationState& ensureAnimationState(WebCore::NodeIdentifier) LIFETIME_BOUND;
     NodeAnimationState* animationStateIfExists(WebCore::NodeIdentifier);
     const NodeAnimationState* animationStateIfExists(WebCore::NodeIdentifier) const;
 
@@ -90,6 +101,8 @@ private:
     void didUpdateEntityTransform(WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
 #if ENABLE(SPATIAL_PORTAL)
     void didUpdatePortalTransform(const WebCore::TransformationMatrix&);
+    void didUpdateDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&&);
+    void didUpdateAnchoredPortalChildTransforms(Vector<std::pair<WebCore::NodeIdentifier, WebCore::TransformationMatrix>>&&);
 #endif
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
     void didUpdateVolumetricHitSphere(const WebCore::FloatPoint3D& center, float radius);
@@ -142,9 +155,35 @@ private:
 #endif
     void setHasPortal(bool) final;
 #if ENABLE(SPATIAL_PORTAL)
+    void configurePortalSelectionLayers(WebCore::GraphicsLayer* selectionLayer, WebCore::GraphicsLayer* selectionMaskLayer) final;
+    void setSelectedPortalPromotedChild(std::optional<WebCore::NodeIdentifier>) final;
+    void setPortalHostedLayerSelections(Vector<WebCore::PortalHostedLayerSelection>&&) final;
+    void updatePortalSelectionMaskState();
     void setPortalTransform(const WebCore::UsedPortalTransform&) final;
     void setPortalAction(WebCore::PortalActionKind) final;
     void setAnchor(WebCore::NodeIdentifier, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement) final;
+    void setPortalPromotedChildren(const Vector<WebCore::PortalPromotedChild>&) final;
+    void portalPromotedChildDidPaint() final;
+    bool hostsPortalPromotedChild(WebCore::NodeIdentifier) const final;
+    void setPromotedChildAnchor(WebCore::NodeIdentifier rootNodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement) final;
+    std::optional<WebCore::TransformationMatrix> anchoredPromotedChildTransform(WebCore::NodeIdentifier rootNodeID) const final;
+
+    // The model process draws each hosted layer of a promoted child from that layer's front buffer.
+    struct PortalHostedLayerContentsState {
+        bool needsUpdate { true };
+        bool isRequestPending { false };
+    };
+
+    using PortalHostedLayerKey = std::pair<WebCore::NodeIdentifier, uint8_t>;
+
+    void resolvePortalHostedLayers();
+    void updatePortalHostedLayerContents();
+    void didFetchPortalHostedLayerContents(WebCore::NodeIdentifier, WebCore::PortalHostedLayerKind, std::optional<MachSendRight>&&);
+    void setDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&&);
+    void sendPortalInteractionRegionContexts();
+    bool hasPendingPortalWork() const;
+    void startPortalFrameTimerIfNeeded();
+    void portalFrameTimerFired();
 #endif
     void setStageMode(WebCore::StageModeOperation) final;
     void beginStageModeTransform(const WebCore::TransformationMatrix&) final;
@@ -165,12 +204,17 @@ private:
 #endif
 
     void sceneGraphAsTextForTesting(std::optional<WebCore::NodeIdentifier> rootNode, Vector<std::pair<WebCore::NodeIdentifier, String>>&& modelLabels, const WebCore::ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&&) final;
+    void layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&&) final;
 
     WebCore::ModelPlayerIdentifier m_id;
     WeakPtr<WebPage> m_page;
     WeakPtr<WebCore::ModelPlayerClient> m_client;
 
     std::optional<WebCore::LayerHostingContextIdentifier> m_layerHostingContextIdentifier;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<WebCore::PlatformLayerIdentifier> m_modelLayerIdentifier;
+    bool m_hasSentPortalInteractionRegionContexts { false };
+#endif
 
     std::optional<WebCore::TransformationMatrix> m_entityTransform;
     std::optional<WebCore::FloatPoint3D> m_boundingBoxCenter;
@@ -181,6 +225,18 @@ private:
 #if ENABLE(SPATIAL_PORTAL)
     WebCore::UsedPortalTransform m_portalTransform;
     WebCore::PortalActionKind m_portalAction { WebCore::PortalActionKind::None };
+    Vector<WebCore::PortalPromotedChild> m_portalPromotedChildren;
+    Vector<WebCore::PortalHostedLayer> m_portalHostedLayers;
+    HashMap<PortalHostedLayerKey, PortalHostedLayerContentsState> m_portalHostedLayerContents;
+    Vector<WebCore::NodeIdentifier> m_displayedPortalChildren;
+    HashMap<WebCore::NodeIdentifier, WebCore::TransformationMatrix> m_anchoredPortalChildTransforms;
+    WeakPtr<WebCore::GraphicsLayer> m_portalSelectionLayer;
+    WeakPtr<WebCore::GraphicsLayer> m_portalSelectionMaskLayer;
+    std::optional<WebCore::NodeIdentifier> m_selectedPortalChildRootNodeID;
+    Vector<WebCore::PortalHostedLayerSelection> m_portalHostedLayerSelections;
+    RunLoop::Timer m_portalFrameTimer;
+    unsigned m_portalFrameRetries { 0 };
+    bool m_portalHostedLayersNeedResolution { false };
 #endif
     WebCore::StageModeOperation m_stageModeOperation { WebCore::StageModeOperation::None };
     HashMap<WebCore::NodeIdentifier, NodeAnimationState> m_animationStates;

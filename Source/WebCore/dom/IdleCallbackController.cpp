@@ -60,7 +60,7 @@ unsigned IdleCallbackController::queueIdleCallback(Ref<IdleRequestCallback>&& ca
             RefPtr document = checkedThis->m_document.get();
             if (!document)
                 return;
-            protect(document->eventLoop())->queueTask(TaskSource::IdleTask, [weakThis = WTF::move(weakThis), handle]() {
+            document->queueTask(TaskSource::IdleTask, [weakThis = WTF::move(weakThis), handle] {
                 if (CheckedPtr checkedThis = weakThis.get())
                     checkedThis->invokeIdleCallbackTimeout(handle);
             });
@@ -75,63 +75,84 @@ unsigned IdleCallbackController::queueIdleCallback(Ref<IdleRequestCallback>&& ca
 
 void IdleCallbackController::removeIdleCallback(unsigned identifier)
 {
-    if (!identifier)
+    auto* request = findRequest(identifier);
+    if (!request)
         return;
 
-    m_idleRequestCallbacks.removeAllMatching([identifier](auto& request) {
-        return request.identifier == identifier;
-    });
-
-    m_runnableIdleCallbacks.removeAllMatching([identifier](auto& request) {
-        return request.identifier == identifier;
-    });
+    if (request->callback) {
+        request->callback = nullptr;
+        ++m_staleRequestCount;
+    }
 }
 
 // https://w3c.github.io/requestidlecallback/#start-an-idle-period-algorithm
 void IdleCallbackController::startIdlePeriod()
 {
-    for (auto& request : m_idleRequestCallbacks)
-        m_runnableIdleCallbacks.append(WTF::move(request));
-    m_idleRequestCallbacks.clear();
-
-    if (m_runnableIdleCallbacks.isEmpty())
+    m_runnableRequestCount = m_idleRequestCallbacks.size();
+    if (!m_runnableRequestCount)
         return;
 
     while (invokeIdleCallbacks()) { }
 }
 
-void IdleCallbackController::queueTaskToInvokeIdleCallbacks()
-{
-    Ref document = *m_document;
-    protect(document->eventLoop())->queueTask(TaskSource::IdleTask, [weakThis = WeakPtr { *this }, document] {
-        CheckedPtr checkedThis = weakThis.get();
-        if (!checkedThis)
-            return;
-        RELEASE_ASSERT(document->idleCallbackController() == checkedThis.get());
-        while (checkedThis->invokeIdleCallbacks()) { }
-    });
-}
-
 // https://w3c.github.io/requestidlecallback/#invoke-idle-callbacks-algorithm
 bool IdleCallbackController::invokeIdleCallbacks()
 {
+    ASSERT(!m_idleRequestCallbacks.isEmpty());
+    if (!m_runnableRequestCount)
+        return false;
+
     RefPtr document = m_document.get();
     if (!document || !document->frame())
         return false;
 
     Ref windowEventLoop = document->windowEventLoop();
-    // FIXME: Implement "if the user-agent believes it should end the idle period early due to newly scheduled high-priority work, return from the algorithm."
-
     auto now = MonotonicTime::now();
     auto deadline = windowEventLoop->computeIdleDeadline();
-    if (now >= deadline || m_runnableIdleCallbacks.isEmpty())
+    if (now >= deadline)
+        return false;
+    auto request = takeFirstRunnableNonStaleRequest();
+    if (!request)
         return false;
 
-    auto request = m_runnableIdleCallbacks.takeFirst();
-    auto idleDeadline = IdleDeadline::create(request.timeout && *request.timeout < now ? IdleDeadline::DidTimeout::Yes : IdleDeadline::DidTimeout::No);
-    protect(request.callback)->invoke(idleDeadline.get());
+    auto idleDeadline = IdleDeadline::create(request->timeout && *request->timeout < now ? IdleDeadline::DidTimeout::Yes : IdleDeadline::DidTimeout::No);
+    protect(request->callback)->invoke(idleDeadline.get());
 
-    return !m_runnableIdleCallbacks.isEmpty();
+    return !m_idleRequestCallbacks.isEmpty();
+}
+
+std::optional<IdleCallbackController::IdleRequest> IdleCallbackController::takeFirstRunnableNonStaleRequest()
+{
+    while (m_runnableRequestCount) {
+        --m_runnableRequestCount;
+        auto request = m_idleRequestCallbacks.takeFirst();
+        if (!request.callback) {
+            --m_staleRequestCount;
+            continue;
+        }
+        return request;
+    }
+    return std::nullopt;
+}
+
+IdleCallbackController::IdleRequest* IdleCallbackController::findRequest(unsigned identifier)
+{
+    if (m_idleRequestCallbacks.isEmpty())
+        return nullptr;
+
+    unsigned index = identifier - m_idleRequestCallbacks.first().identifier;
+    if (index >= m_idleRequestCallbacks.size())
+        return nullptr;
+
+#if ASSERT_ENABLED
+    unsigned expectedIdentifier = m_idleRequestCallbacks.first().identifier;
+    for (auto& request : m_idleRequestCallbacks) {
+        ASSERT(request.identifier == expectedIdentifier);
+        ++expectedIdentifier;
+    }
+#endif
+
+    return &*(m_idleRequestCallbacks.begin() + index);
 }
 
 // https://w3c.github.io/requestidlecallback/#dfn-invoke-idle-callback-timeout-algorithm
@@ -140,16 +161,14 @@ void IdleCallbackController::invokeIdleCallbackTimeout(unsigned identifier)
     if (!m_document)
         return;
 
-    auto it = m_idleRequestCallbacks.findIf([identifier](auto& request) {
-        return request.identifier == identifier;
-    });
-
-    if (it == m_idleRequestCallbacks.end())
+    auto* request = findRequest(identifier);
+    if (!request || !request->callback)
         return;
 
     auto idleDeadline = IdleDeadline::create(IdleDeadline::DidTimeout::Yes);
-    auto callback = WTF::move(it->callback);
-    m_idleRequestCallbacks.remove(it);
+    auto callback = std::exchange(request->callback, nullptr);
+    ++m_staleRequestCount;
+
     callback->invoke(idleDeadline.get());
 }
 

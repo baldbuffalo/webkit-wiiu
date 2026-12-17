@@ -53,6 +53,7 @@
 #include <libxslt/xslt.h>
 #include <libxslt/xsltutils.h>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MallocSpan.h>
 
@@ -94,7 +95,7 @@ void XSLTProcessor::parseErrorFunc(void* userData, xmlError* error)
 
 // FIXME: There seems to be no way to control the ctxt pointer for loading here, thus we have globals.
 static XSLTProcessor* globalProcessor = nullptr;
-static WeakPtr<CachedResourceLoader>& LEGACY_NODELETE globalCachedResourceLoader()
+NODELETE static WeakPtr<CachedResourceLoader>& globalCachedResourceLoader()
 {
     static NeverDestroyed<WeakPtr<CachedResourceLoader>> globalCachedResourceLoader;
     return globalCachedResourceLoader;
@@ -112,7 +113,7 @@ static xmlDocPtr docLoaderFunc(const xmlChar* uri,
     case XSLT_LOAD_DOCUMENT: {
         xsltTransformContextPtr context = (xsltTransformContextPtr)ctxt;
         xmlChar* base = xmlNodeGetBase(context->document->doc, context->node);
-        URL url(URL({ }, String::fromLatin1(byteCast<char>(base))), String::fromLatin1(byteCast<char>(uri)));
+        URL url(URL({ }, String::fromLatin1(byteCast<char>(base)).releaseImpl()), String::fromLatin1(byteCast<char>(uri)).releaseImpl());
         xmlFree(base);
         ResourceError error;
         ResourceResponse response;
@@ -217,9 +218,9 @@ static MallocSpan<const char*> xsltParamArrayFromParameterMap(XSLTProcessor::Par
     auto parameterArray = MallocSpan<const char*>::malloc(size);
 
     size_t index = 0;
-    for (auto& parameter : parameters) {
-        parameterArray[index++] = fastStrDup(parameter.key.utf8().legacyCStringPointer());
-        parameterArray[index++] = fastStrDup(parameter.value.utf8().legacyCStringPointer());
+    for (auto& parameter : borrow(parameters)) {
+        parameterArray[index++] = fastStrDup(makeUTF8CString(parameter.key).legacyCStringPointer());
+        parameterArray[index++] = fastStrDup(makeUTF8CString(parameter.value).legacyCStringPointer());
     }
     parameterArray[index] = nullptr;
 

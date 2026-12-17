@@ -140,7 +140,7 @@ JITGetByIdGenerator::JITGetByIdGenerator(
     CodeBlock* codeBlock, CompileTimePropertyInlineCache propertyCache, JITType jitType, CodeOrigin codeOrigin, CallSiteIndex callSite, const RegisterSet& usedRegisters,
     CacheableIdentifier propertyName, GPRReg base, GPRReg value, GPRReg propertyCacheGPR, AccessType accessType, CacheType cacheType)
     : JITByIdGenerator(codeBlock, propertyCache, jitType, codeOrigin, accessType, base, value)
-    , m_isLengthAccess(codeBlock && propertyName.uid() == codeBlock->vm().propertyNames->length.impl())
+    , m_isLengthAccess(codeBlock && propertyName.uid() == Identifiers::lengthAtom().impl())
     , m_cacheType(cacheType)
 {
     RELEASE_ASSERT(base != InvalidGPRReg);
@@ -155,16 +155,16 @@ static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg 
     case CacheType::GetByIdSelf: {
         jit.load32(CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()), scratch1GPR);
         outSlowCases.append(jit.branch32(CCallHelpers::NotEqual, scratch1GPR, CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineAccessBaseStructureID())));
-        jit.load32(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfOffset()), scratch1GPR);
-        jit.loadProperty(baseGPR, scratch1GPR, resultGPR);
+        jit.load32SignedExtendTo64(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfEncodedOffset()), scratch1GPR);
+        jit.loadPropertyWithEncodedOffset(baseGPR, scratch1GPR, resultGPR);
         break;
     }
     case CacheType::GetByIdPrototype: {
         jit.load32(CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()), scratch1GPR);
         outSlowCases.append(jit.branch32(CCallHelpers::NotEqual, scratch1GPR, CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineAccessBaseStructureID())));
-        jit.load32(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfOffset()), scratch1GPR);
+        jit.load32SignedExtendTo64(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfEncodedOffset()), scratch1GPR);
         jit.loadPtr(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineHolder()), resultGPR);
-        jit.loadProperty(resultGPR, scratch1GPR, resultGPR);
+        jit.loadPropertyWithEncodedOffset(resultGPR, scratch1GPR, resultGPR);
         break;
     }
     case CacheType::ArrayLength: {
@@ -261,9 +261,9 @@ static void generatePutByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg 
 {
     jit.load32(CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()), scratch1GPR);
     outSlowCases.append(jit.branch32(CCallHelpers::NotEqual, scratch1GPR, CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineAccessBaseStructureID())));
-    jit.load32(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfOffset()), scratch1GPR);
-    // The second scratch can be the same to baseGPR.
-    jit.storeProperty(valueGPR, baseGPR, scratch1GPR, scratch2GPR);
+    jit.load32SignedExtendTo64(CCallHelpers::Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfEncodedOffset()), scratch1GPR);
+    // The second scratch can be the same as baseGPR.
+    jit.storePropertyWithEncodedOffset(valueGPR, baseGPR, scratch1GPR, scratch2GPR);
 }
 
 void JITPutByIdGenerator::generateDataICFastPath(CCallHelpers& jit)

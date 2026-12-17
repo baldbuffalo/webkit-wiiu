@@ -62,7 +62,7 @@ private:
     { }
 
 public:
-    static std::optional<SignalContext> LEGACY_NODELETE tryCreate(PlatformRegisters& registers)
+    NODELETE static std::optional<SignalContext> tryCreate(PlatformRegisters& registers)
     {
         auto instructionPointer = MachineContext::instructionPointer(registers);
         if (!instructionPointer)
@@ -76,12 +76,12 @@ public:
     void* framePointer;
 };
 
-inline static bool LEGACY_NODELETE vmIsInactive(VM& vm)
+NODELETE inline static bool vmIsInactive(VM& vm)
 {
     return !vm.entryScope && !vm.ownerThread();
 }
 
-static bool LEGACY_NODELETE isSaneFrame(CallFrame* frame, CallFrame* calleeFrame, EntryFrame* entryFrame, StackBounds stackBounds)
+NODELETE static bool isSaneFrame(CallFrame* frame, CallFrame* calleeFrame, EntryFrame* entryFrame, StackBounds stackBounds)
 {
     if (reinterpret_cast<void*>(frame) >= reinterpret_cast<void*>(entryFrame))
         return false;
@@ -261,7 +261,7 @@ public:
         });
     }
 
-    VMTraps& LEGACY_NODELETE traps() { return m_vm.traps(); }
+    NODELETE VMTraps& traps() { return m_vm.traps(); }
 
 
     void notify(AbstractLocker&)
@@ -274,7 +274,7 @@ public:
         });
     }
 
-    bool LEGACY_NODELETE isStopped(AbstractLocker&)
+    NODELETE bool isStopped(AbstractLocker&)
     {
         return !m_scheduled;
     }
@@ -327,7 +327,7 @@ private:
         }
 
         if (vm.traps().hasTrapBit(NeedTermination))
-            vm.syncWaiter()->condition().notifyOne();
+            vm.syncWaiter()->notify();
 
         {
             Locker locker { *m_lock };
@@ -352,11 +352,7 @@ private:
 
 WorkQueue& VMTraps::queue()
 {
-    static LazyNeverDestroyed<Ref<WorkQueue>> workQueue;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        workQueue.construct(WorkQueue::create("JSC VMTraps Signal Sender"_s));
-    });
+    static NeverDestroyed<Ref<WorkQueue>> workQueue(WorkQueue::create("JSC VMTraps Signal Sender"_s));
     return workQueue.get();
 }
 
@@ -398,7 +394,6 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
     ASSERT(!m_threadStopRequested);
     ASSERT(!m_isShuttingDown);
 
-    VM& vm = this->vm();
     m_stack.requestStop();
 
     m_needToInvalidateCodeBlocks = true;
@@ -409,15 +404,12 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
         // has received the trap request. We'll call it from another thread so that
         // requestThreadStopIfNeeded() does not block.
         if (!m_signalSender)
-            m_signalSender = adoptRef(new SignalSender(locker, vm));
+            m_signalSender = adoptRef(new SignalSender(locker, vm()));
         m_signalSender->notify(locker);
     }
 #else
     UNUSED_PARAM(locker);
 #endif
-
-    if (hasTrapBit(NeedTermination))
-        vm.syncWaiter()->condition().notifyOne();
 
     m_threadStopRequested = true;
 }
@@ -435,6 +427,11 @@ CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
         requestThreadStopIfNeeded(locker);
     else
         cancelThreadStopIfNeeded();
+}
+
+CONCURRENT_SAFE void VMTraps::notifySyncWaiterForTermination()
+{
+    vm().syncWaiter()->notify();
 }
 
 bool VMTraps::handleTraps(VMTraps::BitField mask)

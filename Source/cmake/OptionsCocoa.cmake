@@ -7,6 +7,15 @@ include(WebKitVersion)
 # header for .mm sources.
 WEBKIT_ENABLE_LANGUAGE(OBJC OBJCXX)
 
+# The -macabi compiler target carries the deployment target.
+if (WEBKIT_SDK_IS_MACCATALYST)
+    foreach (_lang IN ITEMS C CXX OBJC OBJCXX ASM Swift)
+        set(CMAKE_${_lang}_OSX_DEPLOYMENT_TARGET_FLAG "")
+    endforeach ()
+    unset(_lang)
+endif ()
+
+set(ENABLE_BACK_FORWARD_LIST_SWIFT_DEFAULT ON)
 WEBKIT_OPTION_BEGIN()
 
 set(ENABLE_UNSAFE_BUFFER_USAGE_WARNING ON)
@@ -59,10 +68,13 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_STREAMING_IPC_IN_LOG_FORWARDING PRIVATE 
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_TELEPHONE_NUMBER_DETECTION PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_VARIATION_FONTS PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_VIDEO_PRESENTATION_MODE PRIVATE ON)
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER PUBLIC ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER_KEYBOARD_INTERACTIONS PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER_MOUSE_INTERACTIONS PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER_WHEEL_INTERACTIONS PRIVATE ON)
-if (WEBKIT_SDK_IS_XROS)
+# Keep this in step with HAVE(COMPOSITOR_SERVICES) in PlatformHave.h, which is what the Xcode
+# build derives ENABLE(WEBXR) from: visionOS, or macOS with a deployment target of 27 or later.
+if (WEBKIT_SDK_IS_XROS OR (WEBKIT_SDK_IS_MACOS AND NOT CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 27.0))
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBXR PRIVATE ON)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBXR_LAYERS PRIVATE ON)
 else ()
@@ -77,6 +89,7 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WIRELESS_PLAYBACK_TARGET PRIVATE ON)
 # Xcode enables this via FeatureDefines.xcconfig; defaults OFF in WebKitFeatures.cmake.
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_ACCESSIBILITY_ISOLATED_TREE PRIVATE ON)
 
+WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBGL_WEBGPU PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBGPU PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBGPU_SWIFT PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(USE_AVIF PRIVATE OFF)
@@ -95,8 +108,10 @@ WEBKIT_OPTION_OWNED_BY_PLATFORM_H(
     ENABLE_APPLE_PAY_DEFERRED_LINE_ITEM
     ENABLE_APPLE_PAY_DEFERRED_PAYMENTS
     ENABLE_APPLE_PAY_DELEGATED_REQUEST
+    ENABLE_APPLE_PAY_DELEGATED_WEB_CHECKOUT
     ENABLE_APPLE_PAY_DISBURSEMENTS
     ENABLE_APPLE_PAY_INSTALLMENTS
+    ENABLE_APPLE_PAY_LATER
     ENABLE_APPLE_PAY_LATER_AVAILABILITY
     ENABLE_APPLE_PAY_MERCHANT_CATEGORY_CODE
     ENABLE_APPLE_PAY_MULTI_MERCHANT_PAYMENTS
@@ -108,22 +123,28 @@ WEBKIT_OPTION_OWNED_BY_PLATFORM_H(
     ENABLE_APPLE_PAY_SHIPPING_CONTACT_EDITING_MODE
     ENABLE_APPLE_PAY_SHIPPING_METHOD_DATE_COMPONENTS_RANGE
     ENABLE_AVF_CAPTIONS
+    ENABLE_CSS_TAP_HIGHLIGHT_COLOR
     ENABLE_CURSOR_VISIBILITY
     ENABLE_DEVICE_ORIENTATION
     ENABLE_MAC_GESTURE_EVENTS
+    ENABLE_MEDIA_CAPTURE
     ENABLE_MEDIA_SOURCE_IN_WORKERS
     ENABLE_NAVIGATOR_STANDALONE
+    ENABLE_ORIENTATION_EVENTS
     ENABLE_PDFKIT_PLUGIN
     ENABLE_PDF_HUD
     ENABLE_PDF_PLUGIN
     ENABLE_PHONE_NUMBER_POSSESSION
     ENABLE_PREDEFINED_COLOR_SPACE_DISPLAY_P3
+    ENABLE_PREDEFINED_COLOR_SPACE_REC2100
     ENABLE_SMOOTH_SCROLLING
     ENABLE_SPATIAL_PORTAL
     ENABLE_SWIFT_BASE_CLASS_ANNOTATIONS
     ENABLE_UIPROCESS_PERIODIC_MEMORY_MONITOR
     ENABLE_UNIFIED_PDF
+    ENABLE_VIDEO_USES_ELEMENT_FULLSCREEN
     ENABLE_WEBDRIVER_BIDI
+    ENABLE_WEBKIT_OVERFLOW_SCROLLING_CSS_PROPERTY
 )
 
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_OFFSCREEN_CANVAS PRIVATE ON)
@@ -139,6 +160,8 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MODEL_ELEMENT PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WRITING_TOOLS PRIVATE ON)
 
 # rdar://177360289
+# These let ENABLE_BACK_FORWARD_LIST_SWIFT_DEFAULT above skip the swiftc probe
+# remove that preset if these are removed.
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_BACK_FORWARD_LIST_SWIFT PRIVATE ON)
 WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_IPC_TESTING_SWIFT PRIVATE ON)
 
@@ -153,8 +176,12 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_INSPECTOR_EXTENSIONS PRIVATE OFF)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_ACCESSIBILITY_ISOLATED_TREE PRIVATE OFF)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_CONTEXT_MENUS PRIVATE OFF)
-    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_BACK_FORWARD_LIST_SWIFT PRIVATE OFF)
-    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MINIBROWSER PUBLIC OFF)
+    # MobileMiniBrowser builds for iOS, visionOS, and Mac Catalyst.
+    if (WEBKIT_SDK_IS_TVOS OR WEBKIT_SDK_IS_WATCHOS)
+        WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MINIBROWSER PUBLIC OFF)
+    endif ()
+    # minidriver only drives the Mac MiniBrowser.
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER PUBLIC OFF)
     # Mac-only features absent on the iOS family.
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_SESSION_COORDINATOR PRIVATE OFF)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_SESSION_PLAYLIST PRIVATE OFF)
@@ -162,7 +189,23 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_SERVICE_CONTROLS PRIVATE OFF)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER_MOUSE_INTERACTIONS PRIVATE OFF)
     WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBDRIVER_WHEEL_INTERACTIONS PRIVATE OFF)
-    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_IPC_TESTING_SWIFT PRIVATE OFF)
+endif ()
+
+# Mac Catalyst follows wtf/PlatformEnableCocoa.h and wtf/PlatformEnable.h for
+# PLATFORM(MACCATALYST), where it differs from the rest of the iOS family.
+if (WEBKIT_SDK_IS_MACCATALYST)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_APPLE_PAY PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_ENCRYPTED_MEDIA PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_FULLSCREEN_API PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_LEGACY_ENCRYPTED_MEDIA PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_RECORDER PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_SOURCE PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MEDIA_STREAM PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_PICTURE_IN_PICTURE_API PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_SPEECH_SYNTHESIS PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_AUTHN PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_CODECS PRIVATE OFF)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_RTC PRIVATE OFF)
 endif ()
 
 # iOS launches the auxiliary processes as ExtensionKit extensions; every other
@@ -210,7 +253,11 @@ set(TestRunnerShared_DERIVED_SOURCES_DIR "${CMAKE_BINARY_DIR}/DerivedSources/Tes
 # defines from here. See webkit_generate_platform_feature_defines_file().
 set(WEBKIT_PLATFORM_FEATURE_DEFINES_FILE "${CMAKE_BINARY_DIR}/DerivedSources/platform-feature-defines.txt")
 
-SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC TRUE)
+if (ENABLE_WEB_RTC)
+    SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC TRUE)
+else ()
+    SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC FALSE)
+endif ()
 
 set(ENABLE_WEBKIT_LEGACY ON)
 set(ENABLE_WEBKIT ON)
@@ -487,6 +534,13 @@ add_link_options(
 find_library(SWIFTCORE_LIBRARY swiftCore HINTS ${CMAKE_OSX_SYSROOT}/usr/lib/swift REQUIRED)
 link_libraries(${SWIFTCORE_LIBRARY})
 
+# Mac Catalyst links Swift's C++ interoperability libraries from the macOS ones.
+if (WEBKIT_SDK_IS_MACCATALYST)
+    get_filename_component(_swift_lib_dir "${CMAKE_Swift_COMPILER}/../../lib/swift/macosx" ABSOLUTE)
+    add_link_options("-L${_swift_lib_dir}")
+    unset(_swift_lib_dir)
+endif ()
+
 WEBKIT_XCRUN(_libtool -f libtool)
 if (CMAKE_GENERATOR STREQUAL "Ninja")
     set(CMAKE_CXX_ARCHIVE_CREATE "${_libtool} -static -no_warning_for_no_symbols -o <TARGET> <OBJECTS>")
@@ -524,6 +578,8 @@ if (CMAKE_OSX_DEPLOYMENT_TARGET)
     set(_triple_suffix "")
     if (WEBKIT_SDK_IS_SIMULATOR)
         set(_triple_suffix "-simulator")
+    elseif (WEBKIT_SDK_IS_MACCATALYST)
+        set(_triple_suffix "-macabi")
     endif ()
     set(WEBKIT_SDK_TARGET_TRIPLE
         "${_triple_arch}-apple-${WEBKIT_SDK_TARGET_OS}${CMAKE_OSX_DEPLOYMENT_TARGET}${_triple_suffix}"
@@ -576,25 +632,26 @@ set(WebCoreTestSupport_LIBRARY_TYPE SHARED)
 # Large unified-source bundles speed up the macOS build. The iOS family keeps
 # the script default (8) so @no-unify-when(bundle<=8) sources (e.g. those that
 # pull UIKit -> CoreServices private headers) stay non-unified and avoid clashes.
-if (WEBKIT_SDK_IS_MACOS)
+if (WEBKIT_PLATFORM_MAC)
     set(WEBKIT_MAX_BUNDLE_SIZE 128)
 endif ()
 
 # Frameworks install into the system framework locations so dylib ids resolve at
 # runtime, and so that a DYLD_FRAMEWORK_PATH override replaces the dyld shared
-# cache copy instead of loading alongside it.
+# cache copy instead of loading alongside it. An SDK variant's system lives
+# under its own prefix (Mac Catalyst's in /System/iOSSupport).
 set(CMAKE_BUILD_WITH_INSTALL_NAME_DIR ON)
-set(JavaScriptCore_INSTALL_NAME_DIR "/System/Library/Frameworks" CACHE STRING "" FORCE)
-set(WebKit_INSTALL_NAME_DIR "/System/Library/Frameworks" CACHE STRING "" FORCE)
-set(WebGPU_INSTALL_NAME_DIR "/System/Library/PrivateFrameworks" CACHE STRING "" FORCE)
-set(_WebKit_SwiftUI_INSTALL_NAME_DIR "/System/Library/Frameworks" CACHE STRING "" FORCE)
+set(JavaScriptCore_INSTALL_NAME_DIR "${WEBKIT_SDK_SYSTEM_PREFIX}/System/Library/Frameworks" CACHE STRING "" FORCE)
+set(WebKit_INSTALL_NAME_DIR "${WEBKIT_SDK_SYSTEM_PREFIX}/System/Library/Frameworks" CACHE STRING "" FORCE)
+set(WebGPU_INSTALL_NAME_DIR "${WEBKIT_SDK_SYSTEM_PREFIX}/System/Library/PrivateFrameworks" CACHE STRING "" FORCE)
+set(_WebKit_SwiftUI_INSTALL_NAME_DIR "${WEBKIT_SDK_SYSTEM_PREFIX}/System/Library/Frameworks" CACHE STRING "" FORCE)
 
 # WebCore and WebKitLegacy ship nested inside WebKit.framework on macOS; the
 # iOS family installs them next to the other private frameworks.
-if (WEBKIT_SDK_IS_MACOS)
+if (WEBKIT_PLATFORM_MAC)
     set(_wk_umbrella_frameworks_dir "/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks")
 else ()
-    set(_wk_umbrella_frameworks_dir "/System/Library/PrivateFrameworks")
+    set(_wk_umbrella_frameworks_dir "${WEBKIT_SDK_SYSTEM_PREFIX}/System/Library/PrivateFrameworks")
 endif ()
 set(WebCore_INSTALL_NAME_DIR "${_wk_umbrella_frameworks_dir}" CACHE STRING "" FORCE)
 set(WebKitLegacy_INSTALL_NAME_DIR "${_wk_umbrella_frameworks_dir}" CACHE STRING "" FORCE)
@@ -604,6 +661,33 @@ unset(_wk_umbrella_frameworks_dir)
 # names would otherwise mark some frameworks "shared-cache eligible" and the
 # linker rejects eligible->ineligible links between them. Opt every dylib out.
 add_link_options("LINKER:-not_for_dyld_shared_cache")
+
+# An SDK variant's system (Mac Catalyst's /System/iOSSupport) is searched ahead
+# of the SDK's own.
+set(WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS "")
+set(WEBKIT_SDK_SYSTEM_SEARCH_FLAGS "")
+set(WEBKIT_SDK_SYSTEM_SWIFT_SEARCH_FLAGS "")
+if (WEBKIT_SDK_SYSTEM_PREFIX AND CMAKE_OSX_SYSROOT)
+    set(_root "${CMAKE_OSX_SYSROOT}${WEBKIT_SDK_SYSTEM_PREFIX}")
+    set(WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS
+        "${_root}/System/Library/PrivateFrameworks"
+        "${_root}/System/Library/Frameworks"
+        "${_root}/System/Library/SubFrameworks"
+    )
+    foreach (_dir IN LISTS WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS)
+        list(APPEND WEBKIT_SDK_SYSTEM_SEARCH_FLAGS "-iframework" "${_dir}")
+    endforeach ()
+    list(APPEND WEBKIT_SDK_SYSTEM_SEARCH_FLAGS "-isystem" "${_root}/usr/include")
+    list(APPEND WEBKIT_SDK_SYSTEM_SWIFT_SEARCH_FLAGS
+        "-F" "${_root}/System/Library/PrivateFrameworks"
+        "-Fsystem" "${_root}/System/Library/Frameworks"
+        "-Fsystem" "${_root}/System/Library/SubFrameworks"
+        "-Xcc" "-isystem" "-Xcc" "${_root}/usr/include"
+    )
+    list(PREPEND CMAKE_FRAMEWORK_PATH ${WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS})
+    unset(_dir)
+    unset(_root)
+endif ()
 
 if (WEBKIT_SDK_IS_IOS_FAMILY)
     # Define USE_APPLE_INTERNAL_SDK for the Swift Clang-module importer. Module
@@ -624,6 +708,9 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     # Search the SDK additions' stubs last so they never shadow a real framework.
     if (CMAKE_OSX_SYSROOT)
         add_link_options("-F${CMAKE_BINARY_DIR}")
+        foreach (_dir IN LISTS WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS)
+            add_link_options("-F${_dir}")
+        endforeach ()
         add_link_options("-F${CMAKE_OSX_SYSROOT}/System/Library/Frameworks")
         add_link_options("-F${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks")
         if (WEBKIT_SDK_ADDITIONS_DIR)
@@ -633,20 +720,71 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
 endif ()
 
 if (CMAKE_OSX_SYSROOT)
+    if (WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS)
+        # The search flags below order the variant's frameworks ahead of the SDK's,
+        # so CMake mustn't add the directories of linked frameworks on its own.
+        list(APPEND CMAKE_PLATFORM_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES
+            ${WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS}
+            "${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks"
+        )
+        list(JOIN WEBKIT_SDK_SYSTEM_SEARCH_FLAGS " " _flags)
+        add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:SHELL:${_flags}>")
+        unset(_flags)
+    endif ()
     add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-F${CMAKE_BINARY_DIR};-iframework${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks>")
+    add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:-F${CMAKE_BINARY_DIR}>")
+    if (WEBKIT_SDK_SYSTEM_FRAMEWORK_DIRS)
+        list(JOIN WEBKIT_SDK_SYSTEM_SWIFT_SEARCH_FLAGS " " _flags)
+        add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:SHELL:${_flags}>")
+        unset(_flags)
+    endif ()
     # -F rather than -Fsystem for SDK frameworks, cf. rdar://problem/30939744
-    add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:-F${CMAKE_BINARY_DIR};-F${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks>")
+    add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:-F${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks>")
 endif ()
 
-# Regenerate the Xcode debug wrapper on every (re)configure so its scheme paths
-# and lldbinit source-map track this binary directory. Runs at configure time
-# (not as a build target) to keep the no-op ninja build at zero actions.
-if (EXISTS ${TOOLS_DIR}/Scripts/generate-cmake-xcode-project)
-    execute_process(
-        COMMAND ${Python_EXECUTABLE}
-                ${TOOLS_DIR}/Scripts/generate-cmake-xcode-project
-                ${CMAKE_BINARY_DIR}
-        OUTPUT_QUIET)
+# WebKit.xcodeproj and its lldbinit, on request: `ninja xcode-project`. Xcode
+# is only a debugger frontend here, so generating it from a configure or from
+# the default build would spend every engineer's build on a file most of them
+# never open. For the macOS SDK alone, because its schemes launch their
+# product on the build machine.
+if (WEBKIT_SDK_NAME STREQUAL "macosx"
+        AND EXISTS ${TOOLS_DIR}/Scripts/generate-cmake-xcode-project)
+    # Deferred: the executables it depends on, so that it runs after they are
+    # linked, are not defined where this file is included.
+    function(WEBKIT_ADD_XCODE_PROJECT_TARGET)
+        set(_executables)
+        set(_directories ${CMAKE_SOURCE_DIR})
+        while (_directories)
+            list(POP_FRONT _directories _directory)
+            get_property(_subdirectories DIRECTORY ${_directory}
+                PROPERTY SUBDIRECTORIES)
+            list(APPEND _directories ${_subdirectories})
+            get_property(_targets DIRECTORY ${_directory}
+                PROPERTY BUILDSYSTEM_TARGETS)
+            foreach (_target IN LISTS _targets)
+                get_target_property(_type ${_target} TYPE)
+                # The schemes cover what the default build produces, so an
+                # EXCLUDE_FROM_ALL executable such as an ANGLE test binary is
+                # not something this target should build either.
+                get_target_property(_excluded ${_target} EXCLUDE_FROM_ALL)
+                if (_type STREQUAL "EXECUTABLE" AND NOT _excluded)
+                    list(APPEND _executables ${_target})
+                endif ()
+            endforeach ()
+        endwhile ()
+
+        add_custom_target(xcode-project
+            COMMAND ${Python_EXECUTABLE}
+                    ${TOOLS_DIR}/Scripts/generate-cmake-xcode-project
+                    --quiet
+                    ${CMAKE_BINARY_DIR}
+            COMMENT "Generating ${CMAKE_BINARY_DIR}/WebKit.xcodeproj"
+            VERBATIM)
+        # Its schemes name built products, so build them first.
+        add_dependencies(xcode-project ${_executables})
+    endfunction()
+
+    cmake_language(DEFER CALL WEBKIT_ADD_XCODE_PROJECT_TARGET)
 endif ()
 
 if (WEBKIT_ADDITIONS_INCLUDE_PATH AND EXISTS "${WEBKIT_ADDITIONS_INCLUDE_PATH}/WebKitAdditions/CMake/OptionsCocoa.cmake")

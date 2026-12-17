@@ -84,9 +84,9 @@ public:
         auto throwScope = DECLARE_THROW_SCOPE(JSC::getVM(&lexicalGlobalObject));
 
         if constexpr (shouldThrow == CastedThisErrorBehavior::Assert) {
-            ASSERT(castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue)));
+            ASSERT_WITH_SECURITY_IMPLICATION(castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue)));
             auto* thisObject = uncheckedDowncast<JSClass>(JSC::JSValue::decode(thisValue));
-            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(getter(lexicalGlobalObject, *thisObject))));
+            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(sanitizeBindingReturnValue(throwScope, getter(lexicalGlobalObject, *thisObject)))));
         } else {
             auto* thisObject = castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue));
             if (!thisObject) [[unlikely]] {
@@ -98,7 +98,7 @@ public:
                     return JSC::JSValue::encode(JSC::jsUndefined());
             }
 
-            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(getter(lexicalGlobalObject, *thisObject))));
+            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(sanitizeBindingReturnValue(throwScope, getter(lexicalGlobalObject, *thisObject)))));
         }
     }
 
@@ -109,9 +109,9 @@ public:
         auto throwScope = DECLARE_THROW_SCOPE(JSC::getVM(&lexicalGlobalObject));
 
         if constexpr (shouldThrow == CastedThisErrorBehavior::Assert) {
-            ASSERT(castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue)));
+            ASSERT_WITH_SECURITY_IMPLICATION(castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue)));
             auto* thisObject = uncheckedDowncast<JSClass>(JSC::JSValue::decode(thisValue));
-            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(getter(lexicalGlobalObject, *thisObject, attributeName))));
+            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(sanitizeBindingReturnValue(throwScope, getter(lexicalGlobalObject, *thisObject, attributeName)))));
         } else {
             auto* thisObject = castThisValue<JSClass>(lexicalGlobalObject, JSC::JSValue::decode(thisValue));
             if (!thisObject) [[unlikely]] {
@@ -123,7 +123,7 @@ public:
                     return JSC::JSValue::encode(JSC::jsUndefined());
             }
 
-            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(getter(lexicalGlobalObject, *thisObject, attributeName))));
+            RELEASE_AND_RETURN(throwScope, (JSC::JSValue::encode(sanitizeBindingReturnValue(throwScope, getter(lexicalGlobalObject, *thisObject, attributeName)))));
         }
     }
 

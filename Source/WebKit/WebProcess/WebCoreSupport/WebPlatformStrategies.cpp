@@ -202,7 +202,7 @@ URL WebPlatformStrategies::url(const String& pasteboardName, const PasteboardCon
 {
     auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebPasteboardProxy::GetPasteboardURL(pasteboardName, pageIdentifier(context)), 0);
     auto [urlString] = sendResult.takeReplyOr(String { });
-    return URL({ }, urlString);
+    return URL({ }, urlString.impl());
 }
 
 int64_t WebPlatformStrategies::addTypes(const Vector<String>& pasteboardTypes, const String& pasteboardName, const PasteboardContext* context)
@@ -218,6 +218,15 @@ int64_t WebPlatformStrategies::setTypes(const Vector<String>& pasteboardTypes, c
     auto [newChangeCount] = sendResult.takeReplyOr(0);
     return newChangeCount;
 }
+
+#if PLATFORM(MAC)
+int64_t WebPlatformStrategies::setTypesForImageCopy(const Vector<String>& pasteboardTypes, SharedBuffer* originalImageData, const String& originalImageType, const String& pasteboardName, const PasteboardContext* context)
+{
+    auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebPasteboardProxy::SetPasteboardTypesForImageCopy(pasteboardName, pasteboardTypes, RefPtr { originalImageData }, originalImageType, pageIdentifier(context)), 0);
+    auto [newChangeCount] = sendResult.takeReplyOr(0);
+    return newChangeCount;
+}
+#endif
 
 int64_t WebPlatformStrategies::setBufferForType(SharedBuffer* buffer, const String& pasteboardType, const String& pasteboardName, const PasteboardContext* context)
 {
@@ -275,8 +284,8 @@ static void collectFrameWebArchives(WebCore::FrameIdentifier frameIdentifier, Ha
             LegacyWebArchive::ShouldArchiveSubframes::No
         };
         if (RefPtr archive = WebCore::LegacyWebArchive::create(*document, WTF::move(options))) {
-            auto result = archives.add(localFrame->frameID(), archive.releaseNonNull());
-            RELEASE_ASSERT(result.isNewEntry);
+            bool isNewEntry = archives.add(localFrame->frameID(), archive.releaseNonNull()).isNewEntry;
+            RELEASE_ASSERT(isNewEntry);
         }
     }
 }
@@ -529,7 +538,7 @@ URL WebPlatformStrategies::readURLFromPasteboard(size_t index, const String& pas
     auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebPasteboardProxy::ReadURLFromPasteboard(index, pasteboardName, pageIdentifier(context)), 0);
     if (sendResult.succeeded())
         std::tie(urlString, title) = sendResult.takeReply();
-    return URL({ }, urlString);
+    return URL({ }, urlString.impl());
 }
 
 String WebPlatformStrategies::readStringFromPasteboard(size_t index, const String& pasteboardType, const String& pasteboardName, const PasteboardContext* context)

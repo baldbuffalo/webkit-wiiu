@@ -26,6 +26,7 @@
 #include "config.h"
 #include "MockContentFilter.h"
 
+#include <wtf/Borrow.h>
 #include <wtf/text/TextStream.h>
 
 #if ENABLE(CONTENT_FILTERING)
@@ -93,7 +94,7 @@ void MockContentFilter::willSendRequest(ResourceRequest& request, const Resource
     if (modifiedRequestURLString.isEmpty())
         return;
 
-    URL modifiedRequestURL { request.url(), modifiedRequestURLString };
+    URL modifiedRequestURL { request.url(), modifiedRequestURLString.impl() };
     if (!modifiedRequestURL.isValid()) {
         LOG_WITH_STREAM(ContentFiltering, stream << "MockContentFilter failed to convert "_s << modifiedRequestURL.string() << " to a  URL."_s);
         return;
@@ -126,7 +127,7 @@ void MockContentFilter::finishedAddingData()
 Ref<FragmentedSharedBuffer> MockContentFilter::replacementData() const
 {
     ASSERT(didBlockData());
-    return SharedBuffer::create(m_replacementData.span());
+    return SharedBuffer::create(borrow(m_replacementData)->span());
 }
 
 ContentFilterUnblockHandler MockContentFilter::unblockHandler() const
@@ -161,7 +162,7 @@ void MockContentFilter::maybeDetermineStatus(DecisionPoint decisionPoint)
     if (m_state != State::Blocked)
         return;
 
-    m_replacementData = MockContentFilterSettings::singleton().blockedString().utf8().span();
+    m_replacementData = makeUTF8CString(MockContentFilterSettings::singleton().blockedString()).span();
 }
 
 } // namespace WebCore

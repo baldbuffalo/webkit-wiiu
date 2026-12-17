@@ -1,0 +1,4 @@
+
+PASS Single-axis scroll container with overflow-y: clip propagates vertical snap area using inner writing mode
+PASS Single-axis scroll container with overflow-x: clip propagates horizontal snap area using inner writing mode
+

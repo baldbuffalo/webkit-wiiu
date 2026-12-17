@@ -45,8 +45,8 @@ public:
     OscillatorType typeForBindings() const { ASSERT(isMainThread()); return m_type; }
     ExceptionOr<void> setTypeForBindings(OscillatorType);
 
-    AudioParam& frequency() { return m_frequency.get(); }
-    AudioParam& detune() { return m_detune.get(); }
+    AudioParam& frequency() LIFETIME_BOUND { return m_frequency.get(); }
+    AudioParam& detune() LIFETIME_BOUND { return m_detune.get(); }
 
     void setPeriodicWave(PeriodicWave&);
 
@@ -100,7 +100,7 @@ String convertEnumerationToString(OscillatorType); // In JSOscillatorNode.cpp
 namespace WTF {
 
 template<> struct LogArgument<WebCore::OscillatorType> {
-    static String toString(WebCore::OscillatorType type) { return convertEnumerationToString(type); }
+    static RefPtr<StringImpl> toString(WebCore::OscillatorType type) { return convertEnumerationToString(type).releaseImpl(); }
 };
 
 } // namespace WTF

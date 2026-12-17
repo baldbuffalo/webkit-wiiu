@@ -44,10 +44,13 @@ enum class StagingPurpose
     Upload
 };
 
+// Whether to write byteCount bytes of the texture, uploaded data or initialization, through a
+// staging buffer or a GPU clear rather than on the CPU.
 bool PreferStagedTextureUploads(const gl::Context *context,
                                 const TextureRef &texture,
                                 const Format &textureObjFormat,
-                                const StagingPurpose purpose);
+                                const StagingPurpose purpose,
+                                size_t byteCount);
 
 // Initialize texture content to black (or non-zero if requested).
 angle::Result InitializeTextureContents(const gl::Context *context,
@@ -170,6 +173,9 @@ MTLColorWriteMask GetEmulatedColorWriteMask(const mtl::Format &mtlFormat,
                                             bool *emulatedChannelsOut);
 MTLColorWriteMask GetEmulatedColorWriteMask(const mtl::Format &mtlFormat);
 bool IsFormatEmulated(const mtl::Format &mtlFormat);
+// Whether an uncompressed format is stored with an alpha channel that the intended format doesn't
+// have, such as RGB8 or RGBX8 stored as RGBA8. The alpha of such a texture must always be 1.
+bool HasEmulatedAlpha(const mtl::Format &mtlFormat);
 size_t EstimateTextureSizeInBytes(const mtl::Format &mtlFormat,
                                   size_t width,
                                   size_t height,

@@ -224,6 +224,32 @@ public:
     }
 };
 
+template<> class StringTypeAdapter<const StringImpl*> : public StringTypeAdapter<StringImpl*> {
+public:
+    StringTypeAdapter(const StringImpl* string)
+        : StringTypeAdapter<StringImpl*> { const_cast<StringImpl*>(string) }
+    {
+    }
+};
+
+template<typename X, typename PtrTraits, typename RefDerefTraits> requires std::is_convertible_v<X*, const StringImpl*>
+class StringTypeAdapter<RefPtr<X, PtrTraits, RefDerefTraits>> : public StringTypeAdapter<StringImpl*> {
+public:
+    StringTypeAdapter(const RefPtr<X, PtrTraits, RefDerefTraits>& string)
+        : StringTypeAdapter<StringImpl*> { toStringImplPointer(string) }
+    {
+    }
+};
+
+template<typename X, typename PtrTraits, typename RefDerefTraits> requires std::is_convertible_v<X*, const StringImpl*>
+class StringTypeAdapter<Ref<X, PtrTraits, RefDerefTraits>> : public StringTypeAdapter<StringImpl*> {
+public:
+    StringTypeAdapter(const Ref<X, PtrTraits, RefDerefTraits>& string)
+        : StringTypeAdapter<StringImpl*> { toStringImplPointer(string) }
+    {
+    }
+};
+
 template<> class StringTypeAdapter<String> : public StringTypeAdapter<StringImpl*> {
 public:
     StringTypeAdapter(const String& string)
@@ -424,7 +450,7 @@ private:
     Indentation<N> m_indentation;
 };
 
-struct ASCIICaseConverter {
+struct WTF_VIEW_TYPE ASCIICaseConverter {
     StringView::CaseConvertType type;
     StringView string;
 };
@@ -457,7 +483,7 @@ private:
     const ASCIICaseConverter& m_converter;
 };
 
-template<typename C, typename E, typename B> class Interleave {
+template<typename C, typename E, typename B> class WTF_VIEW_TYPE Interleave {
 public:
     Interleave(const C& container, E each, const B& between)
         : container { container }

@@ -48,7 +48,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TypeInformation);
 
@@ -274,7 +274,7 @@ TypeInformation::TypeInformation()
     // (whose RTT is m_Void_Externref) matches a wasm module's imported
     // `(tag (param externref))` whose RTT comes from the canonical recgroup
     // table.
-    m_Void_Externref = canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() }));
+    lazyInitialize(m_Void_Externref, canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() })));
 }
 
 // Returns a Ref to an external (already-canonical) RTT referenced by this Type,
@@ -631,12 +631,6 @@ bool TypeInformation::isRefWithRecursiveReference(StorageType storageType)
     return isRefWithRecursiveReference(storageType.as<Type>());
 }
 
-Ref<const RTT> TypeInformation::getCanonicalRTT(TypeIndex type)
-{
-    // External TypeIndex form: a direct RTT pointer. No lookup needed.
-    return *std::bit_cast<const RTT*>(type);
-}
-
 // =====================================================================
 // Isorecursive recursion-group canonicalization.
 //
@@ -769,8 +763,9 @@ Vector<Ref<const RTT>> TypeInformation::canonicalizeRecursionGroupImpl(TypeSecti
     return addResult.iterator->group->rtts();
 }
 
-Ref<const RTT> TypeInformation::canonicalizeSingletonImpl(TypeSectionState* state, const RecursionGroup* recursionGroup, Ref<const RTT>&& candidate)
+Ref<const RTT> TypeInformation::canonicalizeSingletonImpl(TypeSectionState* state, const RecursionGroup* recursionGroup, Ref<const RTT>&& candidateMoveIn)
 {
+    const Ref candidate = WTF::move(candidateMoveIn);
     // Rewrite self-ref placeholders to the candidate RTT so hash/equal can
     // detect self-refs by pointer identity.
     if (candidate->hasRecursiveReference()) {
@@ -838,20 +833,20 @@ bool TypeInformation::isReferenceValueAssignable(JSValue refValue, bool allowNul
         return false;
     }
 
-    RefPtr rtt = TypeInformation::getCanonicalRTT(typeIndex);
-    switch (rtt->kind()) {
+    const RTT& rtt = TypeInformation::canonicalRTT(typeIndex);
+    switch (rtt.kind()) {
     case RTTKind::Function: {
         WebAssemblyFunctionBase* funcRef = dynamicDowncast<WebAssemblyFunctionBase>(refValue);
         if (!funcRef)
             return false;
-        return funcRef->rtt()->isSubRTT(*rtt);
+        return funcRef->rtt()->isSubRTT(rtt);
     }
     case RTTKind::Array:
     case RTTKind::Struct: {
         auto* object = dynamicDowncast<WebAssemblyGCObjectBase>(refValue);
         if (!object)
             return false;
-        return object->rtt().isSubRTT(*rtt);
+        return object->rtt().isSubRTT(rtt);
     }
     }
 
@@ -1030,7 +1025,7 @@ size_t TypeInformation::canonicalTypeCount()
     return info.m_canonicalRecursionGroups.size() + info.m_canonicalSingletonGroups.size();
 }
 
-bool LEGACY_NODELETE Type::definitelyIsCellOrNull() const
+NODELETE bool Type::definitelyIsCellOrNull() const
 {
     if (!isRefType(*this))
         return false;
@@ -1094,15 +1089,40 @@ void Type::dump(PrintStream& out) const
     }
 }
 
-void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
+uint32_t RTT::headerAndArgumentStackSizeInBytes(CallRole role) const
+{
+    ASSERT(kind() == RTTKind::Function);
+    static_assert(!(sizeof(CallerFrameAndPC) % stackAlignmentBytes()));
+
+    uint32_t calleeSize = m_calleeHeaderAndArgumentStackSizeInBytes.loadRelaxed();
+    if (!calleeSize) {
+        size_t computed = wasmCallingConvention().headerAndArgumentStackSizeInBytes(*this, CallRole::Callee);
+        ASSERT(computed >= WasmCallingConvention::headerIncludingThisSizeInBytes(CallRole::Callee));
+        calleeSize = static_cast<uint32_t>(computed);
+        m_calleeHeaderAndArgumentStackSizeInBytes.storeRelaxed(calleeSize);
+    }
+    if (role == CallRole::Caller) {
+        ASSERT(calleeSize > sizeof(CallerFrameAndPC));
+        return calleeSize - sizeof(CallerFrameAndPC);
+    }
+    return calleeSize;
+}
+
+void RTT::ensureIPIntCalleeBytecode() const
 {
     ASSERT(kind() == RTTKind::Function);
 
+    if (m_argumINTBytecode.get() && m_uINTBytecode.get())
+        return;
+
     constexpr static int NUM_ARGUMINT_GPRS = 8;
     constexpr static int NUM_ARGUMINT_FPRS = 8;
-
     ASSERT_UNUSED(NUM_ARGUMINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_ARGUMINT_GPRS);
     ASSERT_UNUSED(NUM_ARGUMINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_ARGUMINT_FPRS);
+
+    CallInformation callCC = wasmCallingConvention().callInformationFor(*this, CallRole::Callee);
+    ASSERT(callCC.headerAndArgumentStackSizeInBytes >= callCC.headerIncludingThisSizeInBytes);
+    m_calleeHeaderAndArgumentStackSizeInBytes.storeRelaxed(static_cast<uint32_t>(callCC.headerAndArgumentStackSizeInBytes));
 
     m_argumINTBytecode.ensure([&] {
         auto numArgs = argumentCount();
@@ -1139,37 +1159,25 @@ void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
         ASSERT(candidate->last() == static_cast<uint8_t>(IPInt::ArgumINTBytecode::End));
         return candidate;
     });
-}
-
-void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
-{
-    ASSERT(kind() == RTTKind::Function);
-
-    // uINT: the interpreter smaller than mINT
-    constexpr static int NUM_UINT_GPRS = 8;
-    constexpr static int NUM_UINT_FPRS = 8;
-    ASSERT_UNUSED(NUM_UINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_UINT_GPRS);
-    ASSERT_UNUSED(NUM_UINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_UINT_FPRS);
 
     m_uINTBytecode.ensure([&] {
-        // Offset past the last stack-typed return, in signature order.
         uint32_t topOfReturnStackFPOffset = 0;
-        for (const auto& argLoc : returnCC.results) {
+        for (const auto& argLoc : callCC.results) {
             if (argLoc.location.isStack())
                 topOfReturnStackFPOffset = argLoc.location.offsetFromFP() + bytesForWidth(argLoc.width);
         }
 
         auto encode = [&](unsigned index) -> uint8_t {
-            const ArgumentLocation& argLoc = returnCC.results[index];
+            const ArgumentLocation& argLoc = callCC.results[index];
             const ValueLocation& loc = argLoc.location;
 
             if (loc.isGPR()) {
-                ASSERT_UNUSED(NUM_UINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_UINT_GPRS);
+                ASSERT_UNUSED(NUM_ARGUMINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_ARGUMINT_GPRS);
                 return static_cast<uint8_t>(IPInt::UINTBytecode::RetGPR) + GPRInfo::toArgumentIndex(loc.gpr());
             }
 
             if (loc.isFPR()) {
-                ASSERT_UNUSED(NUM_UINT_FPRS, FPRInfo::toArgumentIndex(loc.fpr()) < NUM_UINT_FPRS);
+                ASSERT_UNUSED(NUM_ARGUMINT_FPRS, FPRInfo::toArgumentIndex(loc.fpr()) < NUM_ARGUMINT_FPRS);
                 return static_cast<uint8_t>(IPInt::UINTBytecode::RetFPR) + FPRInfo::toArgumentIndex(loc.fpr());
             }
 
@@ -1186,7 +1194,7 @@ void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
 
         // Layout: [topOfReturnStackFPOffset : u32][encode(last)..encode(first)][End].
         // Results are consumed in reverse by the uINT dispatcher, so emit in reverse.
-        unsigned size = returnCC.results.size();
+        unsigned size = callCC.results.size();
         auto headerBytes = std::bit_cast<std::array<uint8_t, sizeof(uint32_t)>>(topOfReturnStackFPOffset);
         auto candidate = IPIntSharedBytecode::createWithSizeFromGenerator(sizeof(uint32_t) + size + 1,
             [&](size_t index) -> uint8_t {
@@ -1379,7 +1387,7 @@ void RTT::ensureTailCallBytecode() const
     });
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

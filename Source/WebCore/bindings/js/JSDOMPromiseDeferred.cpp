@@ -81,10 +81,14 @@ void DeferredPromise::callFunction(JSGlobalObject& lexicalGlobalObject, ResolveM
             handleUncaughtException(scope, downcast<JSDOMGlobalObject>(lexicalGlobalObject));
     });
 
-    if (activeDOMObjectsAreSuspended() || !ScriptDisallowedScope::isScriptAllowedInMainThread()) {
+    if (activeDOMObjectsAreSuspended() || !ScriptDisallowedScope::isScriptAllowedInCurrentThread()) {
+        // A document that was stopped while suspended (e.g. when its back/forward cache entry is destroyed) stays suspended, and its tasks never run.
+        if (activeDOMObjectsAreSuspended() && activeDOMObjectAreStopped())
+            return;
+
         JSC::Strong<JSC::Unknown, ShouldStrongDestructorGrabLock::Yes> strongResolution(lexicalGlobalObject.vm(), resolution);
         ASSERT(!activeDOMObjectsAreSuspended() || scriptExecutionContext()->eventLoop().isSuspended());
-        protect(protect(scriptExecutionContext())->eventLoop())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, mode, strongResolution = WTF::move(strongResolution)] mutable {
+        protect(scriptExecutionContext())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, mode, strongResolution = WTF::move(strongResolution)] mutable {
             if (shouldIgnoreRequestToFulfill())
                 return;
 
@@ -132,7 +136,11 @@ void DeferredPromise::whenSettledWithResult(Function<void(JSDOMGlobalObject*, bo
         return;
 
     if (activeDOMObjectsAreSuspended()) {
-        protect(protect(scriptExecutionContext())->eventLoop())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, callback = WTF::move(callback)] mutable {
+        // As in callFunction(), a document that was stopped while suspended never runs its tasks.
+        if (activeDOMObjectAreStopped())
+            return;
+
+        protect(scriptExecutionContext())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, callback = WTF::move(callback)] mutable {
             whenSettledWithResult(WTF::move(callback));
         });
         return;
@@ -295,8 +303,9 @@ static inline JSC::JSValue parseAsJSON(JSC::JSGlobalObject* lexicalGlobalObject,
     return JSC::JSONParse(lexicalGlobalObject, data);
 }
 
-void fulfillPromiseWithJSON(Ref<DeferredPromise>&& promise, const String& data)
+void fulfillPromiseWithJSON(Ref<DeferredPromise>&& promiseMoveIn, const String& data)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     JSC::JSValue value = parseAsJSON(promise->globalObject(), data);
     if (!value)
         promise->reject(ExceptionCode::SyntaxError);
@@ -304,8 +313,9 @@ void fulfillPromiseWithJSON(Ref<DeferredPromise>&& promise, const String& data)
         promise->resolve<IDLAny>(value);
 }
 
-void fulfillPromiseWithArrayBuffer(Ref<DeferredPromise>&& promise, ArrayBuffer* arrayBuffer)
+void fulfillPromiseWithArrayBuffer(Ref<DeferredPromise>&& promiseMoveIn, ArrayBuffer* arrayBuffer)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     if (!arrayBuffer) {
         JSLockHolder lock(promise->globalObject()->vm());
         promise->reject<IDLAny>(createOutOfMemoryError(promise->globalObject()));
@@ -319,8 +329,9 @@ void fulfillPromiseWithArrayBufferFromSpan(Ref<DeferredPromise>&& promise, std::
     fulfillPromiseWithArrayBuffer(WTF::move(promise), ArrayBuffer::tryCreate(data).get());
 }
 
-void fulfillPromiseWithUint8Array(Ref<DeferredPromise>&& promise, Uint8Array* bytes)
+void fulfillPromiseWithUint8Array(Ref<DeferredPromise>&& promiseMoveIn, Uint8Array* bytes)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     if (!bytes) {
         JSLockHolder lock(promise->globalObject()->vm());
         promise->reject<IDLAny>(createOutOfMemoryError(promise->globalObject()));

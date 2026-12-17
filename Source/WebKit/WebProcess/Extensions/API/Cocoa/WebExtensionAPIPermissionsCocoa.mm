@@ -41,6 +41,7 @@
 #import "WebExtensionContextMessages.h"
 #import "WebExtensionUtilities.h"
 #import "WebProcess.h"
+#import <WebCore/UserGestureIndicator.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 namespace WebKit {
@@ -50,7 +51,7 @@ void WebExtensionAPIPermissions::getAll(Ref<WebExtensionCallbackHandler>&& callb
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/getAll
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::PermissionsGetAll(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<String> permissions, Vector<String> origins) {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::PermissionsGetAll(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<String>&& permissions, Vector<String>&& origins) {
         auto globalContext = callback->globalContext();
 
         auto permissionsValue = fromArray(globalContext, WTF::move(permissions));
@@ -82,8 +83,9 @@ void WebExtensionAPIPermissions::contains(NSDictionary *details, Ref<WebExtensio
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/request
 
     static NSString * const apiName = @"permissions.request()";
@@ -119,8 +121,9 @@ void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtension
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIPermissions::remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIPermissions::remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/remove
 
     static NSString * const apiName = @"permissions.remove()";
@@ -249,7 +252,7 @@ bool WebExtensionAPIPermissions::validatePermissionsDetails(HashSet<String>& per
     return true;
 }
 
-WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded()
+WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/onAdded
 
@@ -259,7 +262,7 @@ WebExtensionAPIEvent& WebExtensionAPIPermissions::onAdded()
     return *m_onAdded;
 }
 
-WebExtensionAPIEvent& WebExtensionAPIPermissions::onRemoved()
+WebExtensionAPIEvent& WebExtensionAPIPermissions::onRemoved() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/onRemoved
 

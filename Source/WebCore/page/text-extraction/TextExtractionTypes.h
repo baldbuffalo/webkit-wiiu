@@ -33,6 +33,7 @@
 #include <WebCore/NodeIdentifier.h>
 #include <WebCore/WebKitJSHandle.h>
 #include <wtf/Forward.h>
+#include <wtf/Seconds.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/URL.h>
 #include <wtf/UniqueRef.h>
@@ -66,6 +67,7 @@ struct Interaction {
     std::optional<NodeIdentifier> nodeIdentifier;
     std::optional<JSHandleIdentifier> targetNodeHandleIdentifier;
     FloatSize scrollDelta;
+    Seconds duration;
     bool replaceAll { false };
     bool scrollToVisible { false };
 };
@@ -97,6 +99,11 @@ enum class NodeIdentifierInclusion : uint8_t {
     AllContainers,
 };
 
+enum class TextVisibility : bool {
+    Evident,
+    Uncertain,
+};
+
 struct Request {
     HashMap<String, HashMap<JSHandleIdentifier, String>> clientNodeAttributes;
     std::optional<FloatRect> collectionRectInRootView;
@@ -105,6 +112,7 @@ struct Request {
     std::optional<NodeIdentifier> contextMenuTargetNodeIdentifier;
     bool mergeParagraphs { false };
     bool skipNearlyTransparentContent { false };
+    bool detectTextWithUncertainVisibility { false };
     NodeIdentifierInclusion nodeIdentifierInclusion { NodeIdentifierInclusion::None };
     OptionSet<EventListenerCategory> eventListenerCategories;
     bool includeAccessibilityAttributes { false };
@@ -130,6 +138,7 @@ struct TextItemData {
     std::optional<CharacterRange> selectedRange;
     String content;
     std::optional<Editable> editable;
+    TextVisibility visibility { TextVisibility::Evident };
 };
 
 struct ScrollableItemData {
@@ -241,6 +250,7 @@ struct Item {
     bool hasLineThrough { false };
     bool isVisuallyClickable { false };
     bool isDisabled { false };
+    Vector<std::pair<String, String>> dataAttributeCandidates { };
 
     template<typename T> bool hasData() const
     {

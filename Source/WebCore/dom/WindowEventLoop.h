@@ -42,14 +42,13 @@ class HTMLSlotElement;
 class MutationObserver;
 class Page;
 class ScriptExecutionContext;
-class SecurityOrigin;
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#window-event-loop
 class WindowEventLoop final : public EventLoop, public CanMakeCheckedPtr<WindowEventLoop> {
     WTF_MAKE_TZONE_ALLOCATED(WindowEventLoop);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(WindowEventLoop);
 public:
-    static Ref<WindowEventLoop> eventLoopForSecurityOrigin(const SecurityOrigin&);
+    static Ref<WindowEventLoop> eventLoopForAgentCluster(const String& agentClusterID);
 
     virtual ~WindowEventLoop();
 
@@ -65,22 +64,24 @@ public:
     CustomElementQueue& backupElementQueue();
 
     void scheduleIdlePeriod();
-    void opportunisticallyRunIdleCallbacks(std::optional<MonotonicTime> deadline = std::nullopt);
+    void opportunisticallyRunIdleCallbacks(MonotonicTime deadline);
     MonotonicTime computeIdleDeadline();
 
     WEBCORE_EXPORT static void breakToAllowRenderingUpdate();
 
 private:
-    static Ref<WindowEventLoop> LEGACY_NODELETE create(const String&);
+    NODELETE static Ref<WindowEventLoop> create(const String&);
     WindowEventLoop(const String&);
 
     void scheduleToRun() final;
     bool isContextThread() const final;
-    MicrotaskQueue& microtaskQueue() final;
+    MicrotaskQueue& microtaskQueue() LIFETIME_BOUND final;
 
     void startIdlePeriod(MonotonicTime);
+    bool hasPendingIdleCallbacks();
     bool shouldEndIdlePeriod();
     std::optional<MonotonicTime> nextScheduledWorkTime() const;
+    std::optional<MonotonicTime> earliestScheduledWorkTimeBefore(MonotonicTime) const;
     std::optional<MonotonicTime> nextRenderingTime() const;
     void didReachTimeToRun();
     void didFireIdleTimer();
@@ -107,6 +108,7 @@ private:
 
     MonotonicTime m_lastIdlePeriodStartTime;
     Seconds m_expectedIdleCallbackDuration { 4_ms };
+    bool m_firingIdleTimer { false };
     mutable Markable<MonotonicTime> m_nextRenderingTimeCache;
 };
 

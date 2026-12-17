@@ -52,6 +52,7 @@ namespace WebCore {
 
 class Blob;
 class BlobLoader;
+class BlobPart;
 class DeferredPromise;
 class FragmentedSharedBuffer;
 class ReadableStream;
@@ -79,12 +80,7 @@ public:
         return blob;
     }
 
-    static Ref<Blob> create(ScriptExecutionContext& context, std::optional<Vector<BlobPartVariant>>&& blobPartVariants, const BlobPropertyBag& propertyBag)
-    {
-        Ref blob = adoptRef(*new Blob(context, WTF::move(blobPartVariants), propertyBag));
-        blob->suspendIfNeeded();
-        return blob;
-    }
+    static ExceptionOr<Ref<Blob>> create(ScriptExecutionContext&, std::optional<Vector<BlobPartVariant>>&&, const BlobPropertyBag&);
 
     static Ref<Blob> create(ScriptExecutionContext* context, Vector<uint8_t>&& data, const String& contentType)
     {
@@ -117,7 +113,7 @@ public:
     virtual bool isFile() const { return false; }
 
     // The checks described in the File API spec.
-    static bool LEGACY_NODELETE isValidContentType(const String&);
+    NODELETE static bool isValidContentType(const String&);
     // The normalization procedure described in the File API spec.
     static String normalizedContentType(const String&);
 #if ASSERT_ENABLED
@@ -144,9 +140,13 @@ public:
 
 protected:
     WEBCORE_EXPORT explicit Blob(ScriptExecutionContext*);
-    Blob(ScriptExecutionContext&, std::optional<Vector<BlobPartVariant>>&&, const BlobPropertyBag&);
+    Blob(ScriptExecutionContext&, Vector<BlobPart>&&, size_t memoryCost, const BlobPropertyBag&);
     Blob(ScriptExecutionContext*, Vector<uint8_t>&&, const String& contentType);
     Blob(ScriptExecutionContext*, Ref<FragmentedSharedBuffer>&&, const String& contentType);
+
+    // Buffers the blob parts, or returns an exception if they are too large to buffer.
+    static ExceptionOr<Vector<BlobPart>> blobDataForParts(std::optional<Vector<BlobPartVariant>>&&, const BlobPropertyBag&);
+    static size_t memoryCostForParts(const std::optional<Vector<BlobPartVariant>>&);
 
     enum ReferencingExistingBlobConstructor { referencingExistingBlobConstructor };
     Blob(ReferencingExistingBlobConstructor, ScriptExecutionContext*, const Blob&);
@@ -175,7 +175,7 @@ private:
     HashSet<Ref<BlobLoader>> m_blobLoaders;
 };
 
-WebCoreOpaqueRoot LEGACY_NODELETE root(Blob*);
+NODELETE WebCoreOpaqueRoot root(Blob*);
 
 } // namespace WebCore
 

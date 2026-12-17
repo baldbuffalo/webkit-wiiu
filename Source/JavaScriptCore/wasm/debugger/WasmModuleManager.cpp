@@ -44,8 +44,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ModuleManager);
 
@@ -91,8 +90,7 @@ void ModuleManager::notifyLibraryRequeryComplete()
 Vector<uint32_t> ModuleManager::unnotifiedInstanceIds() const
 {
     Locker locker { m_lock };
-    Vector<uint32_t> result;
-    result.reserveInitialCapacity(m_unnotifiedInstanceIds.size());
+    Vector<uint32_t> result(ReserveCapacityTag { }, m_unnotifiedInstanceIds.size());
     for (uint32_t id : m_unnotifiedInstanceIds)
         result.append(id);
     std::sort(result.begin(), result.end());
@@ -171,8 +169,7 @@ String ModuleManager::generateLibrariesXML() const
     };
 
     // Report libraries in instance-id order so the list LLDB sees is stable across requeries.
-    Vector<std::pair<uint32_t, RefPtr<InstanceAnchor>>> liveInstances;
-    liveInstances.reserveInitialCapacity(m_instanceIdToInstance.size());
+    Vector<std::pair<uint32_t, RefPtr<InstanceAnchor>>> liveInstances(ReserveCapacityTag { }, m_instanceIdToInstance.size());
     for (const auto& pair : m_instanceIdToInstance) {
         if (RefPtr<InstanceAnchor> anchor = pair.value.get())
             liveInstances.append({ pair.key, WTF::move(anchor) });
@@ -236,19 +233,40 @@ void ModuleManager::sweepDeadInstances()
             deadIds.append(pair.key);
     }
 
-    for (uint32_t instanceId : deadIds) {
-        m_instanceIdToInstance.remove(instanceId);
-        m_collectedInstanceIds.append(instanceId);
-        // A collected instance drops a library from the list, so LLDB has to requery — unless it
-        // was never told the instance existed, in which case there is nothing for it to drop.
-        if (!m_unnotifiedInstanceIds.remove(instanceId))
-            m_hasPendingLibraryRemovals = true;
-    }
+    for (uint32_t instanceId : deadIds)
+        forgetInstance(instanceId);
 
     // The budget is sized off the surviving instance count, so it belongs with the sweep and has
     // to follow the removals above.
     m_operationCountSinceLastCleanup = 0;
     m_maxOperationCountWithoutCleanup = std::min(std::numeric_limits<unsigned>::max() / 2, static_cast<unsigned>(m_instanceIdToInstance.size())) * 2;
+}
+
+void ModuleManager::forgetInstance(uint32_t instanceId)
+{
+    m_instanceIdToInstance.remove(instanceId);
+    m_collectedInstanceIds.append(instanceId);
+    // A forgotten instance drops a library from the list, so LLDB has to requery, unless LLDB was
+    // never told about the instance.
+    if (!m_unnotifiedInstanceIds.remove(instanceId))
+        m_hasPendingLibraryRemovals = true;
+}
+
+void ModuleManager::unregisterInstancesOf(VM& vm)
+{
+    Locker locker { m_lock };
+    Vector<uint32_t> instanceIds;
+    for (const auto& pair : m_instanceIdToInstance) {
+        RefPtr anchor { pair.value };
+        if (!anchor)
+            continue;
+        Locker anchorLocker { anchor->m_lock };
+        if (JSWebAssemblyInstance* instance = anchor->instance(); instance && &instance->vm() == &vm)
+            instanceIds.append(pair.key);
+    }
+
+    for (uint32_t instanceId : instanceIds)
+        forgetInstance(instanceId);
 }
 
 void ModuleManager::amortizedCleanupIfNeeded()
@@ -257,7 +275,6 @@ void ModuleManager::amortizedCleanupIfNeeded()
         sweepDeadInstances();
 }
 
-}
 } // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

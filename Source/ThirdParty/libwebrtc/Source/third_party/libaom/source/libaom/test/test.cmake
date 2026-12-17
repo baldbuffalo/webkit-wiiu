@@ -65,6 +65,7 @@ list(APPEND AOM_UNIT_TEST_ENCODER_SOURCES
             "${AOM_ROOT}/test/av1_external_partition_test.cc"
             "${AOM_ROOT}/test/avif_progressive_test.cc"
             "${AOM_ROOT}/test/borders_test.cc"
+            "${AOM_ROOT}/test/cancellation_test.cc"
             "${AOM_ROOT}/test/cpu_speed_test.cc"
             "${AOM_ROOT}/test/cpu_used_firstpass_test.cc"
             "${AOM_ROOT}/test/datarate_test.cc"
@@ -126,6 +127,7 @@ if(CONFIG_REALTIME_ONLY)
                    "${AOM_ROOT}/test/av1_external_partition_test.cc"
                    "${AOM_ROOT}/test/avif_progressive_test.cc"
                    "${AOM_ROOT}/test/borders_test.cc"
+                   "${AOM_ROOT}/test/cancellation_test.cc"
                    "${AOM_ROOT}/test/cpu_speed_test.cc"
                    "${AOM_ROOT}/test/cpu_used_firstpass_test.cc"
                    "${AOM_ROOT}/test/deltaq_mode_test.cc"
@@ -216,6 +218,7 @@ if(NOT BUILD_SHARED_LIBS)
               "${AOM_ROOT}/test/blend_a64_mask_test.cc"
               "${AOM_ROOT}/test/comp_mask_pred_test.cc"
               "${AOM_ROOT}/test/disflow_test.cc"
+              "${AOM_ROOT}/test/encode_internal_test.cc"
               "${AOM_ROOT}/test/encodemb_test.cc"
               "${AOM_ROOT}/test/encodetxb_test.cc"
               "${AOM_ROOT}/test/end_to_end_qmpsnr_test.cc"
@@ -487,6 +490,19 @@ function(setup_aom_test_targets)
                              $<TARGET_OBJECTS:test_aom_common>)
   set_property(TARGET test_libaom PROPERTY FOLDER ${AOM_IDE_TEST_FOLDER})
   list(APPEND AOM_APP_TARGETS test_libaom)
+
+  if(EMSCRIPTEN)
+    # Some tests need more than Emscripten's default stack (64 KiB since 3.1.27)
+    # and a fixed-size heap. TOTAL_STACK was renamed to STACK_SIZE in 3.1.27;
+    # the old name was kept for compatibility, but prefer the new one in case it
+    # is removed in the future.
+    if(EMSCRIPTEN_VERSION VERSION_GREATER_EQUAL "3.1.27")
+      append_link_flag_to_target("test_libaom" "-sSTACK_SIZE=5MB")
+    else()
+      append_link_flag_to_target("test_libaom" "-sTOTAL_STACK=5MB")
+    endif()
+    append_link_flag_to_target("test_libaom" "-sALLOW_MEMORY_GROWTH=1")
+  endif()
 
   if(CONFIG_AV1_DECODER)
     target_sources(test_libaom PRIVATE $<TARGET_OBJECTS:aom_decoder_app_util>

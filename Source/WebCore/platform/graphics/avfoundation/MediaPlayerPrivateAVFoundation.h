@@ -151,7 +151,7 @@ public:
 #endif
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return m_logger.get(); }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger.get(); }
     ASCIILiteral logClassName() const override { return "MediaPlayerPrivateAVFoundation"_s; }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     WTFLogChannel& logChannel() const final;
@@ -192,7 +192,7 @@ protected:
     MediaTime duration() const override;
     MediaTime currentTime() const override = 0;
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
-    bool LEGACY_NODELETE seeking() const;
+    NODELETE bool seeking() const;
     bool paused() const override;
     void setVolume(float) override = 0;
     bool hasClosedCaptions() const override { return m_cachedHasCaptions; }
@@ -304,7 +304,7 @@ protected:
 
     bool metaDataAvailable() const { return m_readyState >= MediaPlayer::ReadyState::HaveMetadata; }
     MediaTime maxTimeLoaded() const;
-    bool LEGACY_NODELETE isReadyForVideoSetup() const;
+    NODELETE bool isReadyForVideoSetup() const;
     virtual void setUpVideoRendering();
     virtual void tearDownVideoRendering();
     virtual bool haveBeenAskedToPaint() const { return false; }
@@ -312,9 +312,9 @@ protected:
 
     void mainThreadCallback();
     
-    void LEGACY_NODELETE invalidateCachedDuration();
+    NODELETE void invalidateCachedDuration();
 
-    const String& assetURL() const LIFETIME_BOUND { return m_assetURL.string(); }
+    StringImpl* assetURL() const LIFETIME_BOUND { return m_assetURL.string(); }
 
     RefPtr<MediaPlayer> player() const { return m_player.get(); }
 
@@ -383,6 +383,7 @@ protected:
     bool m_needsRenderingModeChanged { false };
     ViewportVisibility m_viewportVisibility { ViewportVisibility::NotVisible };
     bool m_disableTeardownOnVisibilityChange { false };
+    bool m_isInFullscreenOrPictureInPicture { false };
 
 private:
     void seekInternal(const SeekTarget&);

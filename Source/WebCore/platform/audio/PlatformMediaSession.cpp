@@ -428,7 +428,7 @@ void PlatformMediaSession::canProduceAudioChanged()
         // the restriction set was looked up against the old mediaType, so the check
         // never ran for this session.
         if (m_state == State::Playing)
-            manager->enforceConcurrentPlaybackRestriction(*this);
+            manager->sessionCanProduceAudioChangedWhilePlaying(*this);
     }
 }
 
@@ -443,7 +443,7 @@ void PlatformMediaSession::clientCharacteristicsChanged(bool positionChanged)
         manager->clientCharacteristicsChanged(*this, positionChanged);
 }
 
-static inline bool LEGACY_NODELETE isPlayingAudio(PlatformMediaSession::MediaType mediaType)
+NODELETE static inline bool isPlayingAudio(PlatformMediaSession::MediaType mediaType)
 {
 #if ENABLE(VIDEO)
     return mediaType == MediaElementSession::MediaType::VideoAudio || mediaType == MediaElementSession::MediaType::Audio;
@@ -471,6 +471,11 @@ bool PlatformMediaSession::canPlayConcurrently(const PlatformMediaSessionInterfa
 WeakPtr<PlatformMediaSessionInterface> PlatformMediaSession::selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions, PlaybackControlsPurpose purpose)
 {
     return protect(client())->selectBestMediaSession(sessions, purpose);
+}
+
+NowPlayingSelectionState PlatformMediaSession::nowPlayingSelectionState(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions)
+{
+    return protect(client())->nowPlayingSelectionState(sessions);
 }
 
 void PlatformMediaSession::setActiveNowPlayingSession(bool isActiveNowPlayingSession)

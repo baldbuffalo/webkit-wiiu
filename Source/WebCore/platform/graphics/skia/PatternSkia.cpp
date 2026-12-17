@@ -28,7 +28,6 @@
 
 #if USE(SKIA)
 #include "AffineTransform.h"
-#include "ImageBuffer.h"
 #include "NativeImage.h"
 #include "SkiaUtilities.h"
 
@@ -43,20 +42,13 @@ namespace WebCore {
 
 sk_sp<SkShader> Pattern::createPlatformPattern(const SkSamplingOptions& samplingOptions, const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext) const
 {
-    auto nativeImage = tileNativeImage();
-    if (!nativeImage)
-        return nullptr;
-
+    Ref nativeImage = tileImage();
     auto platformImage = nativeImage->platformImage();
     if (!platformImage)
         return nullptr;
 
-#if USE(TEXTURE_MAPPER)
-    ASSERT_UNUSED(threadSafeGrContext, !threadSafeGrContext);
-#else
     if (threadSafeGrContext)
         platformImage = SkiaUtilities::createPromiseImageIfNeeded(platformImage, threadSafeGrContext);
-#endif
 
     return platformImage->makeShader(repeatX() ? SkTileMode::kRepeat : SkTileMode::kDecal, repeatY() ? SkTileMode::kRepeat : SkTileMode::kDecal, samplingOptions, patternSpaceTransform());
 }

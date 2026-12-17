@@ -27,6 +27,7 @@
 
 #include <WebCore/BroadcastChannel.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
@@ -56,31 +57,47 @@ void WebBroadcastChannelRegistry::registerChannel(const WebCore::PartitionedSecu
 void WebBroadcastChannelRegistry::unregisterChannel(const WebCore::PartitionedSecurityOrigin& origin, const String& name, WebCore::BroadcastChannelIdentifier identifier)
 {
     ASSERT(isMainThread());
-    auto channelsForOriginIterator = m_channels.find(origin);
-    ASSERT(channelsForOriginIterator != m_channels.end());
-    if (channelsForOriginIterator == m_channels.end())
+    Borrow channels { m_channels };
+    auto channelsForOriginIterator = channels->find(origin);
+    ASSERT(channelsForOriginIterator != channels->end());
+    if (channelsForOriginIterator == channels->end())
         return;
-    auto channelsForNameIterator = channelsForOriginIterator->value.find(name);
-    ASSERT(channelsForNameIterator != channelsForOriginIterator->value.end());
+    Borrow channelsForOrigin { channelsForOriginIterator->value };
+    auto channelsForNameIterator = channelsForOrigin->find(name);
+    ASSERT(channelsForNameIterator != channelsForOrigin->end());
     ASSERT(channelsForNameIterator->value.contains(identifier));
     channelsForNameIterator->value.removeFirst(identifier);
 }
 
-void WebBroadcastChannelRegistry::postMessage(const WebCore::PartitionedSecurityOrigin& origin, const String& name, WebCore::BroadcastChannelIdentifier source, Ref<WebCore::SerializedScriptValue>&& message, CompletionHandler<void()>&& completionHandler)
+void WebBroadcastChannelRegistry::postMessage(const WebCore::PartitionedSecurityOrigin& origin, const String& name, WebCore::BroadcastChannelIdentifier source, Ref<WebCore::SerializedScriptValue>&& messageMoveIn, CompletionHandler<void()>&& completionHandler)
 {
+    Ref message = WTF::move(messageMoveIn);
     ASSERT(isMainThread());
     auto callbackAggregator = CallbackAggregator::create(WTF::move(completionHandler));
 
-    auto channelsForOriginIterator = m_channels.find(origin);
-    ASSERT(channelsForOriginIterator != m_channels.end());
-    if (channelsForOriginIterator == m_channels.end())
+    Borrow channels { m_channels };
+    auto channelsForOriginIterator = channels->find(origin);
+    ASSERT(channelsForOriginIterator != channels->end());
+    if (channelsForOriginIterator == channels->end())
         return;
 
-    auto channelsForNameIterator = channelsForOriginIterator->value.find(name);
-    ASSERT(channelsForNameIterator != channelsForOriginIterator->value.end());
+    Borrow channelsForOrigin { channelsForOriginIterator->value };
+    auto channelsForNameIterator = channelsForOrigin->find(name);
+    ASSERT(channelsForNameIterator != channelsForOrigin->end());
+    if (channelsForNameIterator == channelsForOrigin->end())
+        return;
+
+    size_t numberOfMessagesNeeded = 0;
     for (auto& channelIdentifier : channelsForNameIterator->value) {
+        if (channelIdentifier != source)
+            ++numberOfMessagesNeeded;
+    }
+
+    for (auto& channelIdentifier : borrow(channelsForNameIterator->value)) {
         if (channelIdentifier == source)
             continue;
-        WebCore::BroadcastChannel::dispatchMessageTo(channelIdentifier, message.copyRef(), [callbackAggregator] { });
+        // SerializedScriptValue::deserialize() is destructive, so each recipient needs its own copy.
+        auto messageToDispatch = numberOfMessagesNeeded-- > 1 ? message->clone() : WTF::move(message);
+        WebCore::BroadcastChannel::dispatchMessageTo(channelIdentifier, WTF::move(messageToDispatch), [callbackAggregator] { });
     }
 }

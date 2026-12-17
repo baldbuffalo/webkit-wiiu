@@ -32,7 +32,6 @@
 #import "_WKFrameTreeNodeInternal.h"
 #import "_WKTargetedElementInfoInternal.h"
 #import <WebCore/ShareableBitmap.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -40,10 +39,10 @@
 
 @implementation _WKTargetedElementInfo
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKTargetedElementInfo);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKTargetedElementInfo.class, self))
-        return;
     SUPPRESS_UNRETAINED_ARG _info->API::TargetedElementInfo::~TargetedElementInfo();
     [super dealloc];
 }
@@ -56,15 +55,18 @@
 - (_WKTargetedElementPosition)positionType
 {
     switch (_info->positionType()) {
-    case WebCore::PositionType::Static:
+    case WebCore::Style::PositionType::Static:
         return _WKTargetedElementPositionStatic;
-    case WebCore::PositionType::Relative:
+    case WebCore::Style::PositionType::Relative:
         return _WKTargetedElementPositionRelative;
-    case WebCore::PositionType::Absolute:
+    case WebCore::Style::PositionType::Absolute:
+#if ENABLE(SPATIAL_PORTAL)
+    case WebCore::Style::PositionType::SpatialAbsolute:
+#endif
         return _WKTargetedElementPositionAbsolute;
-    case WebCore::PositionType::Sticky:
+    case WebCore::Style::PositionType::Sticky:
         return _WKTargetedElementPositionSticky;
-    case WebCore::PositionType::Fixed:
+    case WebCore::Style::PositionType::Fixed:
         return _WKTargetedElementPositionFixed;
     }
 }

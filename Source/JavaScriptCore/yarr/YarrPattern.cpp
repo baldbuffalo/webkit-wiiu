@@ -33,7 +33,6 @@
 #include "YarrCanonicalize.h"
 #include "YarrParser.h"
 #include <limits>
-#include <mutex>
 #include <wtf/BitSet.h>
 #include <wtf/DataLog.h>
 #include <wtf/NeverDestroyed.h>
@@ -43,7 +42,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 #include "RegExpJitTables.h"
 
@@ -55,7 +54,6 @@ public:
         , m_mayContainStrings(false)
         , m_invertedStrings(false)
         , m_compileMode(compileMode)
-        , m_canonicalMode(compileMode == CompileMode::Legacy ? CanonicalMode::UCS2 : CanonicalMode::Unicode)
     {
     }
     
@@ -72,7 +70,7 @@ public:
         m_invertedStrings = false;
     }
 
-    void LEGACY_NODELETE combiningSetOp(CharacterClassSetOp setOp)
+    NODELETE void combiningSetOp(CharacterClassSetOp setOp)
     {
         ASSERT(m_setOp == CharacterClassSetOp::Default || m_setOp == setOp);
         m_setOp = setOp;
@@ -178,18 +176,29 @@ public:
             return;
         }
 
-        if (m_canonicalMode == CanonicalMode::UCS2 && isASCII(ch)) {
-            // Handle ASCII cases.
-            if (isASCIIAlpha(ch)) {
-                addSorted(m_matches8, toASCIIUpper(ch));
-                addSorted(m_matches8, toASCIILower(ch));
-            } else
-                addSorted(m_matches8, ch);
+        if (m_compileMode == CompileMode::Legacy) {
+            if (isASCII(ch)) {
+                // Handle ASCII cases.
+                if (isASCIIAlpha(ch)) {
+                    addSorted(m_matches8, toASCIIUpper(ch));
+                    addSorted(m_matches8, toASCIILower(ch));
+                } else
+                    addSorted(m_matches8, ch);
+                return;
+            }
+
+            ASSERT(U_IS_BMP(ch));
+            char16_t ucs2Ch = static_cast<char16_t>(ch);
+            const CanonicalizationRange* info = ucs2CanonicalRangeInfoFor(ucs2Ch);
+            if (info->type == CanonicalizeUnique)
+                addSorted(ucs2Ch);
+            else
+                putUCS2IgnoreCase(ucs2Ch, info);
             return;
         }
 
         // Add multiple matches, if necessary.
-        const CanonicalizationRange* info = canonicalRangeInfoFor(ch, m_canonicalMode);
+        const CanonicalizationRange* info = unicodeCanonicalRangeInfoFor(ch);
         if (info->type == CanonicalizeUnique)
             addSorted(ch);
         else
@@ -198,6 +207,8 @@ public:
 
     void putCharNonUnion(char32_t ch)
     {
+        ASSERT(m_compileMode == CompileMode::UnicodeSets);
+
         Vector<char32_t> matches8;
         Vector<char32_t> matches32;
         Vector<CharacterRange> emptyRanges;
@@ -222,24 +233,13 @@ public:
             return;
         }
 
-        if (m_canonicalMode == CanonicalMode::UCS2 && isASCII(ch)) {
-            // Handle ASCII cases.
-            if (isASCIIAlpha(ch)) {
-                addChar(toASCIIUpper(ch));
-                addChar(toASCIILower(ch));
-            } else
-                addChar(ch);
-            performOp();
-            return;
-        }
-
         // Add multiple matches, if necessary.
-        const CanonicalizationRange* info = canonicalRangeInfoFor(ch, m_canonicalMode);
+        const CanonicalizationRange* info = unicodeCanonicalRangeInfoFor(ch);
         if (info->type == CanonicalizeUnique)
             addChar(ch);
         else {
             if (info->type == CanonicalizeSet) {
-                for (auto* set = canonicalCharacterSetInfo(info->value, m_canonicalMode); (ch = *set); ++set)
+                for (auto* set = unicodeCanonicalCharacterSetInfo(info->value); (ch = *set); ++set)
                     addChar(ch);
             } else {
                 char32_t canonicalChar = getCanonicalPair(info, ch);
@@ -251,111 +251,111 @@ public:
         performOp();
     }
 
-    void putUnicodeIgnoreCase(char32_t ch, const CanonicalizationRange* info)
+    void putUCS2IgnoreCase(char16_t ch, const CanonicalizationRange* info)
     {
+        ASSERT(m_compileMode == CompileMode::Legacy);
         ASSERT(ch >= info->begin && ch <= info->end);
         ASSERT(info->type != CanonicalizeUnique);
         if (info->type == CanonicalizeSet) {
-            for (auto* set = canonicalCharacterSetInfo(info->value, m_canonicalMode); (ch = *set); ++set)
-                addSorted(ch);
+            for (auto* set = ucs2CanonicalCharacterSetInfo(info->value); *set; ++set)
+                addSorted(*set);
         } else {
             addSorted(ch);
             addSorted(getCanonicalPair(info, ch));
         }
     }
 
-    void putRange(char32_t lo, char32_t hi)
+    void putUnicodeIgnoreCase(char32_t ch, const CanonicalizationRange* info)
     {
+        ASSERT(m_compileMode != CompileMode::Legacy);
+        ASSERT(ch >= info->begin && ch <= info->end);
+        ASSERT(info->type != CanonicalizeUnique);
+        if (info->type == CanonicalizeSet) {
+            for (auto* set = unicodeCanonicalCharacterSetInfo(info->value); *set; ++set)
+                addSorted(*set);
+        } else {
+            addSorted(ch);
+            addSorted(getCanonicalPair(info, ch));
+        }
+    }
+
+    void putUCS2Range(char16_t lo, char16_t hi)
+    {
+        ASSERT(m_compileMode == CompileMode::Legacy);
+        ASSERT(lo <= hi);
+
         // The ASCII case-folding fast path is only valid in UCS2 canonical mode. In Unicode
         // canonical mode, U+212A and U+017F canonicalize into ASCII 'k' and 's', so ASCII
         // ranges must go through the canonicalization table below.
-        if (!m_isCaseInsensitive || m_canonicalMode == CanonicalMode::UCS2) {
-            // This is ASCII-case-folding fast path. So intentionally using isASCII (not isLatin1).
-            if (isASCII(lo)) {
-                char asciiLo = lo;
-                char asciiHi = std::min<char32_t>(hi, 0x7f);
-                addSortedRange(lo, asciiHi);
+        // This is ASCII-case-folding fast path. So intentionally using isASCII (not isLatin1).
+        if (isASCII(lo)) {
+            char asciiLo = lo;
+            char asciiHi = std::min<char16_t>(hi, 0x7f);
+            addSortedRange(lo, asciiHi);
 
-                if (m_isCaseInsensitive) {
-                    if ((asciiLo <= 'Z') && (asciiHi >= 'A'))
-                        addSortedRange(std::max(asciiLo, 'A')+('a'-'A'), std::min(asciiHi, 'Z')+('a'-'A'));
-                    if ((asciiLo <= 'z') && (asciiHi >= 'a'))
-                        addSortedRange(std::max(asciiLo, 'a')+('A'-'a'), std::min(asciiHi, 'z')+('A'-'a'));
-                }
+            if (m_isCaseInsensitive) {
+                if ((asciiLo <= 'Z') && (asciiHi >= 'A'))
+                    addSortedRange(std::max(asciiLo, 'A') + ('a' - 'A'), std::min(asciiHi, 'Z') + ('a' - 'A'));
+                if ((asciiLo <= 'z') && (asciiHi >= 'a'))
+                    addSortedRange(std::max(asciiLo, 'a') + ('A' - 'a'), std::min(asciiHi, 'z') + ('A' - 'a'));
             }
-            if (isASCII(hi))
-                return;
-
-            lo = std::max<char32_t>(lo, 0x80);
         }
+        if (isASCII(hi))
+            return;
+
+        lo = std::max<char16_t>(lo, 0x80);
         addSortedRange(lo, hi);
 
         if (!m_isCaseInsensitive)
             return;
 
-        const CanonicalizationRange* info = canonicalRangeInfoFor(lo, m_canonicalMode);
-        while (true) {
-            // Handle the range [lo .. end]
-            char32_t end = std::min<char32_t>(info->end, hi);
+        addCanonicalizedRange(lo, hi, ucs2CanonicalRangeInfoFor(lo), ucs2CharacterSetInfo);
+    }
 
-            switch (info->type) {
-            case CanonicalizeUnique:
-                // Nothing to do - no canonical equivalents.
-                break;
-            case CanonicalizeSet: {
-                char16_t ch;
-                for (auto* set = canonicalCharacterSetInfo(info->value, m_canonicalMode); (ch = *set); ++set)
-                    addSorted(ch);
-                break;
-            }
-            case CanonicalizeRangeLo:
-                addSortedRange(lo + info->value, end + info->value);
-                break;
-            case CanonicalizeRangeHi:
-                addSortedRange(lo - info->value, end - info->value);
-                break;
-            case CanonicalizeAlternatingAligned:
-                // Use addSortedRange since there is likely an abutting range to combine with.
-                if (lo & 1)
-                    addSortedRange(lo - 1, lo - 1);
-                if (!(end & 1))
-                    addSortedRange(end + 1, end + 1);
-                break;
-            case CanonicalizeAlternatingUnaligned:
-                // Use addSortedRange since there is likely an abutting range to combine with.
-                if (!(lo & 1))
-                    addSortedRange(lo - 1, lo - 1);
-                if (end & 1)
-                    addSortedRange(end + 1, end + 1);
-                break;
-            }
+    void putUnicodeRange(char32_t lo, char32_t hi)
+    {
+        ASSERT(m_compileMode != CompileMode::Legacy);
+        ASSERT(lo <= hi);
+        ASSERT(hi <= UCHAR_MAX_VALUE);
 
-            if (hi == end)
-                return;
+        addSortedRange(lo, hi);
 
-            ++info;
-            lo = info->begin;
+        if (!m_isCaseInsensitive)
+            return;
+
+        addCanonicalizedRange(lo, hi, unicodeCanonicalRangeInfoFor(lo), unicodeCharacterSetInfo);
+    }
+
+    void putRange(char32_t lo, char32_t hi)
+    {
+        if (m_compileMode == CompileMode::Legacy) {
+            ASSERT(lo <= hi && U_IS_BMP(hi));
+            putUCS2Range(static_cast<char16_t>(lo), static_cast<char16_t>(hi));
+            return;
         }
+        putUnicodeRange(lo, hi);
     }
 
     void putUnicodeIgnoreCase(const CharacterClass* other)
     {
-        ASSERT(m_isCaseInsensitive && m_canonicalMode == CanonicalMode::Unicode && isUnionSetOp());
+        ASSERT(m_isCaseInsensitive && m_compileMode != CompileMode::Legacy && isUnionSetOp());
         for (auto& string : other->m_strings)
             m_strings.append(string);
         for (char32_t ch : other->m_matches8)
             putChar(ch);
         for (auto& range : other->m_ranges8)
-            putRange(range.begin, range.end);
+            putUnicodeRange(range.begin, range.end);
         for (char32_t ch : other->m_matches32)
             putChar(ch);
         for (auto& range : other->m_ranges32)
-            putRange(range.begin, range.end);
+            putUnicodeRange(range.begin, range.end);
         m_mayContainStrings |= other->hasStrings();
     }
 
     void atomClassStringDisjunction(Vector<Vector<char32_t>>& disjunctionStrings)
     {
+        ASSERT(m_compileMode == CompileMode::UnicodeSets);
+
         Vector<Vector<char32_t>> utf32Strings;
         Vector<char32_t> matches8;
         Vector<char32_t> matches32;
@@ -379,12 +379,12 @@ public:
                 }
 
                 // Add multiple matches, if necessary.
-                const CanonicalizationRange* info = canonicalRangeInfoFor(ch, m_canonicalMode);
+                const CanonicalizationRange* info = unicodeCanonicalRangeInfoFor(ch);
                 if (info->type == CanonicalizeUnique)
                     addCh(ch);
                 else {
                     if (info->type == CanonicalizeSet) {
-                        for (auto* set = canonicalCharacterSetInfo(info->value, m_canonicalMode); (ch = *set); ++set)
+                        for (auto* set = unicodeCanonicalCharacterSetInfo(info->value); (ch = *set); ++set)
                             addCh(ch);
                     } else {
                         addCh(ch);
@@ -457,12 +457,12 @@ public:
         nonLatin1OpSorted(rhsSortedMatches32, rhsRanges32);
     }
 
-    bool LEGACY_NODELETE hasInvertedStrings()
+    NODELETE bool hasInvertedStrings()
     {
         return m_invertedStrings;
     }
 
-    static ALWAYS_INLINE int LEGACY_NODELETE compareUTF32Strings(const Vector<char32_t>& a, const Vector<char32_t>& b)
+    NODELETE static ALWAYS_INLINE int compareUTF32Strings(const Vector<char32_t>& a, const Vector<char32_t>& b)
     {
         // Longer strings before shorter.
         if (a.size() > b.size())
@@ -511,7 +511,7 @@ public:
         return characterClass;
     }
 
-    void LEGACY_NODELETE setIsCaseInsensitive(bool ignoreCase)
+    NODELETE void setIsCaseInsensitive(bool ignoreCase)
     {
         m_isCaseInsensitive = ignoreCase;
     }
@@ -555,6 +555,52 @@ public:
     }
 
 private:
+    // Should not be used directly - only via putUCS2Range() or putUnicodeRange().
+    void addCanonicalizedRange(char32_t lo, char32_t hi, const CanonicalizationRange* info, const char32_t* const* characterSetInfo)
+    {
+        while (true) {
+            // Handle the range [lo .. end]
+            char32_t end = std::min<char32_t>(info->end, hi);
+
+            switch (info->type) {
+            case CanonicalizeUnique:
+                // Nothing to do - no canonical equivalents.
+                break;
+            case CanonicalizeSet: {
+                for (auto* set = characterSetInfo[info->value]; *set; ++set)
+                    addSorted(*set);
+                break;
+            }
+            case CanonicalizeRangeLo:
+                addSortedRange(lo + info->value, end + info->value);
+                break;
+            case CanonicalizeRangeHi:
+                addSortedRange(lo - info->value, end - info->value);
+                break;
+            case CanonicalizeAlternatingAligned:
+                // Use addSortedRange since there is likely an abutting range to combine with.
+                if (lo & 1)
+                    addSortedRange(lo - 1, lo - 1);
+                if (!(end & 1))
+                    addSortedRange(end + 1, end + 1);
+                break;
+            case CanonicalizeAlternatingUnaligned:
+                // Use addSortedRange since there is likely an abutting range to combine with.
+                if (!(lo & 1))
+                    addSortedRange(lo - 1, lo - 1);
+                if (end & 1)
+                    addSortedRange(end + 1, end + 1);
+                break;
+            }
+
+            if (hi == end)
+                return;
+
+            ++info;
+            lo = info->begin;
+        }
+    }
+
     void addSorted(char32_t ch)
     {
         addSorted(isLatin1(ch) ? m_matches8 : m_matches32, ch);
@@ -1157,12 +1203,12 @@ private:
         return widths;
     }
 
-    bool LEGACY_NODELETE anyCharacter()
+    NODELETE bool anyCharacter()
     {
         return m_anyCharacter;
     }
 
-    bool LEGACY_NODELETE isUnionSetOp() { return m_setOp == CharacterClassSetOp::Default || m_setOp == CharacterClassSetOp::Union; }
+    NODELETE bool isUnionSetOp() { return m_setOp == CharacterClassSetOp::Default || m_setOp == CharacterClassSetOp::Union; }
 
     bool m_isCaseInsensitive : 1;
     bool m_anyCharacter : 1;
@@ -1171,7 +1217,6 @@ private:
 
     CharacterClassSetOp m_setOp { CharacterClassSetOp::Default };
     CompileMode m_compileMode;
-    CanonicalMode m_canonicalMode;
 
     Vector<Vector<char32_t>> m_strings;
     Vector<char32_t> m_matches8;
@@ -1190,11 +1235,7 @@ static std::unique_ptr<CharacterClass> invertedCharacterClass(const CharacterCla
 template<std::unique_ptr<CharacterClass> (*create)()>
 const CharacterClass* YarrPattern::sharedCharacterClass()
 {
-    static LazyNeverDestroyed<std::unique_ptr<CharacterClass>> characterClass;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        characterClass.construct(create());
-    });
+    static NeverDestroyed<std::unique_ptr<CharacterClass>> characterClass(create());
     return characterClass->get();
 }
 
@@ -1254,12 +1295,12 @@ class YarrPatternConstructor {
             return &m_alternative->m_terms[m_termIndex];
         }
 
-        bool LEGACY_NODELETE hasNamedGroup()
+        NODELETE bool hasNamedGroup()
         {
             return !m_namedGroup.isNull();
         }
 
-        const String LEGACY_NODELETE namedGroup()
+        NODELETE const String namedGroup()
         {
             return m_namedGroup;
         }
@@ -1398,13 +1439,24 @@ public:
             return;
         }
 
-        const CanonicalizationRange* info = canonicalRangeInfoFor(ch, m_pattern.eitherUnicode() ? CanonicalMode::Unicode : CanonicalMode::UCS2);
-        if (info->type == CanonicalizeUnique) {
-            m_alternative->m_terms.append(PatternTerm(ch, m_flags, parenthesisMatchDirection()));
-            return;
+        if (m_pattern.eitherUnicode()) {
+            const CanonicalizationRange* info = unicodeCanonicalRangeInfoFor(ch);
+            if (info->type == CanonicalizeUnique) {
+                m_alternative->m_terms.append(PatternTerm(ch, m_flags, parenthesisMatchDirection()));
+                return;
+            }
+            m_currentCharacterClassConstructor->putUnicodeIgnoreCase(ch, info);
+        } else {
+            ASSERT(U_IS_BMP(ch));
+            char16_t ucs2Ch = static_cast<char16_t>(ch);
+            const CanonicalizationRange* info = ucs2CanonicalRangeInfoFor(ucs2Ch);
+            if (info->type == CanonicalizeUnique) {
+                m_alternative->m_terms.append(PatternTerm(ch, m_flags, parenthesisMatchDirection()));
+                return;
+            }
+            m_currentCharacterClassConstructor->putUCS2IgnoreCase(ucs2Ch, info);
         }
 
-        m_currentCharacterClassConstructor->putUnicodeIgnoreCase(ch, info);
         auto newCharacterClass = m_currentCharacterClassConstructor->charClass();
         m_alternative->m_terms.append(PatternTerm(newCharacterClass.get(), false, m_flags, parenthesisMatchDirection()));
         m_pattern.m_userCharacterClasses.append(WTF::move(newCharacterClass));
@@ -1466,7 +1518,7 @@ public:
         }
     }
 
-    void LEGACY_NODELETE atomCharacterClassBegin(bool invert = false)
+    NODELETE void atomCharacterClassBegin(bool invert = false)
     {
         m_invertCharacterClass = invert;
 
@@ -1519,7 +1571,7 @@ public:
         m_currentCharacterClassConstructor->atomClassStringDisjunction(utf32Strings);
     }
 
-    void LEGACY_NODELETE atomCharacterClassSetOp(CharacterClassSetOp setOp)
+    NODELETE void atomCharacterClassSetOp(CharacterClassSetOp setOp)
     {
         m_currentCharacterClassConstructor->combiningSetOp(setOp);
     }
@@ -1857,8 +1909,7 @@ public:
     // std::nullopt when one of those has to be matched, i.e. this alternative cannot match at all.
     std::optional<Vector<PatternTerm>> copyTerms(PatternAlternative* alternative, bool filterStartsWithBOL)
     {
-        Vector<PatternTerm> copiedTerms;
-        copiedTerms.reserveInitialCapacity(alternative->m_terms.size());
+        Vector<PatternTerm> copiedTerms(ReserveCapacityTag { }, alternative->m_terms.size());
         for (auto& term : alternative->m_terms) {
             if (auto copied = copyTerm(term, filterStartsWithBOL)) {
                 copiedTerms.append(WTF::move(*copied));
@@ -1982,12 +2033,12 @@ public:
         m_alternative = m_alternative->m_parent->addNewAlternative(m_pattern.m_numSubpatterns, parenthesisMatchDirection());
     }
 
-    inline bool LEGACY_NODELETE abortedDueToError() const
+    NODELETE inline bool abortedDueToError() const
     {
         return hasError(m_error);
     }
 
-    inline ErrorCode LEGACY_NODELETE abortErrorCode() const
+    NODELETE inline ErrorCode abortErrorCode() const
     {
         return m_error;
     }
@@ -2800,123 +2851,70 @@ public:
             return false;
         };
 
-        auto tryExtractSpaces = [&]() -> bool {
-            PatternDisjunction* disjunction = m_pattern.m_body;
-            auto& alternatives = disjunction->m_alternatives;
-            if (alternatives.size() != 1)
-                return false;
+        auto spacesPatternOf = [&](PatternAlternative* alternative) -> SpecificPattern {
+            auto& terms = alternative->m_terms;
+            if (terms.isEmpty())
+                return SpecificPattern::None;
 
-            auto* alternative = alternatives[0].get();
-            if (alternative->m_terms.isEmpty())
-                return false;
+            auto isSpaces = [&](const PatternTerm& term, unsigned inputPosition, QuantifierType quantityType, unsigned minCount, unsigned maxCount) {
+                return !term.invert()
+                    && term.type == PatternTerm::Type::CharacterClass
+                    && term.characterClass == m_pattern.spacesCharacterClass()
+                    && term.inputPosition == inputPosition
+                    && term.quantityType == quantityType
+                    && term.quantityMinCount == minCount
+                    && term.quantityMaxCount == maxCount;
+            };
 
-            if (m_pattern.m_containsBOL) {
-                auto& termFirst = alternative->m_terms.first();
-                if (termFirst.invert() || termFirst.type != PatternTerm::Type::AssertionBOL)
-                    return false;
-
-                if (alternative->m_terms.size() == 2) {
-                    // ^\s*
-                    auto& term1 = alternative->m_terms[1];
-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term1.inputPosition)
-                        return false;
-                    if (term1.quantityType != QuantifierType::Greedy)
-                        return false;
-                    if (term1.quantityMinCount)
-                        return false;
-                    if (term1.quantityMaxCount != quantifyInfinite)
-                        return false;
-
-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesStar;
-                    return true;
-                }
-
-                if (alternative->m_terms.size() == 3) {
-                    // ^\s+
-                    auto& term1 = alternative->m_terms[1];
-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term1.inputPosition)
-                        return false;
-                    if (term1.quantityType != QuantifierType::FixedCount)
-                        return false;
-                    if (term1.quantityMinCount != 1)
-                        return false;
-                    if (term1.quantityMaxCount != 1)
-                        return false;
-
-                    auto& term2 = alternative->m_terms[2];
-                    if (term2.invert() || term2.type != PatternTerm::Type::CharacterClass || term2.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term2.inputPosition != 1)
-                        return false;
-                    if (term2.quantityType != QuantifierType::Greedy)
-                        return false;
-                    if (term2.quantityMinCount)
-                        return false;
-                    if (term2.quantityMaxCount != quantifyInfinite)
-                        return false;
-
-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesPlus;
-                    return true;
-                }
-                return false;
+            auto& termFirst = terms.first();
+            if (!termFirst.invert() && termFirst.type == PatternTerm::Type::AssertionBOL) {
+                // ^\s*
+                if (terms.size() == 2 && isSpaces(terms[1], 0, QuantifierType::Greedy, 0, quantifyInfinite))
+                    return SpecificPattern::LeadingSpacesStar;
+                // ^\s+
+                if (terms.size() == 3 && isSpaces(terms[1], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[2], 1, QuantifierType::Greedy, 0, quantifyInfinite))
+                    return SpecificPattern::LeadingSpacesPlus;
+                return SpecificPattern::None;
             }
 
-            auto& termLast = alternative->m_terms.last();
+            auto& termLast = terms.last();
             if (termLast.invert() || termLast.type != PatternTerm::Type::AssertionEOL)
+                return SpecificPattern::None;
+            // \s*$
+            if (terms.size() == 2 && isSpaces(terms[0], 0, QuantifierType::Greedy, 0, quantifyInfinite))
+                return SpecificPattern::TrailingSpacesStar;
+            // \s+$
+            if (terms.size() == 3 && isSpaces(terms[0], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[1], 1, QuantifierType::Greedy, 0, quantifyInfinite))
+                return SpecificPattern::TrailingSpacesPlus;
+            return SpecificPattern::None;
+        };
+
+        auto tryExtractSpaces = [&] -> bool {
+            auto& alternatives = m_pattern.m_body->m_alternatives;
+            if (alternatives.size() == 1) {
+                auto specificPattern = spacesPatternOf(alternatives[0].get());
+                if (specificPattern == SpecificPattern::None)
+                    return false;
+                m_pattern.m_specificPattern = specificPattern;
+                return true;
+            }
+
+            // optimizeBOL() appends a copy of every alternative that does not start with ^, so ^\s*|\s*$
+            // arrives here as the three alternatives ^\s*, \s*$, and \s*$.
+            if (alternatives.size() != 3)
                 return false;
-
-            if (alternative->m_terms.size() == 2) {
-                // \s*$
-                auto& term0 = alternative->m_terms[0];
-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term0.inputPosition)
-                    return false;
-                if (term0.quantityType != QuantifierType::Greedy)
-                    return false;
-                if (term0.quantityMinCount)
-                    return false;
-                if (term0.quantityMaxCount != quantifyInfinite)
-                    return false;
-
-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesStar;
+            auto leading = spacesPatternOf(alternatives[0].get());
+            auto trailing = spacesPatternOf(alternatives[1].get());
+            if (spacesPatternOf(alternatives[2].get()) != trailing)
+                return false;
+            if (leading == SpecificPattern::LeadingSpacesStar && trailing == SpecificPattern::TrailingSpacesStar) {
+                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesStar;
                 return true;
             }
-
-            if (alternative->m_terms.size() == 3) {
-                // \s+$
-                auto& term0 = alternative->m_terms[0];
-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term0.inputPosition)
-                    return false;
-                if (term0.quantityType != QuantifierType::FixedCount)
-                    return false;
-                if (term0.quantityMinCount != 1)
-                    return false;
-                if (term0.quantityMaxCount != 1)
-                    return false;
-
-                auto& term1 = alternative->m_terms[1];
-                if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term1.inputPosition != 1)
-                    return false;
-                if (term1.quantityType != QuantifierType::Greedy)
-                    return false;
-                if (term1.quantityMinCount)
-                    return false;
-                if (term1.quantityMaxCount != quantifyInfinite)
-                    return false;
-
-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesPlus;
+            if (leading == SpecificPattern::LeadingSpacesPlus && trailing == SpecificPattern::TrailingSpacesPlus) {
+                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesPlus;
                 return true;
             }
-
             return false;
         };
 
@@ -3040,7 +3038,7 @@ public:
             return;
     }
 
-    ErrorCode LEGACY_NODELETE error() { return m_error; }
+    NODELETE ErrorCode error() { return m_error; }
 
 private:
     class ParenthesisContext {
@@ -3055,7 +3053,7 @@ private:
             {
             }
 
-            void LEGACY_NODELETE restore(bool& isModifier, bool& invert, MatchDirection& matchDirection, OptionSet<Flags>& flags)
+            NODELETE void restore(bool& isModifier, bool& invert, MatchDirection& matchDirection, OptionSet<Flags>& flags)
             {
                 isModifier = m_isModifier;
                 invert = m_invert;
@@ -3086,7 +3084,7 @@ private:
             m_isModifier = false;
         }
 
-        void LEGACY_NODELETE pop()
+        NODELETE void pop()
         {
             ASSERT(m_stackDepth > 0);
 
@@ -3101,17 +3099,17 @@ private:
             }
         }
 
-        void LEGACY_NODELETE setModifier(bool isMod)
+        NODELETE void setModifier(bool isMod)
         {
             m_isModifier = isMod;
         }
 
-        bool LEGACY_NODELETE isModifier() const
+        NODELETE bool isModifier() const
         {
             return m_isModifier;
         }
 
-        void LEGACY_NODELETE setInvert(bool invert)
+        NODELETE void setInvert(bool invert)
         {
             m_invert = invert;
         }
@@ -3131,12 +3129,12 @@ private:
             return m_matchDirection;
         }
 
-        void LEGACY_NODELETE setFlags(OptionSet<Flags> flags)
+        NODELETE void setFlags(OptionSet<Flags> flags)
         {
             m_flags = flags;
         }
 
-        OptionSet<Flags> LEGACY_NODELETE flags() const
+        NODELETE OptionSet<Flags> flags() const
         {
             return m_flags;
         }
@@ -3166,27 +3164,27 @@ private:
         m_parenthesisContext.push();
     }
 
-    void LEGACY_NODELETE popParenthesisContext()
+    NODELETE void popParenthesisContext()
     {
         m_parenthesisContext.pop();
     }
 
-    void LEGACY_NODELETE setParenthesisInvert(bool invert)
+    NODELETE void setParenthesisInvert(bool invert)
     {
         m_parenthesisContext.setInvert(invert);
     }
 
-    bool LEGACY_NODELETE parenthesisInvert() const
+    NODELETE bool parenthesisInvert() const
     {
         return m_parenthesisContext.invert();
     }
 
-    void LEGACY_NODELETE setParenthesisMatchDirection(MatchDirection matchDirection)
+    NODELETE void setParenthesisMatchDirection(MatchDirection matchDirection)
     {
         m_parenthesisContext.setMatchDirection(matchDirection);
     }
 
-    MatchDirection LEGACY_NODELETE parenthesisMatchDirection() const
+    NODELETE MatchDirection parenthesisMatchDirection() const
     {
         return m_parenthesisContext.matchDirection();
     }
@@ -3744,8 +3742,7 @@ CharacterClassBitTable::CharacterClassBitTable(const CharacterClass& characterCl
     while (!bits.isEmpty() && !bits.last())
         bits.removeLast();
 
-    Vector<uint64_t> uniqueWords;
-    uniqueWords.reserveInitialCapacity(bits.size());
+    Vector<uint64_t> uniqueWords(ReserveCapacityTag { }, bits.size());
     for (size_t i = 0; i < bits.size(); ++i) {
         if (!i || bits[i] != bits[i - 1])
             uniqueWords.append(bits[i]);
@@ -3951,6 +3948,6 @@ std::optional<WTF::BitSet<256>> computeFirstCharacterBitmap(StringView patternSt
     return bitmap;
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

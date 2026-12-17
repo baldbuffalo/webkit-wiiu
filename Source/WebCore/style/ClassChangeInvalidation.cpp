@@ -32,13 +32,12 @@
 #include "StyleInvalidationFunctions.h"
 #include <wtf/BitVector.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class ClassChangeType : bool { Add, Remove };
 
 struct ClassChange {
-    AtomStringImpl* className { };
+    AtomString className;
     ClassChangeType type;
 };
 
@@ -48,7 +47,7 @@ using ClassChangeVector = Vector<ClassChange, classChangeVectorInlineCapacity>;
 static ClassChangeVector collectClasses(const SpaceSplitString& classes, ClassChangeType changeType)
 {
     return WTF::map<classChangeVectorInlineCapacity>(classes, [changeType](auto& className) {
-        return ClassChange { className.impl(), changeType };
+        return ClassChange { className, changeType };
     });
 }
 
@@ -76,26 +75,61 @@ static ClassChangeVector computeClassChanges(const SpaceSplitString& oldClasses,
         }
         if (foundFromBoth)
             continue;
-        changedClasses.append({ newClass.impl(), ClassChangeType::Add });
+        changedClasses.append({ newClass, ClassChangeType::Add });
     }
     for (unsigned i = 0; i < oldSize; ++i) {
         // If the bit is not set the corresponding class has been removed.
         if (remainingClassBits.quickGet(i))
             continue;
-        changedClasses.append({ oldClasses[i].impl(), ClassChangeType::Remove });
+        changedClasses.append({ oldClasses[i], ClassChangeType::Remove });
     }
 
     return changedClasses;
+}
+
+// Class prefix selectors (".foo-*") are invalidated like class selectors for their prefix ("foo-").
+static void addClassPrefixChanges(ClassChangeVector& classChanges, const SpaceSplitString& oldClasses, const SpaceSplitString& newClasses)
+{
+    Vector<AtomStringImpl*, classChangeVectorInlineCapacity> checkedPrefixes;
+
+    auto originalClassChanges = classChanges;
+    for (auto& classChange : originalClassChanges) {
+        StringView className { classChange.className };
+        for (unsigned i = 0; i + 1 < className.length(); ++i) {
+            if (className[i] != '-' || className[i + 1] == '-')
+                continue;
+
+            // A prefix that isn't an atom can't be the value of any selector.
+            auto prefix = className.left(i + 1).toExistingAtomString();
+            if (prefix.isNull() || checkedPrefixes.contains(prefix.impl()))
+                continue;
+            checkedPrefixes.append(prefix.impl());
+
+            bool oldMatches = CSSSelector::hasClassNameMatchingPrefix(oldClasses, prefix);
+            bool newMatches = CSSSelector::hasClassNameMatchingPrefix(newClasses, prefix);
+            if (oldMatches != newMatches)
+                classChanges.append({ WTF::move(prefix), newMatches ? ClassChangeType::Add : ClassChangeType::Remove });
+        }
+    }
 }
 
 void ClassChangeInvalidation::computeInvalidation(const SpaceSplitString& oldClasses, const SpaceSplitString& newClasses)
 {
     auto classChanges = computeClassChanges(oldClasses, newClasses);
 
+    bool addedClassPrefixChanges = false;
+    auto addClassPrefixChangesIfNeeded = [&](const RuleFeatureSet& features) {
+        if (!features.hasClassPrefixRules || addedClassPrefixChanges)
+            return;
+        addedClassPrefixChanges = true;
+        addClassPrefixChanges(classChanges, oldClasses, newClasses);
+    };
+
     bool shouldInvalidateCurrent = false;
     bool mayAffectStyleInShadowTree = false;
 
     traverseRuleFeatures(m_element, [&] (const RuleFeatureSet& features, bool mayAffectShadowTree) {
+        addClassPrefixChangesIfNeeded(features);
         for (auto& classChange : classChanges) {
             if (mayAffectShadowTree && features.classRules.contains(classChange.className))
                 mayAffectStyleInShadowTree = true;
@@ -112,50 +146,16 @@ void ClassChangeInvalidation::computeInvalidation(const SpaceSplitString& oldCla
     if (shouldInvalidateCurrent)
         m_element->invalidateStyle();
 
-    auto invalidateBeforeAndAfterChange = [](const InvalidationRuleSet& ruleSet) {
-        switch (ruleSet.matchElement.relation) {
-        case MatchElement::Relation::AnySibling:
-        case MatchElement::Relation::ParentAnySibling:
-        case MatchElement::Relation::AncestorAnySibling:
-            return true;
-        case MatchElement::Relation::Subject:
-        case MatchElement::Relation::Parent:
-        case MatchElement::Relation::Ancestor:
-        case MatchElement::Relation::DirectSibling:
-        case MatchElement::Relation::IndirectSibling:
-        case MatchElement::Relation::ParentSibling:
-        case MatchElement::Relation::AncestorSibling:
-        case MatchElement::Relation::Host:
-        case MatchElement::Relation::HostChild:
-            return false;
-        }
-        ASSERT_NOT_REACHED();
-        return false;
-    };
-
-    auto invalidateBeforeChange = [&](ClassChangeType type, IsNegation isNegation, const InvalidationRuleSet& ruleSet) {
-        if (invalidateBeforeAndAfterChange(ruleSet))
-            return true;
-        return type == ClassChangeType::Remove ? isNegation == IsNegation::No : isNegation == IsNegation::Yes;
-    };
-
-    auto invalidateAfterChange = [&](ClassChangeType type, IsNegation isNegation, const InvalidationRuleSet& ruleSet) {
-        if (invalidateBeforeAndAfterChange(ruleSet))
-            return true;
-        return type == ClassChangeType::Add ? isNegation == IsNegation::No : isNegation == IsNegation::Yes;
-    };
-
     auto collect = [&](auto& ruleSets, std::optional<MatchElement::Relation> onlyRelation = { }) {
+        addClassPrefixChangesIfNeeded(ruleSets.features());
         for (auto& classChange : classChanges) {
             if (auto* invalidationRuleSets = ruleSets.classInvalidationRuleSets(classChange.className)) {
                 for (auto& invalidationRuleSet : *invalidationRuleSets) {
                     if (onlyRelation && invalidationRuleSet.matchElement.relation != onlyRelation)
                         continue;
 
-                    if (invalidateBeforeChange(classChange.type, invalidationRuleSet.isNegation, invalidationRuleSet))
-                        Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, invalidationRuleSet);
-                    if (invalidateAfterChange(classChange.type, invalidationRuleSet.isNegation, invalidationRuleSet))
-                        Invalidator::addToMatchElementRuleSets(m_afterChangeRuleSets, invalidationRuleSet);
+                    auto matchChange = classChange.type == ClassChangeType::Add ? Invalidator::MatchChange::Starts : Invalidator::MatchChange::Stops;
+                    Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, m_afterChangeRuleSets, invalidationRuleSet, matchChange);
                 }
             }
         }
@@ -164,7 +164,7 @@ void ClassChangeInvalidation::computeInvalidation(const SpaceSplitString& oldCla
     collect(m_element->styleResolver().ruleSets());
 
     if (RefPtr shadowRoot = m_element->shadowRoot())
-        collect(shadowRoot->styleScope().resolver().ruleSets(), MatchElement::Relation::Host);
+        collect(protect(shadowRoot->styleScope())->resolver().ruleSets(), MatchElement::Relation::Host);
 }
 
 void ClassChangeInvalidation::invalidateBeforeChange()
@@ -177,5 +177,4 @@ void ClassChangeInvalidation::invalidateAfterChange()
     Invalidator::invalidateWithMatchElementRuleSets(m_element, m_afterChangeRuleSets);
 }
 
-}
 }

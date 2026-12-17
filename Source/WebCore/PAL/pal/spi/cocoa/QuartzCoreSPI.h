@@ -51,6 +51,7 @@ DECLARE_SYSTEM_HEADER
 #import <QuartzCore/CALayerHost.h>
 #import <QuartzCore/CALayerPrivate.h>
 #import <QuartzCore/CAMediaTimingFunctionPrivate.h>
+#import <QuartzCore/CAPortalLayer.h>
 #import <QuartzCore/QuartzCorePrivate.h>
 
 #if PLATFORM(MAC)
@@ -124,14 +125,22 @@ typedef struct _CARenderContext CARenderContext;
 + (instancetype)groupWithCapacity:(NSUInteger)capacity;
 - (void)flush;
 - (void)flushWithTransaction;
+@property (nonatomic) BOOL updatesAsynchronously;
 @end
 
 @interface CAPresentationModifier : NSObject
 - (instancetype)initWithKeyPath:(NSString *)keyPath initialValue:(id)value additive:(BOOL)additive group:(CAPresentationModifierGroup *)group;
+@property (readonly, copy) NSString *keyPath;
 @property (strong) id value;
 @end
 
+typedef NS_OPTIONS(unsigned int, CADisableUpdateMask) {
+    kCALayerDisableUpdateSnapshot = 1U << 1,
+    kCALayerDisableUpdateCloned = 1U << 4,
+};
+
 @interface CALayer ()
+@property CADisableUpdateMask disableUpdateMask;
 - (CAContext *)context;
 - (void)setContextId:(uint32_t)contextID;
 - (CGSize)size;
@@ -139,6 +148,7 @@ typedef struct _CARenderContext CARenderContext;
 - (void)reloadValueForKeyPath:(NSString *)keyPath;
 - (void)addPresentationModifier:(CAPresentationModifier *)modifier;
 - (void)removePresentationModifier:(CAPresentationModifier *)modifier;
+@property (copy) NSArray<CAPresentationModifier *> *presentationModifiers;
 @property BOOL allowsGroupBlending;
 @property BOOL allowsHitTesting;
 @property BOOL hitTestsContentsAlphaChannel;
@@ -148,7 +158,6 @@ typedef struct _CARenderContext CARenderContext;
 @property BOOL inheritsTiming;
 @property BOOL needsLayoutOnGeometryChange;
 @property BOOL shadowPathIsBounds;
-@property BOOL continuousCorners;
 @property CGFloat contentsEDRStrength;
 #if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
 @property (getter=isSeparated) BOOL separated;
@@ -220,6 +229,8 @@ typedef enum {
 
 @interface CAPortalLayer : CALayer
 @property (weak) CALayer *sourceLayer;
+@property BOOL hidesSourceLayer;
+@property BOOL matchesOpacity;
 @property BOOL matchesPosition;
 @property BOOL matchesTransform;
 @end
@@ -310,44 +321,12 @@ WTF_EXTERN_C_END
 #endif // !__has_feature(modules)
 
 extern NSString * const kCAFilterColorInvert;
-extern NSString * const kCAFilterColorMatrix;
-extern NSString * const kCAFilterColorMonochrome;
-extern NSString * const kCAFilterColorHueRotate;
-extern NSString * const kCAFilterColorSaturate;
-extern NSString * const kCAFilterGaussianBlur;
-extern NSString * const kCAFilterPlusD;
-extern NSString * const kCAFilterPlusL;
-extern NSString * const kCAFilterVibrantColorMatrix;
 
 extern NSString * const kCAFilterNormalBlendMode;
-extern NSString * const kCAFilterMultiplyBlendMode;
-extern NSString * const kCAFilterScreenBlendMode;
-extern NSString * const kCAFilterOverlayBlendMode;
-extern NSString * const kCAFilterDarkenBlendMode;
-extern NSString * const kCAFilterLightenBlendMode;
-extern NSString * const kCAFilterColorDodgeBlendMode;
-extern NSString * const kCAFilterColorBurnBlendMode;
-extern NSString * const kCAFilterSoftLightBlendMode;
-extern NSString * const kCAFilterHardLightBlendMode;
-extern NSString * const kCAFilterDifferenceBlendMode;
-extern NSString * const kCAFilterExclusionBlendMode;
-extern NSString * const kCAFilterHueBlendMode;
-extern NSString * const kCAFilterSaturationBlendMode;
-extern NSString * const kCAFilterColorBlendMode;
-extern NSString * const kCAFilterLuminosityBlendMode;
-
-extern NSString * const kCAFilterInputColorMatrix;
 
 extern NSString * const kCAContextCIFilterBehavior;
 extern NSString * const kCAContextDisplayName;
-extern NSString * const kCAContextDisplayId;
-extern NSString * const kCAContextIgnoresHitTest;
 extern NSString * const kCAContextPortNumber;
-
-#if PLATFORM(IOS_FAMILY)
-extern NSString * const kCAContextSecure;
-extern NSString * const kCAContentsFormatRGBA10XR;
-#endif
 
 extern NSString * const kCAContentsFormatRGBA16Float;
 

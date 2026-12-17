@@ -30,6 +30,9 @@
 #include "BackgroundProcessResponsivenessTimer.h"
 #include "EnhancedSecurity.h"
 #include "GPUProcessConnectionIdentifier.h"
+#if ENABLE(GPU_PROCESS)
+#include "GPUProcessProxy.h"
+#endif
 #include "LoadedWebArchive.h"
 #include "MessageReceiverMap.h"
 #include "NetworkProcessProxy.h"
@@ -49,6 +52,7 @@
 #include "WebPageProxyIdentifier.h"
 #include "WebPermissionControllerProxy.h"
 #include "WebProcessCreationParameters.h"
+#include <WebCore/CertificateInfo.h>
 #include <WebCore/CrossOriginMode.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/MediaProducer.h>
@@ -159,9 +163,11 @@ class WebProcessPool;
 class WebUserContentControllerProxy;
 class WebsiteDataStore;
 
+struct BidiPreloadScripts;
 struct CoreIPCAuditToken;
 struct GPUProcessConnectionParameters;
 struct ModelProcessConnectionParameters;
+struct PageProcessTermination;
 struct ScriptMessageHandlerIdentifierType;
 struct UserContentControllerIdentifierType;
 struct UserMessage;
@@ -173,6 +179,7 @@ struct WebsiteData;
 enum class ProcessTerminationReason : uint8_t;
 enum class ProcessThrottleState : uint8_t;
 enum class RemoteWorkerType : uint8_t;
+enum class SelectionInSnapshot : bool;
 enum class WebsiteDataType : uint32_t;
 
 #if ENABLE(MEDIA_STREAM)
@@ -194,6 +201,7 @@ enum WebProcessWithMediaStreamingCounterType { };
 using WebProcessWithMediaStreamingCounter = RefCounter<WebProcessWithMediaStreamingCounterType>;
 using WebProcessWithMediaStreamingToken = WebProcessWithMediaStreamingCounter::Token;
 enum class CheckBackForwardList : bool { No, Yes };
+enum class LockdownMode : bool { Disabled, Enabled };
 
 class WebProcessProxy final : public AuxiliaryProcessProxy {
     WTF_MAKE_TZONE_ALLOCATED(WebProcessProxy);
@@ -206,7 +214,7 @@ public:
     enum class IsPrewarmed : bool { No, Yes };
 
     enum class ShouldLaunchProcess : bool { No, Yes };
-    enum class LockdownMode : bool { Disabled, Enabled };
+    using LockdownMode = WebKit::LockdownMode;
     enum class EnableWebAssemblyDebugger : bool { No, Yes };
     enum class CreateSandboxExtensionForNetworkingProcess : bool { No, Yes };
 
@@ -224,8 +232,10 @@ public:
     ~WebProcessProxy();
 
     static void forWebPagesWithOrigin(PAL::SessionID, const WebCore::SecurityOriginData&, NOESCAPE const Function<void(WebPageProxy&)>&);
-    void addAllowedFirstPartyForCookies(const WebCore::RegistrableDomain&, LoadedWebArchive);
-    const std::pair<LoadedWebArchive, HashSet<WebCore::RegistrableDomain>>& allowedFirstPartiesForCookiesData() const { return m_allowedFirstPartiesForCookies; }
+    void addAllowedFirstPartyForCookies(const WebCore::Site&, LoadedWebArchive);
+    const std::pair<LoadedWebArchive, HashSet<WebCore::Site>>& allowedFirstPartiesForCookiesData() const LIFETIME_BOUND { return m_allowedFirstPartiesForCookies; }
+    bool hasCommittedWebArchive() const { return m_hasCommittedWebArchive; }
+    void setHasCommittedWebArchive() { m_hasCommittedWebArchive = true; }
 
     void initializeWebProcess(WebProcessCreationParameters&&);
 
@@ -270,18 +280,22 @@ public:
     void setIsInProcessCache(bool, WillShutDown = WillShutDown::No);
     bool isInProcessCache() const { return m_isInProcessCache; }
 
+    WebCore::CertificateInfo certificateInfoForHostAndPort(const String&) const;
+    void setCertificateInfoForHostAndPort(String&&, WebCore::CertificateInfo&&);
+
     void enableRemoteWorkers(RemoteWorkerType, const WebUserContentControllerProxy&);
     void disableRemoteWorkers(OptionSet<RemoteWorkerType>);
 
     WebsiteDataStore* websiteDataStore() const { ASSERT(m_websiteDataStore); return m_websiteDataStore.get(); }
+    bool hasWebsiteDataStore() const { return !!m_websiteDataStore; }
     void setWebsiteDataStore(WebsiteDataStore&);
     
-    PAL::SessionID LEGACY_NODELETE sessionID() const;
+    NODELETE PAL::SessionID sessionID() const;
 
     static unsigned runningProcessCount();
     static bool isNearingProcessCountLimit();
     static bool hasReachedProcessCountLimit();
-    static void LEGACY_NODELETE setProcessCountLimit(unsigned);
+    NODELETE static void setProcessCountLimit(unsigned);
 
     static void reclaimProcessesIfNeeded();
     static void scheduleReclaimProcessesIfNeeded();
@@ -289,9 +303,9 @@ public:
     static RefPtr<WebProcessProxy> processForIdentifier(WebCore::ProcessIdentifier);
     static Ref<WebProcessProxy> fromConnection(const IPC::Connection&);
     static Vector<Ref<WebProcessProxy>> allProcesses();
-    static WebPageProxy* LEGACY_NODELETE webPage(WebPageProxyIdentifier);
-    static WebPageProxy* LEGACY_NODELETE webPage(WebCore::PageIdentifier);
-    static WebPageProxy* LEGACY_NODELETE audioCapturingWebPage();
+    NODELETE static WebPageProxy* webPage(WebPageProxyIdentifier);
+    NODELETE static WebPageProxy* webPage(WebCore::PageIdentifier);
+    NODELETE static WebPageProxy* audioCapturingWebPage();
 #if ENABLE(WEBXR)
     static WebPageProxy* webPageWithActiveXRSession();
 #endif
@@ -306,11 +320,17 @@ public:
     void sendPageCloseMessage(std::optional<WebPageProxyIdentifier>, WebCore::PageIdentifier, CompletionHandler<void()>&& = [] { });
     void addPagePendingClose(WebPageProxyIdentifier);
     void removePagePendingClose(WebPageProxyIdentifier);
+    bool isPagePendingClose(WebPageProxyIdentifier pageID) const { return m_pagesPendingClose.contains(pageID); }
 
     void addProvisionalPageProxy(ProvisionalPageProxy&);
     void removeProvisionalPageProxy(ProvisionalPageProxy&);
     void addRemotePageProxy(RemotePageProxy&);
     void removeRemotePageProxy(RemotePageProxy&);
+    void forEachWebPage(NOESCAPE const Function<void(WebPageProxy&, WebCore::PageIdentifier)>&);
+
+#if ENABLE(WEBDRIVER_BIDI)
+    void setBidiPreloadScripts(WebCore::PageIdentifier, const BidiPreloadScripts&, CompletionHandler<void()>&&);
+#endif
 
     Vector<Ref<WebPageProxy>> pages() const;
     Vector<Ref<WebPageProxy>> mainPages() const;
@@ -326,19 +346,28 @@ public:
     unsigned remotePageCount() const;
 
     void activePagesDomainsForTesting(CompletionHandler<void(Vector<String>&&)>&&); // This is what is reported to ActivityMonitor.
+    void unhandledMessagesForTesting(CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&&);
 
 #if ENABLE(NOTIFY_BLOCKING)
     void getNotifyStateForTesting(const String&, CompletionHandler<void(std::optional<uint64_t>)>&&);
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    void flushScriptSourceProfilerForTesting(CompletionHandler<void()>&&);
 #endif
 
     bool isRunningServiceWorkers() const { return !!m_serviceWorkerInformation; }
     bool isStandaloneServiceWorkerProcess() const { return isRunningServiceWorkers() && !pageCount(); }
     bool isRunningSharedWorkers() const { return !!m_sharedWorkerInformation; }
     bool isStandaloneSharedWorkerProcess() const { return isRunningSharedWorkers() && !pageCount(); }
+    bool hasSharedWorkerClientProcessWithPages() const;
     bool isRunningWorkers() const { return m_sharedWorkerInformation || m_serviceWorkerInformation; }
     std::optional<WebPageProxyIdentifier> remoteWorkerPageProxyID(RemoteWorkerType) const;
 
-    bool LEGACY_NODELETE isDummyProcessProxy() const;
+    NODELETE bool isDummyProcessProxy() const;
+
+    bool isPrintProcess() const { return m_isPrintProcess; }
+    void setIsPrintProcess() { m_isPrintProcess = true; }
 
     void didCreateWebPageInProcess(WebCore::PageIdentifier);
 
@@ -357,7 +386,7 @@ public:
 
     void consumeIfNotVerifiablyFromUIProcess(WebCore::PageIdentifier, API::UserInitiatedAction&, std::optional<WTF::UUID>);
 
-    bool LEGACY_NODELETE isResponsive() const;
+    NODELETE bool isResponsive() const;
 
     VisibleWebPageToken visiblePageToken() const;
 
@@ -400,10 +429,13 @@ public:
     void didPostMessage(WebPageProxyIdentifier, UserContentControllerIdentifier, FrameInfoData&&, ScriptMessageHandlerIdentifier, JavaScriptEvaluationResult&&, CompletionHandler<void(std::expected<WebKit::JavaScriptEvaluationResult, String>&&)>&&);
     void didPostLegacySynchronousMessage(WebPageProxyIdentifier, UserContentControllerIdentifier, FrameInfoData&&, ScriptMessageHandlerIdentifier, JavaScriptEvaluationResult&&, CompletionHandler<void(std::expected<JavaScriptEvaluationResult, String>&&)>&&);
 
+    void ensureMediaKeysStorageDirectory(WebCore::FrameIdentifier);
+
     void enableSuddenTermination();
     void disableSuddenTermination();
     bool isSuddenTerminationEnabled() { return !m_numberOfTimesSuddenTerminationWasDisabled; }
 
+    bool detectAndHandleTermination();
     void requestTermination(ProcessTerminationReason, std::optional<IPC::MessageName> invalidMessageName = std::nullopt);
 
     RefPtr<API::Object> transformHandlesToObjects(API::Object*);
@@ -452,7 +484,8 @@ public:
     void cacheMediaSourceTypeSupported(const String& type, bool isSupported);
 
     void setTaskNamePort(MachSendRight&&);
-    const MachSendRight& taskNamePort() const { return m_taskNamePort; }
+    const MachSendRight& taskNamePort() const LIFETIME_BOUND { return m_taskNamePort; }
+    void processIsReadyToExit();
 #endif
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(UIPROCESS_PERIODIC_MEMORY_MONITOR)
@@ -476,6 +509,10 @@ public:
     enum ShutdownPreventingScopeType { };
     using ShutdownPreventingScopeCounter = RefCounter<ShutdownPreventingScopeType>;
     ShutdownPreventingScopeCounter::Token shutdownPreventingScope() { return m_shutdownPreventingScopeCounter.count(); }
+#if ENABLE(GPU_PROCESS)
+    void didCreateGPUProcessConnection();
+    static void setGPUProcessShutdownPreventingScopeTimeoutForTesting(Seconds);
+#endif
 
     void didStartProvisionalLoadForMainFrame(const URL&);
     void didCommitMainFrameLoad(const URL&);
@@ -485,6 +522,7 @@ public:
     void sendPrepareToSuspend(IsSuspensionImminent, double remainingRunTime, CompletionHandler<void()>&&) final;
     void sendProcessDidResume(ResumeReason) final;
     void didChangeThrottleState(ProcessThrottleState) final;
+    void didInvalidateAllActivities() final;
     void prepareToDropLastAssertion(CompletionHandler<void()>&&) final;
     void didDropLastAssertion() final;
 
@@ -528,7 +566,9 @@ public:
     static void resetAccessibilityModeForTesting();
 
     void updateAudibleMediaAssertions();
+    void updateNearSuspendedAssertionPolicy();
     void updateMediaStreamingActivity();
+    bool hasAudibleMediaActivityForTesting() const { return !!m_audibleMediaActivity; }
 
     void setRemoteWorkerUserAgent(const String&);
     void updateRemoteWorkerPreferencesStore(const WebPreferencesStore&);
@@ -537,8 +577,8 @@ public:
     void unregisterRemoteWorkerClientProcess(RemoteWorkerType, WebProcessProxy&);
     void updateRemoteWorkerProcessAssertion(RemoteWorkerType);
     bool hasServiceWorkerPageProxy(WebPageProxyIdentifier pageProxyID) { return m_serviceWorkerInformation && m_serviceWorkerInformation->remoteWorkerPageProxyID == pageProxyID; }
-    bool LEGACY_NODELETE hasServiceWorkerForegroundActivityForTesting() const;
-    bool LEGACY_NODELETE hasServiceWorkerBackgroundActivityForTesting() const;
+    NODELETE bool hasServiceWorkerForegroundActivityForTesting() const;
+    NODELETE bool hasServiceWorkerBackgroundActivityForTesting() const;
     void startServiceWorkerBackgroundProcessing();
     void endServiceWorkerBackgroundProcessing();
     void setThrottleStateForTesting(ProcessThrottleState);
@@ -601,7 +641,7 @@ public:
     void setCaptionDisplayMode(WebCore::CaptionUserPreferences::CaptionDisplayMode);
     void setCaptionLanguage(const String&);
 #endif
-    void getNotifications(const URL&, const String&, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
+    void getNotifications(IPC::Untrusted<URL>&&, const String&, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
     void serializeAndWrapCryptoKey(WebCore::CryptoKeyData&&, CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&&);
     void unwrapCryptoKey(WebCore::WrappedCryptoKey&&, CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&&);
 
@@ -627,15 +667,15 @@ public:
     void hardwareConsoleStateChanged();
 #endif
 
-    const WeakHashSet<WebProcessProxy>* LEGACY_NODELETE serviceWorkerClientProcesses() const LIFETIME_BOUND;
-    const WeakHashSet<WebProcessProxy>* LEGACY_NODELETE sharedWorkerClientProcesses() const LIFETIME_BOUND;
+    NODELETE const WeakHashSet<WebProcessProxy>* serviceWorkerClientProcesses() const LIFETIME_BOUND;
+    NODELETE const WeakHashSet<WebProcessProxy>* sharedWorkerClientProcesses() const LIFETIME_BOUND;
 
     static void permissionChanged(WebCore::PermissionName, const WebCore::SecurityOriginData&);
     void processPermissionChanged(WebCore::PermissionName, const WebCore::SecurityOriginData&);
 
     Logger& logger();
 
-    void LEGACY_NODELETE resetState();
+    NODELETE void resetState();
 
     ProcessThrottleState throttleStateForStatistics() const { return m_throttleStateForStatistics; }
     Seconds totalForegroundTime() const;
@@ -673,10 +713,10 @@ public:
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
     void createWasmDebuggerTarget();
     void destroyWasmDebuggerTarget();
-    void LEGACY_NODELETE connectWasmDebuggerTarget(bool isAutomaticConnection, bool immediatelyPause);
-    void LEGACY_NODELETE disconnectWasmDebuggerTarget();
+    NODELETE void connectWasmDebuggerTarget(bool isAutomaticConnection, bool immediatelyPause);
+    NODELETE void disconnectWasmDebuggerTarget();
     void dispatchWasmDebuggerMessage(const String& message);
-    void LEGACY_NODELETE setWasmDebuggerTargetIndicating(bool);
+    NODELETE void setWasmDebuggerTargetIndicating(bool);
 
     void sendWasmDebuggerResponse(const String& response);
     void updateWasmDebuggerTarget();
@@ -744,7 +784,6 @@ private:
     bool isJITEnabled() const final;
     bool shouldEnableLockdownMode() const final { return m_lockdownMode == LockdownMode::Enabled; }
     bool shouldEnableEnhancedSecurity() const final { return isEnhancedSecurityEnabledForState(m_enhancedSecurity); }
-    bool shouldDisableJITCage() const final;
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
     RefPtr<XPCEventHandler> xpcEventHandler() const final;
     void didReceiveLogsDuringLaunchForTesting() final;
@@ -756,8 +795,8 @@ private:
     void wrapCryptoKey(Vector<uint8_t>&&, CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&&);
 
     using WebProcessProxyMap = HashMap<WebCore::ProcessIdentifier, CheckedRef<WebProcessProxy>>;
-    static WebProcessProxyMap& LEGACY_NODELETE allProcessMap();
-    static WebPageProxyMap& LEGACY_NODELETE globalPageMap();
+    NODELETE static WebProcessProxyMap& allProcessMap();
+    NODELETE static WebPageProxyMap& globalPageMap();
     static Vector<Ref<WebPageProxy>> globalPages();
 
     void initializePreferencesForGPUAndNetworkProcesses(const WebPageProxy&);
@@ -771,7 +810,7 @@ private:
     static void registerNotifyObservers();
 #endif
 
-    ProcessTerminationReason LEGACY_NODELETE terminationReason() const;
+    NODELETE ProcessTerminationReason terminationReason() const;
 
     // IPC message handlers.
     void didDestroyUserGestureToken(WebCore::PageIdentifier, WebCore::UserGestureTokenIdentifier);
@@ -784,7 +823,7 @@ private:
 #if ENABLE(GPU_PROCESS)
     void createGPUProcessConnection(GPUProcessConnectionIdentifier, IPC::Connection::Handle&&);
     void gpuProcessConnectionDidBecomeUnresponsive(GPUProcessConnectionIdentifier);
-    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect&, RemoteSnapshotIdentifier, WebCore::RenderingMode);
+    void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier, WebCore::RenderingMode, const WebCore::FloatSize& scale, SelectionInSnapshot);
 #endif
 
 #if HAVE(IOSURFACE)
@@ -805,6 +844,7 @@ private:
     void updateBackgroundResponsivenessTimer();
 
     void processDidTerminateOrFailedToLaunch(ProcessTerminationReason);
+    Vector<PageProcessTermination> classifyAffectedPagesUponTermination() const;
 
     void didStartRunningProcess();
     void didStopRunningProcess();
@@ -826,7 +866,6 @@ private:
 
     void didCollectPrewarmInformation(IPC::Untrusted<WebCore::RegistrableDomain>&&, const WebCore::PrewarmInformation&);
 
-    void didCompleteAutofill(IPC::Untrusted<WebCore::Site>&&);
     void didObserveFirstPartyUserGesture(IPC::Untrusted<WebCore::Site>&&);
 
     void logDiagnosticMessageForResourceLimitTermination(const String& limitKey);
@@ -846,11 +885,7 @@ private:
     void systemBeep();
     
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-    void isAXAuthenticated(CoreIPCAuditToken&&, CompletionHandler<void(bool)>&&);
-#endif
-
-#if PLATFORM(COCOA)
-    bool LEGACY_NODELETE messageSourceIsValidWebContentProcess();
+    void requestAXAuthenticationDecision(CoreIPCAuditToken&&, CompletionHandler<void(uint32_t)>&&);
 #endif
 
     bool shouldTakeNearSuspendedAssertion() const;
@@ -861,46 +896,16 @@ private:
     void sharedPreferencesDidChange();
 
 #if ENABLE(REMOTE_INSPECTOR) && PLATFORM(COCOA)
-    void createServiceWorkerDebuggable(WebCore::ServiceWorkerIdentifier, URL&&, WebCore::ServiceWorkerIsInspectable, CompletionHandler<void(bool shouldWaitForAutoInspection)>&&);
+    void createServiceWorkerDebuggable(WebCore::ServiceWorkerIdentifier, IPC::Untrusted<URL>&&, WebCore::ServiceWorkerIsInspectable, CompletionHandler<void(bool shouldWaitForAutoInspection)>&&);
     void deleteServiceWorkerDebuggable(WebCore::ServiceWorkerIdentifier);
     void sendMessageToInspector(WebCore::ServiceWorkerIdentifier, String&& message);
 #endif
 
-    enum class IsWeak : bool { No, Yes };
-    template<typename T> class WeakOrStrongPtr {
-    public:
-        WeakOrStrongPtr(T& object, IsWeak isWeak)
-            : m_isWeak(isWeak)
-            , m_weakObject(object)
-        {
-            updateStrongReference();
-        }
-
-        void setIsWeak(IsWeak isWeak)
-        {
-            m_isWeak = isWeak;
-            updateStrongReference();
-        }
-
-        T* get() const { return m_weakObject.get(); }
-        T* operator->() const { return m_weakObject.get(); }
-        T& operator*() const { return *m_weakObject; }
-        explicit operator bool() const { return !!m_weakObject; }
-
-    private:
-        void updateStrongReference()
-        {
-            m_strongObject = m_isWeak == IsWeak::Yes ? nullptr : m_weakObject.get();
-        }
-
-        IsWeak m_isWeak;
-        WeakPtr<T> m_weakObject;
-        RefPtr<T> m_strongObject;
-    };
-
     const UniqueRef<BackgroundProcessResponsivenessTimer> m_backgroundResponsivenessTimer;
     
-    WeakOrStrongPtr<WebProcessPool> m_processPool; // Pre-warmed and cached processes do not hold a strong reference to their pool.
+    const WeakPtr<WebProcessPool> m_processPool;
+    // Keeps m_processPool alive. Null for pre-warmed and cached processes, since they must not keep their pool alive.
+    RefPtr<WebProcessPool> m_processPoolKeepAlive;
 
     bool m_mayHaveUniversalFileReadSandboxExtension { false }; // True if a read extension for "/" was ever granted - we don't track whether WebProcess still has it.
     HashSet<String> m_localPathsWithAssumedReadAccess;
@@ -937,6 +942,7 @@ private:
 #if PLATFORM(COCOA)
     bool m_hasSentMessageToUnblockAccessibilityServer { false };
 #endif
+    bool m_hasPendingActivityLoss { false };
 
     std::expected<WebCore::Site, SiteState> m_site { std::unexpected<SiteState> { SiteState::NotYetSpecified } };
     HashSet<WebCore::Site> m_committedSites;
@@ -946,8 +952,9 @@ private:
     // and for remote-worker processes, and it can move to MultipleSites.
     enum class HostedSiteTracking : uint8_t { NotStarted, Recorded, AnySite };
     HostedSiteTracking m_hostedSiteTracking { HostedSiteTracking::NotStarted };
-    std::pair<LoadedWebArchive, HashSet<WebCore::RegistrableDomain>> m_allowedFirstPartiesForCookies { LoadedWebArchive::No, { } };
+    std::pair<LoadedWebArchive, HashSet<WebCore::Site>> m_allowedFirstPartiesForCookies { LoadedWebArchive::No, { } };
     bool m_isInProcessCache { false };
+    HashMap<String, WebCore::CertificateInfo> m_hostAndPortToCertificateInfo;
     bool m_isEligibleForWebProcessCache { true };
     std::optional<WebCore::SecurityOriginData> m_coopCacheOrigin;
     bool m_isCOOPCacheOriginUnconfirmed { false };
@@ -967,7 +974,9 @@ private:
 
     bool m_hasCommittedAnyProvisionalLoads { false };
     bool m_hasCommittedAnyMeaningfulProvisionalLoads { false }; // True if the process has committed a provisional load to a URL that was not about:*.
+    bool m_hasCommittedWebArchive { false };
     bool m_isPrewarmed;
+    bool m_isPrintProcess { false };
     LockdownMode m_lockdownMode { LockdownMode::Disabled };
     EnhancedSecurity m_enhancedSecurity { EnhancedSecurity::Disabled };
     const ProcessCrossOriginIsolation m_crossOriginIsolation;
@@ -992,6 +1001,7 @@ private:
         RemoteWorkerInitializationData initializationData;
         RefPtr<ProcessThrottler::Activity> activity;
         WeakHashSet<WebProcessProxy> clientProcesses;
+        bool didRequestContext { false };
     };
     std::optional<RemoteWorkerInformation> m_serviceWorkerInformation;
     std::optional<RemoteWorkerInformation> m_sharedWorkerInformation;
@@ -1006,6 +1016,12 @@ private:
     std::optional<WebProcessWithMediaStreamingToken> m_mediaStreamingActivity;
 
     ShutdownPreventingScopeCounter m_shutdownPreventingScopeCounter;
+#if ENABLE(GPU_PROCESS)
+    void preventGPUProcessShutdownUntilConnection();
+    void clearGPUProcessShutdownPreventingScope();
+    GPUProcessProxy::ShutdownPreventingScopeCounter::Token m_gpuProcessShutdownPreventingScope;
+    RunLoop::Timer m_gpuProcessShutdownPreventingScopeTimer;
+#endif
 
 #if ENABLE(IPC_TESTING_API)
     bool m_ignoreInvalidMessageForTesting { false };

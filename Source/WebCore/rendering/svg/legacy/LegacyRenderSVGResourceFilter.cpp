@@ -37,6 +37,7 @@
 #include "SVGElementTypeHelpers.h"
 #include "SVGRenderingContext.h"
 #include "Settings.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -45,7 +46,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FilterData);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGResourceFilter);
 
-LegacyRenderSVGResourceFilter::LegacyRenderSVGResourceFilter(SVGFilterElement& element, Style::ComputedStyle&& style)
+LegacyRenderSVGResourceFilter::LegacyRenderSVGResourceFilter(SVGFilterElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : LegacyRenderSVGResourceContainer(Type::LegacySVGResourceFilter, element, WTF::move(style))
 {
 }
@@ -81,13 +82,18 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
 
     LOG(Filters, "LegacyRenderSVGResourceFilter %p applyResource renderer %p", this, &renderer);
 
-    if (auto it = m_rendererFilterDataMap.find(renderer); it != m_rendererFilterDataMap.end()) {
-        FilterData* filterData = it->value.get();
+    bool isNewEntry = false;
+    auto* filterData = m_rendererFilterDataMap.ensure(renderer, [&] {
+        isNewEntry = true;
+        return makeUnique<FilterData>();
+    }).iterator->value.get();
+
+    if (!isNewEntry) {
         if (filterData->state == FilterData::PaintingSource || filterData->state == FilterData::Applying) {
             filterData->state = FilterData::CycleDetected;
             return { }; // Already built, or we're in a cycle, or we're marked for removal. Regardless, just do nothing more now.
         }
-        
+
         ASSERT(filterData->targetSwitcher);
         if (filterData->targetSwitcher->hasSourceImage())
             return { };
@@ -95,9 +101,6 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
         filterData->targetSwitcher->beginDrawSourceImage(*context);
         return { ApplyResult::ResourceApplied };
     }
-
-    auto addResult = m_rendererFilterDataMap.set(renderer, makeUnique<FilterData>());
-    auto filterData = addResult.iterator->value.get();
 
     Ref filterElement = this->filterElement();
     RefPtr contextElement = dynamicDowncast<SVGElement>(renderer.element());
@@ -117,7 +120,7 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
     }
 
     // Eliminate shear of the absolute transformation matrix, to be able to produce unsheared tile images for feTile.
-    FloatSize filterScale(absoluteTransform.xScale(), absoluteTransform.yScale());
+    FloatSize filterScale = FloatSize(absoluteTransform.xScale(), absoluteTransform.yScale()).expandedTo(context->scaleFactor());
 
     // Determine absolute boundaries of the filter and the drawing region.
     filterData->sourceImageRect = renderer.strokeBoundingBox();
@@ -126,13 +129,14 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
     // Determine scale factor for filter. The size of intermediate ImageBuffers shouldn't be bigger than kMaxFilterSize.
     ImageBuffer::sizeNeedsClamping(filterData->sourceImageRect.size(), filterScale);
 
-    auto preferredFilterModes = protect(renderer.page())->preferredFilterRenderingModes(*context);
-    auto renderingOptions(protect(renderer.settings())->showDebugBorders() ? std::make_optional(FilterRenderingOption::ShowDebugOverlay) : std::nullopt);
+    auto preferredFilterModes = protect(renderer.page())->preferredFilterRenderingModes(*context, IsRenderingSVGFilter::Yes);
+    auto renderingOptions(renderer.settings().showDebugBorders() ? std::make_optional(FilterRenderingOption::ShowDebugOverlay) : std::nullopt);
 
     // Create the SVGFilterRenderer object.
-    filterData->filter = SVGFilterRenderer::create(contextElement.get(), filterElement, {
+    filterData->filter = SVGFilterRenderer::create(contextElement.get(), filterElement, FilterGeometry {
         .referenceBox = targetBoundingBox,
         .filterRegion = filterRegion,
+        .userSpaceOffset = { },
         .scale = filterScale,
     }, preferredFilterModes, renderingOptions, *context, RenderingResourceIdentifier::generate());
 
@@ -141,7 +145,7 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
         return { };
     }
 
-    filterData->filter->clampFilterRegionIfNeeded();
+    protect(filterData->filter)->clampFilterRegionIfNeeded();
 
 #if USE(CAIRO)
     auto colorSpace = ColorSpace::SRGB();
@@ -158,21 +162,18 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
         m_rendererFilterDataMap.remove(renderer);
         return { };
     }
-    
-    // If the sourceImageRect is empty, we have something like <g filter=".."/>.
-    // Even if the target objectBoundingBox() is empty, we still have to draw the last effect result image in postApplyResource.
-    if (filterData->sourceImageRect.isEmpty()) {
-        ASSERT(m_rendererFilterDataMap.contains(renderer));
-        filterData->savedContext = context;
-        return { };
-    }
-
-    filterData->targetSwitcher->beginDrawSourceImage(*context);
-
-    filterData->savedContext = context;
-    context = filterData->targetSwitcher->drawingContext(*context);
 
     ASSERT(m_rendererFilterDataMap.contains(renderer));
+
+    filterData->targetSwitcher->beginDrawSourceImage(*context);
+    filterData->savedContext = context;
+
+    // If the sourceImageRect is empty, we have something like <g filter=".."/>.
+    // Even if the target objectBoundingBox() is empty, we still have to draw the last effect result image in postApplyResource.
+    if (filterData->sourceImageRect.isEmpty())
+        return { };
+
+    context = filterData->targetSwitcher->drawingContext(*context);
     return { ApplyResult::ResourceApplied };
 }
 
@@ -242,13 +243,13 @@ void LegacyRenderSVGResourceFilter::markFilterForRepaint(FilterEffect& effect)
 {
     LOG(Filters, "LegacyRenderSVGResourceFilter %p markFilterForRepaint effect %p", this, &effect);
 
-    for (const auto& objectFilterDataPair : m_rendererFilterDataMap) {
+    for (const auto& objectFilterDataPair : borrow(m_rendererFilterDataMap)) {
         const auto& filterData = objectFilterDataPair.value;
         if (filterData->state != FilterData::Built)
             continue;
 
         // Repaint the image on the screen.
-        markClientForInvalidation(objectFilterDataPair.key, RepaintInvalidation);
+        markClientForInvalidation(protect(objectFilterDataPair.key.get()), RepaintInvalidation);
 
         protect(filterData->filter)->clearEffectResult(effect);
     }

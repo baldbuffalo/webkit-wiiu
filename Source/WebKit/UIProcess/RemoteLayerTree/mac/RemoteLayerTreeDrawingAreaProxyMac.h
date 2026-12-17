@@ -55,7 +55,7 @@ public:
     DisplayLink& displayLink();
     DisplayLink* existingDisplayLink();
 
-    void LEGACY_NODELETE updateZoomTransactionID();
+    NODELETE void updateZoomTransactionID();
     std::optional<WebCore::PlatformLayerIdentifier> pageScalingLayerID() { return m_pageScalingLayerID.asOptional(); }
     std::optional<WebCore::PlatformLayerIdentifier> pageScrollingLayerID() { return m_pageScrollingLayerID.asOptional(); }
     std::optional<WebCore::PlatformLayerIdentifier> scrolledContentsLayerID() const { return m_scrolledContentsLayerID.asOptional(); }
@@ -68,7 +68,7 @@ private:
     RemoteLayerTreeDrawingAreaProxyMac(WebPageProxy&, WebProcessProxy&);
 
     WebCore::DelegatedScrollingMode delegatedScrollingMode() const override;
-    std::unique_ptr<RemoteScrollingCoordinatorProxy> createScrollingCoordinatorProxy() const override;
+    Ref<RemoteScrollingCoordinatorProxy> createScrollingCoordinatorProxy() const override;
 
     bool isRemoteLayerTreeDrawingAreaProxyMac() const override { return true; }
 
@@ -76,9 +76,11 @@ private:
 
     void didCommitLayerTree(IPC::Connection&, const RemoteLayerTreeTransaction&, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>&, const TransactionID&) override;
 
+    void willAdjustTransientZoomForGesture() override;
     void adjustTransientZoom(double, WebCore::FloatPoint originInLayerForPageScale, WebCore::FloatPoint originInVisibleRect) override;
     void commitTransientZoom(double, WebCore::FloatPoint, std::optional<WebCore::FloatPoint>) override;
-    std::optional<double> committedTransientZoomScale() const override { return m_committedTransientZoomScale; }
+    std::optional<double> committedTransientZoomScale() const override { return usesDelegatedPageScaling() ? m_delegatedZoomCommittedScale : m_committedTransientZoomScale; }
+    void pageScaleWillChangeOutsideOfZoomGesture() final;
 
     void sendCommitTransientZoom(double, WebCore::FloatPoint, std::optional<WebCore::ScrollingNodeID>);
 
@@ -96,7 +98,21 @@ private:
     // anchored by the scroll position instead.
     void applyDelegatedZoomToLayer(double scale, WebCore::FloatPoint originInVisibleRect);
     void animateDelegatedZoomSnapBack(double fromScale, WebCore::FloatPoint fromLayerPosition, double toScale, WebCore::FloatPoint originInVisibleRect);
+    void didFinishDelegatedZoomSnapBack();
     bool hasDelegatedZoomSnapAnimation() const;
+    void endDelegatedZoomSnapBack(double scaleToApply);
+    void constrainDelegatedScrollPositionToViewSize();
+    std::optional<WebCore::FloatPoint> unconstrainedScrollPositionAnchoringGestureOrigin(double scale, WebCore::FloatPoint originInVisibleRect) const;
+    bool viewSizesToContent() const;
+    void willBeginDelegatedMagnification();
+    void didCommitDelegatedMagnification();
+    void deliverMagnificationEnd(double scale, WebCore::FloatPoint scrollPosition, WebCore::FloatSize contentSize, WebCore::FloatSize scrollPastDocument);
+    void deliverMagnificationEndAwaitingSnapBack();
+    void easeBackScrollPastDocumentHeldAfterHold();
+    void sendVisibleContentRectUpdateAfterSnapBack();
+    void dropVisibleContentRectUpdateAfterSnapBack();
+    void cancelDelegatedZoomCommit();
+    void reassertDelegatedZoom(double scaleToApply);
     void removeDelegatedZoomFromLayer();
     void commitDelegatedZoom(double scale, WebCore::FloatPoint originInVisibleRect);
 
@@ -119,6 +135,7 @@ private:
 
     enum class IsStableState : bool { No, Yes };
     void sendVisibleContentRectUpdate(double scale, IsStableState);
+    void adjustLayersForLayoutViewportAwaitingLayout();
 
     // Scrolling has to refresh the web process's layout viewport override, or fixed and sticky layers stay placed
     // against the rect from the last zoom. iOS does this from -[WKContentView didUpdateVisibleRect:].
@@ -130,14 +147,27 @@ private:
     void pauseDisplayRefreshCallbacks() override;
     void setPreferredFramesPerSecond(IPC::Connection&, WebCore::FramesPerSecond) override;
     void windowScreenDidChange(WebCore::PlatformDisplayID) override;
+    void displayNominalFramesPerSecondDidChange() override;
     std::optional<WebCore::FramesPerSecond> displayNominalFramesPerSecond() override;
+    bool displayLinkWantsHighFrameRateForTesting() const override;
 
     void dispatchSetObscuredContentInsets() override;
+    void viewSizeDidChange() override;
 
     void colorSpaceDidChange() override;
 
     void viewIsBecomingVisible() final;
     void viewIsBecomingInvisible() final;
+
+    bool usesUIProcessFindOverlay() const final;
+    void showFindOverlay() final;
+    void hideFindOverlay() final;
+    void clearFindOverlayMatchRectsInProcess(WebCore::ProcessIdentifier) final;
+    void didUpdateLayerTreeWithMainFrameData(const MainFrameData&) final;
+    bool attachFindOverlayContainerLayer(FindOverlayOwnerType, CALayer *containerLayer, CALayer *rootContentsLayer, CALayer *documentOverlayRootLayer) final;
+    std::optional<WebCore::FloatRect> findOverlayVisibleRect(CALayer *containerLayer) const final;
+    std::optional<double> findOverlayPageScale(CALayer *containerLayer) const final;
+    bool isChangingPageScale() const final { return m_transientZoomScale || m_delegatedZoomCommittedScale; }
 
     void didChangeViewExposedRect() override;
 
@@ -163,6 +193,8 @@ private:
     bool m_shouldLogNextDisplayRefresh { false };
 
     std::optional<WebCore::ScrollbarStyle> m_scrollbarStyle;
+    // The space non-overlay scrollbars take from the view, from the last commit made for the current view size.
+    WebCore::FloatSize m_scrollbarIntrusion;
 
     std::optional<TransactionID> m_transactionIDAfterEndingTransientZoom;
     std::optional<double> m_transientZoomScale;
@@ -188,6 +220,19 @@ private:
     // Set while sendVisibleContentRectUpdate() holds the scrolling tree lock. The tree calls back into
     // updateLayoutViewportForScroll() from under the lock, where reading the tree again would deadlock.
     bool m_isSendingVisibleContentRectUpdate { false };
+    bool m_isInDelegatedMagnification { false };
+    struct MagnificationEnd {
+        double scale { 1 };
+        WebCore::FloatPoint scrollPosition;
+        WebCore::FloatSize contentSize;
+        WebCore::FloatSize scrollPastDocument;
+    };
+    std::optional<MagnificationEnd> m_magnificationEndAwaitingSnapBack;
+    bool m_delegatedZoomSnapBackChangesScale { false };
+    WebCore::FloatSize m_delegatedZoomScrollPastDocumentAtCommit;
+    WebCore::FloatSize m_delegatedZoomScrollPastDocumentHeld;
+
+    std::optional<WebCore::FloatSize> m_viewportSizeForLastVisibleContentRectUpdate;
 
     // The scale committed at the end of a gesture, held until the web process has drawn at it. Commits still in
     // flight carry the old pageScaleFactor, and applying those would step the scale backwards.
@@ -199,9 +244,22 @@ private:
     std::optional<double> m_delegatedZoomAppliedScale;
     std::optional<WebCore::FloatPoint> m_delegatedZoomAppliedLayerPosition;
     unsigned m_commitsSinceCommittingDelegatedZoom { 0 };
+    double m_pageScaleFactorFromLastCommit { 1 };
     // In case the presentation update callback never arrives. Deliberately generous, since releasing the scale
     // too early is the bug we're guarding against.
     static constexpr unsigned maxCommitsToHoldDelegatedZoomScale { 60 };
+
+    struct VisibleContentRectUpdateAfterSnapBack {
+        double scale { 1 };
+        WebCore::FloatPoint scrollPosition;
+        WebCore::FloatPoint treeScrollPositionWhenCommitted;
+        std::optional<WebCore::ScrollingNodeID> rootScrollingNodeID;
+    };
+    std::optional<VisibleContentRectUpdateAfterSnapBack> m_visibleContentRectUpdateAfterSnapBack;
+
+    // The first commit that can reflect the layout viewport we sent. This is tracked in the UI process rather
+    // than reported by the web process, since commit transaction IDs are validated as they arrive.
+    std::optional<TransactionID> m_layoutViewportUpdateAwaitingLayout;
 };
 
 } // namespace WebKit

@@ -84,7 +84,7 @@ public:
     }
 
 #if ENABLE(WEBASSEMBLY)
-    void LEGACY_NODELETE prepareWasmCallOperation(GPRReg instanceGPR);
+    NODELETE void prepareWasmCallOperation(GPRReg instanceGPR);
 #endif
 
     void checkStackPointerAlignment()
@@ -185,11 +185,13 @@ public:
         load64(address, valueGPR);
     }
     
-    // Note that these clobber offset.
-    void loadProperty(GPRReg objectGPR, GPRReg offsetGPR, GPRReg resultGPR);
-    void storeProperty(GPRReg valueGPR, GPRReg objectGPR, GPRReg offsetGPR, GPRReg scratchGPR);
+    void loadPropertyWithEncodedOffset(GPRReg objectGPR, GPRReg encodedOffsetGPR, GPRReg resultGPR);
+    void storePropertyWithEncodedOffset(GPRReg valueGPR, GPRReg objectGPR, GPRReg encodedOffsetGPR, GPRReg scratchGPR);
 
     JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
+    // lookupBaseGPR supplies the StructureID for the lookup and may be scratch1GPR. Own properties load from baseGPR.
+    JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg lookupBaseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
+    JumpList loadMegamorphicPrivateProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     JumpList loadMegamorphicGetterSetter(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     template<uint32_t primaryMask, ptrdiff_t primaryEntriesOffset, uint32_t secondaryMask, ptrdiff_t secondaryEntriesOffset>
     JumpList findMegamorphicCacheEntry(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
@@ -197,14 +199,33 @@ public:
     JumpList hasMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     JumpList loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope = true);
 
-    void moveValue(JSValue value, GPRReg valueGPR)
+    void moveValue(JSValue value, GPRReg valueGPR, TagRegistersMode mode = DoNotHaveTagRegisters)
     {
+        if (mode == HaveTagRegisters && tryMoveValueFromNumberTag(value, valueGPR))
+            return;
         move(Imm64(JSValue::encode(value)), valueGPR);
     }
 
-    void moveTrustedValue(JSValue value, GPRReg valueGPR)
+    void moveTrustedValue(JSValue value, GPRReg valueGPR, TagRegistersMode mode = DoNotHaveTagRegisters)
     {
+        if (mode == HaveTagRegisters && tryMoveValueFromNumberTag(value, valueGPR))
+            return;
         move(TrustedImm64(JSValue::encode(value)), valueGPR);
+    }
+
+    bool tryMoveValueFromNumberTag(JSValue value, GPRReg valueGPR)
+    {
+#if CPU(ARM64)
+        // A small boxed int32 takes two instructions to build but is one add from the number tag.
+        if (value.isInt32() && value.asInt32() > 0 && isUInt12(value.asInt32())) {
+            add64(TrustedImm32(value.asInt32()), GPRInfo::numberTagRegister, valueGPR);
+            return true;
+        }
+#else
+        UNUSED_PARAM(value);
+        UNUSED_PARAM(valueGPR);
+#endif
+        return false;
     }
 
     void storeValue(JSValue value, Address address)
@@ -304,7 +325,9 @@ public:
     void emitMaterializeTagCheckRegisters()
     {
         move(MacroAssembler::TrustedImm64(JSValue::NumberTag), GPRInfo::numberTagRegister);
-        or64(MacroAssembler::TrustedImm32(JSValue::OtherTag), GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister);
+#if !CPU(ARM64)
+        or64(MacroAssembler::TrustedImm32(static_cast<int32_t>(JSValue::NotCellMask - JSValue::NumberTag)), GPRInfo::numberTagRegister, GPRInfo::notCellMaskRegister);
+#endif
     }
 
 #if CPU(X86_64)
@@ -496,16 +519,24 @@ public:
     template<typename T>
     Jump branchIfNotCell(T maybeCell, TagRegistersMode mode = HaveTagRegisters)
     {
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
         if (mode == HaveTagRegisters)
             return branchTest64(NonZero, maybeCell, GPRInfo::notCellMaskRegister);
+#endif
         return branchTest64(NonZero, maybeCell, TrustedImm64(JSValue::NotCellMask));
     }
 
     template<typename T>
     Jump branchIfCell(T maybeCell, TagRegistersMode mode = HaveTagRegisters)
     {
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
         if (mode == HaveTagRegisters)
             return branchTest64(Zero, maybeCell, GPRInfo::notCellMaskRegister);
+#endif
         return branchTest64(Zero, maybeCell, TrustedImm64(JSValue::NotCellMask));
     }
     
@@ -537,23 +568,44 @@ public:
 
     Jump branchIfNumber(GPRReg gpr, TagRegistersMode mode = HaveTagRegisters)
     {
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
         if (mode == HaveTagRegisters)
             return branchTest64(NonZero, gpr, GPRInfo::numberTagRegister);
+#endif
         return branchTest64(NonZero, gpr, TrustedImm64(JSValue::NumberTag));
     }
 
     Jump branchIfNotNumber(GPRReg gpr, TagRegistersMode mode = HaveTagRegisters)
     {
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
         if (mode == HaveTagRegisters)
             return branchTest64(Zero, gpr, GPRInfo::numberTagRegister);
+#endif
         return branchTest64(Zero, gpr, TrustedImm64(JSValue::NumberTag));
     }
 
     Jump branchIfNotDoubleKnownNotInt32(GPRReg valueGPR, TagRegistersMode mode = HaveTagRegisters)
     {
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
         if (mode == HaveTagRegisters)
             return branchTest64(Zero, valueGPR, GPRInfo::numberTagRegister);
+#endif
         return branchTest64(Zero, valueGPR, TrustedImm64(JSValue::NumberTag));
+    }
+
+    void testIsNumber(GPRReg gpr, GPRReg dest)
+    {
+#if CPU(ARM64)
+        test64(NonZero, gpr, TrustedImm64(JSValue::NumberTag), dest);
+#else
+        test64(NonZero, gpr, GPRInfo::numberTagRegister, dest);
+#endif
     }
 
     Jump branchIfBoolean(GPRReg gpr, GPRReg tempGPR)
@@ -761,7 +813,7 @@ public:
     // Returns the cases where implGPR, already loaded from stringGPR, is not an AtomStringImpl. The
     // per-cell bit lets both checks be skipped when it is set; a clear bit proves nothing, so the
     // checks remain on the fall-through path. stringGPR must survive the impl load, so the two
-    // registers cannot be the same: the flags byte of a JSCell overlaps StringImpl::m_length.
+    // registers cannot be the same.
     JumpList branchIfNotAtomStringImpl(GPRReg stringGPR, GPRReg implGPR, bool canBeRope = true)
     {
         ASSERT(noOverlap(stringGPR, implGPR));
@@ -769,7 +821,7 @@ public:
         Jump knownAtom = branchTest8(NonZero, Address(stringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
         if (canBeRope)
             notAtomCases.append(branchIfRopeStringImpl(implGPR));
-        notAtomCases.append(branchTest32(Zero, Address(implGPR, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsAtom())));
+        notAtomCases.append(branchTest64(Zero, Address(implGPR, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIsAtom())));
         knownAtom.link(this);
         return notAtomCases;
     }
@@ -799,6 +851,7 @@ public:
     void loadTypedArrayByteLength(GPRReg baseGPR, GPRReg valueGPR, GPRReg scratchGPR, GPRReg scratch2GPR, TypedArrayType);
     std::tuple<Jump, JumpList> loadDataViewByteLength(GPRReg baseGPR, GPRReg valueGPR, GPRReg scratchGPR, GPRReg scratch2GPR, TypedArrayType);
     void loadTypedArrayLength(GPRReg baseGPR, GPRReg valueGPR, GPRReg scratchGPR, GPRReg scratch2GPR, std::optional<TypedArrayType>);
+    JumpList loadTypedArrayBufferWrapper(GPRReg baseGPR, GPRReg resultGPR);
 
     void emitTurnUndefinedIntoNull(GPRReg valueGPR)
     {
@@ -994,6 +1047,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg scratchGPR, JITType);
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg scratchGPR, GPRReg scratchGPR2, UnlinkedCodeBlock&);
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg scratchGPR);
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg cellGPR, unsigned internalFieldIndex);
 #else
     void jitAssertIsInt32(GPRReg) { }
     void jitAssertIsJSInt32(GPRReg) { }
@@ -1008,6 +1062,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg, JITType) { }
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg) { }
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg, GPRReg, UnlinkedCodeBlock&) { }
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg, unsigned) { }
 #endif
 
     void jitReleaseAssertNoException(VM&);
@@ -1054,6 +1109,23 @@ public:
         unboxDouble(gpr, gpr, fpr);
     }
 
+    // Unboxing yields bits below NumberTag << 1 for every boxed double, NaNs included because a boxed
+    // NaN is never impure, and bits at or above it for every other JSValue.
+    Jump unboxDoubleOrBranchIfNotDouble(GPRReg gpr, GPRReg scratchGPR, FPRReg fpr)
+    {
+        constexpr uint64_t firstNonDoubleBits = static_cast<uint64_t>(JSValue::NumberTag) << 1;
+        static_assert(isImpureNaN(std::bit_cast<double>(firstNonDoubleBits)));
+        static_assert(!isImpureNaN(std::bit_cast<double>(firstNonDoubleBits - 1)));
+        add64(GPRInfo::numberTagRegister, gpr, scratchGPR);
+#if CPU(ARM64)
+        Jump notDouble = branch64LeftShift(AboveOrEqual, scratchGPR, GPRInfo::numberTagRegister, TrustedImm32(1));
+#else
+        Jump notDouble = branch64(AboveOrEqual, scratchGPR, TrustedImm64(static_cast<int64_t>(firstNonDoubleBits)));
+#endif
+        move64ToDouble(scratchGPR, fpr);
+        return notDouble;
+    }
+
     Jump isStrictInt52(GPRReg valueGPR, GPRReg scratchGPR)
     {
 #if CPU(ARM64)
@@ -1094,7 +1166,7 @@ public:
         
         isInt32.link(this);
         zeroExtend32ToWord(source, target);
-        or64(GPRInfo::numberTagRegister, target);
+        boxInt32(target, target);
         
         done.link(this);
     }
@@ -1151,10 +1223,15 @@ public:
 
     void boxInt32(GPRReg intGPR, GPRReg boxedGPR, TagRegistersMode mode = HaveTagRegisters)
     {
-        if (mode == DoNotHaveTagRegisters)
-            or64(TrustedImm64(JSValue::NumberTag), intGPR, boxedGPR);
-        else
+#if CPU(ARM64)
+        UNUSED_PARAM(mode);
+#else
+        if (mode == HaveTagRegisters) {
             or64(GPRInfo::numberTagRegister, intGPR, boxedGPR);
+            return;
+        }
+#endif
+        or64(TrustedImm64(JSValue::NumberTag), intGPR, boxedGPR);
     }
 
     void boxNativeCallee(GPRReg calleeGPR, GPRReg boxedGPR)
@@ -1235,9 +1312,7 @@ public:
     
     void emitLoadStructure(RegisterID cell, RegisterID dest);
     void emitNonNullDecodeZeroExtendedStructureID(RegisterID source, RegisterID dest);
-    void emitLoadStructure(VM&, RegisterID source, RegisterID dest);
-    void emitLoadPrototype(VM&, GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath);
-    void emitEncodeStructureID(RegisterID source, RegisterID dest);
+    void emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath);
 
     void emitStoreStructureWithTypeInfo(TrustedImmPtr structure, RegisterID dest, RegisterID)
     {
@@ -1246,9 +1321,11 @@ public:
 
     void emitStoreStructureWithTypeInfo(RegisterID structure, RegisterID dest, RegisterID scratch)
     {
-        // Store the StructureID
-        emitEncodeStructureID(structure, scratch);
-        store32(scratch, MacroAssembler::Address(dest, JSCell::structureIDOffset()));
+        // A StructureID is the low 32 bits of the Structure's address, which is what a 32-bit store writes.
+#if CPU(ADDRESS64)
+        static_assert(StructureID::structureIDMask == UINT32_MAX);
+#endif
+        store32(structure, MacroAssembler::Address(dest, JSCell::structureIDOffset()));
         // Store all the info flags using a single 32-bit wide load and store.
         load32(MacroAssembler::Address(structure, Structure::indexingModeIncludingHistoryOffset()), scratch);
         store32(scratch, MacroAssembler::Address(dest, JSCell::indexingTypeAndMiscOffset()));
@@ -1355,6 +1432,9 @@ public:
         return branchTest8(Zero, AbsoluteAddress(vm.heap.addressOfMutatorShouldBeFenced()));
     }
     
+    JumpList emitTypeofIsObject(GPRReg valueGPR, GPRReg resultGPR);
+    JumpList emitTypeofIsFunction(GPRReg valueGPR, GPRReg resultGPR);
+
     // Emits the branch structure for typeof. The code emitted by this doesn't fall through. The
     // functor is called at those points where we have pinpointed a type. One way to use this is to
     // have the functor emit the code to put the type string into an appropriate register and then
@@ -1448,7 +1528,7 @@ public:
     void reclaimSpaceOnStackForCCall();
 
     void emitRandomThunk(JSGlobalObject*, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result);
-    void emitRandomThunk(VM&, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result);
+    void emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result);
 
     // Call this if you know that the value held in allocatorGPR is non-null. This DOES NOT mean
     // that allocator is non-null; allocator can be null as a signal that we don't know what the

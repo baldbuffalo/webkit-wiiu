@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteDeviceProxy.h"
 #include "RemoteGPUProxy.h"
@@ -34,26 +34,21 @@
 #include <WebCore/WebGPUCppAPI.h>
 #include <WebCore/WebGPUDevice.h>
 
-namespace WebCore {
-class WebXRFrame;
-}
-
 namespace WebKit::WebGPU {
-
-class ConvertToBackingContext;
 
 class RemoteXRBindingProxy final : public ::WebGPU::XRBinding {
     WTF_MAKE_TZONE_ALLOCATED(RemoteXRBindingProxy);
 public:
-    static Ref<RemoteXRBindingProxy> create(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    static Ref<RemoteXRBindingProxy> create(RemoteDeviceProxy& parent, WebGPUXRBindingIdentifier identifier)
     {
-        return adoptRef(*new RemoteXRBindingProxy(parent, convertToBackingContext, identifier));
+        return adoptRef(*new RemoteXRBindingProxy(parent, identifier));
     }
 
     virtual ~RemoteXRBindingProxy();
 
-    RemoteDeviceProxy& parent() const { return m_parent; }
-    RemoteGPUProxy& root() { return m_parent->root(); }
+    RemoteDeviceProxy& parent() const LIFETIME_BOUND { return m_parent; }
+    RemoteGPUProxy& root() LIFETIME_BOUND { return m_parent->root(); }
+    WebGPUXRBindingIdentifier backing() const { return m_backing; }
 
     RefPtr<::WebGPU::XRProjectionLayer> createProjectionLayer(const ::WebGPU::XRProjectionLayerDescriptor&) final;
     RefPtr<::WebGPU::XRSubImage> getViewSubImage(::WebGPU::XRProjectionLayer&) final;
@@ -61,16 +56,12 @@ public:
     bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteXRBindingProxy(RemoteDeviceProxy&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteXRBindingProxy(RemoteDeviceProxy&, WebGPUXRBindingIdentifier);
 
     RemoteXRBindingProxy(const RemoteXRBindingProxy&) = delete;
     RemoteXRBindingProxy(RemoteXRBindingProxy&&) = delete;
     RemoteXRBindingProxy& operator=(const RemoteXRBindingProxy&) = delete;
     RemoteXRBindingProxy& operator=(RemoteXRBindingProxy&&) = delete;
-
-    WebGPUIdentifier backing() const { return m_backing; }
 
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
@@ -83,8 +74,7 @@ private:
         return protect(root().streamClientConnection())->sendSync(std::forward<T>(message), backing());
     }
 
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPUXRBindingIdentifier m_backing;
     const Ref<RemoteDeviceProxy> m_parent;
 };
 
@@ -95,4 +85,4 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteXRBindingProxy)
     static bool isType(const ::WebGPU::XRBinding&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

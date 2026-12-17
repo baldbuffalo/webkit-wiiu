@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "IDLTypes.h"
 #include "JSDOMSetLike.h"
 #include "WebGPUSupportedFeatures.h"
@@ -45,8 +47,8 @@ public:
 
     void initializeSetLike(DOMSetAdapter&) const;
 
-    WebGPUSupportedFeatures& backing() { return m_backing; }
-    const WebGPUSupportedFeatures& backing() const { return m_backing; }
+    WebGPUSupportedFeatures& backing() LIFETIME_BOUND { return m_backing; }
+    const WebGPUSupportedFeatures& backing() const LIFETIME_BOUND { return m_backing; }
 
 private:
     GPUSupportedFeatures(Ref<WebGPUSupportedFeatures>&& backing)
@@ -58,3 +60,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

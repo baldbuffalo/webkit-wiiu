@@ -46,6 +46,7 @@
 #import "ProcessThrottler.h"
 #import "SandboxExtension.h"
 #import "SandboxUtilities.h"
+#import "SecurityFlags.h"
 #import "TextChecker.h"
 #import "WKContentRuleListInternal.h"
 #import "WKContentRuleListStoreInternal.h"
@@ -79,6 +80,7 @@
 #import <WebCore/UTIUtilities.h>
 #import <objc/runtime.h>
 #import <pal/Logging.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cf/CFNotificationCenterSPI.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
@@ -100,6 +102,7 @@
 #import <wtf/darwin/DispatchOSObject.h>
 #import <wtf/spi/cocoa/NSObjCRuntimeSPI.h>
 #import <wtf/spi/cocoa/XTSPI.h>
+#import <wtf/spi/darwin/OSVariantSPI.h>
 #import <wtf/spi/darwin/SandboxSPI.h>
 #import <wtf/spi/darwin/dyldSPI.h>
 #import <wtf/text/TextStream.h>
@@ -114,6 +117,7 @@
 #endif
 
 #if PLATFORM(MAC)
+#import "LibAccessibilitySoftLink.h"
 #import "WebInspectorPreferenceObserver.h"
 #import <notify_keys.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
@@ -154,6 +158,7 @@
 #endif
 
 #import <pal/cf/CoreMediaSoftLink.h>
+#import <pal/cocoa/AccessibilitySoftLink.h>
 #import <pal/cocoa/MediaToolboxSoftLink.h>
 #import <pal/spi/cocoa/AccessibilitySupportSoftLink.h>
 
@@ -163,6 +168,10 @@ static NSString * const WebKitJSCFTLJITEnabledDefaultsKey = @"WebKitJSCFTLJITEna
 #if !PLATFORM(IOS_FAMILY) || PLATFORM(MACCATALYST)
 static NSString * const WebKitApplicationDidChangeAccessibilityEnhancedUserInterfaceNotification = @"NSApplicationDidChangeAccessibilityEnhancedUserInterfaceNotification";
 static CFStringRef AppleColorPreferencesChangedNotification = CFSTR("AppleColorPreferencesChangedNotification");
+#endif
+
+#if PLATFORM(MAC)
+static CFStringRef ApplePreferredContentSizeCategoryChangedNotification = CFSTR("ApplePreferredContentSizeCategoryChangedNotification");
 #endif
 
 static NSString * const WebKitSuppressMemoryPressureHandlerDefaultsKey = @"WebKitSuppressMemoryPressureHandler";
@@ -182,11 +191,6 @@ static NSString * const WebKitResourceMonitorURLsForTestingIdentifier = @"com.ap
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
 SOFT_LINK_PRIVATE_FRAMEWORK(BackBoardServices)
 SOFT_LINK(BackBoardServices, BKSDisplayBrightnessGetCurrent, float, (), ());
-#endif
-
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-SOFT_LINK_LIBRARY_OPTIONAL(libAccessibility)
-SOFT_LINK_CONSTANT_MAY_FAIL(libAccessibility, kAXSReduceMotionAutoplayAnimatedImagesChangedNotification, CFStringRef)
 #endif
 
 #if PLATFORM(MAC)
@@ -233,14 +237,14 @@ static void registerUserDefaults()
     [[NSUserDefaults standardUserDefaults] registerDefaults:registrationDictionary.get()];
 }
 
-static std::optional<bool>& LEGACY_NODELETE cachedLockdownModeEnabledGlobally()
+NODELETE static std::optional<bool>& cachedLockdownModeEnabledGlobally()
 {
     static std::optional<bool> cachedLockdownModeEnabledGlobally;
     return cachedLockdownModeEnabledGlobally;
 }
 
 #if PLATFORM(MAC)
-static NSApplication* LEGACY_NODELETE NSAppSingleton()
+NODELETE static NSApplication* NSAppSingleton()
 {
     return NSApp;
 }
@@ -313,6 +317,41 @@ void WebProcessPool::setMediaAccessibilityPreferences(WebProcessProxy& process)
 }
 #endif
 
+#if HAVE(TEXT_SCALE_FACTOR)
+static String preferredContentSizeCategory()
+{
+#if PLATFORM(MAC)
+    if (!islibAccessibilityLibraryAvailable() || !canLoad_libAccessibility__AXSCopyPreferredContentSizeCategoryName())
+        return { };
+    return adoptCF(softLink_libAccessibility__AXSCopyPreferredContentSizeCategoryName()).get();
+#else
+    return WebCore::contentSizeCategory();
+#endif
+}
+
+// The factor needs a font lookup, which is slow during app launch, so it runs on a background queue. Only the category
+// is read on the main thread. The queue is serial and the results go back through the main run loop, so they stay in order.
+void WebProcessPool::updateTextScaleFactor()
+{
+    static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> textScaleFactorQueue = adoptOSObject(dispatch_queue_create("Text scale factor queue", serialQueueWithAutoreleasePoolAttrSingleton()));
+
+    dispatch_async(textScaleFactorQueue.get().get(), [weakThis = WeakPtr { *this }, contentSizeCategory = preferredContentSizeCategory().isolatedCopy()] mutable {
+        std::optional<float> textScaleFactor;
+        if (!contentSizeCategory.isNull())
+            textScaleFactor = WebCore::textScaleFactorForContentSizeCategory(contentSizeCategory.createCFString().get());
+        callOnMainRunLoop([weakThis = WTF::move(weakThis), textScaleFactor] {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis)
+                return;
+            auto oldTextScaleFactor = std::exchange(protectedThis->m_textScaleFactor, textScaleFactor);
+            // Web processes use a factor of 1 until they get one, so they need no message if the factor stays 1.
+            if (textScaleFactor.value_or(1) != oldTextScaleFactor.value_or(1))
+                protectedThis->sendToAllProcesses(Messages::WebProcess::SetTextScaleFactor(textScaleFactor));
+        });
+    });
+}
+#endif
+
 static void logProcessPoolState(const WebProcessPool& pool)
 {
     for (Ref process : borrow(pool.processes())) {
@@ -334,7 +373,7 @@ static void logProcessPoolState(const WebProcessPool& pool)
             }
         }
 
-        RELEASE_LOG(Process, "WebProcessProxy %p - %" PUBLIC_LOG_STRING ", domain: %" PRIVATE_LOG_STRING ", pageURLs: %" SENSITIVE_LOG_STRING, process.ptr(), processDescription.release().utf8(), domainString.utf8(), pageURLs.release().utf8());
+        RELEASE_LOG(Process, "WebProcessProxy %p - %" PUBLIC_LOG_STRING ", domain: %" PRIVATE_LOG_STRING ", pageURLs: %" SENSITIVE_LOG_STRING, process.ptr(), processDescription.release(), domainString, pageURLs.release());
     }
 }
 
@@ -403,10 +442,83 @@ void WebProcessPool::cacheMediaSourceTypeSupported(const String& type, bool isSu
     m_mediaSourceTypesSupported.add(type, isSupported);
 }
 
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+static bool& networkProcessWantsScriptSourceProfiling()
+{
+    static bool answer = [] {
+#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+        if (os_variant_allows_internal_security_policies("com.apple.WebKit"))
+            return [[NSUserDefaults standardUserDefaults] boolForKey:@"WebKitDebugAlwaysProfileScriptSources"];
+#endif
+        return false;
+    }();
+    return answer;
+}
+
+#if ENABLE(IPC_TESTING_API)
+void WebProcessPool::setScriptSourceProfilingAnswerForTesting(bool answer)
+{
+    networkProcessWantsScriptSourceProfiling() = answer;
+}
+#endif
+
+static bool scriptSourceProfilingPreferenceForNewProcess(WebPreferences& defaultPageGroupPreferences)
+{
+    RetainPtr object = [[NSUserDefaults standardUserDefaults] objectForKey:retainPtr([@"WebKitDebug" stringByAppendingString:WebPreferencesKey::scriptSourceProfilingEnabledKey().createNSString().get()]).get()];
+    if ([object respondsToSelector:@selector(boolValue)])
+        return [object boolValue];
+    return defaultPageGroupPreferences.scriptSourceProfilingEnabled();
+}
+
+void WebProcessPool::requestScriptSourceProfilingAnswerIfNeeded(WebsiteDataStore* dataStore)
+{
+    if (!scriptSourceProfilingPreferenceForNewProcess(protect(m_defaultPageGroup->preferences())))
+        return;
+    if (dataStore && !dataStore->isPersistent())
+        return;
+
+    static MonotonicTime lastRequestTime;
+    auto now = MonotonicTime::now();
+    if (lastRequestTime && now - lastRequestTime < 30_min)
+        return;
+    RefPtr networkProcess = dataStore ? &dataStore->networkProcess() : NetworkProcessProxy::defaultNetworkProcess().get();
+    if (!networkProcess)
+        return;
+    lastRequestTime = now;
+    networkProcess->sendWithAsyncReply(Messages::NetworkProcess::ShouldEnableScriptSourceProfiling(), [](std::optional<bool> answer) {
+        if (!answer) {
+            lastRequestTime = { };
+            RELEASE_LOG(Process, "WebProcessPool: script source profiling: the Network process's answer was cancelled");
+            return;
+        }
+        bool previousAnswer = std::exchange(networkProcessWantsScriptSourceProfiling(), *answer);
+        RELEASE_LOG(Process, "WebProcessPool: script source profiling: the Network process answered %d (was %d)", *answer, previousAnswer);
+    });
+}
+
+bool WebProcessPool::shouldEnableScriptSourceProfiling(const WebProcessProxy& process)
+{
+    bool preference = scriptSourceProfilingPreferenceForNewProcess(protect(m_defaultPageGroup->preferences()));
+    if (!preference)
+        return false;
+
+    RefPtr dataStore = process.hasWebsiteDataStore() ? process.websiteDataStore() : nullptr;
+    if (dataStore && !dataStore->isPersistent())
+        return false;
+
+    requestScriptSourceProfilingAnswerIfNeeded(dataStore.get());
+    return networkProcessWantsScriptSourceProfiling();
+}
+#endif // ENABLE(SCRIPT_SOURCE_PROFILING)
+
 void WebProcessPool::platformInitializeWebProcess(const WebProcessProxy& process, WebProcessCreationParameters& parameters)
 {
     parameters.mediaMIMETypes = process.mediaMIMETypes();
     parameters.mediaSourceTypesSupported = m_mediaSourceTypesSupported;
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    parameters.isScriptSourceProfilingEnabled = shouldEnableScriptSourceProfiling(process);
+#endif
 
 #if PLATFORM(MAC)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
@@ -490,7 +602,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
     parameters.systemHasBattery = systemHasBattery();
+#if PLATFORM(MAC)
     parameters.systemHasAC = cachedSystemHasAC().value_or(true);
+#endif
 
 #if PLATFORM(IOS_FAMILY)
     parameters.currentUserInterfaceIdiom = PAL::currentUserInterfaceIdiom();
@@ -499,6 +613,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     parameters.focusRingColor = RenderThemeIOS::systemFocusRingColor();
     parameters.localizedDeviceModel = localizedDeviceModel();
     parameters.contentSizeCategory = contentSizeCategory();
+#endif
+
+#if HAVE(TEXT_SCALE_FACTOR)
+    parameters.textScaleFactor = m_textScaleFactor;
 #endif
 
 #if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && !ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
@@ -556,7 +674,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                 parameters.storageAccessPromptQuirksDomains.add(RegistrableDomain { page });
             continue;
         }
-        for (auto&& domain : entry.quirkDomains.keys())
+        for (auto&& domain : borrow(entry.quirkDomains).keys())
             parameters.storageAccessPromptQuirksDomains.add(domain);
     }
 
@@ -606,6 +724,12 @@ void WebProcessPool::platformInitializeNetworkProcess(NetworkProcessCreationPara
 #endif
 #if HAVE(ENHANCED_SECURITY_LINKS)
     parameters.enableEnhancedSecurityLinks = ![defaults objectForKey:WebPreferencesKey::enhancedSecurityLinksEnabledKey().createNSString().get()] || [defaults boolForKey:WebPreferencesKey::enhancedSecurityLinksEnabledKey().createNSString().get()];
+#endif
+
+    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
+
+#if HAVE(SECURITY_OVERRIDES)
+    parameters.enableSecurityOverrides = ![defaults objectForKey:WebPreferencesKey::securityOverridesEnabledKey().createNSString().get()] || [defaults boolForKey:WebPreferencesKey::securityOverridesEnabledKey().createNSString().get()];
 #endif
 }
 
@@ -662,6 +786,12 @@ void WebProcessPool::accessibilityPreferencesChangedCallback(CFNotificationCente
     auto pool = extractWebProcessPool(observer);
     if (!pool)
         return;
+#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
+    for (Ref process : borrow(pool->m_processes)) {
+        for (Ref page : process->pages())
+            page->clearImageAnimationEnabledOverride();
+    }
+#endif
     pool->sendToAllProcesses(Messages::WebProcess::AccessibilityPreferencesDidChange(accessibilityPreferences()));
 }
 
@@ -692,6 +822,14 @@ void WebProcessPool::colorPreferencesDidChangeCallback(CFNotificationCenterRef, 
         return;
     pool->sendToAllProcesses(Messages::WebProcess::ColorPreferencesDidChange());
 }
+
+void WebProcessPool::preferredContentSizeCategoryDidChangeCallback(CFNotificationCenterRef, void* observer, CFStringRef, const void*, CFDictionaryRef)
+{
+    auto pool = extractWebProcessPool(observer);
+    if (!pool)
+        return;
+    pool->updateTextScaleFactor();
+}
 #endif
 
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
@@ -708,7 +846,7 @@ void WebProcessPool::remoteWebInspectorEnabledCallback(CFNotificationCenterRef, 
     auto pool = extractWebProcessPool(observer);
     if (!pool)
         return;
-    for (auto& process : pool->m_processes)
+    for (auto& process : borrow(pool->m_processes))
         process->enableRemoteInspectorIfNeeded();
 }
 #endif
@@ -746,7 +884,7 @@ void WebProcessPool::hardwareKeyboardAvailabilityChanged()
 {
     for (Ref process : borrow(this->processes())) {
         auto pages = process->mainPages();
-        for (auto& page : pages)
+        for (auto& page : borrow(pages))
             page->hardwareKeyboardAvailabilityChanged(cachedHardwareKeyboardState());
     }
 }
@@ -920,6 +1058,7 @@ void WebProcessPool::registerNotificationObservers()
 #endif
 
     addCFNotificationObserver(colorPreferencesDidChangeCallback, RetainPtr { AppleColorPreferencesChangedNotification }.get(), CFNotificationCenterGetDistributedCenterSingleton());
+    addCFNotificationObserver(preferredContentSizeCategoryDidChangeCallback, RetainPtr { ApplePreferredContentSizeCategoryChangedNotification }.get());
 
     const char* messages[] = { kNotifyDSCacheInvalidation, kNotifyDSCacheInvalidationGroup, kNotifyDSCacheInvalidationHost, kNotifyDSCacheInvalidationService, kNotifyDSCacheInvalidationUser };
     m_openDirectoryNotifyTokens.reserveInitialCapacity(std::size(messages));
@@ -949,7 +1088,7 @@ void WebProcessPool::registerNotificationObservers()
 #elif !PLATFORM(MACCATALYST)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     // FIXME: <https://webkit.org/b/255833> Adopt UIScreenBrightnessDidChangeNotification.
-    addCFNotificationObserver(backlightLevelDidChangeCallback, (__bridge CFStringRef)UIBacklightLevelChangedNotification);
+    addCFNotificationObserver(backlightLevelDidChangeCallback, (__bridge CFStringRef)PAL::UIBacklightLevelChangedNotification);
 ALLOW_DEPRECATED_DECLARATIONS_END
 #if PLATFORM(IOS) || PLATFORM(VISION)
 #if ENABLE(REMOTE_INSPECTOR)
@@ -959,15 +1098,20 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif // !PLATFORM(IOS_FAMILY)
 
 #if PLATFORM(IOS_FAMILY)
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     addCFNotificationObserver(hardwareKeyboardAvailabilityChangedCallback, (__bridge CFStringRef)notificationName.get(), CFNotificationCenterGetDarwinNotifyCenterSingleton());
 
-    lazyInitialize(m_accessibilityEnabledObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:(__bridge id)kAXSApplicationAccessibilityEnabledNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
+    lazyInitialize(m_accessibilityEnabledObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:(__bridge NSString *)PAL::kAXSApplicationAccessibilityEnabledNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
         if (!_AXSApplicationAccessibilityEnabled())
             return;
-        for (auto& process : m_processes)
+        for (auto& process : borrow(m_processes))
             process->unblockAccessibilityServerIfNeeded();
     }] });
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    lazyInitialize(m_contentSizeCategoryObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *) {
+        updateTextScaleFactor();
+    }] });
+#endif
 #if ENABLE(CFPREFS_DIRECT_MODE)
     lazyInitialize(m_activationObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidBecomeActiveNotification" object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
         startObservingPreferenceChanges();
@@ -977,6 +1121,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         lazyInitialize(m_applicationLaunchObserver, RetainPtr<NSObject> { [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
             if (PAL::updateCurrentUserInterfaceIdiom())
                 sendToAllProcesses(Messages::WebProcess::UserInterfaceIdiomDidChange(PAL::currentUserInterfaceIdiom()));
+#if HAVE(TEXT_SCALE_FACTOR)
+            // Before the app finishes launching, there is no UIApplication to read the content size category from.
+            updateTextScaleFactor();
+#endif
         }] });
     }
 
@@ -1006,7 +1154,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             if (downloaded == kCFBooleanFalse)
                 return;
             RetainPtr url = adoptCF(static_cast<CFURLRef>(CTFontCopyAttribute(ctFont.get(), kCTFontURLAttribute)));
-            for (Ref process : m_processes) {
+            for (Ref process : borrow(m_processes)) {
                 if (!process->canSendMessage())
                     continue;
                 process->send(Messages::WebProcess::RegisterAdditionalFonts(AdditionalFonts::additionalFonts({ URL(url.get()) }, process->auditToken())), 0);
@@ -1014,46 +1162,52 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         }
     }] });
 
+#if PLATFORM(MAC)
     m_powerSourceNotifier = WTF::makeUnique<WebCore::PowerSourceNotifier>([weakThis = WeakPtr { this }] (bool hasAC) {
         if (RefPtr webProcessPool = weakThis.get())
             webProcessPool->sendToAllProcesses(Messages::WebProcess::PowerSourceDidChange(hasAC));
     });
+#endif
 
 #if PLATFORM(COCOA)
     addCFNotificationObserver(lockdownModeConfigurationUpdateCallback, (__bridge CFStringRef)WKLockdownModeContainerConfigurationChangedNotification);
 #endif
 
 #if HAVE(PER_APP_ACCESSIBILITY_PREFERENCES)
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSReduceMotionChangedNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSIncreaseButtonLegibilityNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSEnhanceTextLegibilityChangedNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSDarkenSystemColorsEnabledNotification);
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSInvertColorsEnabledNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSReduceMotionChangedNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSIncreaseButtonLegibilityNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSEnhanceTextLegibilityChangedNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSDarkenSystemColorsEnabledNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::kAXSInvertColorsEnabledNotification);
 #endif
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    if (canLoadkAXSReduceMotionAutoplayAnimatedImagesChangedNotification())
-        addCFNotificationObserver(accessibilityPreferencesChangedCallback, getkAXSReduceMotionAutoplayAnimatedImagesChangedNotificationSingleton());
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::get_Accessibility_AXAnimatedImagesEnabledDidChangeNotificationSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
     addCFNotificationObserver(accessibilityPreferencesChangedCallback, (__bridge CFStringRef)UIAccessibilityVideoAutoplayStatusDidChangeNotification, CFNotificationCenterGetLocalCenterSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
-    addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSPrefersNonBlinkingCursorIndicatorDidChangeNotification);
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, PAL::get_Accessibility_AXPrefersNonBlinkingTextInsertionIndicatorDidChangeNotificationSingleton());
 #endif
 #if HAVE(MEDIA_ACCESSIBILITY_FRAMEWORK)
-    addCFNotificationObserver(mediaAccessibilityPreferencesChangedCallback, kMAXCaptionAppearanceSettingsChangedNotification);
+    addCFNotificationObserver(mediaAccessibilityPreferencesChangedCallback, kMACaptionAppearanceSettingsChangedNotification);
 #endif
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
     addCFNotificationObserver(powerLogTaskModeStartedCallback, (__bridge CFStringRef)kPLTaskingStartNotificationGlobal);
 #endif // HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
+#if HAVE(TEXT_SCALE_FACTOR)
+    // Compute the factor now, and again when the content size category changes. Web processes that launch
+    // before the result arrives use a factor of 1 until the result arrives. The others get it at launch.
+    updateTextScaleFactor();
+#endif
 }
 
 void WebProcessPool::unregisterNotificationObservers()
 {
 #if ENABLE(NOTIFY_BLOCKING)
-    for (auto token : m_notifyTokens)
+    for (auto token : borrow(m_notifyTokens))
         notify_cancel(token);
-    for (auto observer : m_notificationObservers)
+    for (auto observer : borrow(m_notificationObservers))
         [[NSNotificationCenter defaultCenter] removeObserver:observer.get()];
     m_notifyState.clear();
 #endif
@@ -1074,12 +1228,13 @@ void WebProcessPool::unregisterNotificationObservers()
     [[NSNotificationCenter defaultCenter] removeObserver:m_didEndSuppressingHighDynamicRange.get()];
 #endif
     removeCFNotificationObserver(RetainPtr { AppleColorPreferencesChangedNotification }.get(), CFNotificationCenterGetDistributedCenterSingleton());
-    for (auto token : m_openDirectoryNotifyTokens)
+    removeCFNotificationObserver(RetainPtr { ApplePreferredContentSizeCategoryChangedNotification }.get());
+    for (auto token : borrow(m_openDirectoryNotifyTokens))
         notify_cancel(token);
 #elif !PLATFORM(MACCATALYST)
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     // FIXME: <https://webkit.org/b/255833> Adopt UIScreenBrightnessDidChangeNotification.
-    removeCFNotificationObserver((__bridge CFStringRef)UIBacklightLevelChangedNotification);
+    removeCFNotificationObserver((__bridge CFStringRef)PAL::UIBacklightLevelChangedNotification);
 ALLOW_DEPRECATED_DECLARATIONS_END
 #if PLATFORM(IOS) || PLATFORM(VISION)
 #if ENABLE(REMOTE_INSPECTOR)
@@ -1090,16 +1245,21 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if PLATFORM(IOS_FAMILY)
     [[NSNotificationCenter defaultCenter] removeObserver:m_accessibilityEnabledObserver.get()];
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    [[NSNotificationCenter defaultCenter] removeObserver:m_contentSizeCategoryObserver];
+#endif
     [[NSNotificationCenter defaultCenter] removeObserver:m_applicationLaunchObserver.get()];
     [[NSNotificationCenter defaultCenter] removeObserver:m_screenDidConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:m_screenDidDisconnectObserver];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     removeCFNotificationObserver((__bridge CFStringRef)notificationName.get());
 #endif
 
     [[NSNotificationCenter defaultCenter] removeObserver:m_activationObserver.get()];
 
+#if PLATFORM(MAC)
     m_powerSourceNotifier = nullptr;
+#endif
 
     [[NSNotificationCenter defaultCenter] removeObserver:m_finishedMobileAssetFontDownloadObserver.get()];
 
@@ -1108,21 +1268,20 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if HAVE(PER_APP_ACCESSIBILITY_PREFERENCES)
-    removeCFNotificationObserver(kAXSReduceMotionChangedNotification);
-    removeCFNotificationObserver(kAXSIncreaseButtonLegibilityNotification);
-    removeCFNotificationObserver(kAXSEnhanceTextLegibilityChangedNotification);
-    removeCFNotificationObserver(kAXSDarkenSystemColorsEnabledNotification);
-    removeCFNotificationObserver(kAXSInvertColorsEnabledNotification);
+    removeCFNotificationObserver(PAL::kAXSReduceMotionChangedNotification);
+    removeCFNotificationObserver(PAL::kAXSIncreaseButtonLegibilityNotification);
+    removeCFNotificationObserver(PAL::kAXSEnhanceTextLegibilityChangedNotification);
+    removeCFNotificationObserver(PAL::kAXSDarkenSystemColorsEnabledNotification);
+    removeCFNotificationObserver(PAL::kAXSInvertColorsEnabledNotification);
 #endif
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    if (canLoadkAXSReduceMotionAutoplayAnimatedImagesChangedNotification())
-        removeCFNotificationObserver(getkAXSReduceMotionAutoplayAnimatedImagesChangedNotificationSingleton());
+    removeCFNotificationObserver(PAL::get_Accessibility_AXAnimatedImagesEnabledDidChangeNotificationSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
-    removeCFNotificationObserver(kAXSPrefersNonBlinkingCursorIndicatorDidChangeNotification);
+    removeCFNotificationObserver(PAL::get_Accessibility_AXPrefersNonBlinkingTextInsertionIndicatorDidChangeNotificationSingleton());
 #endif
 #if HAVE(MEDIA_ACCESSIBILITY_FRAMEWORK)
-    removeCFNotificationObserver(kMAXCaptionAppearanceSettingsChangedNotification);
+    removeCFNotificationObserver(kMACaptionAppearanceSettingsChangedNotification);
 #endif
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
     removeCFNotificationObserver((__bridge CFStringRef)kPLTaskingStartNotificationGlobal);
@@ -1153,8 +1312,7 @@ void WebProcessPool::clearPermanentCredentialsForProtectionSpace(WebCore::Protec
     RetainPtr sharedStorage = [NSURLCredentialStorage sharedCredentialStorage];
     RetainPtr space = protectionSpace.nsSpace();
     RetainPtr credentials = [sharedStorage credentialsForProtectionSpace:space.get()];
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString* user in credentials.get()) {
+    for (NSString* user in credentials.get()) {
         RetainPtr<NSURLCredential> credential = credentials.get()[user];
         if (credential.get().persistence == NSURLCredentialPersistencePermanent)
             [sharedStorage removeCredential:retainPtr(credentials.get()[user]).get() forProtectionSpace:space.get()];
@@ -1185,14 +1343,14 @@ int webProcessThroughputQOS()
     return qos;
 }
 
-static WeakHashSet<LockdownModeObserver>& LEGACY_NODELETE lockdownModeObservers()
+NODELETE static WeakHashSet<LockdownModeObserver>& lockdownModeObservers()
 {
     RELEASE_ASSERT(isMainRunLoop());
     static NeverDestroyed<WeakHashSet<LockdownModeObserver>> observers;
     return observers;
 }
 
-static std::optional<bool>& LEGACY_NODELETE isLockdownModeEnabledGloballyForTesting()
+NODELETE static std::optional<bool>& isLockdownModeEnabledGloballyForTesting()
 {
     static NeverDestroyed<std::optional<bool>> enabledForTesting;
     return enabledForTesting;
@@ -1212,7 +1370,7 @@ static bool isLockdownModeEnabledBySystemIgnoringCaching()
 #endif
     
 #if PLATFORM(MAC)
-    if (!WTF::MacApplication::isSafari() && !WTF::MacApplication::isMiniBrowser())
+    if (!WTF::MacApplication::isSafari() && !WTF::MacApplication::isMiniBrowser() && !WTF::MacApplication::isCaptiveNetworkAssistant())
         return false;
 #endif
     
@@ -1230,7 +1388,7 @@ void WebProcessPool::lockdownModeStateChanged()
 
     WEBPROCESSPOOL_RELEASE_LOG(Loading, "WebProcessPool::lockdownModeStateChanged() isNowEnabled=%d", isNowEnabled);
 
-    for (Ref process : m_processes) {
+    for (Ref process : borrow(m_processes)) {
         bool processHasLockdownModeEnabled = process->lockdownMode() == WebProcessProxy::LockdownMode::Enabled;
         if (processHasLockdownModeEnabled == isNowEnabled)
             continue;
@@ -1288,6 +1446,13 @@ void WebProcessPool::setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(st
     m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting = hasEntitlement;
 }
 
+void WebProcessPool::setIsSystemApplicationForTesting(bool isSystemApp)
+{
+    if (!isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get()))
+        return;
+    m_isSystemApplicationForTesting = isSystemApp;
+}
+
 static bool hasEnhancedSecurityDefaultOptOutEntitlement()
 {
     static bool hasEntitlement = WTF::processHasEntitlement("com.apple.private.security.webkit.disable-enhanced-security-default"_s);
@@ -1302,7 +1467,7 @@ bool WebProcessPool::shouldEnableEnhancedSecurityByDefault(const WebPreferences&
         return false;
     if (m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting ? *m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting : hasEnhancedSecurityDefaultOptOutEntitlement())
         return false;
-    return platformDefault || (isSystemApplicationOrRunningTest() && !isSafariOrWebApp());
+    return platformDefault || (m_isSystemApplicationForTesting.value_or(isSystemApplication()) && !isSafariOrWebApp());
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -1329,14 +1494,21 @@ void WebProcessPool::setProcessesShouldSuspend(bool shouldSuspend)
         return;
 
     m_processesShouldSuspend = shouldSuspend;
-    for (auto& process : m_processes) {
+    for (auto& process : borrow(m_processes))
         protect(process->throttler())->setAllowsActivities(!m_processesShouldSuspend);
 
+    if (m_processesShouldSuspend)
+        return;
+
+    // Do this in a second loop after we allow activities on all processes, so that acquiring an
+    // activity that spans multiple processes works.
+    for (auto& process : borrow(m_processes)) {
+        for (Ref page : process->mainPages())
+            page->processesDidAllowActivitiesAgain();
+
 #if ENABLE(WEBXR) && !USE(OPENXR)
-        if (!m_processesShouldSuspend) {
-            for (Ref page : process->pages())
-                page->restartXRSessionActivityOnProcessResumeIfNeeded();
-        }
+        for (Ref page : process->pages())
+            page->restartXRSessionActivityOnProcessResumeIfNeeded();
 #endif
     }
 }
@@ -1346,7 +1518,7 @@ void WebProcessPool::setProcessesShouldSuspend(bool shouldSuspend)
 #if ENABLE(CFPREFS_DIRECT_MODE)
 void WebProcessPool::notifyPreferencesChanged(const String& domain, const String& key, const std::optional<String>& encodedValue)
 {
-    for (Ref process : m_processes)
+    for (Ref process : borrow(m_processes))
         process->notifyPreferencesChanged(domain, key, encodedValue);
 
     if (key == WKLockdownModeEnabledKey)
@@ -1414,7 +1586,7 @@ void WebProcessPool::applyEDRSuppressionIfNeeded(WebCore::ScreenProperties& scre
 }
 
 #if PLATFORM(MAC)
-const WebCore::ScreenProperties& WebProcessPool::cachedScreenProperties()
+const WebCore::ScreenProperties& WebProcessPool::cachedScreenProperties() LIFETIME_BOUND
 {
     if (!m_cachedScreenProperties) {
         auto screenProperties = WebCore::collectScreenProperties();
@@ -1452,10 +1624,30 @@ void WebProcessPool::screenPropertiesChanged()
 #if PLATFORM(MAC)
 void WebProcessPool::displayPropertiesChanged(WebCore::PlatformDisplayID displayID, CGDisplayChangeSummaryFlags flags)
 {
-    if (auto* displayLink = displayLinks().existingDisplayLinkForDisplay(displayID))
-        displayLink->displayPropertiesChanged();
+    if (auto* displayLink = displayLinks().existingDisplayLinkForDisplay(displayID)) {
+        if (displayLink->displayPropertiesChanged())
+            displayNominalFramesPerSecondDidChange(displayID);
+    }
 
     screenPropertiesChanged();
+}
+
+void WebProcessPool::setDisplayNominalFramesPerSecondForTesting(WebCore::PlatformDisplayID displayID, std::optional<WebCore::FramesPerSecond> framesPerSecond)
+{
+    auto& displayLink = displayLinks().displayLinkForDisplay(displayID);
+    bool nominalFramesPerSecondChanged = framesPerSecond ? displayLink.setNominalFramesPerSecondForTesting(*framesPerSecond) : displayLink.displayPropertiesChanged();
+    if (nominalFramesPerSecondChanged)
+        displayNominalFramesPerSecondDidChange(displayID);
+}
+
+void WebProcessPool::displayNominalFramesPerSecondDidChange(WebCore::PlatformDisplayID displayID)
+{
+    for (Ref process : borrow(m_processes)) {
+        for (Ref page : process->mainPages()) {
+            if (page->displayID() == displayID)
+                page->displayNominalFramesPerSecondDidChange();
+        }
+    }
 }
 
 static void displayReconfigurationCallBack(CGDirectDisplayID displayID, CGDisplayChangeSummaryFlags flags, void *userInfo)
@@ -1492,11 +1684,10 @@ void WebProcessPool::registerHighDynamicRangeChangeCallback()
         [] {
         if (!PAL::isMediaToolboxFrameworkAvailable()
             || !PAL::canLoad_MediaToolbox_MTShouldPlayHDRVideo()
-            || !PAL::canLoad_MediaToolbox_MT_GetShouldPlayHDRVideoNotificationSingleton()
-            || !PAL::canLoad_MediaToolbox_kMTSupportNotification_ShouldPlayHDRVideoChanged())
+            || !PAL::canLoad_MediaToolbox_MT_GetShouldPlayHDRVideoNotificationSingleton())
             return;
 
-        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), nullptr, webProcessPoolHighDynamicRangeDidChangeCallback, kMTSupportNotification_ShouldPlayHDRVideoChanged, MT_GetShouldPlayHDRVideoNotificationSingleton(), static_cast<CFNotificationSuspensionBehavior>(0));
+        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), nullptr, webProcessPoolHighDynamicRangeDidChangeCallback, PAL::kMTSupportNotification_ShouldPlayHDRVideoChanged, MT_GetShouldPlayHDRVideoNotificationSingleton(), static_cast<CFNotificationSuspensionBehavior>(0));
     });
 }
 
@@ -1563,8 +1754,8 @@ void WebProcessPool::suppressEDR(bool suppressEDR)
 #endif
 }
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-ExtensionCapabilityGranter& WebProcessPool::extensionCapabilityGranter()
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+ExtensionCapabilityGranter& WebProcessPool::extensionCapabilityGranter() LIFETIME_BOUND
 {
     if (!m_extensionCapabilityGranter)
         lazyInitialize(m_extensionCapabilityGranter, ExtensionCapabilityGranter::create().releaseNonNull());
@@ -1681,9 +1872,9 @@ void WebProcessPool::registerUserInstalledFonts(WebProcessProxy& process)
             continue;
         RetainPtr cfFontURL = checked_cf_cast<CFURLRef>(CFDictionaryGetValue(fontDictionary.get(), CFSTR("NSCTFontFileURLAttribute")));
         URL fontURL(cfFontURL.get());
-        if (fontURL.string().startsWith("file:///System/Library/Fonts/"_s))
+        if (startsWith(fontURL.string(), "file:///System/Library/Fonts/"_s))
             continue;
-        if (fontURL.string().startsWith("file:///System/Library/PrivateFrameworks/"_s))
+        if (startsWith(fontURL.string(), "file:///System/Library/PrivateFrameworks/"_s))
             continue;
         RetainPtr fontNameAttribute = checked_cf_cast<CFStringRef>(CFDictionaryGetValue(fontDictionary.get(), CFSTR("NSFontNameAttribute")));
         RetainPtr fontFamilyNameAttribute = checked_cf_cast<CFStringRef>(CFDictionaryGetValue(fontDictionary.get(), CFSTR("NSFontFamilyAttribute")));
@@ -1728,8 +1919,7 @@ void WebProcessPool::registerAdditionalFonts(NSArray *fontNames)
         m_sandboxExtensionURLs = Vector<URL>();
     }
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *nsFontName : fontNames) {
+    for (NSString *nsFontName : fontNames) {
         RetainPtr ctFont = adoptCF(CTFontCreateWithName(bridge_cast(nsFontName), 0.0, nullptr));
         RetainPtr downloaded = adoptCF(static_cast<CFBooleanRef>(CTFontCopyAttribute(ctFont.get(), kCTFontDownloadedAttribute)));
         if (downloaded == kCFBooleanFalse)
@@ -1741,7 +1931,7 @@ void WebProcessPool::registerAdditionalFonts(NSArray *fontNames)
         m_sandboxExtensionURLs->append(WTF::move(fontURL));
     }
 
-    for (Ref process : m_processes) {
+    for (Ref process : borrow(m_processes)) {
         if (!process->canSendMessage())
             continue;
         process->send(Messages::WebProcess::RegisterFontMap(*m_userInstalledFontURLs, *m_userInstalledFontFamilyMap, sandboxExtensionsForFonts(*m_sandboxExtensionURLs, process->auditToken())), 0);
@@ -1788,7 +1978,7 @@ void WebProcessPool::registerAssetFonts(WebProcessProxy& process)
                 protectedThis->m_assetFontURLs = Vector<URL> { };
                 for (auto& fontName : borrow(assetFonts)) {
                     URL fontURL = fontURLFromName(fontName);
-                    RELEASE_LOG(Process, "Registering font name %s with url %s", fontName.characters(), fontURL.string().utf8());
+                    RELEASE_LOG(Process, "Registering font name %s with url %s", fontName, fontURL);
                     protectedThis->m_assetFontURLs->append(WTF::move(fontURL));
                 }
             }

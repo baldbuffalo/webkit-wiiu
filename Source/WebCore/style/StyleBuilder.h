@@ -35,7 +35,6 @@ class CSSCustomPropertyValue;
 class CSSVariableData;
 enum class CSSWideKeyword : uint8_t;
 struct CSSCustomPropertySyntax;
-struct CSSRegisteredCustomProperty;
 
 namespace Style {
 
@@ -58,6 +57,8 @@ public:
     // https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
     void applyHighlightInheritance();
 
+    static void applyQuirkOverride(Style::ComputedStyle&, BuilderContext&&, CSSPropertyID, CSSValue&);
+
     void applyProperty(CSSPropertyID propertyID) { applyProperties(propertyID, propertyID); }
     void applyCustomProperty(const AtomString& name);
 
@@ -67,7 +68,7 @@ public:
     std::optional<CustomPropertyOrKeyword> resolveFunctionResult();
     std::optional<CustomPropertyOrKeyword> computeCustomPropertyValueForSyntax(const AtomString&, const CSSCustomPropertySyntax&, const CSSVariableData&);
 
-    BuilderState& state() { return m_state; }
+    BuilderState& state() LIFETIME_BOUND { return m_state; }
     const MatchResult& matchResult() const { return m_cascade.matchResult(); }
 
     ValueOrReference<HashSet<AnimatableCSSProperty>> overriddenAnimatedProperties() const { return m_cascade.overriddenAnimatedProperties(); }
@@ -96,11 +97,11 @@ private:
     const PropertyCascade* ensureRollbackCascadeForRevert() LIFETIME_BOUND;
     const PropertyCascade* ensureRollbackCascadeForRevertLayer() LIFETIME_BOUND;
     const PropertyCascade* ensureRollbackCascadeForRevertRule() LIFETIME_BOUND;
-    const PropertyCascade& LEGACY_NODELETE parentCascadeForRollback() LIFETIME_BOUND;
+    NODELETE const PropertyCascade& parentCascadeForRollback() LIFETIME_BOUND;
 
     using RollbackCascadeKey = std::tuple<const PropertyCascade*, unsigned, unsigned, unsigned, bool>;
-    RollbackCascadeKey LEGACY_NODELETE makeRollbackCascadeKey(const PropertyCascade& parentCascade, PropertyCascade::Origin, ScopeOrdinal = ScopeOrdinal::Element, CascadeLayerPriority = 0);
-    RollbackCascadeKey LEGACY_NODELETE makeRollbackCascadeKeyForRevertRule(const PropertyCascade& parentCascade);
+    NODELETE RollbackCascadeKey makeRollbackCascadeKey(const PropertyCascade& parentCascade, PropertyCascade::Origin, ScopeOrdinal = ScopeOrdinal::Element, CascadeLayerPriority = 0);
+    NODELETE RollbackCascadeKey makeRollbackCascadeKeyForRevertRule(const PropertyCascade& parentCascade);
 
     const PropertyCascade m_cascade;
     // Rollback cascades are build on demand to resolve 'revert' and 'revert-layer' keywords.

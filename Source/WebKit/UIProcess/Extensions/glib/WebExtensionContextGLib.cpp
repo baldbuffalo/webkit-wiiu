@@ -27,6 +27,7 @@
 #include "WebKitWebExtensionContextPrivate.h"
 #include "WebKitWebExtensionPrivate.h"
 #include "WebKitWebViewPrivate.h"
+#include <WebCore/NotImplemented.h>
 #include <glib.h>
 #include <wtf/glib/Application.h>
 
@@ -39,6 +40,8 @@ static constexpr auto backgroundContentEventListenersKey = "BackgroundContentEve
 static constexpr auto backgroundContentEventListenersVersionKey = "BackgroundContentEventListenersVersion"_s;
 static constexpr auto lastSeenBaseURLStateKey = "LastSeenBaseURL"_s;
 static constexpr auto lastSeenDisplayNameStateKey = "LastSeenDisplayName"_s;
+
+static constexpr auto storageAccessLevelsKey = "StorageAccessLevels"_s;
 
 // Update this value when any changes are made to the WebExtensionEventListenerType enum.
 static constexpr auto currentBackgroundContentListenerStateVersion = 5;
@@ -76,7 +79,7 @@ static gboolean onDidFailNavigation(WebKitWebView *webView, WebKitLoadEvent load
     ASSERT(context);
     ASSERT(error);
 
-    context->didFailNavigation(webView, API::Error::create({ String::fromUTF8(g_quark_to_string(error->domain)), error->code, URL { String::fromUTF8(failingURI) }, String::fromUTF8(error->message) }));
+    context->didFailNavigation(webView, API::Error::create({ String::fromUTF8(g_quark_to_string(error->domain)), error->code, URL { String::fromUTF8(failingURI).releaseImpl() }, String::fromUTF8(error->message) }));
 
     return TRUE;
 }
@@ -94,7 +97,7 @@ WebExtensionContext::WebExtensionContext(WebKitWebExtensionContext* contextObjec
     : WebExtensionContext()
 {
     m_extension = webkitWebExtensionToImpl(webkit_web_extension_context_get_web_extension(contextObject)).get();
-    m_baseURL = URL { makeString("webkit-extension://"_s, uniqueIdentifier(), '/') };
+    m_baseURL = URL { makeString("webkit-extension://"_s, uniqueIdentifier(), '/').releaseImpl() };
     m_delegate.reset(contextObject);
 }
 
@@ -105,7 +108,7 @@ WebExtensionContext::~WebExtensionContext()
 
 void WebExtensionContext::recordError(Ref<API::Error> error)
 {
-    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", error->localizedDescription().utf8());
+    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", error->localizedDescription());
 
     // Only the first occurrence of each error is recorded in the array. This prevents duplicate errors,
     // such as repeated "resource not found" errors, from being included multiple times.
@@ -136,7 +139,7 @@ GRefPtr<GKeyFile> WebExtensionContext::readStateFromPath(const String& stateFile
     GRefPtr<GKeyFile> stateFile(adoptGRef(g_key_file_new()));
     GUniqueOutPtr<GError> error;
 
-    g_key_file_load_from_file(stateFile.get(), stateFilePath.utf8().legacyCStringPointer(), G_KEY_FILE_NONE, &error.outPtr());
+    g_key_file_load_from_file(stateFile.get(), makeUTF8CString(stateFilePath).legacyCStringPointer(), G_KEY_FILE_NONE, &error.outPtr());
     if (error && !g_error_matches(error.get(), g_file_error_quark(), G_FILE_ERROR_NOENT))
         RELEASE_LOG_ERROR(Extensions, "Failed to coordinate reading extension state: %" PUBLIC_LOG_STRING, error->message);
 
@@ -149,7 +152,7 @@ bool WebExtensionContext::readLastBaseURLFromState(const String& filePath, URL& 
 
     GUniquePtr<char> baseURL(g_key_file_get_string(state.get(), groupNameStateKey, lastSeenBaseURLStateKey, nullptr));
     if (baseURL)
-        outLastBaseURL = URL { String::fromUTF8(baseURL.get()) };
+        outLastBaseURL = URL { String::fromUTF8(baseURL.get()).releaseImpl() };
 
     return outLastBaseURL.isValid();
 }
@@ -190,7 +193,7 @@ void WebExtensionContext::writeStateToStorage() const
     if (!currentState())
         return;
 
-    if (!g_key_file_save_to_file(currentState().get(), stateFilePath().utf8().legacyCStringPointer(), &error.outPtr()))
+    if (!g_key_file_save_to_file(currentState().get(), makeUTF8CString(stateFilePath()).legacyCStringPointer(), &error.outPtr()))
         RELEASE_LOG_ERROR(Extensions, "Unable to save extension state: %" PUBLIC_LOG_STRING, error->message);
 }
 
@@ -293,6 +296,7 @@ void WebExtensionContext::loadBackgroundWebView()
 
     ASSERT(!m_backgroundContentIsLoaded);
     m_backgroundContentIsLoaded = false;
+    m_backgroundContentLoadStartTime = MonotonicTime::now();
 
     ASSERT(!m_backgroundWebView);
 
@@ -332,7 +336,7 @@ void WebExtensionContext::loadBackgroundWebView()
         m_backgroundWebViewActivity = protect(backgroundProcess->throttler())->foregroundActivity(activityName);
 
     if (!protect(extension())->backgroundContentIsServiceWorker()) {
-        GRefPtr<WebKitURIRequest> uriRequest(adoptGRef(webkit_uri_request_new(backgroundContentURL().string().utf8().legacyCStringPointer())));
+        GRefPtr<WebKitURIRequest> uriRequest(adoptGRef(webkit_uri_request_new(makeUTF8CString(backgroundContentURL().string()).legacyCStringPointer())));
         webkit_web_view_load_request(m_backgroundWebView.get(), uriRequest.get());
         return;
     }
@@ -361,6 +365,12 @@ void WebExtensionContext::unloadBackgroundContentIfPossible()
     if (!m_backgroundWebView || protect(extension())->backgroundContentIsPersistent())
         return;
 
+    if (backgroundContentIsStillLoading()) {
+        RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it is still loading");
+        scheduleBackgroundContentToUnload();
+        return;
+    }
+
     if (m_pendingPermissionRequests) {
         RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it has pending permission requests");
         scheduleBackgroundContentToUnload();
@@ -376,7 +386,7 @@ void WebExtensionContext::unloadBackgroundContentIfPossible()
     }
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
-    if (!m_inspectorContextMap.isEmptyIgnoringNullReferences()) {
+    if (!m_inspectorContextMap.computeIsEmpty()) {
         scheduleBackgroundContentToUnload();
         RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because an inspector background page is open");
         return;
@@ -445,8 +455,7 @@ void WebExtensionContext::saveBackgroundPageListenersToStorage()
     RELEASE_LOG_DEBUG(Extensions, "Saving %u background content event listeners to storage", m_backgroundContentEventListeners.size());
 
     ASSERT(m_state);
-    Vector<int> listeners;
-    listeners.reserveInitialCapacity(m_backgroundContentEventListeners.size());
+    Vector<int> listeners(ReserveCapacityTag { }, m_backgroundContentEventListeners.size());
     for (auto& entry : m_backgroundContentEventListeners)
         listeners.append(static_cast<int>(entry.key));
     std::ranges::sort(listeners);
@@ -493,6 +502,11 @@ void WebExtensionContext::performTasksAfterBackgroundContentLoads()
     scheduleBackgroundContentToUnload();
 }
 
+bool WebExtensionContext::isBackgroundPage(WebPageProxyIdentifier pageProxyIdentifier) const
+{
+    return m_backgroundWebView && webkitWebViewGetPage(m_backgroundWebView.get()).identifier() == pageProxyIdentifier;
+}
+
 bool WebExtensionContext::decidePolicyForNavigationAction(WebKitWebView *webView, WebKitNavigationPolicyDecision *navigationPolicy)
 {
 #if ENABLE(INSPECTOR_EXTENSIONS)
@@ -504,7 +518,7 @@ bool WebExtensionContext::decidePolicyForNavigationAction(WebKitWebView *webView
     WebKitNavigationAction* action = webkit_navigation_policy_decision_get_navigation_action(navigationPolicy);
     RefPtr navigationAction = webkitNavigationActionGetAction(action);
 
-    auto url = URL { String::fromUTF8(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action))) };
+    auto url = URL { String::fromUTF8(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action))).releaseImpl() };
     auto targetFrame = navigationAction->targetFrame();
     if ((targetFrame && !targetFrame->isMainFrame()) || isURLForThisExtension(url))
         return true;
@@ -548,7 +562,7 @@ void WebExtensionContext::webViewWebContentProcessDidTerminate(WebKitWebView *we
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
     if (isInspectorBackgroundPage(webView)) {
-        GRefPtr<WebKitURIRequest> uriRequest(adoptGRef(webkit_uri_request_new(inspectorBackgroundPageURL().utf8().legacyCStringPointer())));
+        GRefPtr<WebKitURIRequest> uriRequest(adoptGRef(webkit_uri_request_new(makeUTF8CString(inspectorBackgroundPageURL()).legacyCStringPointer())));
         webkit_web_view_load_request(webView, uriRequest.get());
         return;
     }
@@ -564,6 +578,100 @@ bool WebExtensionContext::isNotRunningInTestRunner()
 #else
     return WTF::applicationID() != "org.webkit.app-TestWebKitGTK"_s;
 #endif
+}
+
+void WebExtensionContext::saveStorageAccessLevelsToStorage()
+{
+    for (auto [dataType, accessLevel] : m_storageAccessLevels)
+        g_key_file_set_string(m_state.get(), storageAccessLevelsKey, makeUTF8CString(toAPIString(dataType)).legacyCStringPointer(), makeUTF8CString(toAPIString(accessLevel)).legacyCStringPointer());
+    writeStateToStorage();
+}
+
+void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(bool)>&& completionHandler)
+{
+    notImplemented();
+    completionHandler(false);
+}
+
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionController&, String&&)
+{
+    notImplemented();
+    return makeUnexpected(createError(Error::Unknown));
+}
+
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::unload()
+{
+    notImplemented();
+    return makeUnexpected(createError(Error::Unknown));
+}
+
+void WebExtensionContext::permissionsDidChange(PermissionNotification, const PermissionsSet&)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::permissionsDidChange(PermissionNotification, const MatchPatternSet&)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::removePage(WebPageProxy&)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::didStartProvisionalLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::didCommitLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::didFinishLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime)
+{
+    notImplemented();
+}
+
+void WebExtensionContext::didFailLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime)
+{
+    notImplemented();
+}
+
+std::optional<WebCore::PageIdentifier> WebExtensionContext::backgroundPageIdentifier(WebProcessProxy&) const
+{
+    notImplemented();
+    return std::nullopt;
+}
+
+Vector<WebExtensionContext::PageIdentifierTuple> WebExtensionContext::popupPageIdentifiers(WebProcessProxy&) const
+{
+    notImplemented();
+    return { };
+}
+
+Vector<WebExtensionContext::PageIdentifierTuple> WebExtensionContext::tabPageIdentifiers(WebProcessProxy&) const
+{
+    notImplemented();
+    return { };
+}
+
+void WebExtensionContext::cookiesDidChange(API::HTTPCookieStore&)
+{
+    notImplemented();
+}
+
+String WebExtensionContext::declarativeNetRequestContentRuleListFilePath()
+{
+    notImplemented();
+    return { };
+}
+
+void WebExtensionContext::incrementActionCountForTab(WebExtensionTab&, ssize_t)
+{
+    notImplemented();
 }
 
 } // namespace WebKit

@@ -28,18 +28,28 @@
 
 namespace WebCore {
 
-Ref<CanvasElementImage> CanvasElementImage::create(CanvasElementSnapshot&& snapshot)
+WTF_MAKE_TZONE_ALLOCATED_IMPL(CanvasElementImage);
+
+Ref<CanvasElementImage> CanvasElementImage::create(CanvasElementSnapshot&& snapshot, Element& element)
 {
-    return adoptRef(*new CanvasElementImage(WTF::move(snapshot)));
+    return adoptRef(*new CanvasElementImage(WTF::move(snapshot), element));
 }
 
-CanvasElementImage::CanvasElementImage(CanvasElementSnapshot&& snapshot)
+CanvasElementImage::CanvasElementImage(CanvasElementSnapshot&& snapshot, Element& element)
     : m_snapshot(WTF::move(snapshot))
+    , m_element(element)
 {
+}
+
+RefPtr<Element> CanvasElementImage::element() const
+{
+    return m_element.get();
 }
 
 void CanvasElementImage::close()
 {
+    m_snapshot = std::nullopt;
+    m_element = nullptr;
 }
 
 } // namespace WebCore

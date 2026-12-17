@@ -25,6 +25,7 @@
 
 #import "config.h"
 #import "PlatformScreen.h"
+#import <wtf/Borrow.h>
 
 #if PLATFORM(MAC)
 
@@ -161,7 +162,7 @@ static bool collectHDRStateForDisplay(PlatformDisplayID displayID, DynamicRangeM
 
 static void collectHDRState(ScreenProperties& screenProperties)
 {
-    for (auto& [displayID, screenData] : screenProperties.screenDataMap)
+    for (auto& [displayID, screenData] : borrow(screenProperties.screenDataMap))
         screenData.screenSupportsHighDynamicRange = collectHDRStateForDisplay(displayID, screenData.preferredDynamicRangeMode);
 }
 
@@ -178,8 +179,7 @@ static ScreenProperties collectScreenPropertiesExceptForHDRState()
     ScreenProperties screenProperties;
     bool screenHasInvertedColors = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldInvertColors];
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSScreen *screen in [NSScreen screens]) {
+    for (NSScreen *screen in [NSScreen screens]) {
         ScreenData screenData;
         auto displayID = WebCore::displayID(screen);
 
@@ -436,8 +436,7 @@ NSScreen *screen(NSWindow *window)
 NSScreen *screen(PlatformDisplayID displayID)
 {
     ASSERT(hasProcessPrivilege(ProcessPrivilege::CanCommunicateWithWindowServer));
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSScreen *screen in [NSScreen screens]) {
+    for (NSScreen *screen in [NSScreen screens]) {
         if (WebCore::displayID(screen) == displayID)
             return screen;
     }

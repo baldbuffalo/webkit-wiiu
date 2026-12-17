@@ -82,7 +82,7 @@ public:
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     void allowImmersiveElement(Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&&) const final;
-    void presentImmersiveElement(const WebCore::LayerHostingContextIdentifier, Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&&) const final;
+    void presentImmersiveElement(ImmersiveElementDetails&&, Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&&) const final;
     void dismissImmersiveElement(CompletionHandler<void()>&&) const final;
 #endif
 
@@ -118,10 +118,12 @@ public:
 #endif
 
     void didCommitLayerTree(const RemoteLayerTreeTransaction&, const std::optional<MainFrameData>&, const PageData&, const TransactionID&) override;
-    void didCommitMainFrameData(const MainFrameData&) override;
+    void didUpdateFixedContainerEdges(const WebCore::FixedContainerEdges&) override;
 
     void microphoneCaptureWillChange() final;
     void cameraCaptureWillChange() final;
+    void geolocationUsageStateWillChange() final;
+    void geolocationUsageStateDidChange() final;
     void displayCaptureWillChange() final;
     void displayCaptureSurfacesWillChange() final;
     void systemAudioCaptureWillChange() final;

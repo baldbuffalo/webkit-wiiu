@@ -81,6 +81,14 @@ header: "RemoteLayerTreeTransaction.h"
 #endif
     ShadowPathChanged
     DisplayOnlyImageChanged
+    HidesFromScreenCaptureChanged
+#if ENABLE(THREADED_ANIMATIONS)
+    AnimationExtentChanged
+#endif
+    PortalLayerSourceChanged
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    PortalInteractionLayersChanged
+#endif
 };
 
 header: "RemoteLayerBackingStore.h"
@@ -104,7 +112,7 @@ header: "RemoteLayerBackingStore.h"
 #endif
 };
 
-[LegacyPopulateFromEmptyConstructor, DisableMissingMemberCheck] class WebKit::RemoteLayerTreeTransaction {
+[LegacyPopulateFromEmptyConstructor, DisableMissingMemberCheck, UniqueRef] class WebKit::RemoteLayerTreeTransaction {
 {
     Markable<WebCore::PlatformLayerIdentifier> m_rootLayerID;
     WebKit::ChangedLayers m_changedLayers;
@@ -119,6 +127,9 @@ header: "RemoteLayerBackingStore.h"
     WebCore::IntSize m_scrollGeometryContentSize;
     WebCore::IntPoint m_scrollOrigin;
     WebCore::IntPoint m_scrollPosition;
+    std::optional<WebKit::RemoteLayerTreeTransaction::FindOverlayData> m_findOverlayData;
+    std::optional<WebKit::RemoteLayerTreeTransaction::FindOverlayTextIndicator> m_findSessionTextIndicator;
+    std::optional<WebKit::RemoteLayerTreeTransaction::FindOverlayTextIndicator> m_findControllerTextIndicator;
 
 #if ENABLE(THREADED_ANIMATIONS)
     WebCore::AcceleratedTimelinesUpdate m_timelinesUpdate;
@@ -162,6 +173,19 @@ headers: "LayerProperties.h" "PlatformCALayerRemote.h"
 #if !ENABLE(MODEL_PROCESS) && !ENABLE(MODEL_ELEMENT)
     Variant<WebKit::RemoteLayerTreeTransaction::LayerCreationProperties::NoAdditionalData, WebKit::RemoteLayerTreeTransaction::LayerCreationProperties::CustomData, WebCore::LayerHostingContextIdentifier> additionalData;
 #endif
+};
+
+[Nested] struct WebKit::RemoteLayerTreeTransaction::FindOverlayData {
+    WebCore::PlatformLayerIdentifier rootContentsLayerID;
+    [Validator='matchRects->size() <= WebKit::RemoteLayerTreeTransaction::FindOverlayData::maximumMatchRectCount'] Vector<WebCore::FloatRect> matchRects;
+};
+
+[Nested] struct WebKit::RemoteLayerTreeTransaction::FindOverlayTextIndicator {
+    WebCore::FloatRect textBoundingRect;
+    [Validator='textRectsInBoundingRectCoordinates->size() <= WebKit::RemoteLayerTreeTransaction::FindOverlayTextIndicator::maximumTextRectCount'] Vector<WebCore::FloatRect> textRectsInBoundingRectCoordinates;
+    float contentImageScaleFactor;
+    RefPtr<WebCore::NativeImage> contentImage;
+    Markable<WebCore::PlatformLayerIdentifier> rootContentsLayerID;
 };
 
 [Nested] struct WebKit::LayerProperties::AnimationChanges {
@@ -246,7 +270,22 @@ headers: "LayerProperties.h" "PlatformCALayerRemote.h"
 #endif
     [OptionalTupleBit=WebKit::LayerChange::ShadowPathChanged] WebCore::Path shadowPath;
     [OptionalTupleBit=WebKit::LayerChange::DisplayOnlyImageChanged] Markable<WebKit::RemoteSnapshotIdentifier> displayOnlyImage;
+    [OptionalTupleBit=WebKit::LayerChange::HidesFromScreenCaptureChanged] bool hidesFromScreenCapture;
+#if ENABLE(THREADED_ANIMATIONS)
+    [OptionalTupleBit=WebKit::LayerChange::AnimationExtentChanged] std::optional<WebCore::FloatRect> animationExtent;
+#endif
+    [OptionalTupleBit=WebKit::LayerChange::PortalLayerSourceChanged] Markable<WebCore::PlatformLayerIdentifier> portalSourceLayerID;
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    [OptionalTupleBit=WebKit::LayerChange::PortalInteractionLayersChanged] std::optional<WebKit::PortalInteractionLayers> portalInteractionLayers;
+#endif
 };
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+[CustomHeader] struct WebKit::PortalInteractionLayers {
+    WebCore::PlatformLayerIdentifier portalContentsLayerID;
+    Vector<WebCore::PortalInteractionLayer> layers;
+};
+#endif
 
 using WebKit::LayerHostingContextID = uint32_t;
 
@@ -267,12 +306,16 @@ using WebKit::PageData::TransactionCallbackID = IPC::AsyncReplyID;
     WebCore::Color pageExtendedBackgroundColor;
     WebCore::Color sampledPageTopColor;
     std::optional<WebCore::FixedContainerEdges> fixedContainerEdges;
+    bool topFixedContainerEdgeIsLocked;
 
 #if PLATFORM(MAC)
     Markable<WebCore::PlatformLayerIdentifier> pageScalingLayerID;
     Markable<WebCore::PlatformLayerIdentifier> scrolledContentsLayerID;
     Markable<WebCore::PlatformLayerIdentifier> mainFrameClipLayerID;
 #endif
+    Markable<WebCore::PlatformLayerIdentifier> findOverlayRootContentsLayerID;
+    Markable<WebCore::PlatformLayerIdentifier> documentOverlayRootLayerID;
+    bool usesUIProcessFindOverlay;
 
     double pageScaleFactor;
     double minimumScaleFactor;
@@ -283,19 +326,19 @@ using WebKit::PageData::TransactionCallbackID = IPC::AsyncReplyID;
     OptionSet<WebCore::LayoutMilestone> newlyReachedPaintingMilestones;
     bool scaleWasSetByUIProcess;
     bool allowsUserScaling;
-    bool avoidsUnsafeArea;
     bool viewportMetaTagWidthWasExplicit;
     bool viewportMetaTagCameFromImageDocument;
     bool isInStableState;
     bool hasMainThreadScrollDrivenAnimations;
     WebCore::InteractiveWidgetValue viewportMetaTagInteractiveWidget;
+    WebCore::ViewportFitEdges viewportFitEdges;
 
 #if PLATFORM(IOS_FAMILY)
     std::optional<uint64_t> dynamicViewportSizeUpdateID;
 #endif
 };
 
-using WebKit::RemoteLayerTreeCommitBundle::RootFrameData = std::pair<WebKit::RemoteLayerTreeTransaction, WebKit::RemoteScrollingCoordinatorTransaction>;
+using WebKit::RemoteLayerTreeCommitBundle::RootFrameData = std::pair<UniqueRef<WebKit::RemoteLayerTreeTransaction>, WebKit::RemoteScrollingCoordinatorTransaction>;
 
 struct WebKit::RemoteLayerTreeCommitBundle {
     Vector<WebKit::RemoteLayerTreeCommitBundle::RootFrameData> transactions;
@@ -305,5 +348,7 @@ struct WebKit::RemoteLayerTreeCommitBundle {
     std::optional<WebKit::EditorState> editorState;
     
     WebKit::TransactionID transactionID;
+    WebCore::PageIdentifier webPageID;
     MonotonicTime startTime;
+    Vector<std::pair<WebCore::FrameIdentifier, WebCore::FixedContainerEdges>> fixedContainerEdges;
 };

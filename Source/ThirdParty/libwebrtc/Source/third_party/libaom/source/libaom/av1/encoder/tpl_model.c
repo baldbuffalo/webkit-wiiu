@@ -162,6 +162,7 @@ void av1_setup_tpl_buffers(AV1_PRIMARY *const ppi,
 
   const int alloc_y_plane_only =
       ppi->cpi->sf.tpl_sf.use_y_only_rate_distortion ? 1 : 0;
+  tpl_data->tpl_stats_buffer[0].use_pred_sad = 1;
   for (int frame = 0; frame < MAX_LENGTH_TPL_FRAME_STATS; ++frame) {
     const int mi_cols =
         ALIGN_POWER_OF_TWO(mi_params->mi_cols, MAX_MIB_SIZE_LOG2);
@@ -1933,23 +1934,19 @@ int av1_tpl_stats_ready(const TplParams *tpl_data, int gf_frame_index) {
   return tpl_data->tpl_frame[gf_frame_index].is_valid;
 }
 
-static inline int eval_gop_length(double *beta, int gop_eval) {
-  switch (gop_eval) {
-    case 1:
+static inline int eval_gop_length(double *beta,
+                                  int gop_length_decision_method) {
+  switch (gop_length_decision_method) {
+    case 0:
       // Allow larger GOP size if the base layer ARF has higher dependency
       // factor than the intermediate ARF and both ARFs have reasonably high
       // dependency factors.
-      return (beta[0] >= beta[1] + 0.7) && beta[0] > 3.0;
-    case 2:
-      if ((beta[0] >= beta[1] + 0.4) && beta[0] > 1.6)
-        return 1;  // Don't shorten the gf interval
-      else if ((beta[0] < beta[1] + 0.1) || beta[0] <= 1.4)
+      if ((beta[0] < beta[1] + 0.09) || beta[0] <= 1.40)
         return 0;  // Shorten the gf interval
       else
-        return 2;  // Cannot decide the gf interval, so redo the
-                   // tpl stats calculation.
-    case 3: return beta[0] > 1.1;
-    default: return 2;
+        return 1;  // Don't shorten the gf interval
+    case 1: return beta[0] > 1.1;
+    default: assert(0 && "Invalid gop length decision method"); return -1;
   }
 }
 
@@ -1974,13 +1971,14 @@ void av1_tpl_preload_rc_estimate(AV1_COMP *cpi,
 }
 
 static inline int skip_tpl_for_frame(const GF_GROUP *gf_group, int frame_idx,
-                                     int gop_eval, int approx_gop_eval,
+                                     int gop_length_decision_method,
+                                     int approx_gop_eval,
                                      int reduce_num_frames) {
-  // When gop_eval is set to 2, tpl stats calculation is done for ARFs from base
-  // layer, (base+1) layer and (base+2) layer. When gop_eval is set to 3,
-  // tpl stats calculation is limited to ARFs from base layer and (base+1)
-  // layer.
-  const int num_arf_layers = (gop_eval == 2) ? 3 : 2;
+  // When gop_length_decision_method is set to 0, tpl stats calculation is done
+  // for ARFs from base layer, (base+1) layer and (base+2) layer. When
+  // gop_length_decision_method is set to 1, tpl stats calculation is limited to
+  // ARFs from base layer and (base+1) layer.
+  const int num_arf_layers = (gop_length_decision_method == 0) ? 3 : 2;
   const int gop_length = get_gop_length(gf_group);
 
   if (gf_group->update_type[frame_idx] == INTNL_OVERLAY_UPDATE ||
@@ -2113,7 +2111,7 @@ static void trim_tpl_stats(struct aom_internal_error_info *error_info,
   extrc_tpl_gop_stats->frame_stats_list = new_frame_stats;
 }
 
-int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
+int av1_tpl_setup_stats(AV1_COMP *cpi, int approx_gop_eval,
                         const EncodeFrameParams *const frame_params) {
 #if CONFIG_COLLECT_COMPONENT_TIMING
   start_timing(cpi, av1_tpl_setup_stats_time);
@@ -2125,7 +2123,8 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
   GF_GROUP *gf_group = &cpi->ppi->gf_group;
   EncodeFrameParams this_frame_params = *frame_params;
   TplParams *const tpl_data = &cpi->ppi->tpl_data;
-  int approx_gop_eval = (gop_eval > 1);
+  const int gop_length_decision_method =
+      cpi->sf.tpl_sf.gop_length_decision_method;
 
   if (cpi->superres_mode != AOM_SUPERRES_NONE) {
     assert(cpi->superres_mode != AOM_SUPERRES_AUTO);
@@ -2178,6 +2177,27 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
   av1_fill_mv_costs(&cm->fc->nmvc, cm->features.cur_frame_force_integer_mv,
                     cm->features.allow_high_precision_mv, cpi->td.mb.mv_costs);
 
+  const TPL_SPEED_FEATURES saved_tpl_sf = cpi->sf.tpl_sf;
+  if (cpi->oxcf.speed == 4) {
+    if (approx_gop_eval) {
+      // Use faster half-pel diamond search during approximate GOP length
+      // evaluation, and restrict RD to luma unless keyframe stats indicate
+      // high motion (use_pred_sad).
+      cpi->sf.tpl_sf.subpel_force_stop = HALF_PEL;
+      cpi->sf.tpl_sf.search_method = FAST_BIGDIA;
+      cpi->sf.tpl_sf.prune_starting_mv = 2;
+      cpi->sf.tpl_sf.skip_alike_starting_mv = 2;
+      cpi->sf.tpl_sf.reduce_first_step_size = 6;
+      cpi->sf.tpl_sf.use_sad_for_mode_decision = 1;
+      if (frame_params->frame_type != KEY_FRAME &&
+          !tpl_data->tpl_stats_buffer[0].use_pred_sad) {
+        cpi->sf.tpl_sf.use_y_only_rate_distortion = 1;
+      }
+    } else if (!tpl_data->tpl_stats_buffer[0].use_pred_sad) {
+      cpi->sf.tpl_sf.use_y_only_rate_distortion = 1;
+    }
+  }
+
   const int num_planes =
       cpi->sf.tpl_sf.use_y_only_rate_distortion ? 1 : av1_num_planes(cm);
   // As tpl module is called before the setting of speed features at frame
@@ -2196,8 +2216,8 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
   // Backward propagation from tpl_group_frames to 1.
   for (int frame_idx = cpi->gf_frame_index; frame_idx < tpl_gf_group_frames;
        ++frame_idx) {
-    if (skip_tpl_for_frame(gf_group, frame_idx, gop_eval, approx_gop_eval,
-                           reduce_num_frames))
+    if (skip_tpl_for_frame(gf_group, frame_idx, gop_length_decision_method,
+                           approx_gop_eval, reduce_num_frames))
       continue;
 
     init_mc_flow_dispenser(cpi, frame_idx, pframe_qindex);
@@ -2240,8 +2260,8 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
 
   for (int frame_idx = tpl_gf_group_frames - 1;
        frame_idx >= cpi->gf_frame_index; --frame_idx) {
-    if (skip_tpl_for_frame(gf_group, frame_idx, gop_eval, approx_gop_eval,
-                           reduce_num_frames))
+    if (skip_tpl_for_frame(gf_group, frame_idx, gop_length_decision_method,
+                           approx_gop_eval, reduce_num_frames))
       continue;
 
     mc_flow_synthesizer(tpl_data, frame_idx, cm->mi_params.mi_rows,
@@ -2257,10 +2277,11 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
 #if CONFIG_COLLECT_COMPONENT_TIMING
   // Record the time if the function returns.
   if (cpi->common.tiles.large_scale || gf_group->max_layer_depth_allowed == 0 ||
-      !gop_eval)
+      !approx_gop_eval)
     end_timing(cpi, av1_tpl_setup_stats_time);
 #endif
 
+  cpi->sf.tpl_sf = saved_tpl_sf;
   tpl_dealloc_temp_buffers(tpl_tmp_buffers);
 
   if (!approx_gop_eval) {
@@ -2268,7 +2289,7 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
   }
   if (cpi->common.tiles.large_scale) return 0;
   if (gf_group->max_layer_depth_allowed == 0) return 1;
-  if (!gop_eval) return 0;
+  if (!approx_gop_eval) return 0;
   assert(gf_group->arf_index >= 0);
 
   double beta[2] = { 0.0 };
@@ -2277,10 +2298,19 @@ int av1_tpl_setup_stats(AV1_COMP *cpi, int gop_eval,
       AOMMIN(tpl_gf_group_frames - 1, gf_group->arf_index + 1);
   beta[0] = get_frame_importance(tpl_data, frame_idx_0);
   beta[1] = get_frame_importance(tpl_data, frame_idx_1);
+  if (approx_gop_eval && cpi->oxcf.speed == 4) {
+    if (frame_params->frame_type == KEY_FRAME) {
+      tpl_data->tpl_stats_buffer[0].use_pred_sad =
+          (cpi->ppi->p_rc.baseline_gf_interval >= 32 && beta[0] <= 1.48);
+    }
+    if (!tpl_data->tpl_stats_buffer[0].use_pred_sad && beta[0] <= 1.42) {
+      beta[0] = 1.40;
+    }
+  }
 #if CONFIG_COLLECT_COMPONENT_TIMING
   end_timing(cpi, av1_tpl_setup_stats_time);
 #endif
-  return eval_gop_length(beta, gop_eval);
+  return eval_gop_length(beta, gop_length_decision_method);
 }
 
 void av1_tpl_rdmult_setup(AV1_COMP *cpi) {

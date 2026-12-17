@@ -47,7 +47,7 @@ MultiGamepadProvider& MultiGamepadProvider::singleton()
 
 void MultiGamepadProvider::startMonitoringGamepads(GamepadProviderClient& client)
 {
-    bool monitorOtherProviders = m_clients.isEmptyIgnoringNullReferences();
+    bool monitorOtherProviders = m_clients.computeIsEmpty();
 
     ASSERT(!m_clients.contains(client));
     m_clients.add(client);
@@ -68,7 +68,7 @@ void MultiGamepadProvider::stopMonitoringGamepads(GamepadProviderClient& client)
 {
     ASSERT(m_clients.contains(client));
 
-    bool shouldStopMonitoringOtherProviders = m_clients.remove(client) && m_clients.isEmptyIgnoringNullReferences();
+    bool shouldStopMonitoringOtherProviders = m_clients.remove(client) && m_clients.computeIsEmpty();
 
     if (shouldStopMonitoringOtherProviders) {
         HIDGamepadProvider::singleton().stopMonitoringGamepads(*this);
@@ -107,7 +107,7 @@ void MultiGamepadProvider::platformGamepadConnected(PlatformGamepad& gamepad, Ev
 {
     auto index = indexForNewlyConnectedDevice();
 
-    LOG(Gamepad, "MultiGamepadProvider adding new platform gamepad to index %i from a %s source", index, gamepad.source().characters());
+    LOG(Gamepad, "MultiGamepadProvider adding new platform gamepad to index %i from a %s source", index, gamepad.source());
 
     ASSERT(m_gamepadVector.size() > index);
 
@@ -122,7 +122,7 @@ void MultiGamepadProvider::platformGamepadConnected(PlatformGamepad& gamepad, Ev
 
 void MultiGamepadProvider::platformGamepadDisconnected(PlatformGamepad& gamepad)
 {
-    LOG(Gamepad, "MultiGamepadProvider disconnecting gamepad from a %s source", gamepad.source().characters());
+    LOG(Gamepad, "MultiGamepadProvider disconnecting gamepad from a %s source", gamepad.source());
 
     auto gamepadWrapper = m_gamepadMap.take(gamepad);
 

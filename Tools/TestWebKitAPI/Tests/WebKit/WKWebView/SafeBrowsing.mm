@@ -69,6 +69,12 @@ static bool confirmShown;
 static bool promptShown;
 static size_t modalCount;
 
+static void resetSafeBrowsingFlags()
+{
+    warningShown = false;
+    didCloseCalled = false;
+}
+
 @interface SafeBrowsingNavigationDelegate : NSObject <WKNavigationDelegate, WKUIDelegatePrivate>
 @end
 
@@ -172,6 +178,8 @@ TEST(SafeBrowsing, Preference)
 
 static RetainPtr<WKWebView> safeBrowsingView()
 {
+    resetSafeBrowsingFlags();
+
     ClassMethodSwizzler swizzler(getSSBLookupContextClassSingleton(), @selector(sharedLookupContext), [TestLookupContext methodForSelector:@selector(sharedLookupContext)]);
 
     static RetainPtr delegate = adoptNS([SafeBrowsingNavigationDelegate new]);
@@ -209,7 +217,7 @@ static void safeBrowsingCheckTitleAndClick(UIButton *button, const char* expecte
 template<typename ViewType> void goBack(ViewType *view, bool mainFrame = true)
 {
     WKWebView *webView = (WKWebView *)view.superview;
-    auto box = view.subviews.firstObject;
+    auto box = safeBrowsingWarningBox(view);
     safeBrowsingCheckTitleAndClick(box.subviews[3], "Go Back");
     if (mainFrame)
         EXPECT_EQ([webView _safeBrowsingWarning], nil);
@@ -227,6 +235,8 @@ TEST(SafeBrowsing, GoBack)
 
 TEST(SafeBrowsing, GoBackAfterRestoreFromSessionState)
 {
+    resetSafeBrowsingFlags();
+
     RetainPtr webView1 = adoptNS([WKWebView new]);
     [webView1 loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
     [webView1 _test_waitForDidFinishNavigation];
@@ -262,10 +272,10 @@ TEST(SafeBrowsing, VisitUnsafeWebsite)
     auto warning = [webView _safeBrowsingWarning];
     EXPECT_EQ(warning.subviews.count, 1ull);
 #if PLATFORM(MAC)
-    EXPECT_GT(warning.subviews.firstObject.subviews[2].frame.size.height, 0);
+    EXPECT_GT(safeBrowsingWarningBox(warning).subviews[2].frame.size.height, 0);
 #endif
     EXPECT_WK_STREQ([webView title], "Deceptive Website Warning");
-    safeBrowsingCheckTitleAndClick(warning.subviews.firstObject.subviews[4], "Show Details");
+    safeBrowsingCheckTitleAndClick(safeBrowsingWarningBox(warning).subviews[4], "Show Details");
     EXPECT_EQ(warning.subviews.count, 2ull);
     EXPECT_FALSE(committedNavigation);
     [webView visitUnsafeSite];
@@ -299,7 +309,7 @@ TEST(SafeBrowsing, ShowWarningSPI)
     };
 
     showWarning();
-    safeBrowsingCheckTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    safeBrowsingCheckTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&completionHandlerCalled);
     EXPECT_FALSE(shouldContinueValue);
 
@@ -456,9 +466,12 @@ TEST(SafeBrowsing, WKWebViewGoBack)
     [webView loadRequest:[NSURLRequest requestWithURL:resourceURL(@"simple3")]];
     while (![webView _safeBrowsingWarning])
         TestWebKitAPI::Util::spinRunLoop();
+    TestWebKitAPI::Util::run(&navigationFinished);
+
+    navigationFinished = false;
     [webView goBack];
     TestWebKitAPI::Util::run(&navigationFinished);
-    EXPECT_TRUE([[webView URL] isEqual:resourceURL(@"simple2")]);
+    EXPECT_WK_STREQ([[webView URL] absoluteString], [resourceURL(@"simple2") absoluteString]);
 }
 
 TEST(SafeBrowsing, WKWebViewGoBackIFrame)
@@ -1358,8 +1371,7 @@ TEST(SafeBrowsing, NavigationFromWarningPage)
         [task didFinish];
     }];
 
-    didCloseCalled = false;
-    warningShown = false;
+    resetSafeBrowsingFlags();
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"sb://host/phishing"]]];
 
@@ -1406,8 +1418,7 @@ TEST(SafeBrowsing, SetTimeoutNavigationFromWarningPage)
         [task didFinish];
     }];
 
-    didCloseCalled = false;
-    warningShown = false;
+    resetSafeBrowsingFlags();
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"sb://host/phishing"]]];
 

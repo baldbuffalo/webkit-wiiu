@@ -153,8 +153,8 @@ private:
     FOR_EACH_MASK_LAYER_PROPERTY(DECLARE_COORDINATED_VALUE_LIST_IS_SET_AND_IS_FILLED_MEMBERS)
 
     // Needed by macros to access members.
-    MaskLayer& data() { return *this; }
-    const MaskLayer& data() const { return *this; }
+    MaskLayer& data() LIFETIME_BOUND { return *this; }
+    const MaskLayer& data() const LIFETIME_BOUND { return *this; }
 };
 
 FOR_EACH_MASK_LAYER_REFERENCE(DECLARE_COORDINATED_VALUE_LIST_PROPERTY_ACCESSOR_REFERENCE)
@@ -164,7 +164,7 @@ FOR_EACH_MASK_LAYER_SHORTHAND(DECLARE_COORDINATED_VALUE_LIST_PROPERTY_ACCESSOR_S
 // MARK: - Blending
 
 template<> struct Blending<MaskLayer> {
-    bool LEGACY_NODELETE canBlend(const MaskLayer&, const MaskLayer&);
+    NODELETE bool canBlend(const MaskLayer&, const MaskLayer&);
 };
 
 // MARK: - Logging

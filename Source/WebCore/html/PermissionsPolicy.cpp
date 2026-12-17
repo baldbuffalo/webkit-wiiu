@@ -35,6 +35,7 @@
 #include "OwnerPermissionsPolicyData.h"
 #include "Quirks.h"
 #include "SecurityOrigin.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/MakeString.h>
 
@@ -55,6 +56,10 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "SpeakerSelection"_s;
     case PermissionsPolicy::Feature::DisplayCapture:
         return "DisplayCapture"_s;
+    case PermissionsPolicy::Feature::DeferredFetch:
+        return "DeferredFetch"_s;
+    case PermissionsPolicy::Feature::DeferredFetchMinimal:
+        return "DeferredFetchMinimal"_s;
     case PermissionsPolicy::Feature::Gamepad:
         return "Gamepad"_s;
     case PermissionsPolicy::Feature::Geolocation:
@@ -116,6 +121,8 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     constexpr auto microphoneToken { "microphone"_s };
     constexpr auto speakerSelectionToken { "speaker-selection"_s };
     constexpr auto displayCaptureToken { "display-capture"_s };
+    constexpr auto deferredFetchToken { "deferred-fetch"_s };
+    constexpr auto deferredFetchMinimalToken { "deferred-fetch-minimal"_s };
     constexpr auto gamepadToken { "gamepad"_s };
     constexpr auto geolocationToken { "geolocation"_s };
     constexpr auto paymentToken { "payment"_s };
@@ -153,6 +160,12 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     } else if (value.startsWith(displayCaptureToken)) {
         feature = PermissionsPolicy::Feature::DisplayCapture;
         remainingValue = value.substring(displayCaptureToken.length());
+    } else if (value.startsWith(deferredFetchMinimalToken)) {
+        feature = PermissionsPolicy::Feature::DeferredFetchMinimal;
+        remainingValue = value.substring(deferredFetchMinimalToken.length());
+    } else if (value.startsWith(deferredFetchToken)) {
+        feature = PermissionsPolicy::Feature::DeferredFetch;
+        remainingValue = value.substring(deferredFetchToken.length());
     } else if (value.startsWith(gamepadToken)) {
         feature = PermissionsPolicy::Feature::Gamepad;
         remainingValue = value.substring(gamepadToken.length());
@@ -227,6 +240,7 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
 static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
 {
     switch (feature) {
+    case PermissionsPolicy::Feature::DeferredFetchMinimal:
     case PermissionsPolicy::Feature::Gamepad:
     case PermissionsPolicy::Feature::SyncXHR:
     case PermissionsPolicy::Feature::StorageAccess:
@@ -235,6 +249,7 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
     case PermissionsPolicy::Feature::Microphone:
     case PermissionsPolicy::Feature::SpeakerSelection:
     case PermissionsPolicy::Feature::DisplayCapture:
+    case PermissionsPolicy::Feature::DeferredFetch:
     case PermissionsPolicy::Feature::Geolocation:
     case PermissionsPolicy::Feature::Payment:
     case PermissionsPolicy::Feature::ScreenWakeLock:
@@ -333,7 +348,7 @@ static bool computeFeatureEnabled(PermissionsPolicy::Feature feature, const Docu
     // FIXME: Spec suggests generating violation report for Reporting API but we only add log now.
     if (!enabled && shouldReportViolation == PermissionsPolicy::ShouldReportViolation::Yes) {
         if (RefPtr window = document.window())
-            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s));
+            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s), MessageSource::Security);
     }
 
     return enabled;
@@ -359,7 +374,7 @@ static Allowlist parseAllowlist(StringView value, const SecurityOriginData& cont
             else if (equalIgnoringASCIICase(token, "'src'"_s))
                 allowedOrigins.add(targetOrigin);
             else {
-                URL url { { }, token.toString() };
+                URL url { { }, token.toString().impl() };
                 if (url.isValid()) {
                     auto origin = SecurityOriginData::fromURL(url);
                     if (!origin.isOpaque())
@@ -401,7 +416,7 @@ PermissionsPolicy::PolicyDirective PermissionsPolicy::processPermissionsPolicyAt
 }
 
 // https://w3c.github.io/webappsec-permissions-policy/#algo-get-feature-value-for-origin
-static bool LEGACY_NODELETE featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData&)
+NODELETE static bool featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData&)
 {
     // Declared policy is not implemented yet, so origin is unused.
     return documentPermissionsPolicy.inheritedPolicyValueForFeature(feature);
@@ -422,7 +437,8 @@ bool PermissionsPolicy::computeInheritedPolicyValueInContainer(Feature feature, 
         return false;
 
     auto containerPolicy = ownerPermissionsPolicy->containerPolicy;
-    if (auto iterator = containerPolicy.find(feature); iterator != containerPolicy.end())
+    Borrow borrowedContainerPolicy { containerPolicy };
+    if (auto iterator = borrowedContainerPolicy->find(feature); iterator != borrowedContainerPolicy->end())
         return iterator->value.matches(origin);
 
     return isFeatureAllowedByDefaultAllowlist(feature, origin, documentOrigin);
@@ -432,7 +448,7 @@ bool PermissionsPolicy::inheritedPolicyValueForFeature(Feature feature) const
 {
     ASSERT(feature != Feature::Invalid);
 
-    return m_inheritedPolicy.contains(feature);
+    return m_inheritedPolicy.get(static_cast<size_t>(feature));
 }
 
 // https://w3c.github.io/webappsec-permissions-policy/#algo-create-for-navigable
@@ -441,7 +457,7 @@ PermissionsPolicy::PermissionsPolicy(const Document& document)
     auto ownerPermissionsPolicy = document.ownerPermissionsPolicy();
     forEachFeature([&](auto feature) {
         if (computeInheritedPolicyValueInContainer(feature, ownerPermissionsPolicy, document.securityOrigin().data()))
-            m_inheritedPolicy.add(feature);
+            m_inheritedPolicy.set(static_cast<size_t>(feature));
     });
 }
 
@@ -449,8 +465,30 @@ PermissionsPolicy::PermissionsPolicy(const Document& document)
 PermissionsPolicy::PermissionsPolicy()
 {
     forEachFeature([&](auto feature) {
-        m_inheritedPolicy.add(feature);
+        m_inheritedPolicy.set(static_cast<size_t>(feature));
     });
+}
+
+std::array<uint64_t, PermissionsPolicy::ipcWordCount> PermissionsPolicy::enabledFeaturesForIPC() const
+{
+    std::array<uint64_t, ipcWordCount> words { };
+    for (size_t index : m_inheritedPolicy)
+        words[index / 64] |= 1ULL << (index % 64);
+    return words;
+}
+
+std::optional<PermissionsPolicy> PermissionsPolicy::fromEnabledFeaturesForIPC(std::array<uint64_t, ipcWordCount> words)
+{
+    InheritedPolicy inheritedPolicy;
+    for (size_t index = 0; index < ipcWordCount * 64; ++index) {
+        if (!(words[index / 64] & (1ULL << (index % 64))))
+            continue;
+        // A bit belonging to no feature can only be a sender bug.
+        if (index >= InheritedPolicy::size())
+            return std::nullopt;
+        inheritedPolicy.set(index);
+    }
+    return PermissionsPolicy { inheritedPolicy };
 }
 
 bool PermissionsPolicy::isFeatureEnabled(Feature feature, const Document& document, ShouldReportViolation shouldReportViolation)

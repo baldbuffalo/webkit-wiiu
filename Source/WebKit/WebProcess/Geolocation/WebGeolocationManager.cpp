@@ -36,6 +36,7 @@
 #include <WebCore/GeolocationPositionData.h>
 #include <WebCore/LocalFrame.h>
 #include <WebCore/Page.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -124,7 +125,7 @@ void WebGeolocationManager::unregisterWebPage(WebPage& page)
             protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebGeolocationManagerProxy::SetEnableHighAccuracy(registrableDomain, highAccuracyShouldBeEnabled), 0);
     }
 
-    if (pageSets.pageSet.isEmptyIgnoringNullReferences() && pageSets.highAccuracyPageSet.isEmptyIgnoringNullReferences())
+    if (pageSets.pageSet.computeIsEmpty() && pageSets.highAccuracyPageSet.computeIsEmpty())
         m_pageSets.remove(it);
 }
 
@@ -134,9 +135,10 @@ void WebGeolocationManager::setEnableHighAccuracyForPage(WebPage& page, bool ena
     if (registrableDomain.string().isEmpty())
         return;
 
-    auto it = m_pageSets.find(registrableDomain);
-    ASSERT(it != m_pageSets.end());
-    if (it == m_pageSets.end())
+    Borrow pageSetsByDomain { m_pageSets };
+    auto it = pageSetsByDomain->find(registrableDomain);
+    ASSERT(it != pageSetsByDomain->end());
+    if (it == pageSetsByDomain->end())
         return;
 
     auto& pageSets = it->value;
@@ -155,11 +157,15 @@ void WebGeolocationManager::setEnableHighAccuracyForPage(WebPage& page, bool ena
 void WebGeolocationManager::didChangePosition(const WebCore::RegistrableDomain& registrableDomain, const GeolocationPositionData& position)
 {
 #if ENABLE(GEOLOCATION)
-    if (auto it = m_pageSets.find(registrableDomain); it != m_pageSets.end()) {
-        for (auto& page : copyToVector(it->value.pageSet)) {
-            if (RefPtr corePage = page->corePage())
-                protect(GeolocationController::from(corePage))->positionChanged(position);
-        }
+    Vector<WeakPtr<WebPage>> pages;
+    {
+        Borrow pageSetsByDomain { m_pageSets };
+        if (auto it = pageSetsByDomain->find(registrableDomain); it != pageSetsByDomain->end())
+            pages = copyToVector(it->value.pageSet);
+    }
+    for (auto& page : borrow(pages)) {
+        if (RefPtr corePage = page->corePage())
+            protect(GeolocationController::from(corePage))->positionChanged(position);
     }
 #else
     UNUSED_PARAM(registrableDomain);
@@ -170,11 +176,17 @@ void WebGeolocationManager::didChangePosition(const WebCore::RegistrableDomain& 
 void WebGeolocationManager::didFailToDeterminePosition(const WebCore::RegistrableDomain& registrableDomain, const String& errorMessage)
 {
 #if ENABLE(GEOLOCATION)
-    if (auto it = m_pageSets.find(registrableDomain); it != m_pageSets.end()) {
+    std::optional<Vector<WeakPtr<WebPage>>> pages;
+    {
+        Borrow pageSetsByDomain { m_pageSets };
+        if (auto it = pageSetsByDomain->find(registrableDomain); it != pageSetsByDomain->end())
+            pages = copyToVector(it->value.pageSet);
+    }
+    if (pages) {
         // FIXME: Add localized error string.
         auto error = GeolocationError::create(GeolocationError::PositionUnavailable, errorMessage);
 
-        for (auto& page : copyToVector(it->value.pageSet)) {
+        for (auto& page : borrow(*pages)) {
             if (RefPtr corePage = page->corePage())
                 protect(GeolocationController::from(corePage))->errorOccurred(error.get());
         }
@@ -187,12 +199,12 @@ void WebGeolocationManager::didFailToDeterminePosition(const WebCore::Registrabl
 
 bool WebGeolocationManager::isUpdating(const PageSets& pageSets) const
 {
-    return !pageSets.pageSet.isEmptyIgnoringNullReferences();
+    return !pageSets.pageSet.computeIsEmpty();
 }
 
 bool WebGeolocationManager::isHighAccuracyEnabled(const PageSets& pageSets) const
 {
-    return !pageSets.highAccuracyPageSet.isEmptyIgnoringNullReferences();
+    return !pageSets.highAccuracyPageSet.computeIsEmpty();
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -203,8 +215,11 @@ void WebGeolocationManager::resetPermissions(const WebCore::RegistrableDomain& r
         return;
 
     for (auto& page : copyToVector(it->value.pageSet)) {
-        if (RefPtr mainFrame = page->localMainFrame())
-            mainFrame->resetAllGeolocationPermission();
+        RefPtr corePage = page->corePage();
+        if (!corePage)
+            continue;
+        for (Ref rootFrame : copyToVectorOf<Ref<WebCore::LocalFrame>>(corePage->rootFrames()))
+            rootFrame->resetAllGeolocationPermission();
     }
 }
 #endif // PLATFORM(IOS_FAMILY)

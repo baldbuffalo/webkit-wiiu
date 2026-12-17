@@ -87,7 +87,7 @@ private:
             source == SimulatedClickSource::UserAgent ? IsTrusted::Yes : IsTrusted::No
         )
     {
-        setUnderlyingEvent(underlyingEvent.get());
+        setUnderlyingEvent(RefPtr { WTF::move(underlyingEvent) }.get());
 
         if (RefPtr mouseEvent = dynamicDowncast<MouseEvent>(this->underlyingEvent())) {
             setScreenLocation(mouseEvent->screenLocation());
@@ -110,7 +110,7 @@ private:
         return keyStateEvent->modifierKeys();
     }
 
-    static int LEGACY_NODELETE detailForDevice(SimulatedPointingDevice device)
+    NODELETE static int detailForDevice(SimulatedPointingDevice device)
     {
         // The click count of a single click. Pages commonly treat a click with a detail of 0 as one that no pointing device
         // produced, like keyboard activation.
@@ -158,7 +158,7 @@ private:
             PointerEvent::typeIsComposed(type)
         )
     {
-        setUnderlyingEvent(underlyingEvent.get());
+        setUnderlyingEvent(RefPtr { WTF::move(underlyingEvent) }.get());
 
         if (RefPtr pointerEvent = dynamicDowncast<PointerEvent>(this->underlyingEvent())) {
             setScreenLocation(pointerEvent->screenLocation());

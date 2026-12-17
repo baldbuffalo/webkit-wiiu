@@ -27,19 +27,21 @@
 #include "ChildChangeInvalidation.h"
 
 #include "ElementTraversal.h"
+#include "HTMLSlotElement.h"
 #include "NodeRenderStyle.h"
 #include "PseudoClassChangeInvalidation.h"
 #include "RenderElement.h"
 #include "ShadowRoot.h"
 #include "SlotAssignment.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "StyleInvalidator.h"
 #include "StyleResolver.h"
 #include "StyleScopeRuleSets.h"
 #include "TypedElementDescendantIteratorInlines.h"
 
 namespace WebCore::Style {
 
-static bool LEGACY_NODELETE elementIsEmptyForCSS(const Element& element)
+NODELETE static bool elementIsEmptyForCSS(const Element& element)
 {
     for (auto* node = element.firstChild(); node; node = node->nextSibling()) {
         if (is<Element>(*node))
@@ -52,7 +54,7 @@ static bool LEGACY_NODELETE elementIsEmptyForCSS(const Element& element)
     return true;
 }
 
-static bool LEGACY_NODELETE isInsertionForStyle(const ContainerNode::ChildChange& childChange)
+NODELETE static bool isInsertionForStyle(const ContainerNode::ChildChange& childChange)
 {
     switch (childChange.type) {
     case ContainerNode::ChildChange::Type::ElementMovedInto:
@@ -64,9 +66,21 @@ static bool LEGACY_NODELETE isInsertionForStyle(const ContainerNode::ChildChange
     }
 }
 
-static bool LEGACY_NODELETE isElementRemovalForStyle(const ContainerNode::ChildChange& childChange)
+NODELETE static bool isElementRemovalForStyle(const ContainerNode::ChildChange& childChange)
 {
     return childChange.type == ContainerNode::ChildChange::Type::ElementRemoved || childChange.type == ContainerNode::ChildChange::Type::ElementMovedFrom;
+}
+
+bool ChildChangeInvalidation::parentNeedsStyleInvalidation() const
+{
+    if (auto* element = dynamicDowncast<Element>(*m_parent))
+        return element->needsStyleInvalidation();
+    auto& shadowRoot = downcast<ShadowRoot>(*m_parent);
+    // Don't support first-child, nth-of-type, etc... in UA shadow roots as an optimization.
+    if (shadowRoot.mode() == ShadowRootMode::UserAgent)
+        return false;
+    auto* host = shadowRoot.host();
+    return host && host->needsStyleInvalidation();
 }
 
 bool ChildChangeInvalidation::emptyStateMayChange() const
@@ -75,11 +89,16 @@ bool ChildChangeInvalidation::emptyStateMayChange() const
     // so the parent's :empty state can't flip and we can skip the traversal below.
     if (m_childChange.type == ContainerNode::ChildChange::Type::TextChanged)
         return false;
-    bool wasEmpty = elementIsEmptyForCSS(*m_parentElement);
+    bool wasEmpty = elementIsEmptyForCSS(downcast<Element>(*m_parent));
     return isInsertionForStyle(m_childChange) == wasEmpty;
 }
 
-static bool LEGACY_NODELETE isSiblingHasRelation(const MatchElement& matchElement)
+bool ChildChangeInvalidation::canBeEmptyAfterChange() const
+{
+    return !isInsertionForStyle(m_childChange);
+}
+
+NODELETE static bool isSiblingHasRelation(const MatchElement& matchElement)
 {
     if (!matchElement.hasRelation)
         return false;
@@ -100,12 +119,12 @@ static bool LEGACY_NODELETE isSiblingHasRelation(const MatchElement& matchElemen
 
 void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElement, MatchingHasSelectors& matchingHasSelectors, ChangedElementRelation changedElementRelation)
 {
-    Ref resolver = parentElement().styleResolver();
+    Ref resolver = protect(Scope::forNode(parent()))->resolver();
     auto& ruleSets = resolver->ruleSets();
 
     Invalidator::MatchElementRuleSets matchElementRuleSets;
 
-    bool isChild = changedElement.parentElement() == &parentElement();
+    bool isChild = changedElement.parentNode() == &parent();
 
     auto canAffectElementsWithStyle = [&](const InvalidationRuleSet& ruleSet) {
         if (!ruleSet.matchElement.hasRelation)
@@ -209,9 +228,9 @@ void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElemen
 
 void ChildChangeInvalidation::invalidateForHasSiblings(MatchingHasSelectors& matchingHasSelectors, MutationPhase phase)
 {
-    bool affectedByBackwardSibling = parentElement().affectedByHasWithBackwardSiblingRelationship();
-    bool affectedByForwardSibling = parentElement().affectedByHasWithForwardSiblingRelationship();
-    bool affectedByAdjacentSibling = parentElement().affectedByHasWithAdjacentSiblingRelationship();
+    bool affectedByBackwardSibling = parent().affectedByHasWithBackwardSiblingRelationship();
+    bool affectedByForwardSibling = parent().affectedByHasWithForwardSiblingRelationship();
+    bool affectedByAdjacentSibling = parent().affectedByHasWithAdjacentSiblingRelationship();
 
     auto invalidateSibling = [&](auto& changedElement) {
         invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::Sibling);
@@ -237,10 +256,10 @@ void ChildChangeInvalidation::invalidateForHasSiblings(MatchingHasSelectors& mat
     if (!checkNow)
         return;
 
-    if (RefPtr next = m_childChange.nextSiblingElement; next && parentElement().childrenAffectedByFirstChildRules() && !next->previousElementSibling())
+    if (RefPtr next = m_childChange.nextSiblingElement; next && parent().childrenAffectedByFirstChildRules() && !next->previousElementSibling())
         invalidateForChangedElement(*next, matchingHasSelectors, ChangedElementRelation::FirstOrLastChild);
 
-    if (RefPtr previous = m_childChange.previousSiblingElement; previous && parentElement().childrenAffectedByLastChildRules() && !previous->nextElementSibling())
+    if (RefPtr previous = m_childChange.previousSiblingElement; previous && parent().childrenAffectedByLastChildRules() && !previous->nextElementSibling())
         invalidateForChangedElement(*previous, matchingHasSelectors, ChangedElementRelation::FirstOrLastChild);
 }
 
@@ -270,7 +289,7 @@ void ChildChangeInvalidation::invalidateForHasAfterMutation()
     invalidateForHasSiblings(matchingHasSelectors, MutationPhase::After);
 }
 
-static bool LEGACY_NODELETE needsDescendantTraversal(const RuleFeatureSet& features)
+NODELETE static bool needsDescendantTraversal(const RuleFeatureSet& features)
 {
     // With the bundled MatchElement representation, any :has() with hasRelation=Descendant or SiblingDescendant
     // needs descendant traversal. Since we don't have per-value tracking for hasRelation,
@@ -284,11 +303,11 @@ void ChildChangeInvalidation::traverseRemovedElements(NOESCAPE const Function& f
     if (isInsertionForStyle(m_childChange) && m_childChange.type != ContainerNode::ChildChange::Type::AllChildrenReplaced)
         return;
 
-    Ref resolver = parentElement().styleResolver();
+    Ref resolver = protect(Scope::forNode(parent()))->resolver();
     auto& features = resolver->ruleSets().features();
     bool needsDescendantTraversal = Style::needsDescendantTraversal(features);
 
-    RefPtr firstToRemove = m_childChange.previousSiblingElement ? m_childChange.previousSiblingElement->nextElementSibling() : parentElement().firstElementChild();
+    RefPtr firstToRemove = m_childChange.previousSiblingElement ? m_childChange.previousSiblingElement->nextElementSibling() : parent().firstElementChild();
 
     for (RefPtr toRemove = firstToRemove; toRemove != m_childChange.nextSiblingElement; toRemove = toRemove->nextElementSibling()) {
         function(*toRemove);
@@ -310,7 +329,7 @@ void ChildChangeInvalidation::traverseAddedElements(NOESCAPE const Function& fun
     auto callFunctionOnInclusiveDescendants = [&](Element& element) {
         function(element);
 
-        Ref resolver = parentElement().styleResolver();
+        Ref resolver = protect(Scope::forNode(parent()))->resolver();
         auto& features = resolver->ruleSets().features();
         if (!needsDescendantTraversal(features))
             return;
@@ -337,13 +356,15 @@ static void invalidateForSiblingCombinators(Element* sibling)
         if (element->descendantsAffectedByPreviousSibling()) {
             for (RefPtr siblingChild = element->firstElementChild(); siblingChild; siblingChild = siblingChild->nextElementSibling())
                 siblingChild->invalidateStyleForSubtree();
+            if (auto* slot = dynamicDowncast<HTMLSlotElement>(*element))
+                Invalidator::invalidateAssignedElements(*slot);
         }
         if (!element->affectsNextSiblingElementStyle())
             return;
     }
 }
 
-static void invalidateForForwardPositionalRules(Element& parent, Element* elementAfterChange)
+static void invalidateForForwardPositionalRules(ContainerNode& parent, Element* elementAfterChange)
 {
     bool childrenAffected = parent.childrenAffectedByForwardPositionalRules();
     bool descendantsAffected = parent.descendantsAffectedByForwardPositionalRules();
@@ -357,11 +378,13 @@ static void invalidateForForwardPositionalRules(Element& parent, Element* elemen
         if (descendantsAffected) {
             for (RefPtr siblingChild = sibling->firstElementChild(); siblingChild; siblingChild = siblingChild->nextElementSibling())
                 siblingChild->invalidateStyleForSubtree();
+            if (auto* slot = dynamicDowncast<HTMLSlotElement>(sibling))
+                Invalidator::invalidateAssignedElements(*slot);
         }
     }
 }
 
-static void invalidateForBackwardPositionalRules(Element& parent, Element* elementBeforeChange)
+static void invalidateForBackwardPositionalRules(ContainerNode& parent, Element* elementBeforeChange)
 {
     bool childrenAffected = parent.childrenAffectedByBackwardPositionalRules();
     bool descendantsAffected = parent.descendantsAffectedByBackwardPositionalRules();
@@ -375,27 +398,18 @@ static void invalidateForBackwardPositionalRules(Element& parent, Element* eleme
         if (descendantsAffected) {
             for (RefPtr siblingChild = sibling->firstElementChild(); siblingChild; siblingChild = siblingChild->nextElementSibling())
                 siblingChild->invalidateStyleForSubtree();
+            if (auto* slot = dynamicDowncast<HTMLSlotElement>(sibling))
+                Invalidator::invalidateAssignedElements(*slot);
         }
     }
 }
 
-static void invalidateForFirstChildState(Element& child, bool state)
-{
-    auto* style = child.renderStyle();
-    if (!style || style->firstChildState() == state)
-        child.invalidateStyleForSubtree();
-}
-
-static void invalidateForLastChildState(Element& child, bool state)
-{
-    auto* style = child.renderStyle();
-    if (!style || style->lastChildState() == state)
-        child.invalidateStyleForSubtree();
-}
-
 void ChildChangeInvalidation::invalidateAfterChange()
 {
-    if (m_childChange.source == ContainerNode::ChildChange::Source::Parser)
+    // Children of a parsing element don't match :last-child and similar, and are invalidated when parsing finishes.
+    // Shadow roots don't have this hold-back, so the parser's insertions into them need invalidating as they happen.
+    // FIXME: Hold back declarative shadow roots too while the parser fills them. https://bugs.webkit.org/show_bug.cgi?id=335353
+    if (m_childChange.source == ContainerNode::ChildChange::Source::Parser && is<Element>(parent()))
         return;
 
     checkForSiblingStyleChanges();
@@ -410,46 +424,45 @@ void ChildChangeInvalidation::invalidateAfterFinishedParsingChildren(Element& pa
     if (!lastChildElement)
         return;
 
+    // :last-child doesn't match while the parent is parsing its children.
     if (parent.childrenAffectedByLastChildRules())
-        invalidateForLastChildState(*lastChildElement, false);
+        lastChildElement->invalidateStyleForSubtree();
 
     invalidateForBackwardPositionalRules(parent, lastChildElement.get());
 }
 
 void ChildChangeInvalidation::checkForSiblingStyleChanges()
 {
-    Ref parent = parentElement();
+    Ref parent = this->parent();
     RefPtr elementBeforeChange = m_childChange.previousSiblingElement;
     RefPtr elementAfterChange = m_childChange.nextSiblingElement;
 
-    // :first-child. In the parser callback case, we don't have to check anything, since we were right the first time.
-    // In the DOM case, we only need to do something if |afterChange| is not 0.
-    // |afterChange| is 0 in the parser case, so it works out that we'll skip this block.
-    if (parent->childrenAffectedByFirstChildRules() && elementAfterChange) {
+    // :first-child. We only need to do something if there is no element before the change.
+    if (parent->childrenAffectedByFirstChildRules() && elementAfterChange && !elementBeforeChange) {
         // Find our new first child.
-        RefPtr<Element> newFirstElement = ElementTraversal::firstChild(parent.get());
+        RefPtr newFirstElement = ElementTraversal::firstChild(parent.get());
 
-        // This is the insert/append case.
+        // This is the insert case.
         if (newFirstElement != elementAfterChange)
-            invalidateForFirstChildState(*elementAfterChange, true);
+            elementAfterChange->invalidateStyleForSubtree();
 
         // We also have to handle node removal.
         if (isElementRemovalForStyle(m_childChange) && newFirstElement == elementAfterChange)
-            invalidateForFirstChildState(*newFirstElement, false);
+            elementAfterChange->invalidateStyleForSubtree();
     }
 
-    // :last-child. In the parser callback case, we don't have to check anything, since we were right the first time.
-    // In the DOM case, we only need to do something if |afterChange| is not 0.
-    if (parent->childrenAffectedByLastChildRules() && elementBeforeChange) {
+    // :last-child. We only need to do something if there is no element after the change.
+    if (parent->childrenAffectedByLastChildRules() && elementBeforeChange && !elementAfterChange) {
         // Find our new last child.
-        RefPtr<Element> newLastElement = ElementTraversal::lastChild(parent.get());
+        RefPtr newLastElement = ElementTraversal::lastChild(parent.get());
 
+        // This is the append case.
         if (newLastElement != elementBeforeChange)
-            invalidateForLastChildState(*elementBeforeChange, true);
+            elementBeforeChange->invalidateStyleForSubtree();
 
         // We also have to handle node removal.
         if (isElementRemovalForStyle(m_childChange) && newLastElement == elementBeforeChange)
-            invalidateForLastChildState(*newLastElement, false);
+            elementBeforeChange->invalidateStyleForSubtree();
     }
 
     invalidateForSiblingCombinators(elementAfterChange.get());

@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebFrameProxy.h"
 
+#include "APIContentWorld.h"
 #include "APINavigation.h"
 #include "APIUIClient.h"
 #include "BrowsingContextGroup.h"
@@ -75,6 +76,7 @@
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NavigationScheduler.h>
 #include <WebCore/RemoteFrameLayoutInfo.h>
+#include <WebCore/RenderLayer.h>
 #include <WebCore/SecurityOrigin.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/SecurityPolicy.h>
@@ -104,11 +106,8 @@
 #include <WebCore/ParentalControlsURLFilterParameters.h>
 #endif
 
-#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
-#include "WebParentalControlsURLFilter.h"
-#if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
 #include <WebCore/CocoaView.h>
-#endif
 #endif
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, process().connection())
@@ -145,24 +144,23 @@ private:
     RunLoop::Timer m_expirationTimer;
 };
 
-static HashMap<FrameIdentifier, WeakRef<WebFrameProxy>>& LEGACY_NODELETE allFrames()
+NODELETE static HashMap<FrameIdentifier, WeakRef<WebFrameProxy>>& allFrames()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     static NeverDestroyed<HashMap<FrameIdentifier, WeakRef<WebFrameProxy>>> map;
     return map.get();
 }
 
 WebFrameProxy* WebFrameProxy::webFrame(std::optional<FrameIdentifier> identifier)
 {
-    if (!identifier || !std::remove_reference_t<decltype(allFrames())>::isValidKey(*identifier))
+    if (!identifier)
         return nullptr;
     return allFrames().get(*identifier);
 }
 
 bool WebFrameProxy::canCreateFrame(FrameIdentifier frameID)
 {
-    return std::remove_reference_t<decltype(allFrames())>::isValidKey(frameID)
-        && !allFrames().contains(frameID);
+    return !allFrames().contains(frameID);
 }
 
 WebFrameProxy::WebFrameProxy(WebPageProxy& page, FrameProcess& process, FrameIdentifier frameID, SandboxFlags effectiveSandboxFlags, ReferrerPolicy effectiveReferrerPolicy, WebCore::ScrollbarMode scrollingMode, WebFrameProxy* opener, WebFrameProxy* parent, IsMainFrame isMainFrame, std::optional<URL>&& previousURL)
@@ -187,11 +185,22 @@ WebFrameProxy::WebFrameProxy(WebPageProxy& page, FrameProcess& process, FrameIde
     if (previousURL)
         frameLoadState().setURL(WTF::move(*previousURL));
 
-    updateDocumentSecurityOrigin(parent ? parent : opener);
+    updateDocumentSecurityOrigin();
 
     // The initial about:blank document is as secure as its creator and in its agent cluster.
-    if (RefPtr creator = parent ? parent : opener; creator && creator->m_documentSecurityPolicy)
-        m_documentSecurityPolicy = DocumentSecurityPolicy { { }, { }, creator->m_documentSecurityPolicy->isSecureContext, creator->m_documentSecurityPolicy->agentClusterIdentifier };
+    if (RefPtr creator = parent ? parent : opener; creator && creator->m_documentSecurityPolicy) {
+        m_documentSecurityPolicy = DocumentSecurityPolicy {
+            .crossOriginEmbedderPolicy = { },
+            .crossOriginOpenerPolicy = { },
+            .isSecureContext = creator->m_documentSecurityPolicy->isSecureContext,
+            .agentClusterIdentifier = creator->m_documentSecurityPolicy->agentClusterIdentifier,
+            .isSandboxedOrigin = m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin),
+            .isContentDispositionAttachmentSandboxed = false,
+            .hasUpgradeInsecureRequests = parent && creator->m_documentSecurityPolicy->hasUpgradeInsecureRequests,
+        };
+    }
+    if (parent)
+        m_cspOriginsThatUpgradeInsecureNavigations = parent->m_cspOriginsThatUpgradeInsecureNavigations;
 }
 
 WebFrameProxy::~WebFrameProxy()
@@ -235,6 +244,12 @@ RefPtr<ProvisionalFrameProxy> WebFrameProxy::takeProvisionalFrame()
     return std::exchange(m_provisionalFrame, nullptr);
 }
 
+void WebFrameProxy::cancelProvisionalFrame(WebProcessProxy& provisionalProcess)
+{
+    takeProvisionalFrame();
+    notifyParentOfLoadCompletion(provisionalProcess);
+}
+
 WebProcessProxy& WebFrameProxy::provisionalLoadProcess()
 {
     if (auto* provisionalFrame = m_provisionalFrame.get())
@@ -272,7 +287,7 @@ void WebFrameProxy::webProcessWillShutDown()
         m_navigateCallback({ }, { });
 }
 
-WebProcessProxy& WebFrameProxy::process() const
+WebProcessProxy& WebFrameProxy::process() const LIFETIME_BOUND
 {
     return m_frameProcess->process();
 }
@@ -313,10 +328,10 @@ void WebFrameProxy::bindAccessibilityFrameWithData(std::span<const uint8_t> data
         page->sendToProcessContainingFrame(m_frameID, Messages::WebProcess::BindAccessibilityFrameWithData(m_frameID, data));
 }
 
-void WebFrameProxy::loadURL(const URL& url, const String& referrer)
+void WebFrameProxy::loadURL(const URL& url, const String& referrer, WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL)
 {
     if (RefPtr page = m_page.get())
-        page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::LoadURLInFrame(url, referrer, m_frameID));
+        page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::LoadURLInFrame(url, referrer, m_frameID, allowFragmentNavigationToCurrentURL));
 }
 
 void WebFrameProxy::loadData(std::span<const uint8_t> data, const String& type, const String& encodingName, const URL& baseURL)
@@ -330,6 +345,9 @@ void WebFrameProxy::loadData(std::span<const uint8_t> data, const String& type, 
         protect(process())->addPreviouslyApprovedFileURL(baseURL);
     // This load skips both policy decisions, which otherwise assign the agent cluster.
     auto agentClusterAssignment = protect(page->browsingContextGroup())->assignAgentCluster(AgentClusterRequest::forNavigationAction(baseURL, page->topLevelCreationURL(baseURL, isMainFrame()), IsSubstituteData::Yes), AgentClusterKeyingRecording::Now).first;
+    // FIXME: Skipping the policy decisions also means this load is not placed in a process for baseURL's site
+    // (https://bugs.webkit.org/show_bug.cgi?id=334938). Until it is, the process may adopt baseURL as the frame's URL.
+    m_frameLoadState.setLoadDataURLExemptUntilCommit(baseURL, process().coreProcessIdentifier());
     page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::LoadDataInFrame(data, type, encodingName, baseURL, m_frameID, agentClusterAssignment));
 }
     
@@ -360,15 +378,15 @@ bool WebFrameProxy::isDisplayingPDFDocument() const
     return MIMETypeRegistry::isPDFMIMEType(m_MIMEType);
 }
 
-void WebFrameProxy::didStartProvisionalLoad(URL&& url)
+void WebFrameProxy::didStartProvisionalLoad(URL&& url, ProvisionalURLIsRejected isRejected)
 {
-    m_frameLoadState.didStartProvisionalLoad(WTF::move(url));
+    m_frameLoadState.didStartProvisionalLoad(WTF::move(url), isRejected);
 }
 
-void WebFrameProxy::didExplicitOpen(URL&& url, String&& mimeType)
+void WebFrameProxy::didExplicitOpen(URL&& url, String&& mimeType, ShouldClearProvisionalURL shouldClearProvisionalURL)
 {
     m_MIMEType = WTF::move(mimeType);
-    m_frameLoadState.didExplicitOpen(WTF::move(url));
+    m_frameLoadState.didExplicitOpen(WTF::move(url), shouldClearProvisionalURL);
 }
 
 void WebFrameProxy::didReceiveServerRedirectForProvisionalLoad(URL&& url)
@@ -384,7 +402,7 @@ void WebFrameProxy::didFailProvisionalLoad()
         m_navigateCallback({ }, { });
 }
 
-void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPluginDocument, DocumentSecurityPolicy&& documentSecurityPolicy, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, const SecurityOriginData& originReportedByWebProcess, LoadedWebArchive loadedWebArchive)
+void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPluginDocument, DocumentSecurityPolicy&& documentSecurityPolicy, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, std::optional<WebCore::SecurityOriginData>&& webArchiveMainFrameOrigin, std::optional<WebCore::ProcessQualified<WebCore::OpaqueOriginIdentifier>>&& reportedOpaqueOriginIdentifier, WebCore::SandboxFlags responseSandboxFlags)
 {
     m_frameLoadState.didCommitLoad();
 
@@ -394,29 +412,36 @@ void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPlugin
     m_title = String();
     m_MIMEType = contentType;
     m_containsPluginDocument = containsPluginDocument;
+#if ENABLE(PDF_PLUGIN)
+    m_hasPDFPlugin = false;
+#endif
     m_documentSecurityPolicy = WTF::move(documentSecurityPolicy);
+    if ((m_effectiveSandboxFlags | responseSandboxFlags).contains(WebCore::SandboxFlag::Origin))
+        m_documentSecurityPolicy->isSandboxedOrigin = true;
+    if (RefPtr parent = parentFrame())
+        cspOriginsThatUpgradeInsecureNavigations.addAll(parent->cspOriginsThatUpgradeInsecureNavigations());
     m_cspOriginsThatUpgradeInsecureNavigations = WTF::move(cspOriginsThatUpgradeInsecureNavigations);
     m_lastActivationTimestamp = -MonotonicTime::infinity();
 
-    RefPtr creator = parentFrame() ? parentFrame() : opener();
-    updateDocumentSecurityOrigin(creator.get());
+    updateDocumentSecurityOrigin(responseSandboxFlags);
 
-    // Record the origin reported by the WCP, to validate against later, only if we can
-    // prove it's a load where a privileged process does not specify a precise origin.
-    if (loadedWebArchive == LoadedWebArchive::Yes)
-        m_committedOriginReportedByWebProcess = originReportedByWebProcess;
-    else if (documentSecurityOriginData().isOpaque() && originReportedByWebProcess.isOpaque())
-        m_committedOriginReportedByWebProcess = originReportedByWebProcess;
-    else
-        m_committedOriginReportedByWebProcess = std::nullopt;
+    // The UI process cannot derive the origin of a web archive's main resource from its URL,
+    // so the caller has vouched that this is a web archive load and we use the reported origin.
+    if (webArchiveMainFrameOrigin)
+        m_documentSecurityOrigin = webArchiveMainFrameOrigin->securityOrigin();
+    else if (reportedOpaqueOriginIdentifier && m_documentSecurityOrigin->isOpaque())
+        m_documentSecurityOrigin = SecurityOriginData { *reportedOpaqueOriginIdentifier }.securityOrigin();
 
     if (RefPtr page = m_page) {
         RefPtr mainFrame = page->mainFrame();
-        protect(process())->didCommitLoadClientOrigin(ClientOrigin { mainFrame ? mainFrame->committedDocumentSecurityOriginData() : SecurityOriginData { }, committedDocumentSecurityOriginData() });
+        protect(process())->didCommitLoadClientOrigin(ClientOrigin { mainFrame ? mainFrame->documentSecurityOriginData() : SecurityOriginData { }, documentSecurityOriginData() });
     }
 
     m_frameGeometry = { };
     m_frameViewportInfo = { };
+#if PLATFORM(COCOA)
+    clearFindOverlayData();
+#endif
 
     RefPtr webPage = page();
     if (webPage && protect(webPage->preferences())->siteIsolationEnabled())
@@ -449,7 +474,12 @@ void WebFrameProxy::didChangeTitle(String&& title)
     m_title = WTF::move(title);
 }
 
-WebFramePolicyListenerProxy& WebFrameProxy::setUpPolicyListenerProxy(CompletionHandler<void(PolicyAction, API::WebsitePolicies*, ProcessSwapRequestedByClient, std::optional<NavigatingToAppBoundDomain>, WasNavigationIntercepted)>&& completionHandler, ShouldExpectSafeBrowsingResult expectSafeBrowsingResult, ShouldExpectAppBoundDomainResult expectAppBoundDomainResult, ShouldWaitForInitialLinkDecorationFilteringData shouldWaitForInitialLinkDecorationFilteringData, ShouldWaitForSiteHasStorageCheck shouldWaitForSiteHasStorageCheck, ShouldWaitForEnhancedSecurityLinkCheck shouldWaitForEnhancedSecurityLinkCheck, NavigatesThisFrame navigatesThisFrame)
+RefPtr<API::Navigation> WebFrameProxy::activeNavigationPolicyListenerNavigation() const
+{
+    return m_activeListener ? m_activeListener->navigation() : nullptr;
+}
+
+WebFramePolicyListenerProxy& WebFrameProxy::setUpPolicyListenerProxy(CompletionHandler<void(PolicyAction, API::WebsitePolicies*, ProcessSwapRequestedByClient, std::optional<NavigatingToAppBoundDomain>, WasNavigationIntercepted)>&& completionHandler, ShouldExpectSafeBrowsingResult expectSafeBrowsingResult, ShouldExpectAppBoundDomainResult expectAppBoundDomainResult, ShouldWaitForInitialLinkDecorationFilteringData shouldWaitForInitialLinkDecorationFilteringData, ShouldWaitForSiteHasStorageCheck shouldWaitForSiteHasStorageCheck, ShouldWaitForEnhancedSecurityLinkCheck shouldWaitForEnhancedSecurityLinkCheck, NavigatesThisFrame navigatesThisFrame, API::Navigation* navigation)
 {
     bool isNavigation = navigatesThisFrame == NavigatesThisFrame::Yes;
     auto listenerID = isNavigation ? 0 : ++m_nextNonNavigationListenerID;
@@ -478,11 +508,11 @@ WebFramePolicyListenerProxy& WebFrameProxy::setUpPolicyListenerProxy(CompletionH
     };
 
     if (!isNavigation) {
-        m_activeNonNavigationListeners.add(listenerID, WebFramePolicyListenerProxy::create(WTF::move(reply), expectSafeBrowsingResult, expectAppBoundDomainResult, shouldWaitForInitialLinkDecorationFilteringData, shouldWaitForSiteHasStorageCheck, shouldWaitForEnhancedSecurityLinkCheck));
+        m_activeNonNavigationListeners.add(listenerID, WebFramePolicyListenerProxy::create(WTF::move(reply), expectSafeBrowsingResult, expectAppBoundDomainResult, shouldWaitForInitialLinkDecorationFilteringData, shouldWaitForSiteHasStorageCheck, shouldWaitForEnhancedSecurityLinkCheck, navigation));
         return *m_activeNonNavigationListeners.get(listenerID);
     }
 
-    m_activeListener = WebFramePolicyListenerProxy::create(WTF::move(reply), expectSafeBrowsingResult, expectAppBoundDomainResult, shouldWaitForInitialLinkDecorationFilteringData, shouldWaitForSiteHasStorageCheck, shouldWaitForEnhancedSecurityLinkCheck);
+    m_activeListener = WebFramePolicyListenerProxy::create(WTF::move(reply), expectSafeBrowsingResult, expectAppBoundDomainResult, shouldWaitForInitialLinkDecorationFilteringData, shouldWaitForSiteHasStorageCheck, shouldWaitForEnhancedSecurityLinkCheck, navigation);
     return *m_activeListener;
 }
 
@@ -549,7 +579,7 @@ bool WebFrameProxy::didHandleContentFilterUnblockNavigation(const ResourceReques
     bool webContentRestrictionsAskToEnabled = page->preferences().webContentRestrictionsAskToEnabled();
     if (webContentRestrictionsAskToEnabled)
         unblockRequestURL = request.url();
-#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && HAVE(UI_VIEW)
     RetainPtr<CocoaView> presentingView = webContentRestrictionsAskToEnabled ? reinterpret_cast<CocoaView *>(page->cocoaView().get()) : nullptr;
 #endif
 #endif
@@ -575,15 +605,11 @@ bool WebFrameProxy::didHandleContentFilterUnblockNavigation(const ResourceReques
     }
 #endif
 
-#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && !HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
-    WebParentalControlsURLFilter::setSharedParentalControlsURLFilterIfNecessary();
-#endif
-
     SUPPRESS_FORWARD_DECL_ARG m_contentFilterUnblockHandler.requestUnblockAsync([page](bool unblocked) {
         if (unblocked)
             page->reload({ });
     }, unblockRequestURL
-#if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO) && HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
+#if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO) && HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && HAVE(UI_VIEW)
     , presentingView
 #endif
     );
@@ -651,18 +677,18 @@ void WebFrameProxy::didCreateSubframe(WebCore::FrameIdentifier frameID, String&&
 #endif
 }
 
-void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process, API::Navigation& navigation, BrowsingContextGroup& group, std::optional<SecurityOriginData> effectiveOrigin, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&& completionHandler)
+void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process, API::Navigation& navigation, BrowsingContextGroup& group, std::optional<Site> effectiveSite, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&& completionHandler)
 {
     if (isMainFrame())
-        return completionHandler(*webPageIDInCurrentProcess());
+        return completionHandler(webPageIDInCurrentProcess());
 
     // A response can send the navigation back to the process of the frame's current document.
     if (process.coreProcessIdentifier() == this->process().coreProcessIdentifier()) {
         m_provisionalFrame = nullptr;
-        return completionHandler(*webPageIDInCurrentProcess());
+        return completionHandler(webPageIDInCurrentProcess());
     }
 
-    Site site = effectiveOrigin ? Site { *effectiveOrigin } : Site { navigation.currentRequest().url() };
+    Site site = effectiveSite ? *effectiveSite : Site { navigation.currentRequest().url() };
     // A document without a site, such as a data: URL document, joins the process's site.
     if (auto& processSite = process.site(); site.isEmpty() && processSite)
         site = *processSite;
@@ -675,11 +701,14 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
 
     // FIXME: Main resource (of main or subframe) request redirects should go straight from the network to UI process so we don't need to make the processes for each domain in a redirect chain. <rdar://116202119>
     Site mainFrameSite(page->mainFrame()->url());
-    auto mainFrameDomain = WebCore::RegistrableDomain { protect(page->mainFrame())->securityOrigin()->data() };
+    // Built from the main frame's security origin rather than its URL so that it matches the Site the
+    // WebContent process derives from Document::topOrigin() for a shared worker request, including when
+    // the main frame is sandboxed into an opaque origin.
+    auto mainFrameFirstPartySite = WebCore::Site { protect(page->mainFrame())->securityOrigin()->data() };
 
-    // If we have an effectiveOrigin, it means we are loading about:blank which doesn't have any resources
+    // If we have an effectiveSite, it means we are loading about:blank which doesn't have any resources
     // to load can commit it's provisional frame immediately
-    CommitTiming commitTiming = effectiveOrigin ? CommitTiming::Immediately : CommitTiming::WaitForLoad;
+    CommitTiming commitTiming = effectiveSite ? CommitTiming::Immediately : CommitTiming::WaitForLoad;
 
     m_provisionalFrame = nullptr;
     m_provisionalFrame = adoptRef(*new ProvisionalFrameProxy(*this, group.ensureProcessForSite(site, mainFrameSite, process, protect(page->preferences())), commitTiming, navigation.navigationID()));
@@ -687,7 +716,7 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
 
     page->inspectorController().didCreateProvisionalFrame(provisionalFrame);
 
-    auto continuation = [page = Ref { *page }, process = Ref { process }, mainFrameDomain, weakProvisionalFrame = WeakPtr { m_provisionalFrame }, pageID = page->webPageIDInProcess(process), completionHandler = WTF::move(completionHandler)] () mutable {
+    auto continuation = [page = Ref { *page }, process = Ref { process }, mainFrameSite, mainFrameFirstPartySite, weakProvisionalFrame = WeakPtr { m_provisionalFrame }, pageID = page->webPageIDInProcess(process), completionHandler = WTF::move(completionHandler)] mutable {
         RefPtr provisionalFrame = weakProvisionalFrame.get();
         bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
         if (cancelled) {
@@ -695,15 +724,21 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
             return;
         }
 
-        page->addAllowedFirstPartyForCookies(process, mainFrameDomain, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), pageID, completionHandler = WTF::move(completionHandler)] mutable {
-            RefPtr provisionalFrame = weakProvisionalFrame.get();
-            bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
-            if (cancelled) {
-                completionHandler(std::nullopt);
-                return;
-            }
+        // FIXME: Ideally we'd only add one first party here, but sometimes we use Document::topOrigin and sometimes we use mainFrameURL, and they differ in edge cases.
+        // Covered by imported/w3c/web-platform-tests/content-security-policy/inheritance/about-blank-from-javascript-url-inherits-csp-from-initiator.sub.html
+        // and imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/about-blank-popup-insecure-opener.tentative.sub.html
+        // with site isolation on, and SiteIsolation.CrossSiteIframeOfOpaqueOriginCustomSchemeMainFrame
+        page->addAllowedFirstPartyForCookies(process, mainFrameSite, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), mainFrameFirstPartySite, page, process, pageID, completionHandler = WTF::move(completionHandler)] mutable {
+            page->addAllowedFirstPartyForCookies(process, mainFrameFirstPartySite, LoadedWebArchive::No, [weakProvisionalFrame = WTF::move(weakProvisionalFrame), mainFrameFirstPartySite, pageID, completionHandler = WTF::move(completionHandler)] mutable {
+                RefPtr provisionalFrame = weakProvisionalFrame;
+                bool cancelled = !provisionalFrame || !protect(provisionalFrame->frame())->isConnected();
+                if (cancelled) {
+                    completionHandler(std::nullopt);
+                    return;
+                }
 
-            completionHandler(pageID);
+                completionHandler(pageID);
+            });
         });
     };
 
@@ -713,27 +748,44 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
         continuation();
 }
 
-void WebFrameProxy::commitProvisionalFrame(IPC::Connection& connection, FrameIdentifier frameID, FrameInfoData&& frameInfo, ResourceRequest&& request, std::optional<WebCore::NavigationIdentifier> navigationID, String&& mimeType, bool frameHasCustomContentProvider, FrameLoadType frameLoadType, bool hasCertificateInfo, bool usedLegacyTLS, bool privateRelayed, String&& proxyName, WebCore::ResourceResponseSource source, bool containsPluginDocument, HasInsecureContent hasInsecureContent, MouseEventPolicy mouseEventPolicy, DocumentSecurityPolicy&& documentSecurityPolicy, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, const UserData& userData, RestoredFromBackForwardCache restoredFromBackForwardCache, RefPtr<FrameState>&& redirectReplaceFrameState)
+void WebFrameProxy::commitProvisionalFrame(IPC::Connection& connection, FrameIdentifier frameID, FrameInfoData&& frameInfo, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& untrustedReportedOrigin, ResourceRequest&& request, std::optional<WebCore::NavigationIdentifier> navigationID, String&& mimeType, bool frameHasCustomContentProvider, FrameLoadType frameLoadType, bool hasCertificateInfo, bool usedLegacyTLS, bool privateRelayed, String&& proxyName, WebCore::ResourceResponseSource source, bool containsPluginDocument, HasInsecureContent hasInsecureContent, MouseEventPolicy mouseEventPolicy, DocumentSecurityPolicy&& documentSecurityPolicy, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, const UserData& userData, RestoredFromBackForwardCache restoredFromBackForwardCache, RefPtr<FrameState>&& redirectReplaceFrameState)
 {
     ASSERT(m_page);
     if (m_provisionalFrame) {
-        ASSERT(url().isEmpty() || WebCore::Site { url() } != WebCore::Site { request.url() } || process().isDocumentIsolationPolicyProcess() != m_provisionalFrame->process().isDocumentIsolationPolicyProcess());
-
-        // Keep FrameProcess alive until message reply, so the current active document could finish dispatching necessary events.
-        protect(process())->sendWithAsyncReply(Messages::WebPage::LoadDidCommitInAnotherProcess(frameID, m_provisionalFrame->process().coreProcessIdentifier(), m_layerHostingContextIdentifier, nullptr), [keepAlive = FrameProcessRefWithExpiration::create(Ref { frameProcess() }, unloadEventsExpirationDelay)] { }, *webPageIDInCurrentProcess());
+        ASSERT(url().isEmpty() || WebCore::Site { url() } != WebCore::Site { request.url() } || process().isDocumentIsolationPolicyProcess() != m_provisionalFrame->process().isDocumentIsolationPolicyProcess() || process().wasTerminated());
 
         WebCore::ProcessIdentifier oldProcessID = process().coreProcessIdentifier();
         std::optional<WebCore::PageIdentifier> oldPageID = webPageIDInCurrentProcess();
         WebCore::ProcessIdentifier newProcessID = m_provisionalFrame->process().coreProcessIdentifier();
 
-        if (RefPtr process = std::exchange(m_provisionalFrame, nullptr)->takeFrameProcess())
+        // Keep FrameProcess alive until message reply, so the current active document can finish dispatching necessary events.
+        if (oldPageID)
+            protect(process())->sendWithAsyncReply(Messages::WebPage::LoadDidCommitInAnotherProcess(frameID, newProcessID, m_layerHostingContextIdentifier, nullptr, std::nullopt), [protectedFrameProcess = FrameProcessRefWithExpiration::create(Ref { frameProcess() }, unloadEventsExpirationDelay)](DidCacheOutgoingDocument) { }, *oldPageID);
+
+        if (RefPtr process = std::exchange(m_provisionalFrame, nullptr)->takeFrameProcess()) {
             setProcess(process.releaseNonNull());
 
+            // The parent frame's process binds its accessibility tree to the process hosting this frame. If the
+            // parent shares the old or new process, the frame turns remote or local there, which binds it. Otherwise
+            // the frame stays remote in the parent, and committing here is when the new process takes over the frame,
+            // so this is where the parent is asked to rebind to it.
+            RefPtr page = m_page;
+            if (RefPtr parent = parentFrame(); page && parent) {
+                auto parentProcessID = parent->process().coreProcessIdentifier();
+                if (parentProcessID != oldProcessID && parentProcessID != newProcessID)
+                    page->sendToProcessContainingFrame(parent->frameID(), Messages::WebPage::RebindRemoteAccessibilityFrames(frameID));
+            }
+        }
+
         if (RefPtr page = m_page.get())
-            page->inspectorController().didCommitProvisionalFrame(*this, oldProcessID, oldPageID, newProcessID);
+            page->inspectorController().didCommitProvisionalFrame(*this, oldProcessID, newProcessID);
+
+#if PLATFORM(COCOA)
+        protect(page())->resendFixedContainerEdgeSamplingSides(frameID);
+#endif
     }
 
-    protect(page())->didCommitLoadForFrame(connection, frameID, WTF::move(frameInfo), WTF::move(request), navigationID, WTF::move(mimeType), frameHasCustomContentProvider, frameLoadType, hasCertificateInfo, usedLegacyTLS, privateRelayed, WTF::move(proxyName), source, containsPluginDocument, hasInsecureContent, mouseEventPolicy, WTF::move(documentSecurityPolicy), IPC::Untrusted<HashSet<WebCore::SecurityOriginData>> { WTF::move(cspOriginsThatUpgradeInsecureNavigations) }, userData, restoredFromBackForwardCache, WTF::move(redirectReplaceFrameState));
+    protect(page())->didCommitLoadForFrame(connection, frameID, WTF::move(frameInfo), WTF::move(untrustedReportedOrigin), WTF::move(request), navigationID, WTF::move(mimeType), frameHasCustomContentProvider, frameLoadType, hasCertificateInfo, usedLegacyTLS, privateRelayed, WTF::move(proxyName), source, containsPluginDocument, hasInsecureContent, mouseEventPolicy, WTF::move(documentSecurityPolicy), IPC::Untrusted<HashSet<WebCore::SecurityOriginData>> { WTF::move(cspOriginsThatUpgradeInsecureNavigations) }, userData, restoredFromBackForwardCache, WTF::move(redirectReplaceFrameState));
 }
 
 void WebFrameProxy::getFrameInfo(CompletionHandler<void(std::optional<FrameInfoData>&&)>&& completionHandler)
@@ -745,20 +797,6 @@ void WebFrameProxy::getFrameInfo(CompletionHandler<void(std::optional<FrameInfoD
         if (frameInfo->frameID != frameID()) {
             RELEASE_LOG_ERROR(IPC, "WebFrameProxy::getFrameInfo: frameID mismatch");
             frameInfo->frameID = frameID();
-        }
-        if (frameInfo->request.url() != url()) {
-            RELEASE_LOG_ERROR(IPC, "WebFrameProxy::getFrameInfo: URL mismatch");
-            frameInfo->request = ResourceRequest { URL { url() } };
-        }
-        // For URLs whose origin is inherited from the initiator (e.g. about:blank,
-        // about:srcdoc, data:, blob:), the origin cannot be derived from the URL alone
-        // and only the WebProcess knows the correct value. SecurityOriginData::fromURL()
-        // returns an opaque origin in those cases, so we skip validation and trust the
-        // value provided by the WebProcess.
-        auto securityOrigin = SecurityOriginData::fromURL(url());
-        if (!securityOrigin.isOpaque() && frameInfo->securityOrigin != securityOrigin) {
-            RELEASE_LOG_ERROR(IPC, "WebFrameProxy::getFrameInfo: security origin mismatch");
-            frameInfo->securityOrigin = WTF::move(securityOrigin);
         }
         completionHandler(WTF::move(*frameInfo));
     });
@@ -838,6 +876,30 @@ void WebFrameProxy::setProcess(FrameProcess& process)
         m_page->inspectorController().frameDidChangeProcess(m_frameID, process.process().coreProcessIdentifier());
 }
 
+#if PLATFORM(COCOA)
+void WebFrameProxy::setFindOverlayData(WebCore::PlatformLayerIdentifier rootContentsLayerID, Vector<WebCore::FloatRect>&& matchRects)
+{
+    ++m_receivedFindOverlayDataCount;
+    if (matchRects.isEmpty()) {
+        clearFindOverlayData();
+        return;
+    }
+    FindOverlayData data { rootContentsLayerID, WTF::move(matchRects) };
+    if (m_findOverlayData == data)
+        return;
+    m_findOverlayData = WTF::move(data);
+    m_findOverlayDataGeneration.increment();
+}
+
+void WebFrameProxy::clearFindOverlayData()
+{
+    if (!m_findOverlayData)
+        return;
+    m_findOverlayData = std::nullopt;
+    m_findOverlayDataGeneration.increment();
+}
+#endif
+
 void WebFrameProxy::removeChildFrames()
 {
     for (Ref childFrame : std::exchange(m_childFrames, { }))
@@ -846,10 +908,14 @@ void WebFrameProxy::removeChildFrames()
 
 Vector<Ref<WebFrameProxy>> WebFrameProxy::takeChildFrames()
 {
-    Vector<Ref<WebFrameProxy>> frames;
-    frames.reserveInitialCapacity(m_childFrames.size());
+    Vector<Ref<WebFrameProxy>> frames(ReserveCapacityTag { }, m_childFrames.size());
     for (auto& child : m_childFrames)
         frames.append(child.copyRef());
+
+    // The back/forward cache is the only caller. The frames leave the page's frame tree without being destroyed.
+    if (RefPtr page = m_page)
+        page->inspectorController().framesWillDetachForBackForwardCache(frames);
+
     m_childFrames.clear();
     for (auto& frame : frames)
         frame->m_parentFrame = nullptr;
@@ -860,8 +926,11 @@ void WebFrameProxy::adoptChildFrames(Vector<Ref<WebFrameProxy>>&& frames)
 {
     for (auto& frame : borrow(frames)) {
         frame->m_parentFrame = *this;
-        m_childFrames.add(WTF::move(frame));
+        m_childFrames.add(frame.copyRef());
     }
+
+    if (RefPtr page = m_page)
+        page->inspectorController().framesDidAttachFromBackForwardCache(frames);
 }
 
 bool WebFrameProxy::isFocused() const
@@ -870,19 +939,25 @@ bool WebFrameProxy::isFocused() const
     return webPage && webPage->focusedFrame() == this;
 }
 
-void WebFrameProxy::remoteProcessDidTerminate(WebProcessProxy& process, ClearFrameTreeSyncData clearFrameTreeSyncData)
+void WebFrameProxy::remoteProcessDidTerminate(WebProcessProxy& process)
 {
-    // Only clear the FrameTreeSyncData on all child processes once, when handling the main frame.
-    // No point in clearing it multiple times in a tight loop.
-    // Site isolation may have been disabled after this remote page was created.
-    RefPtr webPage = page();
-    if (clearFrameTreeSyncData == ClearFrameTreeSyncData::Yes && webPage && protect(webPage->preferences())->siteIsolationEnabled())
-        broadcastFrameTreeSyncData(FrameTreeSyncData::create());
+    if (RefPtr provisionalFrame = m_provisionalFrame; provisionalFrame && provisionalFrame->process().coreProcessIdentifier() == process.coreProcessIdentifier())
+        cancelProvisionalFrame(process);
 
-    for (Ref child : m_childFrames)
-        child->remoteProcessDidTerminate(process, ClearFrameTreeSyncData::No);
+    for (Ref child : copyToVector(m_childFrames))
+        child->remoteProcessDidTerminate(process);
     if (process.coreProcessIdentifier() != this->process().coreProcessIdentifier())
         return;
+
+    if (RefPtr page = m_page) {
+        for (Ref child : copyToVector(m_childFrames))
+            page->frameWasRemoved(child->frameID(), child.ptr(), nullptr);
+    }
+
+#if PLATFORM(COCOA)
+    clearFindOverlayData();
+#endif
+
     if (m_frameLoadState.state() == FrameLoadState::State::Finished)
         return;
 
@@ -898,22 +973,13 @@ Ref<FrameTreeSyncData> WebFrameProxy::calculateFrameTreeSyncData() const
     bool isSecureForPaymentSession = false;
 #endif
 
-    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin), url().protocol().toString(), IntRect { }, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
+    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, m_cspOriginsThatUpgradeInsecureNavigations, url().protocol().toString(), FrameRectAndZoom { { }, frameOwnerZoom() }, m_subresourceCachePolicy, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
 }
 
 Ref<SecurityOrigin> WebFrameProxy::securityOrigin() const
 {
     ASSERT(m_documentSecurityOrigin);
     return *m_documentSecurityOrigin;
-}
-
-SecurityOriginData WebFrameProxy::committedDocumentSecurityOriginData() const
-{
-    // If, and only if, the frame is being used to host an opaque origin,
-    // we trust the origin which was originally sent by the web process.
-    if (m_committedOriginReportedByWebProcess)
-        return *m_committedOriginReportedByWebProcess;
-    return documentSecurityOriginData();
 }
 
 SecurityOriginData WebFrameProxy::documentSecurityOriginData() const
@@ -964,9 +1030,13 @@ void WebFrameProxy::notifyParentOfLoadCompletion(WebProcessProxy& childFrameProc
 
 std::optional<WebCore::PageIdentifier> WebFrameProxy::webPageIDInCurrentProcess() const
 {
-    if (RefPtr page = m_page.get())
-        return page->webPageIDInProcess(protect(process()));
-    return std::nullopt;
+    RefPtr page = m_page;
+    if (!page)
+        return std::nullopt;
+    Ref process = this->process();
+    if (page->isTerminatedSubframeProcess(process))
+        return std::nullopt;
+    return page->webPageIDInProcess(process);
 }
 
 auto WebFrameProxy::traverseNext() const -> TraversalResult
@@ -1063,42 +1133,35 @@ WebFrameProxy* WebFrameProxy::lastChild() const
 
 WebFrameProxy* WebFrameProxy::nextSibling() const
 {
-    if (!m_parentFrame || m_parentFrame->m_childFrames.isEmpty())
+    if (!m_parentFrame)
         return nullptr;
 
-    if (m_parentFrame->m_childFrames.last().ptr() == this)
+    auto& siblings = m_parentFrame->m_childFrames;
+    auto it = siblings.find(this);
+    ASSERT(it != siblings.end());
+    if (it == siblings.end() || ++it == siblings.end())
         return nullptr;
-
-    auto it = m_parentFrame->m_childFrames.find(this);
-    if (it == m_parentFrame->m_childFrames.end()) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
-    return (++it)->ptr();
+    return it->ptr();
 }
 
 WebFrameProxy* WebFrameProxy::previousSibling() const
 {
-    if (!m_parentFrame || m_parentFrame->m_childFrames.isEmpty())
+    if (!m_parentFrame)
         return nullptr;
 
-    if (m_parentFrame->m_childFrames.first().ptr() == this)
+    auto& siblings = m_parentFrame->m_childFrames;
+    auto it = siblings.find(this);
+    ASSERT(it != siblings.end());
+    if (it == siblings.end() || it == siblings.begin())
         return nullptr;
-
-    auto it = m_parentFrame->m_childFrames.find(this);
-    if (it == m_parentFrame->m_childFrames.end()) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
     return (--it)->ptr();
 }
 
 RefPtr<WebFrameProxy> WebFrameProxy::childFrame(uint64_t index) const
 {
-    auto* child = firstChild();
-    for (uint64_t i = 0; i < index && child; i++)
-        child = child->nextSibling();
-    return child;
+    if (index >= m_childFrames.size())
+        return nullptr;
+    return std::next(m_childFrames.begin(), static_cast<ptrdiff_t>(index))->ptr();
 }
 
 std::optional<uint64_t> WebFrameProxy::indexInFrameTreeSiblings() const
@@ -1173,6 +1236,25 @@ bool WebFrameProxy::hasTransientActivation() const
     return now >= m_lastActivationTimestamp && now < (m_lastActivationTimestamp + WebCore::LocalDOMWindow::transientActivationDuration());
 }
 
+// https://html.spec.whatwg.org/multipage/interaction.html#consume-user-activation
+// Mirrors LocalDOMWindow::consumeTransientActivation, for APIs that consume transient activation
+// once the UIProcess has validated it.
+bool WebFrameProxy::consumeTransientActivation()
+{
+    if (!hasTransientActivation())
+        return false;
+
+    Ref top = *this;
+    while (RefPtr parent = top->m_parentFrame)
+        top = parent.releaseNonNull();
+
+    for (RefPtr frame = top.ptr(); frame; frame = frame->traverseNext(top.ptr())) {
+        if (!frame->m_lastActivationTimestamp.isInfinity())
+            frame->m_lastActivationTimestamp = -MonotonicTime::infinity();
+    }
+    return true;
+}
+
 bool WebFrameProxy::isMainFrame() const
 {
     return m_frameLoadState.isMainFrame() == IsMainFrame::Yes;
@@ -1187,6 +1269,10 @@ void WebFrameProxy::updateScrollingMode(WebCore::ScrollbarMode scrollingMode)
 
 void WebFrameProxy::setAppBadge(IPC::Connection& connection, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin, std::optional<uint64_t> badge)
 {
+    // A web archive can claim any origin, so it must not badge the app of one.
+    if (WebProcessProxy::fromConnection(connection)->hasCommittedWebArchive())
+        return;
+
     EXTRACT_WITH_MESSAGE_CHECK(origin, untrustedOrigin, ProcessSpeaksForDomain { connection, ShouldCheckWithoutSiteIsolation::Yes });
 
     if (RefPtr webPageProxy = m_page.get())
@@ -1201,7 +1287,13 @@ void WebFrameProxy::didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Conne
     if (!process().hasConnection(connection))
         return;
 
+    if (RefPtr parent = parentFrame())
+        cspOriginsThatUpgradeInsecureNavigations.addAll(parent->cspOriginsThatUpgradeInsecureNavigations());
     setCSPOriginsThatUpgradeInsecureNavigations(WTF::move(cspOriginsThatUpgradeInsecureNavigations));
+    if (m_documentSecurityPolicy)
+        m_documentSecurityPolicy->hasUpgradeInsecureRequests = true;
+    if (RefPtr webPage = page(); webPage && protect(webPage->preferences())->siteIsolationEnabled())
+        broadcastFrameTreeSyncData(calculateFrameTreeSyncData());
 }
 
 void WebFrameProxy::findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection direction, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&& completionHandler)
@@ -1212,12 +1304,69 @@ void WebFrameProxy::findFocusableElementDescendingIntoRemoteFrame(WebCore::Focus
         return;
     }
 
-    sendWithAsyncReply(Messages::WebFrame::FindFocusableElementDescendingIntoRemoteFrame(direction, focusEventData, shouldFocusElement), WTF::move(completionHandler));
+    Ref targetProcess = process();
+    targetProcess->startResponsivenessTimer();
+    page->crossProcessFocusSearchWillStart();
+    sendWithAsyncReply(Messages::WebFrame::FindFocusableElementDescendingIntoRemoteFrame(direction, focusEventData, shouldFocusElement), [protectedThis = Ref { *this }, weakTargetProcess = WeakPtr { targetProcess.get() }, shouldFocusElement, completionHandler = WTF::move(completionHandler)](WebCore::FoundElementInRemoteFrame foundElement) mutable {
+        if (RefPtr targetProcess = weakTargetProcess)
+            targetProcess->stopResponsivenessTimer();
+        completionHandler(foundElement);
+        RefPtr page = protectedThis->page();
+        if (!page)
+            return;
+        bool frameWillBeFocused = foundElement == WebCore::FoundElementInRemoteFrame::No && shouldFocusElement == WebCore::ShouldFocusElement::Yes;
+        page->crossProcessFocusSearchDidFinish(frameWillBeFocused ? protectedThis.ptr() : nullptr);
+    });
 }
 
-void WebFrameProxy::findFocusableElementContinuingFromFrame(WebCore::FocusDirection direction, WebCore::FrameIdentifier frameID, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement)
+void WebFrameProxy::findFocusableElementContinuingFromFrame(IPC::Connection& connection, WebCore::FocusDirection direction, WebCore::FrameIdentifier frameID, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement)
 {
-    send(Messages::WebFrame::FindFocusableElementContinuingFromFrame(direction, frameID, focusEventData, shouldFocusElement));
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame || !frame->process().hasConnection(connection))
+        return;
+
+    Ref targetProcess = process();
+    targetProcess->startResponsivenessTimer();
+    if (RefPtr page = m_page)
+        page->crossProcessFocusSearchWillStart();
+    sendWithAsyncReply(Messages::WebFrame::FindFocusableElementContinuingFromFrame(direction, frameID, focusEventData, shouldFocusElement), [weakPage = m_page, weakTargetProcess = WeakPtr { targetProcess.get() }] {
+        if (RefPtr targetProcess = weakTargetProcess)
+            targetProcess->stopResponsivenessTimer();
+        if (RefPtr page = weakPage)
+            page->crossProcessFocusSearchDidFinish(nullptr);
+    });
+}
+
+void WebFrameProxy::scrollRectToVisibleContinuingFromFrame(IPC::Connection& connection, WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options)
+{
+    scrollRectToVisibleContinuingFromFrameInternal(connection, childFrameID, rectInChildFrameView, options, { });
+}
+
+void WebFrameProxy::scrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(IPC::Connection& connection, WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options, CompletionHandler<void()>&& completionHandler)
+{
+    scrollRectToVisibleContinuingFromFrameInternal(connection, childFrameID, rectInChildFrameView, options, WTF::move(completionHandler));
+}
+
+void WebFrameProxy::scrollRectToVisibleContinuingFromFrameInternal(IPC::Connection& connection, WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options, CompletionHandlerCallingScope&& didScroll)
+{
+    RefPtr childFrame = WebFrameProxy::webFrame(childFrameID);
+    if (!childFrame || childFrame->parentFrame() != this || !childFrame->process().hasConnection(connection))
+        return;
+    if (!didScroll) {
+        send(Messages::WebFrame::ScrollRectToVisibleContinuingFromFrame(childFrameID, rectInChildFrameView, options));
+        return;
+    }
+    sendWithAsyncReply(Messages::WebFrame::ScrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(childFrameID, rectInChildFrameView, options), didScroll.release());
+}
+
+void WebFrameProxy::stopAllLoadersFromParentFrame(IPC::Connection& connection, WebCore::ClearProvisionalItem clearProvisionalItem)
+{
+    RefPtr parentFrame = this->parentFrame();
+    if (!parentFrame || !parentFrame->process().hasConnection(connection))
+        return;
+    send(Messages::WebFrame::StopAllLoadersFromParentFrame(clearProvisionalItem));
+    if (clearProvisionalItem == WebCore::ClearProvisionalItem::Yes)
+        takeProvisionalFrame();
 }
 
 std::optional<SharedPreferencesForWebProcess> WebFrameProxy::sharedPreferencesForWebProcess() const
@@ -1307,6 +1456,14 @@ void WebFrameProxy::requestContentFrameIdentifierForNode(NodeIdentifier nodeIden
     sendWithAsyncReply(Messages::WebFrame::RequestContentFrameIdentifierForNode(nodeIdentifier), WTF::move(completion));
 }
 
+void WebFrameProxy::requestJSHandlesForOutOfFlowElements(API::ContentWorld& world, CompletionHandler<void(Vector<JSHandleInfo>&&)>&& completion)
+{
+    if (RefPtr page = m_page; !page || !page->hasRunningProcess())
+        return completion({ });
+
+    sendWithAsyncReply(Messages::WebFrame::RequestJSHandlesForOutOfFlowElements(world.worldDataForProcess(protect(process()))), WTF::move(completion));
+}
+
 void WebFrameProxy::findFirstConnectedNode(Vector<NodeIdentifier>&& candidates, CompletionHandler<void(std::optional<NodeIdentifier>)>&& completion)
 {
     if (RefPtr page = m_page.get(); !page || !page->hasRunningProcess())
@@ -1347,34 +1504,30 @@ ProvisionalFrameCreationParameters WebFrameProxy::provisionalFrameCreationParame
     };
 }
 
-void WebFrameProxy::updateDocumentSecurityOrigin(WebFrameProxy* creator)
+void WebFrameProxy::updateDocumentSecurityOrigin(WebCore::SandboxFlags responseSandboxFlags)
 {
-    if (m_effectiveSandboxFlags.contains(SandboxFlag::Origin)) {
-        m_documentSecurityOrigin = WebCore::SecurityOrigin::opaqueOrigin();
-        return;
-    }
-
-    if (SecurityPolicy::shouldInheritSecurityOriginFromOwner(url())) {
-        if (RefPtr creatorFrame = creator)
-            m_documentSecurityOrigin = creatorFrame->securityOrigin().ptr();
-        else
-            m_documentSecurityOrigin = WebCore::SecurityOrigin::opaqueOrigin();
-        return;
-    }
-
-    m_documentSecurityOrigin = SecurityOrigin::create(url());
+    // Match Document::initSecurityContext(), which can only inherit from a parent or opener in its own process.
+    RefPtr owner = parentFrame();
+    if (!owner || &owner->process() != &process())
+        owner = opener();
+    if (owner && &owner->process() != &process())
+        owner = nullptr;
+    RefPtr ownerOrigin = owner ? owner->securityOrigin().ptr() : nullptr;
+    m_documentSecurityOrigin = SecurityPolicy::determineOrigin(url(), m_effectiveSandboxFlags | responseSandboxFlags, ownerOrigin.get());
 }
 
 WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkProcess(const URL& url) const
 {
     String hostAndPort = url.hostAndPort();
-    if (!decltype(m_hostAndPortToCertificateInfo)::isValidKey(hostAndPort))
+    if (hostAndPort.isNull())
         return { };
 
     if (!url.protocolIsSecure())
         return { };
 
-    if (CertificateInfo certificateInfo = m_hostAndPortToCertificateInfo.get(hostAndPort); !certificateInfo.isEmpty())
+    RefPtr provisionalFrame = m_provisionalFrame;
+    Ref process = provisionalFrame ? provisionalFrame->process() : this->process();
+    if (auto certificateInfo = process->certificateInfoForHostAndPort(hostAndPort); !certificateInfo.isEmpty())
         return certificateInfo;
 
     RefPtr page = m_page.get();
@@ -1389,7 +1542,7 @@ WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkPro
 
     connection->waitForAndDispatchImmediately<Messages::WebFrameProxyFromNetworkProcess::ReceivedMainResourceResponseWithCertificateInfo>(frameID(), 0_s);
 
-    CertificateInfo certificateInfo = m_hostAndPortToCertificateInfo.get(hostAndPort);
+    auto certificateInfo = process->certificateInfoForHostAndPort(hostAndPort);
     if (certificateInfo.isEmpty())
         RELEASE_LOG_ERROR(Network, "Unexpectedly missing certificate info");
     return certificateInfo;
@@ -1402,20 +1555,9 @@ void WebFrameProxy::commitCertificateInfo(const URL& url, bool hasCertificateInf
 
 void WebFrameProxy::receivedMainResourceResponseWithCertificateInfo(String&& hostAndPort, WebCore::CertificateInfo&& certificateInfo)
 {
-    // FIXME: This has no corresponding remove call. If we know a host is not being used by the back/forward
-    // cache and is not being navigated to, we could clean up this map. Since we don't re-use main frames for
-    // multiple hosts, this would only affect iframes that navigate to many hosts.
-    if (decltype(m_hostAndPortToCertificateInfo)::isValidKey(hostAndPort))
-        m_hostAndPortToCertificateInfo.set(WTF::move(hostAndPort), WTF::move(certificateInfo));
-}
-
-void WebFrameProxy::setCertificateInfoForProcessSwapOnNavigationResponse(const URL& url, WebCore::CertificateInfo&& certificateInfo)
-{
-    ASSERT(isMainFrame());
-    ASSERT(!certificateInfo.isEmpty());
-    ASSERT(m_hostAndPortToCertificateInfo.isEmpty());
-
-    m_hostAndPortToCertificateInfo.set(url.hostAndPort(), WTF::move(certificateInfo));
+    if (RefPtr provisionalFrame = m_provisionalFrame)
+        return protect(provisionalFrame->process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
+    protect(process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
 }
 
 } // namespace WebKit

@@ -31,7 +31,7 @@
 #include <wtf/Insertion.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 class BasicBlock;
 class Code;
@@ -73,13 +73,22 @@ public:
         insertInst(index, Inst(std::forward<Arguments>(arguments)...));
     }
 
-    void execute(BasicBlock*);
+    bool isEmpty() const { return m_insertions.isEmpty(); }
+
+    void execute(BasicBlock* block)
+    {
+        if (isEmpty())
+            return;
+        executeSlow(block);
+    }
 
 private:
+    void executeSlow(BasicBlock*);
+
     Code* m_code; // Pointer so that this can be copied.
     Vector<Insertion, 8> m_insertions;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

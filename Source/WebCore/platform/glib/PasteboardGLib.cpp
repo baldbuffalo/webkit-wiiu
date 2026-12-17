@@ -25,7 +25,6 @@
 #include "Color.h"
 #include "CommonAtomStrings.h"
 #include "DragData.h"
-#include "Image.h"
 #include "MIMETypeRegistry.h"
 #include "NotImplemented.h"
 #include "PasteboardStrategy.h"
@@ -127,6 +126,8 @@ void Pasteboard::writeString(const String& type, const String& data)
     switch (selectionDataTypeFromHTMLClipboardType(type)) {
     case ClipboardDataTypeURIList:
     case ClipboardDataTypeURL:
+        if (URL { data.impl() }.protocolIsFile())
+            break;
         m_selectionData->setURIList(data);
         break;
     case ClipboardDataTypeMarkup:
@@ -150,9 +151,7 @@ void Pasteboard::writePlainText(const String& text, SmartReplaceOption smartRepl
     } else {
         SelectionData data;
         data.setText(text);
-#if PLATFORM(GTK)
         data.setCanSmartReplace(smartReplaceOption == CanSmartReplace);
-#endif
         platformStrategies()->pasteboardStrategy()->writeToClipboard(m_name, WTF::move(data));
     }
 }
@@ -211,9 +210,7 @@ void Pasteboard::write(const PasteboardWebContent& pasteboardContent)
         SelectionData data;
         data.setText(pasteboardContent.text);
         data.setMarkup(pasteboardContent.markup);
-#if PLATFORM(GTK)
         data.setCanSmartReplace(pasteboardContent.canSmartCopyOrDelete);
-#endif
         PasteboardCustomData customData;
         customData.setOrigin(pasteboardContent.contentOrigin);
         data.setCustomData(customData.createSharedBuffer());
@@ -259,7 +256,7 @@ void Pasteboard::clear(const String& type)
 }
 
 #if ENABLE(DRAG_SUPPORT)
-void Pasteboard::setDragImage(DragImage, const IntPoint&)
+void Pasteboard::setDragImage(DragImage&&, const IntPoint&)
 {
 }
 #endif
@@ -521,7 +518,13 @@ void Pasteboard::writeCustomData(const Vector<PasteboardCustomData>& data, Paste
         return;
     }
 
-    m_changeCount = platformStrategies()->pasteboardStrategy()->writeCustomData(data, m_name, context());
+    auto sanitizedData = data;
+    for (auto& customData : sanitizedData) {
+        if (URL { customData.readString("text/uri-list"_s).releaseImpl() }.protocolIsFile())
+            customData.clear("text/uri-list"_s);
+    }
+
+    m_changeCount = platformStrategies()->pasteboardStrategy()->writeCustomData(sanitizedData, m_name, context());
 }
 
 void Pasteboard::write(const Color&)

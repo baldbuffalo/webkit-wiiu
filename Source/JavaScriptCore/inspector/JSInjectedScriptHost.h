@@ -57,7 +57,7 @@ public:
     static JSC::JSObject* createPrototype(JSC::VM&, JSC::JSGlobalObject*);
     static void destroy(JSC::JSCell*);
 
-    InjectedScriptHost& impl() const { return m_wrapped; }
+    InjectedScriptHost& impl() const LIFETIME_BOUND { return m_wrapped; }
 
     // Attributes.
     JSC::JSValue evaluate(JSC::JSGlobalObject*) const;
@@ -67,17 +67,19 @@ public:
     JSC::JSValue evaluateWithScopeExtension(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue internalConstructorName(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue isHTMLAllCollection(JSC::JSGlobalObject*, JSC::CallFrame*);
+    NODELETE JSC::JSValue isNativeFunction(JSC::CallFrame*);
     JSC::JSValue isPromiseRejectedWithNativeGetterTypeError(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue subtype(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue functionDetails(JSC::JSGlobalObject*, JSC::CallFrame*);
+    JSC::JSValue arrayIndexes(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue getOwnPrivatePropertySymbols(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue getOwnPrivatePropertyMethods(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue getInternalProperties(JSC::JSGlobalObject*, JSC::CallFrame*);
-    JSC::JSValue LEGACY_NODELETE proxyTargetValue(JSC::CallFrame*);
+    NODELETE JSC::JSValue proxyTargetValue(JSC::CallFrame*);
     JSC::JSValue weakRefTargetValue(JSC::JSGlobalObject*, JSC::CallFrame*);
-    JSC::JSValue LEGACY_NODELETE weakMapSize(JSC::JSGlobalObject*, JSC::CallFrame*);
+    NODELETE JSC::JSValue weakMapSize(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue weakMapEntries(JSC::JSGlobalObject*, JSC::CallFrame*);
-    JSC::JSValue LEGACY_NODELETE weakSetSize(JSC::JSGlobalObject*, JSC::CallFrame*);
+    NODELETE JSC::JSValue weakSetSize(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue weakSetEntries(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue iteratorEntries(JSC::JSGlobalObject*, JSC::CallFrame*);
     JSC::JSValue queryInstances(JSC::JSGlobalObject*, JSC::CallFrame*);

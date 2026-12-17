@@ -102,7 +102,7 @@ WebKitProtocolHandler::WebKitProtocolHandler(WebKitWebContext* context)
 
 void WebKitProtocolHandler::handleRequest(WebKitURISchemeRequest* request)
 {
-    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)));
+    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)).releaseImpl());
     if (requestURL.host() == "gpu"_s) {
         auto& page = webkitURISchemeRequestGetWebPage(request);
         protect(page.legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebPage::GetRenderProcessInfo(), [this, request = GRefPtr<WebKitURISchemeRequest>(request)](RenderProcessInfo&& info) {
@@ -383,18 +383,6 @@ static String vblankMonitorType(const DisplayVBlankMonitor& monitor)
     return monitor.type() == DisplayVBlankMonitor::Type::Timer ? "Timer"_s : "DRM"_s;
 }
 
-static String threadedRenderingInfo(const RenderProcessInfo& info)
-{
-    if (!info.cpuPaintingThreadsCount && !info.gpuPaintingThreadsCount)
-        return "Disabled"_s;
-
-    if (info.cpuPaintingThreadsCount)
-        return makeString("CPU ("_s, info.cpuPaintingThreadsCount, " threads)"_s);
-
-    ASSERT(info.gpuPaintingThreadsCount);
-    return makeString("GPU ("_s, info.gpuPaintingThreadsCount, " threads)"_s);
-}
-
 #if USE(LIBDRM)
 static String supportedBufferFormats(const RenderProcessInfo& info, JSON::Array& jsonArray)
 {
@@ -548,15 +536,15 @@ static unsigned refreshParameter(const URL& url)
 {
     auto parameters = queryParameters(url);
     for (const auto& parameter : parameters) {
-        if (parameter.key == "refresh"_s)
-            return parseInteger<unsigned>(parameter.value).value_or(0);
+        if (equal(parameter.key, "refresh"_s))
+            return parseInteger<unsigned>(parameter.value.get()).value_or(0);
     }
     return 0;
 }
 
 void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderProcessInfo&& info)
 {
-    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)));
+    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)).releaseImpl());
 
     StringBuilder htmlBuilder;
     htmlBuilder.append("<html><head><title>GPU information</title>"
@@ -796,7 +784,8 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
         addTableRow(hardwareAccelerationObject, "DMA-BUF memory-mapped GPU buffers"_s, info.memoryMappedGPUBufferSupported ? "Yes"_s : "No"_s);
 #endif
 
-        addTableRow(hardwareAccelerationObject, "Threaded rendering"_s, threadedRenderingInfo(info));
+        if (info.paintingThreadsCount)
+            addTableRow(hardwareAccelerationObject, "Threaded rendering"_s, makeString(info.paintingThreadsCount, " threads"_s));
         addTableRow(hardwareAccelerationObject, "MSAA"_s, info.msaaSampleCount ? makeString(info.msaaSampleCount, " samples"_s) : String("Disabled"_s));
 
 #if USE(LIBDRM)
@@ -839,13 +828,13 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
 
     htmlBuilder.append(tablesBuilder.toString(), "</body></html>"_s);
 
-    GMallocString html { htmlBuilder.toString().utf8() };
+    GMallocString html { makeUTF8CString(htmlBuilder.toString()) };
     auto streamLength = html.lengthInBytes();
     GRefPtr stream = gMemoryInputStreamNewFromData(WTF::move(html));
     webkit_uri_scheme_request_finish(request, stream.get(), streamLength, "text/html");
 
     if (requestURL.path() == "/stdout"_s)
-        SAFE_WTFLOGALWAYS("GPU information\n%s", prettyPrintJSON(infoAsString).utf8());
+        SAFE_WTFLOGALWAYS("GPU information\n%s", prettyPrintJSON(infoAsString));
 }
 
 } // namespace WebKit

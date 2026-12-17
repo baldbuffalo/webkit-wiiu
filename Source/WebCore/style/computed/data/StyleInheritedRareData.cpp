@@ -28,14 +28,12 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(InheritedRareData);
 
 InheritedRareData::InheritedRareData()
     : usedZoom(1.0f)
-    , deviceScaleFactor(2.0f)
     , textStrokeWidth(ComputedStyle::initialTextStrokeWidth())
     , textStrokeColor(ComputedStyle::initialTextStrokeColor())
     , textFillColor(ComputedStyle::initialTextFillColor())
@@ -130,15 +128,21 @@ InheritedRareData::InheritedRareData()
     , effectiveInert(false)
     , effectivelyTransparent(false)
     , effectiveWrapInsideAvoid(false)
+#if ENABLE(SPATIAL_PORTAL)
+    , isInSpatialPortalScope(false)
+    , hasSpatialPortalAncestor(false)
+#endif
     , isInSubtreeWithBlendMode(false)
-    , isForceHidden(false)
+    , isForceHiddenByPositionVisibility(false)
+    , isHiddenByVisibilityAdjustment(false)
     , usedContentVisibility(static_cast<unsigned>(ContentVisibility::Visible))
     , autoRevealsWhenFound(false)
     , insideDefaultButton(false)
     , insideSubmitButton(false)
     , inBaseAppearanceSubtree(false)
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     , isAffectedBySmartImageResizer(false)
+    , appleColorFilterOverride(static_cast<unsigned>(AppleColorFilterOverride::None))
 #endif
 #if HAVE(CORE_MATERIAL)
     , usedAppleVisualEffectForSubtree(static_cast<unsigned>(AppleVisualEffect::None))
@@ -149,7 +153,6 @@ InheritedRareData::InheritedRareData()
 inline InheritedRareData::InheritedRareData(const InheritedRareData& o)
     : RefCounted<InheritedRareData>()
     , usedZoom(o.usedZoom)
-    , deviceScaleFactor(o.deviceScaleFactor)
     , textStrokeWidth(o.textStrokeWidth)
     , textStrokeColor(o.textStrokeColor)
     , textFillColor(o.textFillColor)
@@ -244,15 +247,21 @@ inline InheritedRareData::InheritedRareData(const InheritedRareData& o)
     , effectiveInert(o.effectiveInert)
     , effectivelyTransparent(o.effectivelyTransparent)
     , effectiveWrapInsideAvoid(o.effectiveWrapInsideAvoid)
+#if ENABLE(SPATIAL_PORTAL)
+    , isInSpatialPortalScope(o.isInSpatialPortalScope)
+    , hasSpatialPortalAncestor(o.hasSpatialPortalAncestor)
+#endif
     , isInSubtreeWithBlendMode(o.isInSubtreeWithBlendMode)
-    , isForceHidden(o.isForceHidden)
+    , isForceHiddenByPositionVisibility(o.isForceHiddenByPositionVisibility)
+    , isHiddenByVisibilityAdjustment(o.isHiddenByVisibilityAdjustment)
     , usedContentVisibility(o.usedContentVisibility)
     , autoRevealsWhenFound(o.autoRevealsWhenFound)
     , insideDefaultButton(o.insideDefaultButton)
     , insideSubmitButton(o.insideSubmitButton)
     , inBaseAppearanceSubtree(o.inBaseAppearanceSubtree)
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     , isAffectedBySmartImageResizer(o.isAffectedBySmartImageResizer)
+    , appleColorFilterOverride(o.appleColorFilterOverride)
 #endif
 #if HAVE(CORE_MATERIAL)
     , usedAppleVisualEffectForSubtree(o.usedAppleVisualEffectForSubtree)
@@ -271,7 +280,6 @@ InheritedRareData::~InheritedRareData() = default;
 bool InheritedRareData::operator==(const InheritedRareData& o) const
 {
     return usedZoom == o.usedZoom
-        && deviceScaleFactor == o.deviceScaleFactor
         && textStrokeWidth == o.textStrokeWidth
         && textStrokeColor == o.textStrokeColor
         && textFillColor == o.textFillColor
@@ -354,19 +362,25 @@ bool InheritedRareData::operator==(const InheritedRareData& o) const
         && mathShift == o.mathShift
         && mathStyle == o.mathStyle
         && isInSubtreeWithBlendMode == o.isInSubtreeWithBlendMode
-        && isForceHidden == o.isForceHidden
+        && isForceHiddenByPositionVisibility == o.isForceHiddenByPositionVisibility
+        && isHiddenByVisibilityAdjustment == o.isHiddenByVisibilityAdjustment
         && autoRevealsWhenFound == o.autoRevealsWhenFound
         && usedTouchAction == o.usedTouchAction
         && eventListenerRegionTypes == o.eventListenerRegionTypes
         && effectiveInert == o.effectiveInert
         && effectivelyTransparent == o.effectivelyTransparent
         && effectiveWrapInsideAvoid == o.effectiveWrapInsideAvoid
+#if ENABLE(SPATIAL_PORTAL)
+        && isInSpatialPortalScope == o.isInSpatialPortalScope
+        && hasSpatialPortalAncestor == o.hasSpatialPortalAncestor
+#endif
         && usedContentVisibility == o.usedContentVisibility
         && insideDefaultButton == o.insideDefaultButton
         && insideSubmitButton == o.insideSubmitButton
         && inBaseAppearanceSubtree == o.inBaseAppearanceSubtree
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         && isAffectedBySmartImageResizer == o.isAffectedBySmartImageResizer
+        && appleColorFilterOverride == o.appleColorFilterOverride
 #endif
 #if HAVE(CORE_MATERIAL)
         && usedAppleVisualEffectForSubtree == o.usedAppleVisualEffectForSubtree
@@ -387,7 +401,6 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
     customProperties->dumpDifferences(ts, other.customProperties);
 
     LOG_IF_DIFFERENT(usedZoom);
-    LOG_IF_DIFFERENT(deviceScaleFactor);
 
     LOG_IF_DIFFERENT(listStyleImage);
 
@@ -488,9 +501,14 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectiveInert);
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectivelyTransparent);
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectiveWrapInsideAvoid);
+#if ENABLE(SPATIAL_PORTAL)
+    LOG_IF_DIFFERENT_WITH_CAST(bool, isInSpatialPortalScope);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, hasSpatialPortalAncestor);
+#endif
 
     LOG_IF_DIFFERENT_WITH_CAST(bool, isInSubtreeWithBlendMode);
-    LOG_IF_DIFFERENT_WITH_CAST(bool, isForceHidden);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, isForceHiddenByPositionVisibility);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, isHiddenByVisibilityAdjustment);
     LOG_IF_DIFFERENT_WITH_CAST(bool, autoRevealsWhenFound);
 
     LOG_IF_DIFFERENT_WITH_CAST(ContentVisibility, usedContentVisibility);
@@ -498,8 +516,9 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
     LOG_IF_DIFFERENT_WITH_CAST(bool, insideDefaultButton);
     LOG_IF_DIFFERENT_WITH_CAST(bool, insideSubmitButton);
     LOG_IF_DIFFERENT_WITH_CAST(bool, inBaseAppearanceSubtree);
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     LOG_IF_DIFFERENT_WITH_CAST(bool, isAffectedBySmartImageResizer);
+    LOG_IF_DIFFERENT_WITH_CAST(AppleColorFilterOverride, appleColorFilterOverride);
 #endif
 
 #if HAVE(CORE_MATERIAL)
@@ -543,5 +562,4 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
 }
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -43,6 +43,19 @@ extern "C" int __asan_address_is_poisoned(void const volatile *addr);
 
 namespace WTF {
 
+class PrivateSymbolImpl;
+class RegisteredSymbolImpl;
+class SymbolImpl;
+
+template<typename> inline constexpr bool isStringImplClass = false;
+template<> inline constexpr bool isStringImplClass<StringImpl> = true;
+template<> inline constexpr bool isStringImplClass<AtomStringImpl> = true;
+template<> inline constexpr bool isStringImplClass<UniquedStringImpl> = true;
+template<> inline constexpr bool isStringImplClass<SymbolImpl> = true;
+template<> inline constexpr bool isStringImplClass<RegisteredSymbolImpl> = true;
+template<> inline constexpr bool isStringImplClass<PrivateSymbolImpl> = true;
+template<typename T> concept StringImplClass = isStringImplClass<std::remove_const_t<T>>;
+
 template<typename T> struct DefaultRefDerefTraits {
     static constexpr bool isDefaultImplementation = true;
 
@@ -70,7 +83,7 @@ template<typename T>
 concept CanUseDefaultRefDerefTraits = !std::is_void_v<T> && (HasRefPtrMemberFunctions<T> || !DefaultRefDerefTraits<T>::isDefaultImplementation);
 
 template<typename T, typename PtrTraits, typename RefDerefTraits> class Ref;
-template<typename T, typename PtrTraits = RawPtrTraits<T>, typename RefDerefTraits = DefaultRefDerefTraits<T>> Ref<T, PtrTraits, RefDerefTraits> adoptRef(T&);
+template<typename T, typename PtrTraits = RawPtrTraits<T>, typename RefDerefTraits = DefaultRefDerefTraits<T>> SWIFT_UNSAFE Ref<T, PtrTraits, RefDerefTraits> adoptRef(T&);
 
 /**
  * @brief Ref is the non-nullable variant of RefPtr.
@@ -168,9 +181,7 @@ public:
 
     T* operator->() const LIFETIME_BOUND { ASSERT(m_ptr); return PtrTraits::unwrap(m_ptr); }
     T* ptr() const LIFETIME_BOUND RETURNS_NONNULL { ASSERT(m_ptr); return PtrTraits::unwrap(m_ptr); }
-    T* unsafePtr() const RETURNS_NONNULL { ASSERT(m_ptr); return PtrTraits::unwrap(m_ptr); } // FIXME: Replace with ptr() then remove.
     T& get() const LIFETIME_BOUND { ASSERT(m_ptr); return *PtrTraits::unwrap(m_ptr); }
-    T& unsafeGet() const { ASSERT(m_ptr); return *PtrTraits::unwrap(m_ptr); } // FIXME: Replace with get() then remove.
     operator T&() const LIFETIME_BOUND { ASSERT(m_ptr); return *PtrTraits::unwrap(m_ptr); }
     bool operator!() const { ASSERT(m_ptr); return !*m_ptr; }
 
@@ -431,7 +442,7 @@ inline Ref<match_constness_t<Source, Target>> downcast(Ref<Source, PtrTraits, Re
 {
     static_assert(!std::same_as<Source, Target>, "Unnecessary cast to same type");
     static_assert(std::derived_from<Target, Source>, "Should be a downcast");
-    RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(is<Target>(source));
+    RELEASE_ASSERT(is<Target>(source));
     return unsafeRefDowncast<match_constness_t<Source, Target>>(WTF::move(source));
 }
 

@@ -32,17 +32,15 @@
 #import "WebPageProxy.h"
 #import "_WKFrameHandleInternal.h"
 #import <WebCore/CertificateInfo.h>
-#import <WebCore/WebCoreObjCExtras.h>
 
 @implementation WKFrameInfo
 
 WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKFrameInfo);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKFrameInfo.class, self))
-        return;
-
     SUPPRESS_UNCOUNTED_ARG protect(*_frameInfo)->~FrameInfo();
 
     [super dealloc];
@@ -60,13 +58,20 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
 - (NSURLRequest *)request
 {
-    RetainPtr nsRequest = _frameInfo->request().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::DoNotUpdateHTTPBody);
-    return nsRequest ? nsRequest.autorelease() : [NSURLRequest requestWithURL:adoptNS([[NSURL alloc] initWithString:@""]).get()];
+    RetainPtr nsURL = _frameInfo->url().createNSURL();
+    return [NSURLRequest requestWithURL:nsURL ? nsURL.get() : adoptNS([[NSURL alloc] initWithString:@""]).get()];
 }
 
 - (WKSecurityOrigin *)securityOrigin
 {
     auto& data = _frameInfo->securityOrigin();
+    auto apiOrigin = API::SecurityOrigin::create(data);
+    return retainPtr(wrapper(apiOrigin.get())).autorelease();
+}
+
+- (WKSecurityOrigin *)topOrigin
+{
+    auto& data = _frameInfo->topOrigin();
     auto apiOrigin = API::SecurityOrigin::create(data);
     return retainPtr(wrapper(apiOrigin.get())).autorelease();
 }
@@ -79,7 +84,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [self retain];
+    return retainPtr(self).leakRef();
 }
 
 #pragma mark WKObject protocol implementation

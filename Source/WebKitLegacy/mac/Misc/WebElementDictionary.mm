@@ -36,11 +36,14 @@
 #import "WebView.h"
 #import "WebViewPrivate.h"
 #import <JavaScriptCore/InitializeThreading.h>
+#import <WebCore/CachedImage.h>
 #import <WebCore/DragController.h>
+#import <WebCore/DrawableImage.h>
 #import <WebCore/HitTestResult.h>
 #import <WebCore/Image.h>
 #import <WebCore/ImageAdapter.h>
 #import <WebCore/LocalFrame.h>
+#import <WebCore/RenderImage.h>
 #import <WebCore/WebCoreJITOperations.h>
 #import <WebCore/WebCoreMainThread.h>
 #import <WebCore/WebCoreObjCExtras.h>
@@ -50,7 +53,7 @@
 #import <wtf/RunLoop.h>
 
 
-static RetainPtr<CFMutableDictionaryRef>& LEGACY_NODELETE lookupTable()
+NODELETE static RetainPtr<CFMutableDictionaryRef>& lookupTable()
 {
     static NeverDestroyed<RetainPtr<CFMutableDictionaryRef>> lookupTable;
     return lookupTable;
@@ -180,7 +183,7 @@ static void cacheValueForKey(const void *key, const void *value, void *self)
 
 // String::createNSString() converts null Strings to empty NSStrings for compatibility
 // with AppKit. We need to work around that here.
-static NSString* NSStringOrNil(String coreString)
+static NSString* NSStringOrNil(const String& coreString)
 {
     if (coreString.isNull())
         return nil;
@@ -202,8 +205,13 @@ static NSString* NSStringOrNil(String coreString)
 
 - (NSImage *)_image
 {
-    RefPtr image = _result->image();
-    return image ? image->adapter().nsImage() : nil;
+    CheckedPtr renderImage = _result->renderImage();
+    if (!renderImage)
+        return nil;
+    auto drawableImage = renderImage->drawableImageForElementImage();
+    if (!drawableImage)
+        return nil;
+    return protect(drawableImage->image)->adapter().nsImage(drawableImage->descriptor);
 }
 
 - (NSValue *)_imageRect

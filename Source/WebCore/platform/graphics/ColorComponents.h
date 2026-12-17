@@ -43,10 +43,10 @@ struct ColorComponents {
     }
 
     template<typename ...Ts>
+        requires (sizeof...(Ts) == N)
     constexpr ColorComponents(Ts ...input)
         : components {{ input ... }}
     {
-        static_assert(sizeof...(Ts) == N);
     }
 
     template<typename F>
@@ -61,8 +61,8 @@ struct ColorComponents {
 
     constexpr ColorComponents abs() const;
 
-    constexpr T& operator[](size_t i) { return components[i]; }
-    constexpr const T& operator[](size_t i) const { return components[i]; }
+    constexpr T& operator[](size_t i) LIFETIME_BOUND { return components[i]; }
+    constexpr const T& operator[](size_t i) const LIFETIME_BOUND { return components[i]; }
 
     template<size_t I>
     constexpr T get() const;

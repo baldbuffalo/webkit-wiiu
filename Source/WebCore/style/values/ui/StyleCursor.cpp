@@ -42,12 +42,11 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 std::optional<WebCore::Cursor> Cursor::selectImageCursor(const RenderObject* renderer, const LocalFrame& frame, float deviceScaleFactor, IntPoint pointInMainFrame) const
 {
@@ -73,13 +72,13 @@ std::optional<WebCore::Cursor> Cursor::selectImageCursor(const RenderObject* ren
         if (styleImage->errorOccurred() || !styleImage->canDraw(*renderElement))
             continue;
 
-        auto concreteCursorSize = styleImage->negotiate(*renderElement, CursorSizing { styleImage->imageScaleFactor() });
+        auto concreteCursorSize = styleImage->negotiate(*renderElement, CursorSizing { narrowPrecisionToFloat(styleImage->imageResolution().value) });
         auto cursorSize = concreteCursorSize.size();
         if (cursorSize.isEmpty())
             continue;
 
         // Limit the size of cursors (in UI pixels) so that they cannot be used to cover UI elements in chrome.
-        if (cursorSize.width() > CursorSizing::maximumCursorSize.width() || cursorSize.height() > CursorSizing::maximumCursorSize.height())
+        if (cursorSize.width() > WebCore::Cursor::maximumCustomCursorSize.width() || cursorSize.height() > WebCore::Cursor::maximumCustomCursorSize.height())
             continue;
 
         auto cursorRect = IntRect { pointInMainFrame, expandedIntSize(cursorSize) };
@@ -89,32 +88,29 @@ std::optional<WebCore::Cursor> Cursor::selectImageCursor(const RenderObject* ren
         if (!visibleContentRect.contains(cursorRect))
             continue;
 
-        ImageDrawingOptions options {
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+        ImageDrawDescriptor descriptor {
+            concreteCursorSize,
+            styleImage->renditionOptionsForRenderer(*renderElement),
+            renderElement->imageOrientation(),
+#if ENABLE(ADAPTIVE_DARK_MODE)
             AXCustomColorModeController::shouldInvertSVGImage(*renderElement, styleImage.get()) ? InvertContent::Yes : InvertContent::No,
 #endif
         };
 
-        RefPtr nativeImage = styleImage->nativeImage(*renderElement, concreteCursorSize, deviceScaleFactor, options);
-        if (!nativeImage || nativeImage->size().isEmpty())
+        RefPtr nativeImage = styleImage->nativeImage(*renderElement, descriptor, deviceScaleFactor);
+        if (!nativeImage || !WebCore::Cursor::isValidCustomCursorSize(cursorSize, nativeImage->size()))
             continue;
 
-        // Image pixels per UI pixel.
-        float scale = nativeImage->size().width() / cursorSize.width();
-
         std::optional<IntPoint> specifiedHotSpot;
-        if (styleCursorImage.hotSpot)
-            specifiedHotSpot = roundedIntPoint(FloatPoint { hotSpot }.scaled(scale));
+        if (styleCursorImage.hotSpot) {
+            // Convert from UI pixels to image pixels.
+            auto scale = FloatSize { nativeImage->size() } / cursorSize;
+            specifiedHotSpot = roundedIntPoint(FloatPoint { hotSpot }.scaled(scale.width(), scale.height()));
+        }
         auto effectiveHotSpot = determineHotSpot(nativeImage->size(), specifiedHotSpot, styleImage->hotSpot());
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
-        // It's pretty unlikely that a scale of less than one would ever be used. But all we really
-        // need to ensure here is that the scale isn't so small that integer overflow can occur when
-        // dividing cursor sizes (limited above) by the scale.
-        constexpr double minimumCursorScale = 0.001;
-        if (scale < minimumCursorScale)
-            continue;
-        return WebCore::Cursor(WTF::move(nativeImage), effectiveHotSpot, scale);
+        return WebCore::Cursor(WTF::move(nativeImage), cursorSize, effectiveHotSpot);
 #else
         return WebCore::Cursor(WTF::move(nativeImage), effectiveHotSpot);
 #endif // ENABLE(MOUSE_CURSOR_SCALE)
@@ -175,5 +171,4 @@ TextStream& operator<<(TextStream& ts, const CursorImageAndHotSpot& value)
     return ts << "cursor image with hotspot " << value.hotSpot;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

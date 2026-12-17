@@ -75,18 +75,18 @@ void WebDeviceOrientationAndMotionAccessController::shouldAllowAccess(WebPagePro
 
 DeviceOrientationOrMotionPermissionState WebDeviceOrientationAndMotionAccessController::cachedDeviceOrientationPermission(const SecurityOriginData& origin) const
 {
-    if (!m_deviceOrientationPermissionDecisions.isValidKey(origin))
+    if (origin.isNull())
         return DeviceOrientationOrMotionPermissionState::Denied;
 
-    auto it = m_deviceOrientationPermissionDecisions.find(origin);
-    if (it == m_deviceOrientationPermissionDecisions.end())
+    auto decision = m_deviceOrientationPermissionDecisions.getOptional(origin);
+    if (!decision)
         return DeviceOrientationOrMotionPermissionState::Prompt;
-    return it->value ? DeviceOrientationOrMotionPermissionState::Granted : DeviceOrientationOrMotionPermissionState::Denied;
+    return *decision ? DeviceOrientationOrMotionPermissionState::Granted : DeviceOrientationOrMotionPermissionState::Denied;
 }
 
 void WebDeviceOrientationAndMotionAccessController::setCachedDeviceOrientationPermission(const WebCore::SecurityOriginData& origin, DeviceOrientationOrMotionPermissionState state)
 {
-    if (!m_deviceOrientationPermissionDecisions.isValidKey(origin))
+    if (origin.isNull())
         return;
 
     switch (state) {

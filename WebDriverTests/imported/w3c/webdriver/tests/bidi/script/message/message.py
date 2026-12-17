@@ -2,7 +2,6 @@ import pytest
 from webdriver.bidi.modules.script import ContextTarget
 from webdriver.error import TimeoutException
 
-from tests.bidi import wait_for_bidi_events
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,12 +51,13 @@ async def test_subscribe(bidi_session, subscribe_events, top_context, wait_for_e
         "source": {
             "realm": result["realm"],
             "context": top_context["context"],
+            **({"userContext": top_context["userContext"]} if "userContext" in event["source"] else {})
         },
     }
 
 
 async def test_subscribe_to_one_context(
-    bidi_session, subscribe_events, top_context, new_tab
+    bidi_session, subscribe_events, top_context, wait_for_bidi_events, new_tab
 ):
     # Subscribe to a specific context
     await subscribe_events(
@@ -83,7 +83,7 @@ async def test_subscribe_to_one_context(
 
     # Make sure we didn't receive the event for the new tab
     with pytest.raises(TimeoutException):
-        await wait_for_bidi_events(bidi_session, events, 1, timeout=0.5)
+        await wait_for_bidi_events(events, 1, timeout=0.5)
 
     await bidi_session.script.call_function(
         raw_result=True,
@@ -97,3 +97,41 @@ async def test_subscribe_to_one_context(
     assert len(events) == 1
 
     remove_listener()
+
+
+async def test_message_serialization_respects_context_subscription(
+    bidi_session, subscribe_events, top_context, new_tab, evaluate, wait_for_event, wait_for_future_safe
+):
+    await subscribe_events([MESSAGE_EVENT], contexts=[top_context["context"]])
+
+    channel = {
+        "type": "channel",
+        "value": {"channel": "channel_name", "serializationOptions": {"maxObjectDepth": 1}},
+    }
+    send_with_getter = """channel => {
+        globalThis.channelGetterCalled = false;
+        channel({get value() {
+            globalThis.channelGetterCalled = true;
+            return "foo";
+        }});
+    }"""
+
+    on_message = wait_for_event(MESSAGE_EVENT)
+    for context in (new_tab["context"], top_context["context"]):
+        await bidi_session.script.call_function(
+            function_declaration=send_with_getter,
+            arguments=[channel],
+            await_promise=False,
+            target=ContextTarget(context),
+        )
+
+    event = await wait_for_future_safe(on_message)
+    assert event["source"]["context"] == top_context["context"]
+    assert await evaluate("channelGetterCalled", context=new_tab["context"]) == {
+        "type": "boolean",
+        "value": False,
+    }
+    assert event["data"] == {
+        "type": "object",
+        "value": [["value", {"type": "string", "value": "foo"}]],
+    }

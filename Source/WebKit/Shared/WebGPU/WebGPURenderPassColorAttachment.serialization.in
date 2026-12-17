@@ -20,11 +20,11 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 [AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::RenderPassColorAttachment {
-    WebKit::WebGPUIdentifier view
+    Variant<WebKit::WebGPUTextureViewIdentifier, WebKit::WebGPUTextureIdentifier> view
     std::optional<uint32_t> depthSlice
-    std::optional<WebKit::WebGPUIdentifier> resolveTarget
+    std::optional<Variant<WebKit::WebGPUTextureViewIdentifier, WebKit::WebGPUTextureIdentifier>> resolveTarget
 
     std::optional<WebKit::WebGPU::Color> clearValue
     ::WebGPU::LoadOp loadOp

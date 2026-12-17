@@ -26,19 +26,17 @@
 #include "config.h"
 #include "RemoteCommandBufferProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteCommandBufferMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteCommandBufferProxy);
 
-RemoteCommandBufferProxy::RemoteCommandBufferProxy(RemoteGPUProxy& root, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteCommandBufferProxy::RemoteCommandBufferProxy(RemoteGPUProxy& root, WebGPUCommandBufferIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_root(root)
 {
 }
@@ -63,4 +61,4 @@ bool RemoteCommandBufferProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -55,11 +55,11 @@ RemoteScrollingTreeIOS::~RemoteScrollingTreeIOS() = default;
 
 void RemoteScrollingTreeIOS::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNode& node, ScrollingLayerPositionAction scrollingLayerPositionAction)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
 #if ENABLE(THREADED_ANIMATIONS)
     updateProgressBasedTimelinesForNode(node);
-    if (CheckedPtr scrollingCoordinatorProxy = m_scrollingCoordinatorProxy.get())
+    if (RefPtr scrollingCoordinatorProxy = m_scrollingCoordinatorProxy)
         scrollingCoordinatorProxy->progressBasedTimelinesWereUpdatedForNode(node);
 #endif
 
@@ -70,6 +70,9 @@ void RemoteScrollingTreeIOS::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNo
     }
 
     RemoteScrollingTree::scrollingTreeNodeDidScroll(node, scrollingLayerPositionAction);
+
+    if (RefPtr scrollingCoordinatorProxy = m_scrollingCoordinatorProxy)
+        scrollingCoordinatorProxy->scrollingTreeNodeDidScroll(node.scrollingNodeID());
 }
 
 void RemoteScrollingTreeIOS::scrollingTreeNodeWillStartPanGesture(ScrollingNodeID nodeID)

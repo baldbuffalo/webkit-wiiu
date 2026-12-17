@@ -24,7 +24,6 @@
 #if PLATFORM(MAC)
 
 #import "AttachmentLayout.h"
-#import "BitmapImage.h"
 #import "CSSPropertyNames.h"
 #import "CSSValueKeywords.h"
 #import "CSSValueList.h"
@@ -45,7 +44,6 @@
 #import "HTMLMeterElement.h"
 #import "HTMLNames.h"
 #import "HTMLPlugInElement.h"
-#import "Icon.h"
 #import "Image.h"
 #import "ImageControlsButtonMac.h"
 #import "LocalCurrentGraphicsContext.h"
@@ -55,6 +53,7 @@
 #import "LocalFrameView.h"
 #import "LocalizedStrings.h"
 #import "Logging.h"
+#import "NativeImage.h"
 #import "PaintInfo.h"
 #import "PathOperation.h"
 #import "PathUtilities.h"
@@ -71,12 +70,10 @@
 #import "StringTruncator.h"
 #import "StyleComputedStyle+InitialInlines.h"
 #import "StylePadding.h"
-#import "UTIUtilities.h"
 #import "UserAgentParts.h"
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreServices/CoreServices.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <math.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/mac/CoreUISPI.h>
@@ -228,7 +225,7 @@ RenderThemeMac::RenderThemeMac()
 bool RenderThemeMac::canCreateControlPartForRenderer(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForRendererForVectorBasedControls(renderer);
 #endif
 
@@ -264,7 +261,7 @@ bool RenderThemeMac::canCreateControlPartForRenderer(const RenderElement& render
 bool RenderThemeMac::canCreateControlPartForBorderOnly(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForBorderOnlyForVectorBasedControls(renderer);
 #endif
 
@@ -277,7 +274,7 @@ bool RenderThemeMac::canCreateControlPartForBorderOnly(const RenderElement& rend
 bool RenderThemeMac::canCreateControlPartForDecorations(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForDecorationsForVectorBasedControls(renderer);
 #endif
 
@@ -612,9 +609,8 @@ Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOpt
 
     ASSERT(!forVisitedLink);
 
-    auto it = cache.systemStyleColors.find(cssValueID);
-    if (it != cache.systemStyleColors.end())
-        return it->value;
+    if (auto cachedColor = cache.systemStyleColors.getOptional(cssValueID))
+        return *cachedColor;
 
     auto color = [this, cssValueID, options, useDarkAppearance]() -> Color {
         LocalDefaultSystemAppearance localAppearance(useDarkAppearance);
@@ -830,7 +826,7 @@ bool RenderThemeMac::isControlStyled(const Style::ComputedStyle& style) const
     return RenderTheme::isControlStyled(style);
 }
 
-static FloatRect LEGACY_NODELETE inflateRect(const FloatRect& rect, const IntSize& size, std::span<const int, 4> margins, float zoomLevel)
+NODELETE static FloatRect inflateRect(const FloatRect& rect, const IntSize& size, std::span<const int, 4> margins, float zoomLevel)
 {
     // Only do the inflation if the available width/height are too small. Otherwise try to
     // fit the glow/check space into the available box's width/height.
@@ -901,7 +897,7 @@ static Style::PreferredSizePair sizeFromFont(const FontCascade& font, const Styl
 
 // Popup button
 
-static std::span<const int, 4> LEGACY_NODELETE popupButtonMargins(NSControlSize size)
+NODELETE static std::span<const int, 4> popupButtonMargins(NSControlSize size)
 {
     static constexpr std::array margins {
         std::array { 0, 3, 1, 3 },
@@ -912,7 +908,7 @@ static std::span<const int, 4> LEGACY_NODELETE popupButtonMargins(NSControlSize 
     return margins[size];
 }
 
-static std::span<const IntSize, 4> LEGACY_NODELETE popupButtonSizes()
+NODELETE static std::span<const IntSize, 4> popupButtonSizes()
 {
     static constexpr std::array sizes {
         IntSize { 0, 21 },
@@ -923,7 +919,7 @@ static std::span<const IntSize, 4> LEGACY_NODELETE popupButtonSizes()
     return sizes;
 }
 
-static std::span<const int, 4> LEGACY_NODELETE popupButtonPadding(NSControlSize size)
+NODELETE static std::span<const int, 4> popupButtonPadding(NSControlSize size)
 {
     static constexpr std::array padding {
         std::array { 2, 26, 3, 8 },
@@ -936,7 +932,7 @@ static std::span<const int, 4> LEGACY_NODELETE popupButtonPadding(NSControlSize 
 
 // Checkboxes and radio buttons
 
-static const std::span<const IntSize, 4> LEGACY_NODELETE checkboxSizes()
+NODELETE static const std::span<const IntSize, 4> checkboxSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 14, 14 },
@@ -947,7 +943,7 @@ static const std::span<const IntSize, 4> LEGACY_NODELETE checkboxSizes()
     return sizes;
 }
 
-static std::span<const int, 4> LEGACY_NODELETE checkboxMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> checkboxMargins(NSControlSize controlSize)
 {
     static constexpr std::array margins {
         // top right bottom left
@@ -980,7 +976,7 @@ static const std::span<const IntSize, 4> radioSizes()
     return sizes;
 }
 
-static std::span<const int, 4> LEGACY_NODELETE radioMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> radioMargins(NSControlSize controlSize)
 {
     static constexpr std::array margins {
         // top right bottom left
@@ -1004,7 +1000,7 @@ static Style::PreferredSizePair radioSize(const Style::PreferredSizePair& zoomed
 // Buttons
 
 // Buttons really only constrain height. They respect width.
-static const std::span<const IntSize, 4> LEGACY_NODELETE buttonSizes()
+NODELETE static const std::span<const IntSize, 4> buttonSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 0, 20 },
@@ -1015,7 +1011,7 @@ static const std::span<const IntSize, 4> LEGACY_NODELETE buttonSizes()
     return sizes;
 }
 
-static std::span<const int, 4> LEGACY_NODELETE buttonMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> buttonMargins(NSControlSize controlSize)
 {
     // FIXME: These values may need to be reevaluated. They appear to have been originally chosen
     // to reflect the size of shadows around native form controls on macOS, but as of macOS 10.15,
@@ -1031,7 +1027,7 @@ static std::span<const int, 4> LEGACY_NODELETE buttonMargins(NSControlSize contr
 
 // Stepper
 
-static const std::span<const IntSize, 4> LEGACY_NODELETE stepperSizes()
+NODELETE static const std::span<const IntSize, 4> stepperSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 19, 27 },
@@ -1058,7 +1054,7 @@ static NSControlSize stepperControlSizeForFont(const FontCascade& font)
 
 // Switch
 
-static const std::span<const IntSize, 4> LEGACY_NODELETE switchSizes()
+NODELETE static const std::span<const IntSize, 4> switchSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 38, 22 },
@@ -1069,7 +1065,7 @@ static const std::span<const IntSize, 4> LEGACY_NODELETE switchSizes()
     return sizes;
 }
 
-static std::span<const int, 4> LEGACY_NODELETE visualSwitchMargins(NSControlSize controlSize, bool isVertical)
+NODELETE static std::span<const int, 4> visualSwitchMargins(NSControlSize controlSize, bool isVertical)
 {
     static constexpr std::array switchMarginsNonMini { 2, 2, 1, 2 };
     static constexpr std::array switchMarginsMini { 1, 1, 0, 1 };
@@ -1154,7 +1150,7 @@ static void inflateControlPaintRect(StyleAppearance appearance, FloatRect& zoome
 void RenderThemeMac::inflateRectForControlRenderer(const RenderElement& renderer, FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled()) {
+    if (renderer.pageSettings().formControlRefreshEnabled) {
         RenderThemeCocoa::inflateRectForControlRenderer(renderer, rect);
         return;
     }
@@ -1189,7 +1185,7 @@ void RenderThemeMac::inflateRectForControlRenderer(const RenderElement& renderer
 bool RenderThemeMac::controlSupportsTints(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::controlSupportsTints(renderer);
 #endif
     // An alternate way to implement this would be to get the appropriate cell object
@@ -1299,7 +1295,7 @@ void RenderThemeMac::adjustImageControlsButtonStyle(Style::ComputedStyle& style,
 
 FloatSize RenderThemeMac::meterSizeForBounds(const RenderMeter& renderMeter, const FloatRect& bounds) const
 {
-    RefPtr control = const_cast<RenderMeter&>(renderMeter).ensureControlPartForRenderer();
+    RefPtr control = renderMeter.controlPartForRenderer();
     if (!control)
         return bounds.size();
 
@@ -1336,7 +1332,7 @@ void RenderThemeMac::setColorWellSwatchBackground(HTMLElement& swatch, Color col
 
 IntRect RenderThemeMac::progressBarRectForBounds(const RenderProgress& renderProgress, const IntRect& bounds) const
 {
-    RefPtr control = const_cast<RenderProgress&>(renderProgress).ensureControlPartForRenderer();
+    RefPtr control = renderProgress.controlPartForRenderer();
     if (!control)
         return bounds;
 
@@ -1354,7 +1350,7 @@ const int styledPopupPaddingLeft = 8;
 const int styledPopupPaddingTop = 1;
 const int styledPopupPaddingBottom = 2;
 
-static std::span<const IntSize, 4> LEGACY_NODELETE menuListButtonSizes()
+NODELETE static std::span<const IntSize, 4> menuListButtonSizes()
 {
     static constexpr std::array sizes { IntSize(0, 21), IntSize(0, 18), IntSize(0, 15), IntSize(0, 28) };
     return sizes;
@@ -1394,12 +1390,12 @@ void RenderThemeMac::adjustMenuListStyle(Style::ComputedStyle& style, const Elem
     style.setBoxShadow(CSS::Keyword::None { });
 }
 
-static Style::PaddingEdge LEGACY_NODELETE toTruncatedPaddingEdge(auto value)
+NODELETE static Style::PaddingEdge toTruncatedPaddingEdge(auto value)
 {
     return Style::PaddingEdge::Fixed { static_cast<float>(std::trunc(value)) };
 }
 
-Style::PaddingBox RenderThemeMac::platformPopupInternalPaddingBox(const Style::ComputedStyle& style) const
+Style::PaddingBox RenderThemeMac::platformPopupInternalPaddingBox(const Style::ComputedStyle& style, float) const
 {
     if (style.usedAppearance() == StyleAppearance::Menulist) {
         auto padding = popupButtonPadding(controlSizeForFont(style));
@@ -1810,69 +1806,6 @@ LayoutSize RenderThemeMac::attachmentIntrinsicSize(const RenderAttachment& attac
     return LayoutSize(layout.attachmentRect.size());
 }
 
-static RefPtr<Icon> iconForAttachment(const String& fileName, const String& attachmentType, const String& title)
-{
-// FIXME: Remove after rdar://136373445 is fixed.
-#define LOG_ATTACHMENT(fmt, ...) RELEASE_LOG(Editing, "iconForAttachment(type='%s') " fmt, attachmentType.utf8(), ##__VA_ARGS__);
-
-    if (!attachmentType.isEmpty() && !equalLettersIgnoringASCIICase(attachmentType, "public.data"_s)) {
-        if (equalLettersIgnoringASCIICase(attachmentType, "public.directory"_s) || equalLettersIgnoringASCIICase(attachmentType, "multipart/x-folder"_s) || equalLettersIgnoringASCIICase(attachmentType, "application/vnd.apple.folder"_s)) {
-            if (auto icon = Icon::createIconForUTI(UTTypeFolder.identifier)) {
-                LOG_ATTACHMENT("-> Got icon for UTTypeFolder");
-                return icon;
-            }
-            LOG_ATTACHMENT("-> No icon for UTTypeFolder! Will fallback to filename or title...");
-        } else {
-            String type;
-            if (isDeclaredUTI(attachmentType))
-                type = attachmentType;
-            else
-                type = UTIFromMIMEType(attachmentType);
-
-            if (auto icon = Icon::createIconForUTI(type)) {
-                LOG_ATTACHMENT("-> Got icon for %s '%s'", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", type.utf8());
-                return icon;
-            }
-            LOG_ATTACHMENT("-> No icon for %s '%s'! Will fallback to filename or title...", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", type.utf8());
-        }
-    }
-
-    if (!fileName.isEmpty()) {
-        if (auto icon = Icon::createIconForFiles({ fileName })) {
-            LOG_ATTACHMENT("-> Got icon for filename");
-            return icon;
-        }
-        LOG_ATTACHMENT("-> No icon for filename! Will fallback to title...");
-    }
-
-    RetainPtr nsTitle = title.createNSString();
-    if (RetainPtr<NSString> fileExtension = nsTitle.get().pathExtension; fileExtension.get().length) {
-        if (auto icon = Icon::createIconForFileExtension(fileExtension.get())) {
-            LOG_ATTACHMENT("-> Got icon for title file extension '%s'", UTF8CString { fileExtension });
-            return icon;
-        }
-        LOG_ATTACHMENT("-> No icon for title file extension '%s'! Will fallback to public.data icon", UTF8CString { fileExtension });
-    } else
-        LOG_ATTACHMENT("-> No file extension in title! Will fallback to public.data icon");
-
-    return Icon::createIconForUTI("public.data"_s);
-#undef LOG_ATTACHMENT
-}
-
-RenderThemeCocoa::IconAndSize RenderThemeMac::iconForAttachment(const String& fileName, const String& attachmentType, const String& title)
-{
-    if (fileName.isNull() && attachmentType.isNull() && title.isNull())
-        return IconAndSize { nil, FloatSize() };
-
-    if (auto icon = WebCore::iconForAttachment(fileName, attachmentType, title)) {
-        RetainPtr image = icon->image();
-        auto size = [image size];
-        return IconAndSize { WTF::move(image), FloatSize(size) };
-    }
-
-    return IconAndSize { nil, FloatSize() };
-}
-
 static void paintAttachmentIconBackground(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
 {
     if (layout.style == AttachmentLayoutStyle::NonSelected)
@@ -1916,10 +1849,10 @@ static void paintAttachmentIcon(const RenderAttachment& attachment, GraphicsCont
     if (!icon)
         return;
 
-    context.drawBitmapImage(*icon, layout.iconRect);
+    context.drawNativeImage(*icon, layout.iconRect);
 }
 
-static std::pair<RefPtr<BitmapImage>, float> createAttachmentPlaceholderImage(float deviceScaleFactor, const AttachmentLayout& layout)
+static std::pair<RefPtr<NativeImage>, float> createAttachmentPlaceholderImage(float deviceScaleFactor, const AttachmentLayout& layout)
 {
     RetainPtr configuration = [NSImageSymbolConfiguration configurationWithPointSize:32 weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
     RetainPtr image = [[NSImage imageWithSystemSymbolName:@"arrow.down.circle" accessibilityDescription:nil] imageWithSymbolConfiguration:configuration.get()];
@@ -1928,19 +1861,19 @@ static std::pair<RefPtr<BitmapImage>, float> createAttachmentPlaceholderImage(fl
     imageSize.scale(std::min(imageSizeScales.width(), imageSizeScales.height()));
     auto imageRect = NSMakeRect(0, 0, imageSize.width(), imageSize.height());
     RetainPtr cgImage = [image CGImageForProposedRect:&imageRect context:nil hints:nil];
-    return { BitmapImage::create(cgImage.get()), deviceScaleFactor };
+    return { NativeImage::create(WTF::move(cgImage)), deviceScaleFactor };
 }
 
 static void paintAttachmentIconPlaceholder(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
 {
-    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(protect(attachment.document())->deviceScaleFactor(), layout);
+    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(attachment.documentState().deviceScaleFactor, layout);
 
     // Center the placeholder image where the icon would usually be.
-    FloatRect placeholderRect(0, 0, placeholderImage->width() / imageScale, placeholderImage->height() / imageScale);
+    FloatRect placeholderRect(0, 0, placeholderImage->size().width() / imageScale, placeholderImage->size().height() / imageScale);
     placeholderRect.setX(layout.iconRect.x() + (layout.iconRect.width() - placeholderRect.width()) / 2);
     placeholderRect.setY(layout.iconRect.y() + (layout.iconRect.height() - placeholderRect.height()) / 2);
 
-    context.drawBitmapImage(*placeholderImage, placeholderRect);
+    context.drawNativeImage(*placeholderImage, placeholderRect);
 }
 
 static void paintAttachmentTitleBackground(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
@@ -1986,7 +1919,7 @@ static void paintAttachmentProgress(const RenderAttachment& attachment, Graphics
 
         FloatRect progressRect = progressBounds;
         progressRect.setWidth(progressRect.width() * progress);
-        progressRect = encloseRectToDevicePixels(progressRect, protect(attachment.document())->deviceScaleFactor());
+        progressRect = encloseRectToDevicePixels(progressRect, attachment.documentState().deviceScaleFactor);
 
         context.fillRect(progressRect, attachmentProgressBarFillColor);
     }
@@ -2041,7 +1974,7 @@ bool RenderThemeMac::paintAttachment(const RenderElement& renderer, const PaintI
     GraphicsContextStateSaver saver(context);
 
     context.translate(toFloatSize(paintRect.location()));
-    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, protect(renderer.document())->deviceScaleFactor()));
+    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, renderer.documentState().deviceScaleFactor));
 
     bool usePlaceholder = validProgress && !progress;
 

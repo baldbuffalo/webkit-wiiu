@@ -20,10 +20,14 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
-[AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::RequestAdapterOptions {
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
+header: <WebGPU/WebGPUCpp.h>
+[AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct ::WebGPU::RequestAdapterOptions {
     std::optional<::WebGPU::PowerPreference> powerPreference;
     bool forceFallbackAdapter;
     bool xrCompatible;
 };
+
+header: "WebGPURequestAdapterOptions.h"
+using WebKit::WebGPU::RequestAdapterOptions = ::WebGPU::RequestAdapterOptions;
 #endif

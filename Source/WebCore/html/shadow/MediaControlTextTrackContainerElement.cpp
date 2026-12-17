@@ -39,7 +39,6 @@
 #include "DocumentView.h"
 #include "ElementChildIteratorInlines.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "GraphicsContext.h"
 #include "HTMLVideoElement.h"
@@ -60,6 +59,7 @@
 #include "ShadowRoot.h"
 #include "StyleProperties.h"
 #include "StylePropertiesInlines.h"
+#include "TaskSource.h"
 #include "TextTrackCueGeneric.h"
 #include "TextTrackList.h"
 #include "UserAgentParts.h"
@@ -91,7 +91,7 @@ MediaControlTextTrackContainerElement::MediaControlTextTrackContainerElement(Doc
 
 MediaControlTextTrackContainerElement::~MediaControlTextTrackContainerElement() = default;
 
-RenderPtr<RenderElement> MediaControlTextTrackContainerElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> MediaControlTextTrackContainerElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, *this, WTF::move(style));
 }
@@ -498,7 +498,7 @@ void MediaControlTextTrackContainerElement::updateSizes(ForceUpdate force)
     for (auto& activeCue : currentlyActiveCues())
         protect(activeCue.data())->recalculateStyles();
 
-    protect(document->eventLoop())->queueTask(TaskSource::MediaElement, [weakThis = WeakPtr { *this }] () {
+    document->queueTask(TaskSource::MediaElement, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis)
             protectedThis->updateDisplay();
     });
@@ -609,7 +609,7 @@ VTTCue& MediaControlTextTrackContainerElement::ensurePreviewCue() const
 const Logger& MediaControlTextTrackContainerElement::logger() const
 {
     if (!m_logger)
-        m_logger = protect(document())->logger();
+        lazyInitialize(m_logger, Ref { protect(document())->logger() });
 
     return *m_logger;
 }

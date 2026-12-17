@@ -26,7 +26,7 @@ PASS XPathEvaluator includes XPathEvaluatorBase: member names are unique
 PASS Document includes GlobalEventHandlers: member names are unique
 PASS HTMLElement includes GlobalEventHandlers: member names are unique
 PASS HTMLElement includes ElementContentEditable: member names are unique
-PASS HTMLElement includes HTMLOrSVGElement: member names are unique
+PASS HTMLElement includes HTMLOrSVGOrMathMLElement: member names are unique
 PASS Window includes GlobalEventHandlers: member names are unique
 PASS Window includes WindowEventHandlers: member names are unique
 PASS Window includes WindowOrWorkerGlobalScope: member names are unique
@@ -207,6 +207,7 @@ PASS CDATASection interface: existence and properties of interface object
 PASS ProcessingInstruction interface: existence and properties of interface object
 PASS Comment interface: existence and properties of interface object
 PASS AbstractRange interface: existence and properties of interface object
+PASS NodeRange interface: existence and properties of interface object
 PASS StaticRange interface: existence and properties of interface object
 PASS Range interface: existence and properties of interface object
 PASS NodeIterator interface: existence and properties of interface object

@@ -25,7 +25,7 @@
 
 ALWAYS_SEARCH_USER_PATHS = NO;
 ENABLE_USER_SCRIPT_SANDBOXING = YES;
-EXCLUDED_USER_SCRIPT_SANDBOXING_PHASE_NAMES = $(inherited) "Generate Unified Sources" "Generate Derived Sources" "Generate <wtf/Platform.h> args" "Check For Inappropriate Files In Framework" "Check For Inappropriate Macros in External Headers" "Check .xcfilelists" "Copy jsc into JavaScriptCore.framework" "Audit SPI use" "Create Versions/Current/Helpers symlink" "Work around 109484516";
+EXCLUDED_USER_SCRIPT_SANDBOXING_PHASE_NAMES = $(inherited) "Generate Unified Sources" "Generate Derived Sources" "Generate <wtf/Platform.h> args" "Generate Swift TBA availability macros" "Check For Inappropriate Files In Framework" "Check For Inappropriate Macros in External Headers" "Check .xcfilelists" "Copy jsc into JavaScriptCore.framework" "Audit SPI use" "Create Versions/Current/Helpers symlink" "Work around 109484516";
 
 CLANG_CXX_LANGUAGE_STANDARD = c++2b;
 CLANG_CXX_LIBRARY = libc++;
@@ -66,7 +66,6 @@ GCC_OBJC_CALL_CXX_CDTORS = YES;
 GCC_PRECOMPILE_PREFIX_HEADER = YES;
 GCC_PREPROCESSOR_DEFINITIONS = $(DEBUG_DEFINES) $(inherited);
 GCC_STRICT_ALIASING = YES;
-GCC_THREADSAFE_STATICS = NO;
 GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 GCC_VERSION = com.apple.compilers.llvm.clang.1_0;
 // FIXME: <http://webkit.org/b/109834> JavaSciptCore should build with -Wshorten-64-to-32
@@ -104,6 +103,14 @@ CODE_SIGN_IDENTITY = -;
 
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx appletvos appletvsimulator watchos watchsimulator xros xrsimulator;
 SUPPORTS_MACCATALYST = YES;
+
+// libJavaScriptCoreTools, and the tools built on it, are not supported on simulators or
+// Mac Catalyst. Those targets exclude every source there, so Xcode produces no binary.
+WK_JAVASCRIPTCORE_TOOLS_SUPPORTED = $(WK_NOT_$(WK_IS_CATALYST));
+WK_JAVASCRIPTCORE_TOOLS_SUPPORTED[sdk=*simulator*] = NO;
+WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES = $(WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES_$(WK_JAVASCRIPTCORE_TOOLS_SUPPORTED));
+WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES_NO = *;
+WK_JAVASCRIPTCORE_TOOLS_SKIP_INSTALL = $(WK_NOT_$(WK_JAVASCRIPTCORE_TOOLS_SUPPORTED));
 
 FRAMEWORK_SEARCH_PATHS = $(WK_QUOTED_OVERRIDE_FRAMEWORKS_DIR);
 

@@ -41,7 +41,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(MathMLScriptsElement);
 
 using namespace MathMLNames;
 
-static MathMLScriptsElement::ScriptType LEGACY_NODELETE scriptTypeOf(const QualifiedName& tagName)
+NODELETE static MathMLScriptsElement::ScriptType scriptTypeOf(const QualifiedName& tagName)
 {
     if (tagName.matches(msubTag))
         return MathMLScriptsElement::ScriptType::Sub;
@@ -70,29 +70,25 @@ Ref<MathMLScriptsElement> MathMLScriptsElement::create(const QualifiedName& tagN
     return adoptRef(*new MathMLScriptsElement(tagName, document));
 }
 
-const MathMLElement::Length& MathMLScriptsElement::subscriptShift()
+MathMLElement::Length MathMLScriptsElement::subscriptShift() const
 {
-    ASSERT(!document().settings().coreMathMLEnabled());
-    return cachedMathMLLength(subscriptshiftAttr, m_subscriptShift);
+    return mathMLLengthAttribute(subscriptshiftAttr);
 }
 
-const MathMLElement::Length& MathMLScriptsElement::superscriptShift()
+MathMLElement::Length MathMLScriptsElement::superscriptShift() const
 {
-    ASSERT(!document().settings().coreMathMLEnabled());
-    return cachedMathMLLength(superscriptshiftAttr, m_superscriptShift);
+    return mathMLLengthAttribute(superscriptshiftAttr);
 }
 
 void MathMLScriptsElement::attributeChanged(const QualifiedName& name, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason attributeModificationReason)
 {
-    if (name == subscriptshiftAttr)
-        m_subscriptShift = std::nullopt;
-    else if (name == superscriptshiftAttr)
-        m_superscriptShift = std::nullopt;
+    if (name == subscriptshiftAttr || name == superscriptshiftAttr)
+        invalidateRendererState();
 
     MathMLElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);
 }
 
-RenderPtr<RenderElement> MathMLScriptsElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> MathMLScriptsElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     ASSERT(hasTagName(msubTag) || hasTagName(msupTag) || hasTagName(msubsupTag) || hasTagName(mmultiscriptsTag));
     return createRenderer<RenderMathMLScripts>(RenderObject::Type::MathMLScripts, *this, WTF::move(style));

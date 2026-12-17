@@ -58,9 +58,9 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::GetByVal::propertyCacheGPR;
     using BaselineJITRegisters::GetByVal::profileGPR;
     using BaselineJITRegisters::GetByVal::scratch1GPR;
+    using BaselineJITRegisters::GetByVal::scratch2GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -75,7 +75,31 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
     emitJumpSlowCaseIfNotJSCell(baseGPR, base);
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
 
+    bool propertyIsConstant = property.isConstant();
+    bool emitInlineAccess = !propertyIsConstant || isOperandConstantInt(property);
+    JumpList notInlineAccess;
+    Jump inlineAccessDone;
+    if (emitInlineAccess) {
+        if (!propertyIsConstant)
+            notInlineAccess.append(branchIfNotInt32(propertyGPR));
+        load8(Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
+        and32(TrustedImm32(IndexingShapeMask), scratch1GPR);
+        sub32(TrustedImm32(Int32Shape), scratch1GPR);
+        static_assert(ContiguousShape - Int32Shape == 4);
+        notInlineAccess.append(branchTest32(NonZero, scratch1GPR, TrustedImm32(~4)));
+        loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+        zeroExtend32ToWord(propertyGPR, scratch2GPR);
+        notInlineAccess.append(branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
+        load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight), scratch2GPR);
+        notInlineAccess.append(branchIfEmpty(scratch2GPR));
+        move(scratch2GPR, resultGPR);
+        inlineAccessDone = jump();
+        notInlineAccess.link(this);
+    }
+
     gen.generateDataICFastPath(*this);
+    if (emitInlineAccess)
+        inlineAccessDone.link(this);
 
     addSlowCase();
     m_getByVals.append(gen);
@@ -113,8 +137,7 @@ void JIT::emit_op_get_private_name(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::GetByVal::resultGPR;
     using BaselineJITRegisters::GetByVal::propertyCacheGPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -153,8 +176,7 @@ void JIT::emit_op_set_private_brand(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::PrivateBrand::propertyGPR;
     using BaselineJITRegisters::PrivateBrand::propertyCacheGPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(brand, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { brand, propertyGPR } });
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
@@ -193,8 +215,7 @@ void JIT::emit_op_check_private_brand(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::PrivateBrand::propertyGPR;
     using BaselineJITRegisters::PrivateBrand::propertyCacheGPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(brand, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { brand, propertyGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -233,9 +254,7 @@ void JIT::emit_op_put_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::PutByVal::propertyCacheGPR;
     using BaselineJITRegisters::PutByVal::scratch1GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
-    emitGetVirtualRegister(value, valueGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR }, { value, valueGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -305,9 +324,7 @@ void JIT::emit_op_put_private_name(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::PutByVal::valueGPR;
     using BaselineJITRegisters::PutByVal::propertyCacheGPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
-    emitGetVirtualRegister(value, valueGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR }, { value, valueGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -342,8 +359,7 @@ void JIT::emit_op_put_getter_by_id(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(bytecode.m_base, regT0);
     int32_t options = bytecode.m_attributes;
     emitGetVirtualRegister(bytecode.m_accessor, regT1);
-    loadGlobalObject(regT2);
-    callOperation(operationPutGetterById, regT2, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), options, regT1);
+    callOperation(operationPutGetterById, GlobalObjectArgument { }, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), options, regT1);
 }
 
 void JIT::emit_op_put_setter_by_id(const JSInstruction* currentInstruction)
@@ -352,19 +368,15 @@ void JIT::emit_op_put_setter_by_id(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(bytecode.m_base, regT0);
     int32_t options = bytecode.m_attributes;
     emitGetVirtualRegister(bytecode.m_accessor, regT1);
-    loadGlobalObject(regT2);
-    callOperation(operationPutSetterById, regT2, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), options, regT1);
+    callOperation(operationPutSetterById, GlobalObjectArgument { }, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), options, regT1);
 }
 
 void JIT::emit_op_put_getter_setter_by_id(const JSInstruction* currentInstruction)
 {
     auto bytecode = currentInstruction->as<OpPutGetterSetterById>();
-    emitGetVirtualRegister(bytecode.m_base, regT0);
+    emitGetVirtualRegisters({ { bytecode.m_base, regT0 }, { bytecode.m_getter, regT1 }, { bytecode.m_setter, regT2 } });
     int32_t attribute = bytecode.m_attributes;
-    emitGetVirtualRegister(bytecode.m_getter, regT1);
-    emitGetVirtualRegister(bytecode.m_setter, regT2);
-    loadGlobalObject(regT3);
-    callOperation(operationPutGetterSetter, regT3, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), attribute, regT1, regT2);
+    callOperation(operationPutGetterSetter, GlobalObjectArgument { }, regT0, TrustedImmPtr(m_unlinkedCodeBlock->identifier(bytecode.m_property).impl()), attribute, regT1, regT2);
 }
 
 void JIT::emit_op_put_getter_by_val(const JSInstruction* currentInstruction)
@@ -378,10 +390,8 @@ void JIT::emit_op_put_getter_by_val(const JSInstruction* currentInstruction)
     // Attributes in argument 3
     constexpr GPRReg setterGPR = preferredArgumentGPR<SlowOperation, 4>();
 
-    emitGetVirtualRegister(bytecode.m_base, baseGPR);
-    emitGetVirtualRegister(bytecode.m_property, propertyGPR);
+    emitGetVirtualRegisters({ { bytecode.m_base, baseGPR }, { bytecode.m_property, propertyGPR }, { bytecode.m_accessor, setterGPR } });
     int32_t attributes = bytecode.m_attributes;
-    emitGetVirtualRegister(bytecode.m_accessor, setterGPR);
     loadGlobalObject(globalObjectGPR);
     callOperation(operationPutGetterByVal, globalObjectGPR, baseGPR, propertyGPR, attributes, setterGPR);
 }
@@ -397,10 +407,8 @@ void JIT::emit_op_put_setter_by_val(const JSInstruction* currentInstruction)
     // Attributes in argument 3
     constexpr GPRReg setterGPR = preferredArgumentGPR<SlowOperation, 4>();
 
-    emitGetVirtualRegister(bytecode.m_base, baseGPR);
-    emitGetVirtualRegister(bytecode.m_property, propertyGPR);
+    emitGetVirtualRegisters({ { bytecode.m_base, baseGPR }, { bytecode.m_property, propertyGPR }, { bytecode.m_accessor, setterGPR } });
     int32_t attributes = bytecode.m_attributes;
-    emitGetVirtualRegister(bytecode.m_accessor, setterGPR);
     loadGlobalObject(globalObjectGPR);
     callOperation(operationPutSetterByVal, globalObjectGPR, baseGPR, propertyGPR, attributes, setterGPR);
 }
@@ -467,13 +475,11 @@ void JIT::emit_op_del_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::DelByVal::propertyCacheGPR;
     using BaselineJITRegisters::DelByVal::scratch1GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR } });
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
     emitJumpSlowCaseIfNotJSCell(baseGPR, base);
-    emitJumpSlowCaseIfNotJSCell(propertyGPR, property);
 
     JITDelByValGenerator gen(
         nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(m_bytecodeIndex),
@@ -587,7 +593,7 @@ void JIT::emit_op_get_length(const JSInstruction* currentInstruction)
     auto bytecode = currentInstruction->as<OpGetLength>();
     VirtualRegister resultVReg = bytecode.m_dst;
     VirtualRegister baseVReg = bytecode.m_base;
-    const Identifier* ident = &vm().propertyNames->length;
+    const Identifier* ident = &Identifiers::lengthAtom();
 
     using BaselineJITRegisters::GetById::baseGPR;
     using BaselineJITRegisters::GetById::resultGPR;
@@ -649,8 +655,7 @@ void JIT::emit_op_get_by_id_with_this(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::GetByIdWithThis::resultGPR;
     using BaselineJITRegisters::GetByIdWithThis::propertyCacheGPR;
 
-    emitGetVirtualRegister(baseVReg, baseGPR);
-    emitGetVirtualRegister(thisVReg, thisGPR);
+    emitGetVirtualRegisters({ { baseVReg, baseGPR }, { thisVReg, thisGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -699,8 +704,7 @@ void JIT::emit_op_put_by_id(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::PutById::propertyCacheGPR;
     using BaselineJITRegisters::PutById::scratch1GPR;
 
-    emitGetVirtualRegister(baseVReg, baseGPR);
-    emitGetVirtualRegister(valueVReg, valueGPR);
+    emitGetVirtualRegisters({ { baseVReg, baseGPR }, { valueVReg, valueGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -786,8 +790,7 @@ void JIT::emit_op_in_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::InByVal::profileGPR;
     using BaselineJITRegisters::InByVal::scratch1GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -824,8 +827,7 @@ void JIT::emitHasPrivate(VirtualRegister dst, VirtualRegister base, VirtualRegis
     using BaselineJITRegisters::InByVal::resultGPR;
     using BaselineJITRegisters::InByVal::propertyCacheGPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(propertyOrBrand, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { propertyOrBrand, propertyGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -1212,6 +1214,9 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
         loadPtrFromMetadata(bytecode, Metadata::offsetOfOperand(), scratch1GPR);
         loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
     } else {
+        if (profiledResolveType != GlobalVar && profiledResolveType != GlobalLexicalVar)
+            emitGetVirtualRegister(scope, scopeGPR);
+
         // Inlined fast path for common types.
         constexpr size_t metadataMinAlignment = 4;
         constexpr size_t metadataPointerAlignment = alignof(void*);
@@ -1233,7 +1238,6 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
         case GlobalProperty: {
             addSlowCase(branch32(NotEqual, scratch1GPR, TrustedImm32(profiledResolveType)));
             load32(structureIDAddress, scratch1GPR);
-            emitGetVirtualRegister(scope, scopeGPR);
             addSlowCase(branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR));
             loadPtr(operandAddress, scratch1GPR);
             loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scopeGPR);
@@ -1264,12 +1268,6 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
             MacroAssemblerCodeRef<JITThunkPtrTag> code;
             if (profiledResolveType == ClosureVarWithVarInjectionChecks)
                 code = vm().getCTIStub(generateOpGetFromScopeThunk<ClosureVarWithVarInjectionChecks>);
-            if (profiledResolveType == GlobalProperty)
-                code = vm().getCTIStub(generateOpGetFromScopeThunk<GlobalProperty>);
-            if (profiledResolveType == GlobalVar)
-                code = vm().getCTIStub(generateOpGetFromScopeThunk<GlobalVar>);
-            if (profiledResolveType == GlobalLexicalVar)
-                code = vm().getCTIStub(generateOpGetFromScopeThunk<GlobalLexicalVar>);
             else if (profiledResolveType == GlobalVarWithVarInjectionChecks)
                 code = vm().getCTIStub(generateOpGetFromScopeThunk<GlobalVarWithVarInjectionChecks>);
             else if (profiledResolveType == GlobalLexicalVarWithVarInjectionChecks)
@@ -1277,7 +1275,6 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
             else
                 code = vm().getCTIStub(generateOpGetFromScopeThunk<GlobalVar>);
 
-            emitGetVirtualRegister(scope, scopeGPR);
             move(TrustedImm32(bytecodeOffset), bytecodeOffsetGPR);
             nearCallThunk(CodeLocationLabel { code.retaggedCode<NoPtrTag>() });
             break;
@@ -1542,24 +1539,22 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
             // Additionally, resolve_scope handles checking for the var injection.
             constexpr GPRReg valueGPR = regT0;
             constexpr GPRReg scopeGPR = regT2;
-            constexpr GPRReg scratch1GPR1 = regT3;
-            constexpr GPRReg scratch1GPR2 = regT4;
-            static_assert(noOverlap(valueGPR, scopeGPR, scratch1GPR1, scratch1GPR2));
-            load32(structureIDAddress, scratch1GPR1);
-            emitGetVirtualRegister(scope, scopeGPR);
-            addSlowCase(branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR1));
-
-            emitGetVirtualRegister(value, valueGPR);
+            constexpr GPRReg scratch1GPR = regT3;
+            constexpr GPRReg scratch2GPR = regT4;
+            static_assert(noOverlap(valueGPR, scopeGPR, scratch1GPR, scratch2GPR));
+            emitGetVirtualRegisters({ { value, valueGPR }, { scope, scopeGPR } });
+            load32(structureIDAddress, scratch1GPR);
+            addSlowCase(branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR));
 
             jitAssert([&] () -> Jump {
-                loadGlobalObject(scratch1GPR2);
-                return branchPtr(Equal, scopeGPR, scratch1GPR2);
+                loadGlobalObject(scratch2GPR);
+                return branchPtr(Equal, scopeGPR, scratch2GPR);
             });
 
-            loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scratch1GPR2);
-            loadPtr(operandAddress, scratch1GPR1);
-            negPtr(scratch1GPR1);
-            storeValue(valueGPR, BaseIndex(scratch1GPR2, scratch1GPR1, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)));
+            loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scratch2GPR);
+            loadPtr(operandAddress, scratch1GPR);
+            negPtr(scratch1GPR);
+            storeValue(valueGPR, BaseIndex(scratch2GPR, scratch1GPR, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)));
             emitWriteBarrier(scope, value, ShouldFilterValue);
             break;
         }
@@ -1567,7 +1562,8 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
         case GlobalVarWithVarInjectionChecks:
         case GlobalLexicalVar:
         case GlobalLexicalVarWithVarInjectionChecks: {
-            static_assert(noOverlap(regT0, regT2, regT3));
+            static_assert(noOverlap(regT0, regT1, regT2, regT3));
+            emitGetVirtualRegister(value, regT0);
             emitVarInjectionCheck(needsVarInjectionChecks(resolveType), regT2);
             emitVarReadOnlyCheck(resolveType, regT2);
 
@@ -1575,13 +1571,12 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             if (!isInitialization(bytecode.m_getPutInfo.initializationMode()) && (resolveType == GlobalLexicalVar || resolveType == GlobalLexicalVarWithVarInjectionChecks)) {
                 // We need to do a TDZ check here because we can't always prove we need to emit TDZ checks statically.
-                loadValue(Address(regT2), regT0);
-                addSlowCase(branchIfEmpty(regT0));
+                loadValue(Address(regT2), regT1);
+                addSlowCase(branchIfEmpty(regT1));
             }
 
             emitNotifyWriteWatchpoint(regT3);
 
-            emitGetVirtualRegister(value, regT0);
             storeValue(regT0, Address(regT2));
 
             emitWriteBarrier(scope, value, ShouldFilterValue);
@@ -1590,14 +1585,13 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
         case ResolvedClosureVar:
         case ClosureVar:
         case ClosureVarWithVarInjectionChecks:
-            static_assert(noOverlap(regT0, regT2, regT3));
+            static_assert(noOverlap(regT0, regT1, regT2, regT3));
+            emitGetVirtualRegisters({ { value, regT0 }, { scope, regT1 } });
             emitVarInjectionCheck(needsVarInjectionChecks(resolveType), regT3);
 
             loadPairPtr(watchpointSetAddress, regT3, regT2);
             emitNotifyWriteWatchpoint(regT3);
-            emitGetVirtualRegister(value, regT0);
-            emitGetVirtualRegister(scope, regT3);
-            storeValue(regT0, BaseIndex(regT3, regT2, TimesEight, JSLexicalEnvironment::offsetOfVariables()));
+            storeValue(regT0, BaseIndex(regT1, regT2, TimesEight, JSLexicalEnvironment::offsetOfVariables()));
 
             emitWriteBarrier(scope, value, ShouldFilterValue);
             break;
@@ -1740,8 +1734,7 @@ void JIT::emit_op_put_to_arguments(const JSInstruction* currentInstruction)
     VirtualRegister value = bytecode.m_value;
 
     static_assert(noOverlap(regT2, regT0));
-    emitGetVirtualRegister(arguments, regT2);
-    emitGetVirtualRegister(value, regT0);
+    emitGetVirtualRegisters({ { arguments, regT2 }, { value, regT0 } });
     storeValue(regT0, Address(regT2, DirectArguments::storageOffset() + index * sizeof(WriteBarrier<Unknown>)));
 
     emitWriteBarrier(arguments, value, ShouldFilterValue);
@@ -1769,8 +1762,7 @@ void JIT::emit_op_put_internal_field(const JSInstruction* currentInstruction)
     unsigned index = bytecode.m_index;
 
     static_assert(noOverlap(regT2, regT0));
-    emitGetVirtualRegister(base, regT2);
-    emitGetVirtualRegister(value, regT0);
+    emitGetVirtualRegisters({ { base, regT2 }, { value, regT0 } });
     storeValue(regT0, Address(regT2, JSInternalFieldObjectImpl<>::offsetOfInternalField(index)));
     emitWriteBarrier(base, value, ShouldFilterValue);
 }
@@ -1791,9 +1783,7 @@ void JIT::emit_op_get_by_val_with_this(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::GetByValWithThis::profileGPR;
     using BaselineJITRegisters::GetByValWithThis::scratch1GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(property, propertyGPR);
-    emitGetVirtualRegister(thisValue, thisGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { property, propertyGPR }, { thisValue, thisGPR } });
 
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
@@ -1844,7 +1834,7 @@ void JIT::emit_op_get_property_enumerator(const JSInstruction* currentInstructio
     and32(TrustedImm32(IndexingTypeMask), regT1);
     genericCases.append(branch32(Above, regT1, TrustedImm32(ArrayWithUndecided)));
 
-    emitLoadStructure(vm(), regT0, regT1);
+    emitLoadStructure(regT0, regT1);
     loadPtr(Address(regT1, Structure::previousOrRareDataOffset()), regT1);
     genericCases.append(branchTestPtr(Zero, regT1));
     genericCases.append(branchIfStructure(regT1));
@@ -1880,7 +1870,7 @@ void JIT::emit_op_enumerator_next(const JSInstruction* currentInstruction)
     GPRReg baseGPR = regT2;
 
     // This is the most common mode set we tend to see, so special case it if we profile it in the LLInt.
-    if (bytecode.metadata(m_profiledCodeBlock).m_enumeratorMetadata == JSPropertyNameEnumerator::OwnStructureMode) {
+    if (bytecode.metadata(m_profiledCodeBlock).m_enumeratorMetadata & JSPropertyNameEnumerator::OwnStructureMode) {
         GPRReg enumeratorGPR = regT3;
         GPRReg scratch1GPR = regT4;
         emitGetVirtualRegister(enumerator, enumeratorGPR);
@@ -1891,7 +1881,7 @@ void JIT::emit_op_enumerator_next(const JSInstruction* currentInstruction)
         or32(TrustedImm32(JSPropertyNameEnumerator::OwnStructureMode), scratch1GPR);
         store8ToMetadata(scratch1GPR, bytecode, OpEnumeratorNext::Metadata::offsetOfEnumeratorMetadata());
 
-        load32(Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDOffset()), indexGPR);
+        load32(Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDForNamesOffset()), indexGPR);
         operationCases.append(branch32(NotEqual, indexGPR, Address(baseGPR, JSCell::structureIDOffset())));
 
         emitGetVirtualRegister(mode, modeGPR);
@@ -1948,7 +1938,7 @@ void JIT::emit_enumerator_has_propertyImpl(const Bytecode& bytecode, SlowPathFun
 
     emitGetVirtualRegister(enumerator, regT1);
     load32(Address(regT0, JSCell::structureIDOffset()), regT0);
-    slowCases.append(branch32(NotEqual, regT0, Address(regT1, JSPropertyNameEnumerator::cachedStructureIDOffset())));
+    slowCases.append(branch32(NotEqual, regT0, Address(regT1, JSPropertyNameEnumerator::cachedStructureIDForNamesOffset())));
 
     move(TrustedImm64(JSValue::encode(jsBoolean(true))), regT0);
     emitPutVirtualRegister(dst, regT0);
@@ -1993,9 +1983,7 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::EnumeratorGetByVal::scratch2GPR;
     using BaselineJITRegisters::EnumeratorGetByVal::scratch3GPR;
 
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(mode, scratch3GPR);
-    emitGetVirtualRegister(propertyName, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { mode, scratch3GPR }, { propertyName, propertyGPR } });
 
     load8FromMetadata(bytecode, OpEnumeratorGetByVal::Metadata::offsetOfEnumeratorMetadata(), scratch2GPR);
     or32(scratch3GPR, scratch2GPR);
@@ -2012,7 +2000,7 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     // Check the structure
     emitGetVirtualRegister(enumerator, scratch1GPR);
     load32(Address(baseGPR, JSCell::structureIDOffset()), scratch2GPR);
-    Jump structureMismatch = branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDOffset()));
+    Jump structureMismatch = branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset()));
 
     // Compute the offset.
     emitGetVirtualRegister(index, scratch2GPR);
@@ -2085,9 +2073,7 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     using BaselineJITRegisters::EnumeratorPutByVal::scratch2GPR;
 
     // These four registers need to be set up before jumping to SlowPath code.
-    emitGetVirtualRegister(base, baseGPR);
-    emitGetVirtualRegister(value, valueGPR);
-    emitGetVirtualRegister(propertyName, propertyGPR);
+    emitGetVirtualRegisters({ { base, baseGPR }, { value, valueGPR }, { propertyName, propertyGPR } });
     materializePointerIntoMetadata(bytecode, OpEnumeratorPutByVal::Metadata::offsetOfArrayProfile(), profileGPR);
 
     emitGetVirtualRegister(mode, scratch2GPR);
@@ -2107,7 +2093,7 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     JumpList structureMismatch;
     emitGetVirtualRegister(enumerator, scratch1GPR);
     load32(Address(baseGPR, JSCell::structureIDOffset()), scratch2GPR);
-    structureMismatch.append(branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDOffset())));
+    structureMismatch.append(branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset())));
     emitNonNullDecodeZeroExtendedStructureID(scratch2GPR, scratch2GPR);
     structureMismatch.append(branchTest32(NonZero, Address(scratch2GPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits)));
 

@@ -332,6 +332,9 @@
 
 (deny mach-lookup (xpc-service-name-prefix ""))
 
+;; Used for parental controls URL filtering. FIXME: Only allow when parental controls is enabled, requires rdar://159207397 to land
+(allow mach-lookup (xpc-service-name "com.apple.BrowserEngineKit.Intermediary"))
+
 ;; Remove when <rdar://problem/29646094> is fixed.
 (define (HEX-pattern-match-generator pattern-descriptor)
     (letrec ((pattern-string ""))
@@ -438,8 +441,7 @@
 (deny mach-lookup 
    (global-name "com.apple.ctkd.token-client")
    (global-name "com.apple.securityd.xpc")
-   (global-name "com.apple.CoreAuthentication.agent")
-   (global-name "com.apple.ocspd"))
+   (global-name "com.apple.CoreAuthentication.agent"))
 
 ;; Security framework
 (allow mach-lookup
@@ -807,6 +809,19 @@
 (when (defined? 'mach_vm_range_create)
     (allow syscall-mig (kernel-mig-routine mach_vm_range_create)))
 #endif
+;; FIXME: rdar://195099777: Remove once rdar://195098937 is resolved.
+#if USE(EXTENSIONKIT)
+(when (and (defined? 'mach_vm_deferred_reclamation_buffer_allocate)
+           (defined? 'mach_vm_deferred_reclamation_buffer_flush)
+           (defined? 'mach_vm_deferred_reclamation_buffer_resize))
+    (allow syscall-mig (kernel-mig-routine
+        mach_vm_deferred_reclamation_buffer_allocate
+        mach_vm_deferred_reclamation_buffer_flush
+        mach_vm_deferred_reclamation_buffer_resize)))
+#endif
+#if HAVE(SAFE_MEMORY_TRANSFER)
+(allow syscall-mig (kernel-mig-routine mach_vm_region_recurse))
+#endif
 (allow syscall-mig (allowed-mig-syscalls))
 
 #if HAVE(SANDBOX_MESSAGE_FILTERING)
@@ -850,7 +865,14 @@
             MSC_task_self_trap
             MSC_thread_get_special_reply_port
     ))
-            
+
+    ;; FIXME: rdar://195099777: Remove once rdar://195098937 is resolved.
+#if USE(EXTENSIONKIT)
+    (when (defined? 'MSC_mach_vm_reclaim_update_kernel_accounting_trap)
+        (allow syscall-mach
+            (machtrap-number MSC_mach_vm_reclaim_update_kernel_accounting_trap)))
+#endif
+
     (when (defined? 'MSC_mach_msg2_trap)
         (allow syscall-mach
             (machtrap-number MSC_mach_msg2_trap))))
@@ -888,3 +910,9 @@
         (deny (with telemetry-backtrace) asr-parser-enter)
         (allow (with telemetry-backtrace) asr-parser-enter
            (asr-parser-name "com.apple.imageio.png"))))
+
+#if HAVE(SECURITY_OVERRIDES)
+(with-filter (require-not (state-flag "BlockSecurityOverrides"))
+    (allow mach-lookup
+        (global-name "com.apple.securityoverrides")))
+#endif

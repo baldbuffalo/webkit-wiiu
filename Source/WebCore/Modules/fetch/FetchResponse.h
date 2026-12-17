@@ -72,7 +72,7 @@ public:
     static ExceptionOr<Ref<FetchResponse>> jsonForBindings(ScriptExecutionContext&, JSC::JSValue data, Init&&);
 
     using NotificationCallback = Function<void(ExceptionOr<Ref<FetchResponse>>&&)>;
-    static void fetch(ScriptExecutionContext&, FetchRequest&, NotificationCallback&&, const String& initiator);
+    static void fetch(ScriptExecutionContext&, FetchRequest&, NotificationCallback&&, const AtomString& initiator);
     static Ref<FetchResponse> createFetchResponse(ScriptExecutionContext&, FetchRequest&, NotificationCallback&&, RefPtr<ReadableStreamToSharedBufferSink>&& = { });
 
     void startConsumingStream(unsigned);
@@ -80,14 +80,15 @@ public:
     void finishConsumingStream(Ref<DeferredPromise>&&);
 
     Type type() const { return filteredResponse().type(); }
-    const String& url() const;
+    const String& url() const LIFETIME_BOUND;
+    const URL& firstURL() const LIFETIME_BOUND { return m_internalResponse.isRedirected() ? m_requestURL : m_internalResponse.url(); }
     bool redirected() const { return filteredResponse().isRedirected(); }
     int status() const { return filteredResponse().httpStatusCode(); }
     bool ok() const { return filteredResponse().isSuccessful(); }
     const String& statusText() const LIFETIME_BOUND { return filteredResponse().httpStatusText(); }
 
-    const FetchHeaders& headers() const { return m_headers; }
-    FetchHeaders& headers() { return m_headers; }
+    const FetchHeaders& headers() const LIFETIME_BOUND { return m_headers; }
+    FetchHeaders& headers() LIFETIME_BOUND { return m_headers; }
     ExceptionOr<Ref<FetchResponse>> clone(JSDOMGlobalObject&);
 
     void consumeBodyAsStream() final;
@@ -118,17 +119,17 @@ public:
 
     const HTTPHeaderMap& internalResponseHeaders() const LIFETIME_BOUND { return m_internalResponse.httpHeaderFields(); }
 
-    bool LEGACY_NODELETE isCORSSameOrigin() const;
+    NODELETE bool isCORSSameOrigin() const;
     bool hasWasmMIMEType() const;
     std::optional<ResourceLoaderIdentifier> resourceLoaderIdentifier() const { return m_resourceLoaderIdentifier; }
 
     const NetworkLoadMetrics& networkLoadMetrics() const LIFETIME_BOUND { return m_networkLoadMetrics; }
     void setReceivedInternalResponse(const ResourceResponse&, FetchOptions::Credentials);
-    void startLoader(ScriptExecutionContext&, FetchRequest&, const String& initiator);
+    void startLoader(ScriptExecutionContext&, FetchRequest&, const AtomString& initiator);
 
     void setIsNavigationPreload(bool isNavigationPreload) { m_isNavigationPreload = isNavigationPreload; }
     bool isAvailableNavigationPreload() const { return m_isNavigationPreload && m_loader && !m_loader->hasLoader() && !hasReadableStreamBody(); }
-    void LEGACY_NODELETE markAsUsedForPreload();
+    NODELETE void markAsUsedForPreload();
     bool isUsedForPreload() const { return m_isUsedForPreload; }
 
     void setBodyLoader(UniqueRef<FetchResponseBodyLoader>&&);
@@ -144,7 +145,7 @@ private:
     void stop() final;
     void loadBody() final;
 
-    const ResourceResponse& LEGACY_NODELETE filteredResponse() const;
+    NODELETE const ResourceResponse& filteredResponse() const;
     void setNetworkLoadMetrics(const NetworkLoadMetrics& metrics) { m_networkLoadMetrics = metrics; }
     void closeStream();
 
@@ -154,14 +155,14 @@ private:
     class Loader final : public RefCounted<Loader>, public FetchLoaderClient {
         WTF_MAKE_TZONE_ALLOCATED(Loader);
     public:
-        static Ref<Loader> LEGACY_NODELETE create(FetchResponse&, NotificationCallback&&, RefPtr<ReadableStreamToSharedBufferSink>&&);
+        NODELETE static Ref<Loader> create(FetchResponse&, NotificationCallback&&, RefPtr<ReadableStreamToSharedBufferSink>&&);
         ~Loader();
 
         // FetchLoaderClient.
         void ref() const final { RefCounted::ref(); }
         void deref() const final { RefCounted::deref(); }
 
-        bool start(ScriptExecutionContext&, const FetchRequest&, const String& initiator);
+        bool start(ScriptExecutionContext&, const FetchRequest&, const AtomString& initiator);
         void stop();
         void abortUpload(JSDOMGlobalObject&, JSC::JSValue);
         void consumeDataByChunk(ConsumeDataByChunkCallback&&);
@@ -191,13 +192,14 @@ private:
         const RefPtr<ReadableStreamToSharedBufferSink> m_pendingUpload;
     };
 
-    Loader* loader() const { return m_loader.get(); }
+    Loader* loader() const LIFETIME_BOUND { return m_loader.get(); }
 
     mutable std::optional<ResourceResponse> m_filteredResponse;
     ResourceResponse m_internalResponse;
     RefPtr<Loader> m_loader;
     std::unique_ptr<FetchResponseBodyLoader> m_bodyLoader;
     mutable String m_responseURL;
+    URL m_requestURL;
     std::optional<ResourceLoaderIdentifier> m_resourceLoaderIdentifier;
     // Opaque responses will padd their body size when used with Cache API.
     uint64_t m_bodySizeWithPadding { 0 };

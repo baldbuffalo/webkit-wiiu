@@ -8,6 +8,7 @@
 //
 
 #include "TestSuite.h"
+#include "PartitionAllocSupport.h"
 #include "common/unsafe_buffers.h"
 
 #include "common/debug.h"
@@ -25,6 +26,12 @@
 #include <fstream>
 #include <unordered_map>
 
+#if defined(ANGLE_PLATFORM_APPLE)
+#    include <CoreFoundation/CoreFoundation.h>
+#    include <removefile.h>
+#    include "common/apple/SoftLinking.h"
+#endif
+
 #include <gtest/gtest.h>
 #if defined(ANGLE_HAS_RAPIDJSON)
 #    include <rapidjson/document.h>
@@ -41,6 +48,14 @@
 namespace js = rapidjson;
 #endif
 
+#if defined(ANGLE_PLATFORM_APPLE)
+// Metal SPI (MTLDevice_Private.h), which takes an NSString. A CFString is toll-free bridged to it.
+SOFT_LINK_FRAMEWORK_HEADER(Metal)
+SOFT_LINK_FRAMEWORK_SOURCE(Metal)
+SOFT_LINK_FUNCTION_HEADER(Metal, MTLSetShaderCachePath, void, (CFStringRef path), (path))
+SOFT_LINK_FUNCTION_SOURCE(Metal, MTLSetShaderCachePath, void, (CFStringRef path), (path))
+#endif
+
 namespace angle
 {
 namespace
@@ -52,6 +67,9 @@ constexpr char kTestTimeoutArg[]      = "--test-timeout";
 constexpr char kDisableCrashHandler[] = "--disable-crash-handler";
 constexpr char kDisableDebugLayers[]  = "--disable-debug-layers";
 constexpr char kIsolatedOutDir[]      = "--isolated-outdir";
+
+// The Metal shader cache directory that the test process passes to its child processes.
+constexpr char kMetalShaderCacheDirArg[] = "--metal-shader-cache-dir";
 
 constexpr char kStartedTestString[] = "[ RUN      ] ";
 constexpr char kPassedTestString[]  = "[       OK ] ";
@@ -292,7 +310,6 @@ void WriteResultsFile(bool interrupted,
         // Handle flaky passing tests.
         if (result.flakyFailures > 0 && result.type == TestResultType::Pass)
         {
-            expectedResult = "FAIL PASS";
             jsResult.AddMember("is_flaky", true, allocator);
         }
 
@@ -926,6 +943,51 @@ bool UsesExternalBatching()
     return false;
 #endif
 }
+
+#if defined(ANGLE_PLATFORM_APPLE)
+// The Metal shader cache directory that this process created and removes at exit, or empty.
+char gOwnedMetalShaderCacheDir[PATH_MAX];
+
+void RemoveOwnedMetalShaderCacheDir()
+{
+    if (gOwnedMetalShaderCacheDir[0] == '\0')
+    {
+        return;
+    }
+    removefile(gOwnedMetalShaderCacheDir, nullptr, REMOVEFILE_RECURSIVE);
+    gOwnedMetalShaderCacheDir[0] = '\0';
+}
+
+// Creates the Metal shader cache directory of the test run, which this process removes at exit.
+// Returns an empty string if it cannot create it.
+std::string CreateMetalShaderCacheDir()
+{
+    std::string dir = GetTempDirectory().valueOr("/tmp");
+    if (dir.empty() || dir.back() != '/')
+    {
+        dir += '/';
+    }
+    dir += "angle-metal-shader-cache-XXXXXX";
+    if (dir.size() >= sizeof(gOwnedMetalShaderCacheDir) || !mkdtemp(dir.data()))
+    {
+        return std::string();
+    }
+    ANGLE_UNSAFE_TODO(
+        strlcpy(gOwnedMetalShaderCacheDir, dir.c_str(), sizeof(gOwnedMetalShaderCacheDir)));
+    atexit(RemoveOwnedMetalShaderCacheDir);
+    return dir;
+}
+
+// Points Metal at a shader cache that only this test run uses. With shader validation on, the
+// shared Metal shader cache can get into states where MTLCompilerService crashes, and pipeline
+// creation fails in whichever tests hit the bad entries.
+void SetMetalShaderCacheDir(const std::string &dir)
+{
+    CFStringRef path = CFStringCreateWithFileSystemRepresentation(kCFAllocatorDefault, dir.c_str());
+    MTLSetShaderCachePath(path);
+    CFRelease(path);
+}
+#endif  // defined(ANGLE_PLATFORM_APPLE)
 }  // namespace
 
 // Mimics GTest's PrintJsonTestList() to satisfy Chromium's ParseGTestListTestsJSON.
@@ -1185,6 +1247,9 @@ TestSuite::TestSuite(int *argc, char **argv, std::function<void()> registerTests
     ASSERT(mInstance == nullptr);
     mInstance = this;
 
+    InitializePartitionAllocForTesting();
+    InitializeDanglingPointerDetectorForTesting();
+
     Optional<int> filterArgIndex;
     bool alsoRunDisabledTests = false;
 
@@ -1231,6 +1296,13 @@ TestSuite::TestSuite(int *argc, char **argv, std::function<void()> registerTests
         ++argIndex;
     }
 
+    // Like GTest, list disabled tests too.  Chromium's Android test runner lists tests this way,
+    // and leaves out the disabled ones itself unless it's asked to run them.
+    if (mGTestListTests)
+    {
+        alsoRunDisabledTests = true;
+    }
+
     if (mTestArtifactDirectory.empty())
     {
         mTestArtifactDirectory = GetEnvironmentVar("ISOLATED_OUTDIR");
@@ -1251,6 +1323,22 @@ TestSuite::TestSuite(int *argc, char **argv, std::function<void()> registerTests
     }
 
     mTestResults.currentTestTimeout = mTestTimeout;
+
+#if defined(ANGLE_PLATFORM_APPLE)
+    // Before anything creates a Metal device. The child processes get the shader cache directory of
+    // their parent. Listing the tests compiles no shaders.
+    if (!mGTestListTests && !mListTests)
+    {
+        if (mMetalShaderCacheDir.empty())
+        {
+            mMetalShaderCacheDir = CreateMetalShaderCacheDir();
+        }
+        if (!mMetalShaderCacheDir.empty())
+        {
+            SetMetalShaderCacheDir(mMetalShaderCacheDir);
+        }
+    }
+#endif
 
     if (!mDisableCrashHandler)
     {
@@ -1503,45 +1591,53 @@ TestSuite::~TestSuite()
         mWatchdogThread.detach();
     }
     TerminateCrashHandler();
+
+#if defined(ANGLE_PLATFORM_APPLE)
+    RemoveOwnedMetalShaderCacheDir();
+#endif
 }
 
 bool TestSuite::parseSingleArg(int *argc, char **argv, int argIndex)
 {
     // Note: Flags should be documented in README.md.
-    return ParseIntArg("--shard-count", argc, argv, argIndex, &mShardCount) ||
-           ParseIntArg("--shard-index", argc, argv, argIndex, &mShardIndex) ||
-           ParseIntArg("--batch-size", argc, argv, argIndex, &mBatchSize) ||
-           ParseIntArg("--max-processes", argc, argv, argIndex, &mMaxProcesses) ||
-           ParseIntArg(kTestTimeoutArg, argc, argv, argIndex, &mTestTimeout) ||
-           ParseIntArg("--batch-timeout", argc, argv, argIndex, &mBatchTimeout) ||
-           ParseIntArg("--flaky-retries", argc, argv, argIndex, &mFlakyRetries) ||
-           ParseIntArg("--max-failures", argc, argv, argIndex, &mMaxFailures) ||
+    return ParseAndDeleteIntArg("--shard-count", argc, argv, argIndex, &mShardCount) ||
+           ParseAndDeleteIntArg("--shard-index", argc, argv, argIndex, &mShardIndex) ||
+           ParseAndDeleteIntArg("--batch-size", argc, argv, argIndex, &mBatchSize) ||
+           ParseAndDeleteIntArg("--max-processes", argc, argv, argIndex, &mMaxProcesses) ||
+           ParseAndDeleteIntArg(kTestTimeoutArg, argc, argv, argIndex, &mTestTimeout) ||
+           ParseAndDeleteIntArg("--batch-timeout", argc, argv, argIndex, &mBatchTimeout) ||
+           ParseAndDeleteIntArg("--flaky-retries", argc, argv, argIndex, &mFlakyRetries) ||
+           ParseAndDeleteIntArg("--max-failures", argc, argv, argIndex, &mMaxFailures) ||
            // Other test functions consume the batch ID, so keep it in the list.
-           ParseIntArgWithHandling(kBatchId, argc, argv, argIndex, &mBatchId,
-                                   ArgHandling::Preserve) ||
-           ParseStringArg("--results-directory", argc, argv, argIndex, &mResultsDirectory) ||
-           ParseStringArg(kResultFileArg, argc, argv, argIndex, &mResultsFile) ||
-           ParseStringArg("--isolated-script-test-output", argc, argv, argIndex, &mResultsFile) ||
-           ParseStringArg(kFilterFileArg, argc, argv, argIndex, &mFilterFile) ||
-           ParseStringArg("--histogram-json-file", argc, argv, argIndex, &mHistogramJsonFile) ||
+           ParseAndPreserveIntArg(kBatchId, argc, argv, argIndex, &mBatchId) ||
+           ParseAndDeleteStringArg("--results-directory", argc, argv, argIndex,
+                                   &mResultsDirectory) ||
+           ParseAndDeleteStringArg(kResultFileArg, argc, argv, argIndex, &mResultsFile) ||
+           ParseAndDeleteStringArg("--isolated-script-test-output", argc, argv, argIndex,
+                                   &mResultsFile) ||
+           ParseAndDeleteStringArg(kFilterFileArg, argc, argv, argIndex, &mFilterFile) ||
+           ParseAndDeleteStringArg(kMetalShaderCacheDirArg, argc, argv, argIndex,
+                                   &mMetalShaderCacheDir) ||
+           ParseAndDeleteStringArg("--histogram-json-file", argc, argv, argIndex,
+                                   &mHistogramJsonFile) ||
            // We need these overloads to work around technical debt in the Android test runner.
-           ParseStringArg("--isolated-script-test-perf-output", argc, argv, argIndex,
-                          &mHistogramJsonFile) ||
-           ParseStringArg("--isolated_script_test_perf_output", argc, argv, argIndex,
-                          &mHistogramJsonFile) ||
-           ParseStringArg("--render-test-output-dir", argc, argv, argIndex,
-                          &mTestArtifactDirectory) ||
-           ParseStringArg("--isolated-outdir", argc, argv, argIndex, &mTestArtifactDirectory) ||
-           ParseStringArgWithHandling("--gtest_output", argc, argv, argIndex, &mGTestOutput,
-                                      ArgHandling::Preserve) ||
-           ParseFlag("--test-launcher-bot-mode", argc, argv, argIndex, &mBotMode) ||
-           ParseFlag("--bot-mode", argc, argv, argIndex, &mBotMode) ||
-           ParseFlag("--debug-test-groups", argc, argv, argIndex, &mDebugTestGroups) ||
-           ParseFlag("--gtest_list_tests", argc, argv, argIndex, &mGTestListTests) ||
-           ParseFlag("--list-tests", argc, argv, argIndex, &mListTests) ||
-           ParseFlag("--print-test-stdout", argc, argv, argIndex, &mPrintTestStdout) ||
-           ParseFlag(kDisableCrashHandler, argc, argv, argIndex, &mDisableCrashHandler) ||
-           ParseFlag(kDisableDebugLayers, argc, argv, argIndex, &mDisableDebugLayers);
+           ParseAndDeleteStringArg("--isolated-script-test-perf-output", argc, argv, argIndex,
+                                   &mHistogramJsonFile) ||
+           ParseAndDeleteStringArg("--isolated_script_test_perf_output", argc, argv, argIndex,
+                                   &mHistogramJsonFile) ||
+           ParseAndDeleteStringArg("--render-test-output-dir", argc, argv, argIndex,
+                                   &mTestArtifactDirectory) ||
+           ParseAndDeleteStringArg("--isolated-outdir", argc, argv, argIndex,
+                                   &mTestArtifactDirectory) ||
+           ParseAndPreserveStringArg("--gtest_output", argc, argv, argIndex, &mGTestOutput) ||
+           ParseAndDeleteFlag("--test-launcher-bot-mode", argc, argv, argIndex, &mBotMode) ||
+           ParseAndDeleteFlag("--bot-mode", argc, argv, argIndex, &mBotMode) ||
+           ParseAndDeleteFlag("--debug-test-groups", argc, argv, argIndex, &mDebugTestGroups) ||
+           ParseAndDeleteFlag("--gtest_list_tests", argc, argv, argIndex, &mGTestListTests) ||
+           ParseAndDeleteFlag("--list-tests", argc, argv, argIndex, &mListTests) ||
+           ParseAndDeleteFlag("--print-test-stdout", argc, argv, argIndex, &mPrintTestStdout) ||
+           ParseAndDeleteFlag(kDisableCrashHandler, argc, argv, argIndex, &mDisableCrashHandler) ||
+           ParseAndDeleteFlag(kDisableDebugLayers, argc, argv, argIndex, &mDisableDebugLayers);
 }
 
 void TestSuite::onCrashOrTimeout(TestResultType crashOrTimeout)
@@ -1614,6 +1710,13 @@ bool TestSuite::launchChildTestProcess(uint32_t batchId,
     batchIdStream << kBatchId << "=" << batchId;
     std::string batchIdString = batchIdStream.str();
     args.push_back(batchIdString.c_str());
+
+    std::string metalShaderCacheDirArg;
+    if (!mMetalShaderCacheDir.empty())
+    {
+        metalShaderCacheDirArg = kMetalShaderCacheDirArg + std::string("=") + mMetalShaderCacheDir;
+        args.push_back(metalShaderCacheDirArg.c_str());
+    }
 
     for (const std::string &arg : mChildProcessArgs)
     {
@@ -2332,9 +2435,9 @@ const char *TestResultTypeToString(TestResultType type)
 // This code supports using "-" in test names, which happens often in dEQP. GTest uses as a marker
 // for the beginning of the exclusion filter. Work around this by replacing "-" with "?" which
 // matches any single character.
-std::string ReplaceDashesWithQuestionMark(std::string dashesString)
+std::string ReplaceDashesWithQuestionMark(std::string_view dashesString)
 {
-    std::string noDashesString = dashesString;
+    std::string noDashesString(dashesString);
     ReplaceAllSubstrings(&noDashesString, "-", "?");
     return noDashesString;
 }

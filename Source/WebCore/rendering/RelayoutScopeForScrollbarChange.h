@@ -44,7 +44,7 @@ public:
 
     RelayoutScopeForScrollbarChange(const RelayoutScopeForScrollbarChange&) = delete;
     RelayoutScopeForScrollbarChange& operator=(const RelayoutScopeForScrollbarChange&) = delete;
-    RelayoutScopeForScrollbarChange(RelayoutScopeForScrollbarChange&&) = default;
+    RelayoutScopeForScrollbarChange(RelayoutScopeForScrollbarChange&&) = delete;
 
 private:
     const CheckedRef<RenderBlock> m_renderBlock;
@@ -53,7 +53,7 @@ private:
     // When |this| is being destroyed, whichs means we may have ran layout on
     // the renderer again, ScrollbarUpdateScope's destructor will know that
     // the associated renderer's geometry and content's geometry may have changed.
-    std::optional<ScrollbarUpdateScope> m_scrollbarUpdateScope;
+    const std::optional<ScrollbarUpdateScope> m_scrollbarUpdateScope;
 };
 
 }

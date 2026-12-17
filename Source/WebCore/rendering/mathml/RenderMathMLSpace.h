@@ -32,24 +32,37 @@
 
 namespace WebCore {
 
+class RenderTreeUpdater;
+
 class RenderMathMLSpace final : public RenderMathMLBlock {
     WTF_MAKE_TZONE_ALLOCATED(RenderMathMLSpace);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMathMLSpace);
+    friend class RenderTreeUpdater;
 public:
-    RenderMathMLSpace(MathMLSpaceElement&, Style::ComputedStyle&&);
+    RenderMathMLSpace(MathMLSpaceElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMathMLSpace();
 
-    MathMLSpaceElement& LEGACY_NODELETE element() const;
+    struct Lengths {
+        MathMLElement::Length width;
+        MathMLElement::Length height;
+        MathMLElement::Length depth;
+
+        bool operator==(const Lengths&) const = default;
+    };
 
 private:
+    void setLengths(const Lengths&);
+
     ASCIILiteral renderName() const final { return "RenderMathMLSpace"_s; }
     bool isChildAllowed(const RenderObject&, const Style::ComputedStyle&) const final { return false; }
-    void computeIntrinsicLogicalWidthContributions() final;
+    std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() final;
     void layoutBlock(RelayoutChildren, LayoutUnit pageLogicalHeight = 0_lu) final;
     std::optional<LayoutUnit> firstLineBaseline() const final;
 
     LayoutUnit spaceWidth() const;
     void getSpaceHeightAndDepth(LayoutUnit& height, LayoutUnit& depth) const;
+
+    Lengths m_lengths;
 };
 
 } // namespace WebCore

@@ -36,7 +36,7 @@ public:
     void setCurrentSVGLayoutLocation(const LayoutPoint& location) final { setLocation(location); }
 
 protected:
-    RenderSVGBlock(Type, SVGGraphicsElement&, Style::ComputedStyle&&);
+    RenderSVGBlock(Type, SVGGraphicsElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGBlock();
 
     void willBeDestroyed() override;
@@ -45,7 +45,6 @@ protected:
 
     void updateFromStyle() override;
     bool needsHasSVGTransformFlags() const override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
 private:
     void element() const = delete;

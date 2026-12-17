@@ -39,6 +39,7 @@
 #include "NotImplemented.h"
 #include "RealtimeMediaSourceSettings.h"
 #include <math.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/StringView.h>
 
@@ -47,6 +48,9 @@
 #include "DisplayCaptureSourceCocoa.h"
 #include "MockAudioCaptureUnit.h"
 #include "MockRealtimeVideoSourceCocoa.h"
+#include "MockScreenCaptureKit.h"
+#include "ScreenCaptureKitCaptureSource.h"
+#include "ScreenCaptureKitSharingSessionManager.h"
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -112,6 +116,9 @@ static inline Vector<MockMediaDevice> defaultDevices()
 
         MockMediaDevice { "WINDOW-1"_s, "Mock window device 1"_s, { }, true, MockDisplayProperties { CaptureDevice::DeviceType::Window, SRGBA<uint8_t> { 255, 241, 181 }, { 640, 480 } } },
         MockMediaDevice { "WINDOW-2"_s, "Mock window device 2"_s, { }, false, MockDisplayProperties { CaptureDevice::DeviceType::Window, SRGBA<uint8_t> { 255, 208, 181 }, { 1280, 600 } } },
+
+        MockMediaDevice { "TAB-1"_s, "Mock tab device 1"_s, { }, false, MockDisplayProperties { CaptureDevice::DeviceType::BrowserTab, Color::blue, { 1280, 600 } } },
+        MockMediaDevice { "TAB-2"_s, "Mock tab device 2"_s, { }, false, MockDisplayProperties { CaptureDevice::DeviceType::BrowserTab, Color::red, { 640, 480 } } },
     };
 }
 
@@ -148,9 +155,8 @@ private:
     bool start() final;
     void stop() final;
     DisplayCaptureSourceCocoa::DisplayFrameType generateFrame() final;
-    DisplaySurfaceType surfaceType() const final { return DisplaySurfaceType::Monitor; }
     void commitConfiguration(const RealtimeMediaSourceSettings&) final;
-    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Screen; }
+    CaptureDevice::DeviceType deviceType() const final { return m_deviceType; }
     IntSize intrinsicSize() const final;
 #if !RELEASE_LOG_DISABLED
     ASCIILiteral logClassName() const final { return "MockDisplayCapturer"_s; }
@@ -164,12 +170,14 @@ private:
     Timer m_readyTimer;
     bool m_isRunning { false };
     CompletionHandler<void(CaptureSourceError&&)> m_whenReadyCallback;
+    const CaptureDevice::DeviceType m_deviceType;
 };
 
 MockDisplayCapturer::MockDisplayCapturer(CapturerObserver& observer, const CaptureDevice& device, std::optional<PageIdentifier> pageIdentifier)
     : DisplayCaptureSourceCocoa::Capturer(observer)
     , m_source(MockRealtimeVideoSourceMac::createForMockDisplayCapturer(String { device.persistentId() }, AtomString { device.label() }, MediaDeviceHashSalts { "persistent"_s, "ephemeral"_s }, pageIdentifier))
     , m_readyTimer(*this, &MockDisplayCapturer::readyTimerFired)
+    , m_deviceType(device.type())
 {
 }
 
@@ -259,7 +267,7 @@ void MockDisplayCapturer::triggerMockCaptureConfigurationChange()
 
 class MockRealtimeDisplaySourceFactory : public DisplayCaptureFactory {
 public:
-    static MockRealtimeDisplaySourceFactory& LEGACY_NODELETE singleton();
+    NODELETE static MockRealtimeDisplaySourceFactory& singleton();
 
     CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier) final
     {
@@ -268,8 +276,21 @@ public:
 
         switch (device.type()) {
         case CaptureDevice::DeviceType::Screen:
-        case CaptureDevice::DeviceType::Window: {
+        case CaptureDevice::DeviceType::Window:
+        case CaptureDevice::DeviceType::BrowserTab: {
 #if PLATFORM(COCOA)
+#if HAVE(SCREEN_CAPTURE_KIT)
+            // FIXME: Extend mocked ScreenCaptureKitCaptureSource to screen and window capture.
+            if (device.type() == CaptureDevice::DeviceType::BrowserTab) {
+                auto selection = ScreenCaptureKitSharingSessionManager::singleton().takeContentSelection(device);
+                if (!selection)
+                    return CaptureSourceOrError({ "Unable to find mock display device with given persistentID"_s, MediaAccessDenialReason::PermissionDenied });
+
+                return DisplayCaptureSourceCocoa::create([&selection, &device](auto& observer) {
+                    return makeUniqueRefWithoutRefCountedCheck<ScreenCaptureKitCaptureSource>(observer, device, makeUniqueRefFromNonNullUniquePtr(WTF::move(selection)));
+                }, device, WTF::move(hashSalts), constraints, pageIdentifier);
+            }
+#endif
             return DisplayCaptureSourceCocoa::create([this, &device, pageIdentifier] (auto& observer) {
                 auto capturer = makeUniqueRefWithoutRefCountedCheck<MockDisplayCapturer>(observer, device, pageIdentifier);
                 m_capturer = capturer.get();
@@ -296,7 +317,7 @@ public:
     }
 
 #if PLATFORM(COCOA)
-    WeakPtr<MockDisplayCapturer> LEGACY_NODELETE latestCapturer() { return m_capturer; }
+    NODELETE WeakPtr<MockDisplayCapturer> latestCapturer() { return m_capturer; }
 #endif
 
 private:
@@ -464,6 +485,9 @@ void MockRealtimeMediaSourceCenter::triggerMockCaptureConfigurationChange(bool f
     if (forDisplay) {
         if (RefPtr capturer = MockRealtimeDisplaySourceFactory::singleton().latestCapturer())
             capturer->triggerMockCaptureConfigurationChange();
+#if HAVE(SCREEN_CAPTURE_KIT) && HAVE(WINDOW_CAPTURE)
+        resizeLatestMockSCContent();
+#endif
     }
 #elif USE(GSTREAMER)
     if (forMicrophone) {
@@ -651,6 +675,15 @@ Vector<CaptureDevice>& MockRealtimeMediaSourceCenter::displayDevices()
         return displayDevices;
     }();
     return displayDevices;
+}
+
+std::optional<CaptureDevice> MockRealtimeMediaSourceCenter::tabForCapture()
+{
+    auto devices = borrow(displayDevices());
+    auto index = devices->findIf([](auto& device) {
+        return device.type() == CaptureDevice::DeviceType::BrowserTab;
+    });
+    return index != notFound ? std::make_optional(devices.get()[index]) : std::nullopt;
 }
 
 AudioCaptureFactory& MockRealtimeMediaSourceCenter::audioCaptureFactory()

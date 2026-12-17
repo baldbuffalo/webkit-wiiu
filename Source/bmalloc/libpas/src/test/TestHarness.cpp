@@ -36,6 +36,7 @@
 #include "minalign32_heap_config.h"
 #include "pagesize64k_heap_config.h"
 #include "pas_epoch.h"
+#include "pas_page_sharing_participant.h"
 #include "pas_fd_stream.h"
 #include "pas_heap.h"
 #include "pas_mte_config.h"
@@ -222,6 +223,11 @@ EpochIsCounter::EpochIsCounter()
         [] () {
             pas_epoch_is_counter = true;
             pas_scavenger_max_epoch_delta = 0;
+            /* The epoch is just a counter here, so the time-based retention offsets are meaningless
+               (and would keep pages from ever expiring). */
+            memset(pas_segregated_participant_epoch_offsets, 0, sizeof(pas_segregated_participant_epoch_offsets));
+            memset(pas_bitfit_participant_epoch_offsets, 0, sizeof(pas_bitfit_participant_epoch_offsets));
+            pas_page_sharing_participant_large_sharing_pool_epoch_offset = 0;
         })
 {
 }
@@ -394,11 +400,13 @@ void addIsoHeapPageSharingTests();
 void addIsoHeapPartialAndBaselineTests();
 void addIsoHeapReservedMemoryTests();
 void addJITHeapTests();
+void addMarkedBlockHeapTests();
 void addLargeFreeHeapTests();
 void addLargeSharingPoolTests();
 void addLockFreeReadPtrPtrHashtableTests();
 void addLotsOfHeapsAndThreadsTests();
 void addMARTests();
+void addMallocLoggerTests();
 void addMemalignTests();
 void addMTETests();
 void addMemoryFlavorTests();
@@ -896,11 +904,13 @@ int main(int argc, char** argv)
     ADD_SUITE(IsoHeapPageSharing);
     ADD_SUITE(IsoHeapReservedMemory);
     ADD_SUITE(JITHeap);
+    ADD_SUITE(MarkedBlockHeap);
     ADD_SUITE(LargeFreeHeap);
     ADD_SUITE(LargeSharingPool);
     ADD_SUITE(LockFreeReadPtrPtrHashtable);
     ADD_SUITE(LotsOfHeapsAndThreads);
     ADD_SUITE(MAR);
+    ADD_SUITE(MallocLogger);
     ADD_SUITE(Memalign);
     ADD_SUITE(MemoryFlavor);
     ADD_SUITE(MinHeap);

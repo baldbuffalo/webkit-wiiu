@@ -43,6 +43,11 @@ class LayoutRoundedRect;
 class PathArcLengthMapper;
 class PathTraversalState;
 
+enum class PathBooleanOperation : uint8_t {
+    Union, // Everything covered by either path.
+    Difference // Everything covered by the first path but not the second.
+};
+
 class Path {
     WTF_MAKE_TZONE_ALLOCATED(Path);
 public:
@@ -51,6 +56,8 @@ public:
     WEBCORE_EXPORT Path(Vector<PathSegment>&&);
     explicit Path(const Vector<FloatPoint>& points);
     WEBCORE_EXPORT Path(Ref<PathImpl>&&);
+
+    static Path createNonTransient(Vector<PathSegment>&&);
 
     WEBCORE_EXPORT bool definitelyEqual(const Path&) const;
 
@@ -83,6 +90,8 @@ public:
 
     WEBCORE_EXPORT std::optional<PathSegment> singleSegment() const;
     std::optional<PathDataLine> singleDataLine() const;
+    // Returns the arc of a path that is exactly MoveTo(c), Arc(center c), LineTo(c): a pie wedge.
+    WEBCORE_EXPORT std::optional<PathArc> pieWedgeArc() const;
 
     bool isEmpty() const;
     bool definitelySingleLine() const;
@@ -107,12 +116,18 @@ public:
 
     WEBCORE_EXPORT FloatRect fastBoundingRect() const;
     WEBCORE_EXPORT FloatRect boundingRect() const;
-    FloatRect strokeBoundingRect(NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier = { }) const;
+    WEBCORE_EXPORT FloatRect strokeBoundingRect(NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier = { }) const;
+
+    // Returns the outline of the stroke of this path as a path to be filled with the non-zero winding rule.
+    // Returns nullopt on platforms which can't compute it.
+    WEBCORE_EXPORT std::optional<Path> strokeOutline(NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier) const;
+
+    // Combines the regions covered by filling this path and `other` with the non-zero winding rule.
+    // Returns nullopt on platforms which can't compute it.
+    WEBCORE_EXPORT std::optional<Path> combinedWith(const Path& other, PathBooleanOperation) const;
 
     WEBCORE_EXPORT void ensureImplForTesting();
-    WEBCORE_EXPORT const PathImpl* LEGACY_NODELETE asImpl() const;
-
-    void setNotTransient();
+    NODELETE WEBCORE_EXPORT const PathImpl* asImpl() const;
 
 private:
     PlatformPathImpl& ensurePlatformPathImpl();

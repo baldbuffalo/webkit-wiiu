@@ -123,7 +123,7 @@ SurfaceMtl::SurfaceMtl(DisplayMtl *display,
 
 SurfaceMtl::~SurfaceMtl() {}
 
-void SurfaceMtl::destroy(const egl::Display *display)
+void SurfaceMtl::destroy(const egl::ThreadSafeDisplay *display)
 {
     mColorTexture   = nullptr;
     mDepthTexture   = nullptr;
@@ -137,7 +137,7 @@ void SurfaceMtl::destroy(const egl::Display *display)
     mStencilRenderTarget.reset();
 }
 
-egl::Error SurfaceMtl::initialize(const egl::Display *display)
+egl::Error SurfaceMtl::initialize(const egl::ThreadSafeDisplay *display)
 {
     return egl::NoError();
 }
@@ -204,7 +204,7 @@ egl::Error SurfaceMtl::getMscRate(EGLint *numerator, EGLint *denominator)
     return egl::Error(EGL_BAD_ACCESS);
 }
 
-void SurfaceMtl::setSwapInterval(const egl::Display *display, EGLint interval) {}
+void SurfaceMtl::setSwapInterval(const egl::ThreadSafeDisplay *display, EGLint interval) {}
 
 void SurfaceMtl::setFixedWidth(EGLint width)
 {
@@ -229,6 +229,25 @@ EGLint SurfaceMtl::getSwapBehavior() const
     // Since we don't support EGL_SWAP_BEHAVIOR_PRESERVED_BIT in egl::Config for now, let's just use
     // EGL_BUFFER_DESTROYED as default swap behavior.
     return EGL_BUFFER_DESTROYED;
+}
+
+gl::InitState SurfaceMtl::getBindTexImageInitState() const
+{
+    return mEmulatedAlphaNeedsInit ? gl::InitState::MayNeedInit : gl::InitState::Initialized;
+}
+
+angle::Result SurfaceMtl::initializeEmulatedAlpha(const gl::Context *context)
+{
+    ASSERT(mEmulatedAlphaNeedsInit);
+    ContextMtl *contextMtl = mtl::GetImpl(context);
+    // Initialize only the alpha channel, with a draw that keeps the other channels.
+    const mtl::Format &rgbClearFormat = contextMtl->getPixelFormat(angle::FormatID::R8G8B8_UNORM);
+    ANGLE_TRY(mtl::InitializeTextureContentsGPU(
+        context, mColorTexture, rgbClearFormat,
+        mtl::ImageNativeIndex::FromBaseZeroGLIndex(gl::ImageIndex::Make2D(0)),
+        MTLColorWriteMaskAlpha));
+    mEmulatedAlphaNeedsInit = false;
+    return angle::Result::Continue;
 }
 
 angle::Result SurfaceMtl::initializeContents(const gl::Context *context,
@@ -258,6 +277,8 @@ angle::Result SurfaceMtl::initializeContents(const gl::Context *context,
             rpDesc.colorAttachments[0].clearColor =
                 mtl::EmulatedAlphaClearColor(black, mColorTexture->getColorWritableMask());
             mColorTextureInitialized = true;
+            // The clear writes an emulated alpha channel as 1.
+            mEmulatedAlphaNeedsInit = false;
             break;
         }
         case GL_DEPTH:
@@ -408,7 +429,7 @@ WindowSurfaceMtl::WindowSurfaceMtl(DisplayMtl *display,
 
 WindowSurfaceMtl::~WindowSurfaceMtl() {}
 
-void WindowSurfaceMtl::destroy(const egl::Display *display)
+void WindowSurfaceMtl::destroy(const egl::ThreadSafeDisplay *display)
 {
     SurfaceMtl::destroy(display);
 
@@ -422,7 +443,7 @@ void WindowSurfaceMtl::destroy(const egl::Display *display)
     mMetalLayer = nil;
 }
 
-egl::Error WindowSurfaceMtl::initialize(const egl::Display *display)
+egl::Error WindowSurfaceMtl::initialize(const egl::ThreadSafeDisplay *display)
 {
     egl::Error re = SurfaceMtl::initialize(display);
     if (re.isError())
@@ -430,7 +451,7 @@ egl::Error WindowSurfaceMtl::initialize(const egl::Display *display)
         return re;
     }
 
-    DisplayMtl *displayMtl    = mtl::GetImpl(display);
+    DisplayMtl *displayMtl    = mtl::GetImpl(static_cast<const egl::Display *>(display));
     id<MTLDevice> metalDevice = displayMtl->getMetalDevice();
 
     StartFrameCapture(metalDevice, displayMtl->cmdQueue().get());
@@ -476,7 +497,7 @@ egl::Error WindowSurfaceMtl::swap(const gl::Context *context, SurfaceSwapFeedbac
     return egl::NoError();
 }
 
-void WindowSurfaceMtl::setSwapInterval(const egl::Display *display, EGLint interval)
+void WindowSurfaceMtl::setSwapInterval(const egl::ThreadSafeDisplay *display, EGLint interval)
 {
 #if TARGET_OS_OSX || TARGET_OS_MACCATALYST
     mMetalLayer.get().displaySyncEnabled = interval != 0;
@@ -707,7 +728,7 @@ OffscreenSurfaceMtl::OffscreenSurfaceMtl(DisplayMtl *display,
 
 OffscreenSurfaceMtl::~OffscreenSurfaceMtl() {}
 
-void OffscreenSurfaceMtl::destroy(const egl::Display *display)
+void OffscreenSurfaceMtl::destroy(const egl::ThreadSafeDisplay *display)
 {
     SurfaceMtl::destroy(display);
 }
@@ -722,6 +743,13 @@ egl::Error OffscreenSurfaceMtl::swap(const gl::Context *context, SurfaceSwapFeed
     // Check for surface resize.
     ANGLE_TO_EGL_TRY(ensureTexturesSizeCorrect(context));
 
+    // eglSwapBuffers has no effect on a pbuffer, but it uses the pbuffer, which initializes an
+    // emulated alpha channel that nothing has initialized yet.
+    if (mEmulatedAlphaNeedsInit)
+    {
+        ANGLE_TO_EGL_TRY(initializeEmulatedAlpha(context));
+    }
+
     return egl::NoError();
 }
 
@@ -729,9 +757,6 @@ egl::Error OffscreenSurfaceMtl::bindTexImage(const gl::Context *context,
                                              gl::Texture *texture,
                                              EGLint buffer)
 {
-    ContextMtl *contextMtl = mtl::GetImpl(context);
-    contextMtl->flushCommandBuffer(mtl::NoWait);
-
     // Initialize offscreen textures if needed:
     ANGLE_TO_EGL_TRY(ensureTexturesSizeCorrect(context));
 
@@ -740,15 +765,11 @@ egl::Error OffscreenSurfaceMtl::bindTexImage(const gl::Context *context,
 
 egl::Error OffscreenSurfaceMtl::releaseTexImage(const gl::Context *context, EGLint buffer)
 {
-    ContextMtl *contextMtl = mtl::GetImpl(context);
-
     if (mMSColorTexture)
     {
         ANGLE_TO_EGL_TRY(resolveColorTextureIfNeeded(context));
     }
 
-    // NOTE(hqle): Should we finishCommandBuffer or flush is enough?
-    contextMtl->flushCommandBuffer(mtl::NoWait);
     return egl::NoError();
 }
 

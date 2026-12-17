@@ -34,6 +34,7 @@
 #include "SecurityOrigin.h"
 #include "UserContentURLPattern.h"
 #include <memory>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
@@ -50,9 +51,9 @@ using OriginAccessAllowlist = Vector<OriginAccessEntry>;
 using OriginAccessMap = HashMap<SecurityOriginData, std::unique_ptr<OriginAccessAllowlist>>;
 
 static Lock originAccessMapLock;
-static OriginAccessMap& LEGACY_NODELETE originAccessMap() WTF_REQUIRES_LOCK(originAccessMapLock)
+NODELETE static OriginAccessMap& originAccessMap() WTF_REQUIRES_LOCK(originAccessMapLock)
 {
-    ASSERT(originAccessMapLock.isHeld());
+    ASSERT_WITH_SECURITY_IMPLICATION(originAccessMapLock.isHeld());
     static NeverDestroyed<OriginAccessMap> originAccessMap;
     return originAccessMap;
 }
@@ -85,8 +86,8 @@ String SecurityPolicy::referrerToOriginString(const URL& referrer)
 
 String SecurityPolicy::generateReferrerHeader(ReferrerPolicy referrerPolicy, const URL& url, const URL& referrer, const OriginAccessPatterns& patterns)
 {
-    ASSERT(referrer.string() == URL { referrer.string() }.strippedForUseAsReferrer().string
-        || referrer.string() == SecurityOrigin::create(URL { referrer.string() })->toString());
+    ASSERT(equal(referrer.string(), URL { referrer.string() }.strippedForUseAsReferrer().string)
+        || equal(referrer.string(), SecurityOrigin::create(URL { referrer.string() })->toString().impl()));
 
     if (referrer.isEmpty())
         return String();
@@ -175,6 +176,16 @@ bool SecurityPolicy::shouldInheritSecurityOriginFromOwner(const URL& url)
     return url.isEmpty() || url.isAboutBlank() || url.isAboutSrcDoc() || equalIgnoringASCIICase(url.string(), aboutBlankURL().string());
 }
 
+// https://html.spec.whatwg.org/#determining-the-origin
+Ref<SecurityOrigin> SecurityPolicy::determineOrigin(const URL& url, SandboxFlags sandboxFlags, SecurityOrigin* sourceOrigin)
+{
+    if (sandboxFlags.contains(SandboxFlag::Origin))
+        return SecurityOrigin::createOpaque();
+    if (sourceOrigin && shouldInheritSecurityOriginFromOwner(url))
+        return *sourceOrigin;
+    return SecurityOrigin::create(url);
+}
+
 bool SecurityPolicy::isBaseURLSchemeAllowed(const URL& url)
 {
     // See <https://github.com/whatwg/html/issues/2249>.
@@ -202,8 +213,9 @@ bool SecurityPolicy::isAccessAllowed(const SecurityOrigin& activeOrigin, const S
     ASSERT(targetOrigin.equal(SecurityOrigin::create(targetURL)));
     {
         Locker locker { originAccessMapLock };
-        if (auto* list = originAccessMap().get(activeOrigin.data())) {
-            for (auto& entry : *list) {
+        Borrow map { originAccessMap() };
+        if (auto* list = map->get(activeOrigin.data())) {
+            for (auto& entry : borrow(*list)) {
                 if (entry.matchesOrigin(targetOrigin))
                     return true;
             }

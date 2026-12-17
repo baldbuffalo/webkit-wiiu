@@ -45,6 +45,7 @@
 #include "WorkerScriptLoaderClient.h"
 #include "WorkerThreadableLoader.h"
 #include <WebCore/HTTPStatusCodes.h>
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -81,16 +82,17 @@ std::optional<Exception> WorkerScriptLoader::loadSynchronously(ScriptExecutionCo
     m_source = source;
     m_destination = FetchOptions::Destination::Script;
     m_isCOEPEnabled = scriptExecutionContext->settingsValues().crossOriginEmbedderPolicyEnabled;
+    m_credentiallessSupport = credentiallessSupport(scriptExecutionContext->settingsValues());
     m_isSecureContext = scriptExecutionContext->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
     m_advancedPrivacyProtections = scriptExecutionContext->advancedPrivacyProtections();
     m_globalPrivacyControlEnabled = scriptExecutionContext->settingsValues().globalPrivacyControlEnabled;
 
     RefPtr serviceWorkerGlobalScope = dynamicDowncast<ServiceWorkerGlobalScope>(workerGlobalScope);
     if (serviceWorkerGlobalScope) {
-        if (auto* scriptResource = serviceWorkerGlobalScope->scriptResource(url)) {
-            m_script = scriptResource->script;
-            m_responseURL = scriptResource->responseURL;
-            m_responseMIMEType = scriptResource->mimeType;
+        if (auto scriptResource = serviceWorkerGlobalScope->scriptResource(url)) {
+            m_script = WTF::move(scriptResource->script);
+            m_responseURL = WTF::move(scriptResource->responseURL);
+            m_responseMIMEType = WTF::move(scriptResource->mimeType);
             return std::nullopt;
         }
         auto state = serviceWorkerGlobalScope->serviceWorker().state();
@@ -138,7 +140,9 @@ void WorkerScriptLoader::loadAsynchronously(ScriptExecutionContext& scriptExecut
     m_source = source;
     m_destination = fetchOptions.destination;
     m_isCOEPEnabled = scriptExecutionContext.settingsValues().crossOriginEmbedderPolicyEnabled;
+    m_credentiallessSupport = credentiallessSupport(scriptExecutionContext.settingsValues());
     m_isSecureContext = scriptExecutionContext.isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+    m_ipAddressSpace = scriptExecutionContext.ipAddressSpace();
     m_clientIdentifier = clientIdentifier;
     m_advancedPrivacyProtections = scriptExecutionContext.advancedPrivacyProtections();
     m_globalPrivacyControlEnabled = scriptExecutionContext.settingsValues().globalPrivacyControlEnabled;
@@ -179,8 +183,10 @@ void WorkerScriptLoader::loadAsynchronously(ScriptExecutionContext& scriptExecut
     } else if (auto* activeServiceWorker = scriptExecutionContext.activeServiceWorker())
         options.serviceWorkerRegistrationIdentifier = activeServiceWorker->registrationIdentifier();
 
-    if (m_destination == FetchOptions::Destination::Sharedworker)
+    if (m_destination == FetchOptions::Destination::Sharedworker) {
         m_userAgentForSharedWorker = scriptExecutionContext.userAgent(m_url);
+        m_navigatorPlatformForSharedWorker = scriptExecutionContext.navigatorPlatform();
+    }
 
     // During create, callbacks may happen which remove the last reference to this object.
     Ref<WorkerScriptLoader> protectedThis(*this);
@@ -257,13 +263,15 @@ void WorkerScriptLoader::didReceiveResponse(ScriptExecutionContextIdentifier mai
     m_isRedirected = response.isRedirected();
     m_contentSecurityPolicy = ContentSecurityPolicyResponseHeaders { response };
     if (m_isCOEPEnabled)
-        m_crossOriginEmbedderPolicy = obtainCrossOriginEmbedderPolicy(response, m_isSecureContext, nullptr);
+        m_crossOriginEmbedderPolicy = obtainCrossOriginEmbedderPolicy(response, m_isSecureContext, m_credentiallessSupport, nullptr);
+    if (auto ipAddressSpace = response.ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
+        m_ipAddressSpace = ipAddressSpace;
     m_referrerPolicy = response.httpHeaderField(HTTPHeaderName::ReferrerPolicy);
 
     if (m_topOriginForServiceWorkerRegistration && response.source() == ResourceResponse::Source::MemoryCache && m_context) {
         m_isMatchingServiceWorkerRegistration = true;
         RefPtr worker = dynamicDowncast<WorkerGlobalScope>(*m_context);
-        Ref swConnection = worker ? static_cast<SWClientConnection&>(worker->swClientConnection()) : ServiceWorkerProvider::singleton().serviceWorkerConnection();
+        Ref swConnection = worker ? Ref { static_cast<SWClientConnection&>(worker->swClientConnection()) } : ServiceWorkerProvider::singleton().serviceWorkerConnection();
         swConnection->matchRegistration(WTF::move(*m_topOriginForServiceWorkerRegistration), response.url(), [this, protectedThis = Ref { *this }, response, mainContext, identifier](auto&& registrationData) mutable {
             m_isMatchingServiceWorkerRegistration = false;
             if (registrationData && registrationData->activeWorker)
@@ -360,7 +368,7 @@ WorkerFetchResult WorkerScriptLoader::fetchResult() const
 {
     if (m_failed)
         return workerFetchError(error());
-    return { script(), responseURL(), certificateInfo(), contentSecurityPolicy(), crossOriginEmbedderPolicy(), referrerPolicy(), { } };
+    return { script(), responseURL(), certificateInfo(), contentSecurityPolicy(), crossOriginEmbedderPolicy(), ipAddressSpace(), referrerPolicy(), { } };
 }
 
 std::optional<ServiceWorkerData> WorkerScriptLoader::takeServiceWorkerData()
@@ -374,7 +382,7 @@ RefPtr<WorkerScriptLoader::ServiceWorkerDataManager> WorkerScriptLoader::service
 {
     RefPtr<ServiceWorkerDataManager> result;
     accessWorkerScriptLoaderMap([identifier, &result](auto& map) {
-        result = map.get(identifier);
+        result = borrow(map)->get(identifier);
     });
     return result;
 }

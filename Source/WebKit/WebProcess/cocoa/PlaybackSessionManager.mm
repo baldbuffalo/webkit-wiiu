@@ -236,12 +236,11 @@ PlaybackSessionManager::ModelInterfaceTuple PlaybackSessionManager::createModelA
     return std::make_tuple(WTF::move(model), WTF::move(interface));
 }
 
-const PlaybackSessionManager::ModelInterfaceTuple& PlaybackSessionManager::ensureModelAndInterface(WebCore::HTMLMediaElementIdentifier contextId)
+const PlaybackSessionManager::ModelInterfaceTuple& PlaybackSessionManager::ensureModelAndInterface(WebCore::HTMLMediaElementIdentifier contextId) LIFETIME_BOUND
 {
-    auto addResult = m_contextMap.ensure(contextId, [&] {
+    return m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
-    });
-    return addResult.iterator->value;
+    }).iterator->value;
 }
 
 Ref<WebCore::PlaybackSessionModelMediaElement> PlaybackSessionManager::ensureModel(WebCore::HTMLMediaElementIdentifier contextId)
@@ -256,14 +255,13 @@ Ref<PlaybackSessionInterfaceContext> PlaybackSessionManager::ensureInterface(Web
 
 void PlaybackSessionManager::removeContext(WebCore::HTMLMediaElementIdentifier contextId)
 {
-    auto it = m_contextMap.find(contextId);
-    if (it == m_contextMap.end())
+    auto modelAndInterface = m_contextMap.takeOptional(contextId);
+    if (!modelAndInterface)
         return;
-    auto [model, interface] = it->value;
+    auto [model, interface] = WTF::move(*modelAndInterface);
 
     model->removeClient(interface);
     interface->invalidate();
-    m_contextMap.remove(it);
 
     RefPtr mediaElement = model->mediaElement();
     ASSERT(mediaElement);
@@ -321,7 +319,7 @@ void PlaybackSessionManager::setUpPlaybackControlsManager(WebCore::HTMLMediaElem
 
     page->videoControlsManagerDidChange();
     page->send(Messages::PlaybackSessionManagerProxy::SetUpPlaybackControlsManagerWithID(*m_controlsManagerContextId, mediaElement.isVideo()));
-#if HAVE(PIP_SKIP_PREROLL)
+#if HAVE(PIP_SKIP_PREROLL) || ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
     setMediaSessionAndRegisterAsObserver();
 #endif
 }
@@ -337,6 +335,18 @@ void PlaybackSessionManager::clearPlaybackControlsManager()
     Ref page = *m_page;
     page->videoControlsManagerDidChange();
     page->send(Messages::PlaybackSessionManagerProxy::ClearPlaybackControlsManager());
+}
+
+void PlaybackSessionManager::didRestoreFromBackForwardCache()
+{
+    // After a process swap back to this page, the UI process has a new proxy with none of this state.
+    for (auto& [contextId, modelAndInterface] : copyToVector(m_contextMap)) {
+        Ref model = std::get<0>(modelAndInterface);
+#if !RELEASE_LOG_DISABLED
+        m_page->send(Messages::PlaybackSessionManagerProxy::SetLogIdentifier(contextId, static_cast<PlaybackSessionModel&>(model.get()).logIdentifier()));
+#endif
+        model->updateAll();
+    }
 }
 
 void PlaybackSessionManager::mediaEngineChanged(HTMLMediaElement& mediaElement)
@@ -358,11 +368,11 @@ void PlaybackSessionManager::mediaEngineChanged(HTMLMediaElement& mediaElement)
     if (!m_controlsManagerContextId)
         return;
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    auto modelAndInterface = m_contextMap.getOptional(*m_controlsManagerContextId);
+    if (!modelAndInterface)
         return;
 
-    Ref { std::get<0>(it->value) }->mediaEngineChanged();
+    Ref { std::get<0>(*modelAndInterface) }->mediaEngineChanged();
 }
 
 WebCore::HTMLMediaElementIdentifier PlaybackSessionManager::contextIdForMediaElement(WebCore::HTMLMediaElement& mediaElement)
@@ -448,7 +458,7 @@ void PlaybackSessionManager::legibleMediaSelectionOptionsChanged(WebCore::HTMLMe
     m_page->send(Messages::PlaybackSessionManagerProxy::LegibleMediaSelectionOptionsChanged(contextId, options, selectedIndex));
 }
 
-void PlaybackSessionManager::externalPlaybackChanged(WebCore::HTMLMediaElementIdentifier contextId, bool enabled, PlaybackSessionModel::ExternalPlaybackTargetType targetType, String localizedDeviceName, String localizedRouteName)
+void PlaybackSessionManager::externalPlaybackChanged(WebCore::HTMLMediaElementIdentifier contextId, bool enabled, PlaybackSessionModel::ExternalPlaybackTargetType targetType, const String& localizedDeviceName, const String& localizedRouteName)
 {
     m_page->send(Messages::PlaybackSessionManagerProxy::ExternalPlaybackPropertiesChanged(contextId, enabled, targetType, localizedDeviceName, localizedRouteName));
 }
@@ -584,7 +594,7 @@ void PlaybackSessionManager::selectLegibleMediaOption(WebCore::HTMLMediaElementI
     legibleMediaSelectionIndexChanged(contextId, model->legibleMediaSelectedIndex());
 }
 
-#if HAVE(PIP_SKIP_PREROLL)
+#if HAVE(PIP_SKIP_PREROLL) || ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
 void PlaybackSessionManager::setMediaSessionAndRegisterAsObserver()
 {
     if (!m_controlsManagerContextId) {
@@ -612,7 +622,7 @@ void PlaybackSessionManager::setMediaSessionAndRegisterAsObserver()
 
     if (mediaSession.get() != m_mediaSession.get()) {
         m_mediaSession = mediaSession;
-        m_mediaSession->addObserver(*this);
+        mediaSession->addObserver(*this);
         actionHandlersChanged();
     }
 }
@@ -625,6 +635,7 @@ void PlaybackSessionManager::actionHandlersChanged()
     if (!m_controlsManagerContextId)
         return;
 
+#if HAVE(PIP_SKIP_PREROLL)
     bool skipAdHasHandler = m_mediaSession->hasActionHandler(MediaSessionAction::Skipad);
 
     bool skipAdIsDisabledQuirk = false;
@@ -633,14 +644,40 @@ void PlaybackSessionManager::actionHandlersChanged()
 
     if (RefPtr page = m_page.get(); page && !skipAdIsDisabledQuirk)
         page->send(Messages::PlaybackSessionManagerProxy::CanSkipAdChanged(*m_controlsManagerContextId, skipAdHasHandler));
-}
+#endif
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    std::optional<CallToActionLabel> callToActionLabel;
+    if (m_mediaSession->hasActionHandler(MediaSessionAction::CallToAction))
+        callToActionLabel = m_mediaSession->callToActionLabel();
+
+    ALWAYS_LOG(LOGIDENTIFIER, "label: ", callToActionLabel);
+    if (RefPtr page = m_page)
+        page->send(Messages::PlaybackSessionManagerProxy::CallToActionChanged(*m_controlsManagerContextId, callToActionLabel));
+#endif
+}
+#endif // HAVE(PIP_SKIP_PREROLL) || ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+
+#if HAVE(PIP_SKIP_PREROLL)
 void PlaybackSessionManager::skipAd(WebCore::HTMLMediaElementIdentifier contextId)
 {
-    if (!m_mediaSession)
+    RefPtr mediaSession = m_mediaSession;
+    if (!mediaSession)
         return;
 
-    m_mediaSession->callActionHandler({ .action = MediaSessionAction::Skipad });
+    mediaSession->callActionHandler({ .action = MediaSessionAction::Skipad });
+}
+#endif
+
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void PlaybackSessionManager::triggerCallToAction(WebCore::HTMLMediaElementIdentifier contextId)
+{
+    ALWAYS_LOG(LOGIDENTIFIER);
+    RefPtr mediaSession = m_mediaSession;
+    if (!mediaSession)
+        return;
+
+    mediaSession->callActionHandler({ .action = MediaSessionAction::CallToAction });
 }
 #endif
 

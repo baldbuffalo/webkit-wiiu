@@ -29,6 +29,10 @@
 #if PLATFORM(COCOA)
 
 #ifdef __cplusplus
+#include "ImageBufferSetIdentifier.h"
+#if ENABLE(VIDEO)
+#include <WebCore/MediaPlayerIdentifier.h>
+#endif
 #include <WebCore/SharedMemory.h>
 #include <WebCore/WebGPUCppAPI.h>
 #include <WebKit/Float3.h>
@@ -45,8 +49,11 @@ typedef struct __IOSurface *IOSurfaceRef;
 
 static const long WKBridgeMaximumTextureDimension = 16384;
 
+#define WKBridgePortalChildQuadGraphName "WKPortalChildQuad"
+
 #ifdef __OBJC__
 
+#include <CoreGraphics/CoreGraphics.h>
 #include <Foundation/Foundation.h>
 #include <Metal/Metal.h>
 #include <simd/simd.h>
@@ -433,9 +440,10 @@ NS_SWIFT_SENDABLE
 
 @property (nonatomic, strong, readonly, nullable) WKBridgeMaterialGraph *materialGraph;
 @property (nonatomic, strong, readonly) WKBridgeTypedResourceId *identifier;
+@property (nonatomic, strong, readonly, nullable) WKBridgeTypedResourceId *portalContentTextureIdentifier;
 
 - (instancetype)init NS_UNAVAILABLE;
-- (instancetype)initWithMaterialGraph:(nullable WKBridgeMaterialGraph *)materialGraph identifier:(WKBridgeTypedResourceId *)identifier NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithMaterialGraph:(nullable WKBridgeMaterialGraph *)materialGraph identifier:(WKBridgeTypedResourceId *)identifier portalContentTextureIdentifier:(nullable WKBridgeTypedResourceId *)portalContentTextureIdentifier NS_DESIGNATED_INITIALIZER;
 
 @end
 
@@ -498,9 +506,13 @@ NS_SWIFT_SENDABLE
 
 - (nullable id<MTLCommandBuffer>)commandBuffer;
 - (void)renderWithTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+- (void)renderWithTexture:(id<MTLTexture>)texture selectionMaskTexture:(nullable id<MTLTexture>)selectionMaskTexture commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)updateMesh:(NSArray<WKBridgeUpdateMesh *> *)descriptor forNode:(uint64_t)node;
 - (void)removeNode:(uint64_t)node;
 - (void)updateTexture:(NSArray<WKBridgeUpdateTexture *> *)descriptor;
+- (BOOL)updatePortalContentTexture:(WKBridgeTypedResourceId *)identifier texture:(id<MTLTexture>)texture forceOpaque:(BOOL)forceOpaque;
+- (void)setPortalContentOrder:(NSArray<WKBridgeTypedResourceId *> *)identifiers;
+- (void)setSelectedPortalContentTextures:(NSArray<WKBridgeTypedResourceId *> *)identifiers;
 - (void)updateMaterial:(NSArray<WKBridgeUpdateMaterial *> *)descriptor;
 - (BOOL)processRemovals:(NSArray<WKBridgeTypedResourceId *> *)meshRemovals materialRemovals:(NSArray<WKBridgeTypedResourceId *> *)materialRemovals  textureRemovals:(NSArray<WKBridgeTypedResourceId *> *)textureRemovals;
 - (void)setTransform:(simd_float4x4)transform;
@@ -508,6 +520,8 @@ NS_SWIFT_SENDABLE
 - (void)setFOV:(float)fovY;
 - (void)setPlaying:(BOOL)play;
 - (void)setEnvironmentMap:(WKBridgeUpdateTexture *)imageAsset;
+- (void)setDefaultEnvironmentMap;
+- (void)removeEnvironmentMap;
 
 - (instancetype)init NS_UNAVAILABLE;
 - (nullable instancetype)initWithConfiguration:(WKBridgeUSDConfiguration *)configuration diffuseAsset:(WKBridgeImageAsset *)diffuseAsset specularAsset:(WKBridgeImageAsset *)specularAsset error:(NSError **)error NS_DESIGNATED_INITIALIZER;
@@ -522,7 +536,8 @@ NS_SWIFT_SENDABLE
 - (double)currentTime;
 - (void)setCurrentTime:(double)newTime;
 - (double)duration;
-- (BOOL)loadModel:(NSData *)data mimeType:(NSString *)mimeType;
+- (simd_float4x4)anchorPlacementNamed:(NSString *)name;
+- (BOOL)loadModel:(NSData *)data mimeType:(NSString *)mimeType surfaceColor:(nullable CGColorRef)surfaceColor;
 - (nullable WKBridgeUpdateTexture *)loadEnvironmentMap:(NSData *)data;
 - (void)update:(double)deltaTime;
 - (void)setLoop:(BOOL)loop;
@@ -770,11 +785,31 @@ struct TypedResourceId {
     String value;
     String path;
     int64_t hashValue;
+
+    bool operator==(const TypedResourceId&) const = default;
 };
+
+#if ENABLE(SPATIAL_PORTAL)
+inline constexpr size_t maximumPortalContentSources = 256;
+
+struct PortalContentSource {
+    std::optional<WebKit::ImageBufferSetIdentifier> bufferSet;
+#if ENABLE(VIDEO)
+    std::optional<WebCore::MediaPlayerIdentifier> mediaPlayerIdentifier;
+#endif
+    TypedResourceId textureIdentifier;
+    bool isOpaque { false };
+
+    bool operator==(const PortalContentSource&) const = default;
+};
+#endif
 
 struct UpdateMaterialDescriptor {
     MaterialGraph materialGraph;
     TypedResourceId identifier;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<TypedResourceId> portalContentTextureIdentifier;
+#endif
 };
 
 struct TextureLevelInfo {

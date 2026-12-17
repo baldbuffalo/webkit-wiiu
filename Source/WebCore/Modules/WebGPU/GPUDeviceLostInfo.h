@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "GPUDeviceLostReason.h"
 #include "WebGPUDeviceLostInfo.h"
 #include <optional>
@@ -41,11 +43,11 @@ public:
         return adoptRef(*new GPUDeviceLostInfo(WTF::move(backing)));
     }
 
-    GPUDeviceLostReason LEGACY_NODELETE reason() const;
-    const String& LEGACY_NODELETE message() const LIFETIME_BOUND;
+    NODELETE GPUDeviceLostReason reason() const;
+    NODELETE const String& message() const LIFETIME_BOUND;
 
-    WebGPUDeviceLostInfo& backing() { return m_backing; }
-    const WebGPUDeviceLostInfo& backing() const { return m_backing; }
+    WebGPUDeviceLostInfo& backing() LIFETIME_BOUND { return m_backing; }
+    const WebGPUDeviceLostInfo& backing() const LIFETIME_BOUND { return m_backing; }
 
 private:
     GPUDeviceLostInfo(Ref<WebGPUDeviceLostInfo>&& backing)
@@ -57,3 +59,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

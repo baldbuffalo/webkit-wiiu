@@ -59,6 +59,7 @@
 #import "TextIterator.h"
 #import "VisibleUnits.h"
 #import <Accessibility/Accessibility.h>
+#import <wtf/Borrow.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -444,6 +445,22 @@ NSArray *makeNSArray(const WebCore::AXCoreObject::AccessibilityChildrenVector& c
 }
 
 #if HAVE(ACCESSIBILITY_FRAMEWORK)
+#if PLATFORM(MAC)
+static NSString * const extendedDescriptionLanguageAttributeKey = @"AXLanguage";
+#else
+static NSString * const extendedDescriptionLanguageAttributeKey = @"UIAccessibilitySpeechAttributeLanguage";
+#endif
+
+static String extendedDescriptionLanguage(AXCoreObject& object)
+{
+    for (const auto& describedBy : object.describedByObjects()) {
+        auto language = describedBy->languageIncludingAncestors();
+        if (!language.isEmpty())
+            return language;
+    }
+    return object.languageIncludingAncestors();
+}
+
 - (NSArray<AXCustomContent *> *)accessibilityCustomContent
 {
     RefPtr<AXCoreObject> backingObject = [self baseUpdateBackingStore];
@@ -455,7 +472,15 @@ NSArray *makeNSArray(const WebCore::AXCoreObject::AccessibilityChildrenVector& c
     if (extendedDescription.length()) {
         accessibilityCustomContent = adoptNS([[NSMutableArray alloc] init]);
         Class customContentClass = PAL::getAXCustomContentClassSingleton();
-        RetainPtr contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithLabel:WEB_UI_STRING("description", "description detail").createNSString().get() value:extendedDescription.createNSString().get()]);
+        RetainPtr label = WEB_UI_STRING("description", "description detail").createNSString();
+        RetainPtr value = extendedDescription.createNSString();
+        RetainPtr<AXCustomContent> contentItem;
+        if (auto language = extendedDescriptionLanguage(*backingObject); !language.isEmpty()) {
+            RetainPtr attributedLabel = adoptNS([[NSAttributedString alloc] initWithString:label.get()]);
+            RetainPtr attributedValue = adoptNS([[NSAttributedString alloc] initWithString:value.get() attributes:@{ extendedDescriptionLanguageAttributeKey: language.createNSString().get() }]);
+            contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithAttributedLabel:attributedLabel.get() attributedValue:attributedValue.get()]);
+        } else
+            contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithLabel:label.get() value:value.get()]);
         // Set this to high, so that it's always spoken.
         [contentItem setImportance:AXCustomContentImportanceHigh];
         [accessibilityCustomContent addObject:contentItem];
@@ -623,15 +648,12 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
 - (WebCore::AXCoreObject*)baseUpdateBackingStore
 {
 #if PLATFORM(MAC)
-    RefPtr<AXCoreObject> backingObject = self.updateObjectBackingStore;
-    if (!backingObject)
-        return nullptr;
+    return self.updateObjectBackingStore;
 #else
     if (![self _prepareAccessibilityCall])
         return nullptr;
-    RefPtr<AXCoreObject> backingObject = self.axBackingObject;
+    return self.axBackingObject;
 #endif
-    return backingObject.unsafeGet();
 }
 
 - (NSArray<NSDictionary *> *)lineRectsAndText
@@ -662,8 +684,7 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
 
         auto content = backingObject->contentForRange(*lineRange, AXCoreObject::SpellCheck::Yes);
         auto text = adoptNS([[NSMutableAttributedString alloc] init]);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL id item in content.get()) {
+        for (id item in content.get()) {
             if (RetainPtr attributedString = dynamic_objc_cast<NSAttributedString>(item))
                 [text appendAttributedString:attributedString];
             else if ([item isKindOfClass:WebAccessibilityObjectWrapper.class]) {
@@ -720,7 +741,7 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
         return nil;
     return createNSArray(lines, [self] (const auto& line) {
         return @{
-            @"rect": [NSValue valueWithRect:[self convertRectToSpace:FloatRect(line.first) space:AccessibilityConversionSpace::Screen]],
+            @"rect": makeNSValue<CGRect>([self convertRectToSpace:FloatRect(line.first) space:AccessibilityConversionSpace::Screen]),
             @"text": line.second.get()
         };
     }).autorelease();
@@ -778,7 +799,7 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
 
     NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary dictionary];
     auto editingStyles = axObject->resolvedEditingStyles();
-    for (String& key : editingStyles.keys()) {
+    for (String& key : borrow(editingStyles).keys()) {
         auto value = editingStyles.get(key);
         RetainPtr result = WTF::switchOn(value,
             [] (String& typedValue) -> RetainPtr<id> { return typedValue.createNSString(); },
@@ -801,8 +822,7 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
     if (actionElements.isEmpty())
         return { };
 
-    Vector<CustomActionData> result;
-    result.reserveInitialCapacity(actionElements.size());
+    Vector<CustomActionData> result(ReserveCapacityTag { }, actionElements.size());
 
     for (Ref actionElement : actionElements) {
         // Per the spec, action targets must have an accessible name.
@@ -870,8 +890,7 @@ static NSDictionary *dictionaryRemovingNonSupportedTypes(NSDictionary *dictionar
         return nil;
     AX_ASSERT([dictionary isKindOfClass:[NSDictionary class]]);
     auto mutableDictionary = adoptNS([dictionary mutableCopy]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *key in dictionary) {
+    for (NSString *key in dictionary) {
         id value = [dictionary objectForKey:key];
         if (RetainPtr dictionaryValue = dynamic_objc_cast<NSDictionary>(value))
             [mutableDictionary setObject:protect(dictionaryRemovingNonSupportedTypes(dictionaryValue)) forKey:key];
@@ -1014,7 +1033,7 @@ AccessibilitySearchCriteria accessibilitySearchCriteriaForSearchPredicate(AXCore
             criteria.startRange = *nsRange;
 
         if (!criteria.startObject)
-            criteria.startObject = markerRange.start().object().unsafeGet();
+            criteria.startObject = markerRange.start().object();
     }
 #endif
 

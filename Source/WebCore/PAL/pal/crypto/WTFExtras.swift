@@ -39,7 +39,11 @@ extension WTF.EscapableByteSpan: ContiguousBytes {
         let elements = unsafe Span<UInt8>(_unsafeCxxSpan: span())
         // Unsafe: We rely on body and its callees honoring the buffer's count and not escaping
         // pointers to it, but nothing ensures those properties.
+        #if compiler(>=6.4)
+        return try elements.bytes.withUnsafeBytes(body)
+        #else
         return try unsafe elements.bytes.withUnsafeBytes(body)
+        #endif
     }
 }
 
@@ -83,9 +87,15 @@ public struct NonNullBytes: ContiguousBytes, DataProtocol, RandomAccessCollectio
             // with a zero count, so `body` can never read through it. This gives CryptoKit the
             // non-null base pointer it requires even for an empty buffer.
             var placeholder: UInt8 = 0
+            #if compiler(>=6.4)
+            return try Swift.withUnsafeBytes(of: &placeholder) { (raw: UnsafeRawBufferPointer) throws(E) in
+                try unsafe body(UnsafeRawBufferPointer(start: raw.baseAddress, count: 0))
+            }
+            #else
             return try unsafe Swift.withUnsafeBytes(of: &placeholder) { (raw: UnsafeRawBufferPointer) throws(E) in
                 try unsafe body(UnsafeRawBufferPointer(start: raw.baseAddress, count: 0))
             }
+            #endif
         }
         return try unsafe bytes.withUnsafeBytes(body)
     }
@@ -123,6 +133,10 @@ extension WTF.EscapableByteSpan {
 /// Vector<uint8_t> emits unparseable synthesized names (`_CUnsignedLong_0`) into
 /// the verified module interface (rdar://181593806). A function that merely
 /// *returns* the type prints the `VectorUInt8` typealias and verifies cleanly.
+// FIXME: (rdar://194511990) Remove this @diagnose and use data() instead of __dataUnsafe() once Swift 6.5 is required.
+#if hasAttribute(diagnose)
+@diagnose(DeprecatedDeclaration, as: ignored, reason: "Uses __dataUnsafe() until Swift 6.5 is required")
+#endif
 public func makeVectorUInt8(copying bytes: some ContiguousBytes) -> WTF.VectorUInt8 {
     // Safe: bytes borrows its own storage for the duration of this call, and source never escapes the closure.
     unsafe bytes.withUnsafeBytes { source in

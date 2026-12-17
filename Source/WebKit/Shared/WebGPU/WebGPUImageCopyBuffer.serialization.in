@@ -20,8 +20,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
-[AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::ImageCopyBuffer : WebKit::WebGPU::ImageDataLayout {
-    WebKit::WebGPUIdentifier buffer;
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
+[AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::ImageCopyBuffer : ::WebGPU::TexelCopyBufferLayout {
+    WebKit::WebGPUBufferIdentifier buffer;
 };
 #endif

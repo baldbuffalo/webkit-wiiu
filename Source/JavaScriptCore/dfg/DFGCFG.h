@@ -34,7 +34,7 @@
 #include <wtf/SingleRootGraph.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class CFG {
     WTF_MAKE_NONCOPYABLE(CFG);
@@ -68,7 +68,7 @@ public:
     Map<T> newMap() { return IndexMap<BasicBlock*, T>(m_graph.numBlocks()); }
 
     DFG::Node::SuccessorsIterable successors(Node node) { return node->successors(); }
-    PredecessorList& predecessors(Node node) { return node->predecessors; }
+    PredecessorList& predecessors(Node node LIFETIME_BOUND) { return node->predecessors; }
 
     unsigned index(Node node) const { return node->index(); }
     Node node(unsigned index) const { return m_graph.block(index); }
@@ -121,6 +121,6 @@ auto& selectCFG(Graph& graph LIFETIME_BOUND)
     return CFGSelection<T>::select(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

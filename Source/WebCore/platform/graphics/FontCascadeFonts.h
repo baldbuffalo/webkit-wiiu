@@ -28,6 +28,7 @@
 #include <WebCore/GlyphPage.h>
 #include <WebCore/TextMeasurementCache.h>
 #include <WebCore/TextRun.h>
+#include <wtf/BitSet.h>
 #include <wtf/CurrentThread.h>
 #include <wtf/EnumeratedArray.h>
 #include <wtf/Forward.h>
@@ -38,11 +39,8 @@
 #include <wtf/MainThread.h>
 #include <wtf/Platform.h>
 #include <wtf/TriState.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/unicode/CharacterNames.h>
-
-#if PLATFORM(IOS_FAMILY)
-#include <WebCore/WebCoreThread.h>
-#endif
 
 namespace WTF {
 class TextStream;
@@ -72,7 +70,15 @@ struct GlyphOverflow {
 struct GlyphGeometryCacheEntry {
     Markable<float> width;
     Markable<GlyphOverflow> glyphOverflow;
-    bool usedFallbackFonts { false };
+};
+
+struct CharacterAdvancesCacheEntry {
+    static constexpr unsigned maxLength = 16;
+    static constexpr unsigned maxCacheSize = 4096;
+
+    std::array<float, maxLength> advances { };
+    WTF::BitSet<maxLength, uint16_t> codeUnitsWithGlyph; // Bit i is set when code unit i has a glyph of its own.
+    bool isComputed { false };
 };
 
 namespace ShapedTextCacheDefaults {
@@ -122,7 +128,7 @@ public:
     bool isFixedPitch(const FontCascadeDescription&, FontSelector*);
 
     bool canTakeFixedPitchFastContentMeasuring(const FontCascadeDescription&, FontSelector*);
-    TriState LEGACY_NODELETE cachedCanTakeFixedPitchFastContentMeasuring() const
+    NODELETE TriState cachedCanTakeFixedPitchFastContentMeasuring() const
     {
         return m_canTakeFixedPitchFastContentMeasuring;
     }
@@ -151,8 +157,21 @@ public:
 
     TextShapingResultAndDisplayList* getOrCreateCachedShapedText(const TextRun&, const FontCascade&, unsigned from, std::optional<unsigned> to, ForTextEmphasis);
 
+    using CharacterAdvancesCache = TextMeasurementCache<
+        CharacterAdvancesCacheEntry,
+        TextMeasurementCacheDefaults::minInterval,
+        TextMeasurementCacheDefaults::minInterval,
+        TextMeasurementCacheDefaults::minInterval,
+        CharacterAdvancesCacheEntry::maxLength,
+        CharacterAdvancesCacheEntry::maxLength,
+        CharacterAdvancesCacheEntry::maxCacheSize
+    >;
+    CharacterAdvancesCache& characterAdvancesCache() LIFETIME_BOUND { return m_characterAdvancesCache; }
+
     const Font& primaryFont(const FontCascadeDescription&, FontSelector*);
-    const Font* LEGACY_NODELETE cachedPrimaryFont() const { return m_cachedPrimaryFont.get(); }
+    NODELETE const Font* cachedPrimaryFont() const { return m_cachedPrimaryFont.get(); }
+
+    std::optional<float> ideogramWidth(const FontCascadeDescription&, FontSelector*);
     WEBCORE_EXPORT const FontRanges& realizeFallbackRangesAt(const FontCascadeDescription&, FontSelector*, unsigned fallbackIndex);
 
     void pruneSystemFallbacks();
@@ -169,11 +188,16 @@ private:
     GlyphData glyphDataForSystemFallback(char32_t, const FontCascadeDescription&, FontSelector*, FontVariant, ResolvedEmojiPolicy, bool systemFallbackShouldBeInvisible);
     GlyphData glyphDataForVariant(char32_t, const FontCascadeDescription&, FontSelector*, FontVariant, ResolvedEmojiPolicy, unsigned fallbackIndex = 0);
 
+    const FontRanges& appendRealizedFallbackRanges(FontRanges&&);
+
     WEBCORE_EXPORT void determinePitch(const FontCascadeDescription&, FontSelector*);
     WEBCORE_EXPORT void determineCanTakeFixedPitchFastContentMeasuring(const FontCascadeDescription&, FontSelector*);
 
-    Vector<FontRanges, 1> m_realizedFallbackRanges;
-    unsigned m_lastRealizedFallbackIndex { 0 };
+    // Realized ranges are held by reference across calls that can realize
+    // further fallbacks, so they are stored indirectly, and must never move.
+    // A null range indicates we reached the end of our sources.
+    Vector<UniqueRef<FontRanges>, 1> m_realizedFallbackRanges;
+    unsigned m_lastRealizedFallbackIndex { 0 }; // Index into fallback sources (specified and system).
 
     class GlyphPageCacheEntry {
     public:
@@ -183,7 +207,7 @@ private:
         GlyphPageCacheEntry& operator=(GlyphPageCacheEntry&&) = default;
         ~GlyphPageCacheEntry();
 
-        GlyphData LEGACY_NODELETE glyphDataForCharacter(char32_t);
+        NODELETE GlyphData glyphDataForCharacter(char32_t);
 
         void setSingleFontPage(RefPtr<GlyphPage>&&);
         void setGlyphDataForCharacter(char32_t, GlyphData);
@@ -197,20 +221,24 @@ private:
         std::unique_ptr<MixedFontGlyphPage> m_mixedFont;
     };
 
-    EnumeratedArray<ResolvedEmojiPolicy, HashMap<unsigned, GlyphPageCacheEntry, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>, ResolvedEmojiPolicy::RequireEmoji> m_cachedPages;
+    EnumeratedArray<ResolvedEmojiPolicy, HashMap<unsigned, GlyphPageCacheEntry>, ResolvedEmojiPolicy::RequireEmoji> m_cachedPages;
 
     HashSet<Ref<Font>> m_systemFallbackFontSet;
 
     SingleThreadWeakPtr<const Font> m_cachedPrimaryFont;
+    // The width stays unset when no font in the font-family list has U+6C34, so the flag records that it was computed.
+    Markable<float> m_cachedIdeogramWidth;
+    bool m_hasCachedIdeogramWidth { false };
 
     GlyphGeometryCache m_glyphGeometryCache;
     ShapedTextCache m_shapedTextCache;
+    CharacterAdvancesCache m_characterAdvancesCache;
 
     unsigned short m_generation { 0 };
     PitchType m_pitch { PitchType::Unknown };
     bool m_isForPlatformFont { false };
     TriState m_canTakeFixedPitchFastContentMeasuring : 2 { TriState::Indeterminate };
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     std::optional<uint32_t> m_creationThreadID;
 #endif
 };
@@ -231,7 +259,7 @@ inline bool FontCascadeFonts::canTakeFixedPitchFastContentMeasuring(const FontCa
 
 inline const Font& FontCascadeFonts::primaryFont(const FontCascadeDescription& description, FontSelector* fontSelector)
 {
-    ASSERT(m_creationThreadID ? *m_creationThreadID == currentThreadID() : isMainThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID ? *m_creationThreadID == currentThreadID() : isMainThread());
     if (!m_cachedPrimaryFont) {
         // CSS Fonts 4 §5.2: "The first available font [...] is defined to be the first font for which
         // the character U+0020 (space) is not excluded by a unicode-range [...]. Note: it does not

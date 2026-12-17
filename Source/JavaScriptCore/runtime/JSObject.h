@@ -71,6 +71,8 @@ struct HashTableValue;
 
 JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, const String&);
 extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPropertyDefineError;
+extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateFieldDefineError;
+extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateMethodDefineError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral ReadonlyPropertyWriteError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral ReadonlyPropertyChangeError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral UnableToDeletePropertyError;
@@ -219,7 +221,7 @@ public:
     static bool putInlineForJSObject(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     
     JS_EXPORT_PRIVATE static bool put(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
-    static bool LEGACY_NODELETE mightBeSpecialProperty(VM&, JSType, UniquedStringImpl*);
+    NODELETE static bool mightBeSpecialProperty(JSType, UniquedStringImpl*);
     JS_EXPORT_PRIVATE NEVER_INLINE static bool definePropertyOnReceiver(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     // putByIndex assumes that the receiver is this JSCell object.
     JS_EXPORT_PRIVATE static bool putByIndex(JSCell*, JSGlobalObject*, unsigned propertyName, JSValue, bool shouldThrow);
@@ -327,7 +329,7 @@ public:
         }
     }
         
-    void enterDictionaryIndexingMode(VM&);
+    ArrayStorage* enterDictionaryIndexingMode(VM&);
 
     // putDirect is effectively an unchecked vesion of 'defineOwnProperty':
     //  - the prototype chain is not consulted
@@ -371,7 +373,7 @@ public:
     static constexpr unsigned maximumPrototypeChainDepth = 40000;
     JS_EXPORT_PRIVATE void getPropertyNames(JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     JS_EXPORT_PRIVATE static void getOwnPropertyNames(JSObject*, JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
-    JS_EXPORT_PRIVATE static void LEGACY_NODELETE getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
+    NODELETE JS_EXPORT_PRIVATE static void getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     JS_EXPORT_PRIVATE void getOwnIndexedPropertyNames(JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     JS_EXPORT_PRIVATE void getOwnNonIndexPropertyNames(JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     void getNonReifiedStaticPropertyNames(VM&, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
@@ -520,17 +522,22 @@ public:
 
     JS_EXPORT_PRIVATE void seal(VM&);
     JS_EXPORT_PRIVATE void freeze(VM&);
+    bool hasFrozenCopyOnWriteButterfly() const { return isCopyOnWrite(indexingMode()) && !structure()->isStructureExtensible(); }
+    unsigned vectorElementAttributes() const
+    {
+        return hasFrozenCopyOnWriteButterfly() ? static_cast<unsigned>(PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete) : static_cast<unsigned>(PropertyAttribute::None);
+    }
     void materializeLazyOwnProperties(VM&);
     JS_EXPORT_PRIVATE static bool preventExtensions(JSObject*, JSGlobalObject*);
-    JS_EXPORT_PRIVATE static bool LEGACY_NODELETE isExtensible(JSObject*, JSGlobalObject*);
-    bool isSealed(VM& vm) { return structure()->isSealed(vm); }
-    bool isFrozen(VM& vm) { return structure()->isFrozen(vm); }
+    NODELETE JS_EXPORT_PRIVATE static bool isExtensible(JSObject*, JSGlobalObject*);
+    bool isSealed(VM& vm) { return hasAnyArrayStorage(indexingType()) ? isSealedWithArrayStorage(vm) : structure()->isSealed(vm); }
+    bool isFrozen(VM& vm) { return hasAnyArrayStorage(indexingType()) ? isFrozenWithArrayStorage(vm) : structure()->isFrozen(vm); }
 
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE anyObjectInChainMayInterceptIndexedAccesses() const;
-    bool LEGACY_NODELETE needsSlowPutIndexing() const;
+    NODELETE JS_EXPORT_PRIVATE bool anyObjectInChainMayInterceptIndexedAccesses() const;
+    NODELETE bool needsSlowPutIndexing() const;
 
 private:
-    TransitionKind LEGACY_NODELETE suggestedArrayStorageTransition() const;
+    NODELETE TransitionKind suggestedArrayStorageTransition() const;
 public:
     // You should only call isStructureExtensible() when:
     // - Performing this check in a way that isn't described in the specification 
@@ -541,7 +548,7 @@ public:
     // You should call this when performing [[IsExtensible]] trap in a place
     // that is described in the specification. This performs the fully virtual
     // [[IsExtensible]] trap.
-    bool isExtensible(JSGlobalObject*);
+    inline bool isExtensible(JSGlobalObject*);
     bool indexingShouldBeSparse()
     {
         return !isStructureExtensible()
@@ -722,6 +729,8 @@ protected:
     void convertInt32ForValue(VM&, JSValue);
     void convertDoubleForValue(VM&, JSValue);
     void convertFromCopyOnWrite(VM&);
+    bool tryFreezeWithCopyOnWrite(VM&);
+    void convertFrozenCopyOnWriteToArrayStorage(VM&);
 
     static Butterfly* createArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
     static Butterfly* tryCreateArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
@@ -758,7 +767,7 @@ protected:
     bool putByIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject*, unsigned propertyName, JSValue, bool shouldThrow, ArrayStorage*);
 
     bool increaseVectorLength(VM&, unsigned newLength);
-    void LEGACY_NODELETE deallocateSparseIndexMap();
+    NODELETE void deallocateSparseIndexMap();
     bool defineOwnIndexedProperty(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     SparseArrayValueMap* allocateSparseIndexMap(VM&);
         
@@ -775,7 +784,7 @@ protected:
     void reallocateAndShrinkButterfly(VM&, unsigned length);
     
     template<IndexingType indexingShape>
-    unsigned LEGACY_NODELETE countElements(Butterfly*);
+    NODELETE unsigned countElements(Butterfly*);
         
     // This is relevant to undecided, int32, double, and contiguous.
     unsigned countElements();
@@ -820,6 +829,9 @@ private:
         
     bool ensureLengthSlow(VM&, unsigned length);
         
+    JS_EXPORT_PRIVATE NEVER_INLINE bool isSealedWithArrayStorage(VM&);
+    JS_EXPORT_PRIVATE NEVER_INLINE bool isFrozenWithArrayStorage(VM&);
+
     ContiguousJSValues tryMakeWritableInt32Slow(VM&);
     ContiguousDoubles tryMakeWritableDoubleSlow(VM&);
     ContiguousJSValues tryMakeWritableContiguousSlow(VM&);
@@ -1284,7 +1296,7 @@ inline size_t JSObject::butterflyTotalSize()
     return Butterfly::totalSize(preCapacity, structure->outOfLineCapacity(), hasIndexingHeader, indexingPayloadSizeInBytes);
 }
 
-inline int indexRelativeToBase(PropertyOffset offset)
+inline constexpr int indexRelativeToBase(PropertyOffset offset)
 {
     if (isOutOfLineOffset(offset))
         return offsetInOutOfLineStorage(offset) + Butterfly::indexOfPropertyStorage();
@@ -1292,7 +1304,16 @@ inline int indexRelativeToBase(PropertyOffset offset)
     return JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue) + offsetInInlineStorage(offset);
 }
 
-inline int offsetRelativeToBase(PropertyOffset offset)
+inline constexpr PropertyOffset propertyOffsetFromIndexRelativeToBase(int index)
+{
+    ASSERT(index);
+    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
+    if (index >= 0)
+        return index - static_cast<int>(JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue));
+    return firstOutOfLineOffset + Butterfly::indexOfPropertyStorage() - 1 - index;
+}
+
+inline constexpr int offsetRelativeToBase(PropertyOffset offset)
 {
     if (isOutOfLineOffset(offset))
         return offsetInOutOfLineStorage(offset) * sizeof(EncodedJSValue) + Butterfly::offsetOfPropertyStorage();
@@ -1361,7 +1382,7 @@ bool setterThatIgnoresPrototypeProperties(JSGlobalObject*, JSValue thisValue, JS
         vm, globalObject, makeIdentifier(vm, (jsName)), (generatorName)(vm), (attributes))
 
 #define JSC_TO_STRING_TAG_WITHOUT_TRANSITION() \
-    putDirectWithoutTransition(vm, vm.propertyNames->toStringTagSymbol, \
+    putDirectWithoutTransition(vm, Identifiers::toStringTagSymbol(), \
         jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly)
 
 // Helper for defining native getters on properties.

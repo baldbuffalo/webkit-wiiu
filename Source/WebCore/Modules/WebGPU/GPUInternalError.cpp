@@ -26,7 +26,21 @@
 #include "config.h"
 #include "GPUInternalError.h"
 
+#if ENABLE(WEBGPU)
+
 namespace WebCore {
+
+GPUInternalError::GPUInternalError(String&& message)
+    : m_message(WTF::move(message))
+{
+}
+
+GPUInternalError::GPUInternalError(Ref<WebGPUInternalError>&& backing)
+    : m_backing(WTF::move(backing))
+{
+}
+
+GPUInternalError::~GPUInternalError() = default;
 
 const String& GPUInternalError::message() const
 {
@@ -37,4 +51,4 @@ const String& GPUInternalError::message() const
 
 }
 
-
+#endif // ENABLE(WEBGPU)

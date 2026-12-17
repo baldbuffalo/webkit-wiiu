@@ -27,8 +27,7 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace CSS::Literals;
 
@@ -46,6 +45,7 @@ NonInheritedRareData::NonInheritedRareData()
     , maskBorder(MaskBorderData::create())
     , clip(ComputedStyle::initialClip())
     , clipPath(ComputedStyle::initialClipPath())
+    , borderShape(ComputedStyle::initialBorderShape())
     , overflowClipMargin(ComputedStyle::initialOverflowClipMargin())
     , scrollMargin(0_css_px)
     , scrollPadding(CSS::Keyword::Auto { })
@@ -58,6 +58,7 @@ NonInheritedRareData::NonInheritedRareData()
     , usedCounterDirectives { }
     , willChange(ComputedStyle::initialWillChange())
     , boxReflect(ComputedStyle::initialBoxReflect())
+    , pageName(ComputedStyle::initialPageName())
     , pageSize(ComputedStyle::initialPageSize())
     , shapeOutside(ComputedStyle::initialShapeOutside())
     , shapeMargin(ComputedStyle::initialShapeMargin())
@@ -72,6 +73,8 @@ NonInheritedRareData::NonInheritedRareData()
 #if ENABLE(SPATIAL_PORTAL)
     , portalTransform(ComputedStyle::initialPortalTransform())
     , environmentMap(ComputedStyle::initialEnvironmentMap())
+    , insetFront(ComputedStyle::initialInsetFront())
+    , insetBack(ComputedStyle::initialInsetBack())
 #else
     , portalTransform(CSS::Keyword::Auto { })
 #endif
@@ -105,7 +108,6 @@ NonInheritedRareData::NonInheritedRareData()
     , positionTryFallbacks(ComputedStyle::initialPositionTryFallbacks())
     , usedPositionOptionIndex()
     , overrideBlendMode()
-    , overrideBackgroundColor()
     , blockStepSize(ComputedStyle::initialBlockStepSize())
     , blockStepAlign(static_cast<unsigned>(ComputedStyle::initialBlockStepAlign()))
     , blockStepInsert(static_cast<unsigned>(ComputedStyle::initialBlockStepInsert()))
@@ -145,7 +147,9 @@ NonInheritedRareData::NonInheritedRareData()
     , appleVisualEffect(static_cast<unsigned>(ComputedStyle::initialAppleVisualEffect()))
 #endif
     , fieldSizing(static_cast<unsigned>(ComputedStyle::initialFieldSizing()))
+    , viewTransitionScope(static_cast<unsigned>(ComputedStyle::initialViewTransitionScope()))
     , nativeAppearanceDisabled(static_cast<unsigned>(false))
+    , displayVisibility(static_cast<unsigned>(ComputedStyle::initialDisplayVisibility()))
     , positionTryOrder(static_cast<unsigned>(ComputedStyle::initialPositionTryOrder()))
     , positionVisibility(ComputedStyle::initialPositionVisibility().toRaw())
     , usesAnchorFunctions(false)
@@ -168,6 +172,7 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , maskBorder(o.maskBorder)
     , clip(o.clip)
     , clipPath(o.clipPath)
+    , borderShape(o.borderShape)
     , overflowClipMargin(o.overflowClipMargin)
     , scrollMargin(o.scrollMargin)
     , scrollPadding(o.scrollPadding)
@@ -180,6 +185,7 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , usedCounterDirectives(o.usedCounterDirectives)
     , willChange(o.willChange)
     , boxReflect(o.boxReflect)
+    , pageName(o.pageName)
     , pageSize(o.pageSize)
     , shapeOutside(o.shapeOutside)
     , shapeMargin(o.shapeMargin)
@@ -194,6 +200,8 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , portalTransform(o.portalTransform)
 #if ENABLE(SPATIAL_PORTAL)
     , environmentMap(o.environmentMap)
+    , insetFront(o.insetFront)
+    , insetBack(o.insetBack)
 #endif
     , containerType(o.containerType)
     , containerNames(o.containerNames)
@@ -225,7 +233,6 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , positionTryFallbacks(o.positionTryFallbacks)
     , usedPositionOptionIndex(o.usedPositionOptionIndex)
     , overrideBlendMode(o.overrideBlendMode)
-    , overrideBackgroundColor(o.overrideBackgroundColor)
     , blockStepSize(o.blockStepSize)
     , blockStepAlign(o.blockStepAlign)
     , blockStepInsert(o.blockStepInsert)
@@ -265,7 +272,9 @@ inline NonInheritedRareData::NonInheritedRareData(const NonInheritedRareData& o)
     , appleVisualEffect(o.appleVisualEffect)
 #endif
     , fieldSizing(o.fieldSizing)
+    , viewTransitionScope(o.viewTransitionScope)
     , nativeAppearanceDisabled(o.nativeAppearanceDisabled)
+    , displayVisibility(o.displayVisibility)
     , positionTryOrder(o.positionTryOrder)
     , positionVisibility(o.positionVisibility)
     , usesAnchorFunctions(o.usesAnchorFunctions)
@@ -295,6 +304,7 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && maskBorder == o.maskBorder
         && clip == o.clip
         && clipPath == o.clipPath
+        && borderShape == o.borderShape
         && overflowClipMargin == o.overflowClipMargin
         && scrollMargin == o.scrollMargin
         && scrollPadding == o.scrollPadding
@@ -307,6 +317,7 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && usedCounterDirectives == o.usedCounterDirectives
         && willChange == o.willChange
         && boxReflect == o.boxReflect
+        && pageName == o.pageName
         && pageSize == o.pageSize
         && shapeOutside == o.shapeOutside
         && shapeMargin == o.shapeMargin
@@ -321,6 +332,8 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && portalTransform == o.portalTransform
 #if ENABLE(SPATIAL_PORTAL)
         && environmentMap == o.environmentMap
+        && insetFront == o.insetFront
+        && insetBack == o.insetBack
 #endif
         && containerType == o.containerType
         && containerNames == o.containerNames
@@ -352,7 +365,6 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && positionTryFallbacks == o.positionTryFallbacks
         && usedPositionOptionIndex == o.usedPositionOptionIndex
         && overrideBlendMode == o.overrideBlendMode
-        && overrideBackgroundColor == o.overrideBackgroundColor
         && blockStepSize == o.blockStepSize
         && blockStepAlign == o.blockStepAlign
         && blockStepInsert == o.blockStepInsert
@@ -392,7 +404,9 @@ bool NonInheritedRareData::operator==(const NonInheritedRareData& o) const
         && appleVisualEffect == o.appleVisualEffect
 #endif
         && fieldSizing == o.fieldSizing
+        && viewTransitionScope == o.viewTransitionScope
         && nativeAppearanceDisabled == o.nativeAppearanceDisabled
+        && displayVisibility == o.displayVisibility
         && positionTryOrder == o.positionTryOrder
         && positionVisibility == o.positionVisibility
         && usesAnchorFunctions == o.usesAnchorFunctions
@@ -431,6 +445,8 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
 
     LOG_IF_DIFFERENT(clip);
     LOG_IF_DIFFERENT(clipPath);
+    LOG_IF_DIFFERENT(borderShape);
+
     LOG_IF_DIFFERENT(overflowClipMargin);
 
     LOG_IF_DIFFERENT(scrollMargin);
@@ -447,6 +463,7 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
     LOG_IF_DIFFERENT(willChange);
     LOG_IF_DIFFERENT(boxReflect);
 
+    LOG_IF_DIFFERENT(pageName);
     LOG_IF_DIFFERENT(pageSize);
 
     LOG_IF_DIFFERENT(shapeOutside);
@@ -464,6 +481,8 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
     LOG_IF_DIFFERENT(portalTransform);
 #if ENABLE(SPATIAL_PORTAL)
     LOG_IF_DIFFERENT(environmentMap);
+    LOG_IF_DIFFERENT(insetFront);
+    LOG_IF_DIFFERENT(insetBack);
 #endif
 
     LOG_IF_DIFFERENT(containerType);
@@ -506,7 +525,6 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
     LOG_IF_DIFFERENT(usedPositionOptionIndex);
 
     LOG_IF_DIFFERENT(overrideBlendMode);
-    LOG_IF_DIFFERENT(overrideBackgroundColor);
 
     LOG_IF_DIFFERENT(blockStepSize);
 
@@ -560,7 +578,10 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
 #endif
 
     LOG_IF_DIFFERENT_WITH_CAST(FieldSizing, fieldSizing);
+    LOG_IF_DIFFERENT_WITH_CAST(ViewTransitionScope, viewTransitionScope);
     LOG_IF_DIFFERENT_WITH_CAST(bool, nativeAppearanceDisabled);
+
+    LOG_IF_DIFFERENT_WITH_CAST(DisplayVisibility, displayVisibility);
 
     LOG_IF_DIFFERENT_WITH_CAST(PositionTryOrder, positionTryOrder);
     LOG_IF_DIFFERENT(positionVisibility);
@@ -572,5 +593,4 @@ void NonInheritedRareData::dumpDifferences(TextStream& ts, const NonInheritedRar
 }
 #endif // !LOG_DISABLED
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -73,7 +73,10 @@
 #include <WebCore/NavigationScheduler.h>
 #include <WebCore/Page.h>
 #include <WebCore/PermissionController.h>
+#include <WebCore/Report.h>
+#include <WebCore/ReportingScope.h>
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/WorkerGlobalScope.h>
 #include <pal/SessionID.h>
 
 #if ENABLE(APPLE_PAY_REMOTE_UI)
@@ -282,7 +285,7 @@ void NetworkProcessConnection::didCacheResource(const ResourceRequest& request, 
     
     auto buffer = WTF::move(handle).tryWrapInSharedBuffer();
     if (!buffer) {
-        LOG_ERROR("Unable to create FragmentedSharedBuffer from ShareableResource handle for resource url %s", request.url().string().utf8());
+        LOG_ERROR("Unable to create FragmentedSharedBuffer from ShareableResource handle for resource url %s", request.url());
         return;
     }
 
@@ -290,7 +293,7 @@ void NetworkProcessConnection::didCacheResource(const ResourceRequest& request, 
 }
 #endif
 
-WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer()
+WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer() LIFETIME_BOUND
 {
     if (!m_webIDBConnection)
         m_webIDBConnection = WebIDBConnectionToServer::create(WebProcess::singleton().sessionID());
@@ -298,14 +301,14 @@ WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer()
     return *m_webIDBConnection;
 }
 
-WebSWClientConnection& NetworkProcessConnection::serviceWorkerConnection()
+WebSWClientConnection& NetworkProcessConnection::serviceWorkerConnection() LIFETIME_BOUND
 {
     if (!m_swConnection)
         m_swConnection = WebSWClientConnection::create();
     return *m_swConnection;
 }
 
-WebSharedWorkerObjectConnection& NetworkProcessConnection::sharedWorkerConnection()
+WebSharedWorkerObjectConnection& NetworkProcessConnection::sharedWorkerConnection() LIFETIME_BOUND
 {
     if (!m_sharedWorkerConnection)
         lazyInitialize(m_sharedWorkerConnection, WebSharedWorkerObjectConnection::create());
@@ -332,6 +335,14 @@ void NetworkProcessConnection::broadcastConsoleMessage(MessageSource source, Mes
     });
 }
 
+void NetworkProcessConnection::notifyWorkerReportObservers(ScriptExecutionContextIdentifier workerIdentifier, Ref<Report>&& report)
+{
+    ScriptExecutionContext::postTaskTo(workerIdentifier, [report = WTF::move(report)](ScriptExecutionContext& context) mutable {
+        if (RefPtr worker = dynamicDowncast<WorkerGlobalScope>(context))
+            protect(worker->reportingScope())->notifyReportObservers(WTF::move(report));
+    });
+}
+
 void NetworkProcessConnection::loadCancelledDownloadRedirectRequestInFrame(WebCore::ResourceRequest&& request, WebCore::FrameIdentifier frameID, WebCore::PageIdentifier pageID)
 {
     if (RefPtr webPage = WebProcess::singleton().webPage(pageID); webPage && WebProcess::singleton().webFrame(frameID)) {
@@ -340,7 +351,7 @@ void NetworkProcessConnection::loadCancelledDownloadRedirectRequestInFrame(WebCo
         loadParameters.request = request;
         webPage->loadRequest(WTF::move(loadParameters));
     } else
-        RELEASE_LOG_ERROR(Process, "Trying to load Invalid page or frame for %s", request.url().string().utf8());
+        RELEASE_LOG_ERROR(Process, "Trying to load Invalid page or frame for %s", request.url());
 }
 
 #if ENABLE(WEB_RTC)

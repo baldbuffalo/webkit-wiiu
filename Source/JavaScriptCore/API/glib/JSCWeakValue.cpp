@@ -72,11 +72,12 @@ static void jscWeakValueClear(JSCWeakValue* weakValue)
 
 class JSCWeakValueHandleOwner final : public JSC::WeakHandleOwner {
 public:
-    void finalize(JSC::Handle<JSC::Unknown>, void* context) final
+    FinalizeResult finalize(JSC::Handle<JSC::Unknown>, void* context) final
     {
         auto* weakValue = JSC_WEAK_VALUE(context);
         jscWeakValueClear(weakValue);
         g_signal_emit(weakValue, signals[CLEARED], 0, nullptr);
+        return FinalizeResult::KeepImpl;
     }
 };
 
@@ -120,7 +121,11 @@ static void jscWeakValueSetProperty(GObject* object, guint propID, const GValue*
 static void jscWeakValueDispose(GObject* object)
 {
     JSCWeakValue* weakValue = JSC_WEAK_VALUE(object);
-    jscWeakValueClear(weakValue);
+    if (weakValue->priv->lock) {
+        WTF::Locker<JSC::JSLock> locker(weakValue->priv->lock.get());
+        jscWeakValueClear(weakValue);
+    } else
+        jscWeakValueClear(weakValue);
 
     G_OBJECT_CLASS(jsc_weak_value_parent_class)->dispose(object);
 }

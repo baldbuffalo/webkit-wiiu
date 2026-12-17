@@ -133,6 +133,22 @@ enum AutoplayPolicy {
 
 [
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
+    Conditional=GEOLOCATION,
+    JSGenerateToJSObject,
+] dictionary ReceivedGeolocationPosition {
+    boolean hasPosition = false;
+    unrestricted double latitude = 0;
+    unrestricted double longitude = 0;
+    unrestricted double accuracy = 0;
+    unrestricted double? altitude = null;
+    unrestricted double? altitudeAccuracy = null;
+    unrestricted double? heading = null;
+    unrestricted double? speed = null;
+    unrestricted double? floorLevel = null;
+};
+
+[
+    ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
     Conditional=VIDEO,
     JSGenerateToJSObject,
 ] dictionary NowPlayingState {
@@ -206,11 +222,27 @@ enum AutoplayPolicy {
 
 [
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
+    JSGenerateToJSObject,
+] dictionary BackgroundGradientCacheEntry {
+    required unrestricted float width;
+    required unrestricted float height;
+    required boolean hasColorFilter;
+    required unsigned long long patternBufferIdentifier;
+};
+
+[
+    ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
 ] dictionary FullscreenInsets {
     float top = 0;
     float left = 0;
     float bottom = 0;
     float right = 0;
+};
+
+[
+    ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
+] dictionary MockPageOverlayOptions {
+    boolean associateWithLocalRoot = false;
 };
 
 [
@@ -334,7 +366,6 @@ enum AV1ConfigurationRange {
     required DOMString property;
     required double speed;
     required boolean isThreaded;
-    required boolean hasHighImpact;
 };
 
 [
@@ -486,11 +517,6 @@ typedef (FetchRequest or FetchResponse) FetchObject;
     unsigned long long imageBufferForCanvasLimit = 0;
 };
 
-enum RenderingMode {
-    "Unaccelerated",
-    "Accelerated"
-};
-
 enum ContentsFormat {
     "RGBA8",
 #if defined(ENABLE_PIXEL_FORMAT_RGB10)
@@ -501,8 +527,31 @@ enum ContentsFormat {
 #endif
 };
 
+[Conditional=WEBGL&VIDEO] enum WebGLVideoUploadPath {
+    "default",
+    "software",
+    "hardware"
+};
+
+enum LayerType {
+    "primary",
+    "backdrop",
+    "canvas-contents"
+};
+
 [
-    Conditional=DAMAGE_TRACKING,
+    Conditional=WEBGL&VIDEO,
+    ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
+    JSGenerateToJSObject,
+] dictionary WebGLVideoUploadRecord {
+    DOMString path;
+    DOMString reason;
+    DOMString pixelFormat;
+    unsigned long long sequence = 0;
+};
+
+[
+    Conditional=DAMAGE_TESTING,
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
     JSGenerateToJSObject,
 ] dictionary FrameDamage {
@@ -572,10 +621,13 @@ enum ContentsFormat {
     float usedOutlineOffset(Element element);
 
     DOMString computedAppleColorFilter(Element element);
+    [Conditional=ADAPTIVE_DARK_MODE] undefined setAXCustomColorModeElementQuirksForTesting(DOMString forceFilterSelector, DOMString preserveAuthoredColorsSelector);
     DOMString usedBackgroundColor(Element element);
+    undefined setOverrideBackgroundColor(Element element, DOMString? color);
 
     Node ensureUserAgentShadowRoot(Element host);
     Node? shadowRoot(Element host);
+    undefined scheduleDeferredMediaControlsBuild(Element host);
 
     DOMString shadowRootType(Node root);
     DOMString userAgentPart(Element element);
@@ -633,7 +685,11 @@ enum ContentsFormat {
     unsigned long inspectorGridOverlayCount();
     unsigned long inspectorFlexOverlayCount();
     DOMRectList inspectorHighlightRects();
+    DOMRectList inspectorFrameHighlightRects();
+    DOMRectList inspectorLocalRootHighlightRects();
     unsigned long inspectorPaintRectCount();
+    boolean inspectorDrawsRulerBars();
+    undefined paintInspectorOverlay();
 
     unsigned long markerCountForNode(Node node, DOMString markerType);
     Range? markerRangeForNode(Node node, DOMString markerType, unsigned long index);
@@ -716,6 +772,7 @@ enum ContentsFormat {
     Range subrange(Range range, unsigned long rangeLocation, unsigned long rangeLength);
     Range? rangeForDictionaryLookupAtLocation(long x, long y);
     Range? rangeOfStringNearLocation(Range range, DOMString text, long targetOffset);
+    unsigned long computeNodeIndexCount();
     sequence<TextIteratorState> statesOfTextIterator(Range range);
 
     DOMString textFragmentDirectiveForRange(Range range);
@@ -765,6 +822,7 @@ enum ContentsFormat {
     boolean hasCorrectionIndicatorMarker(long from, long length);
 #if defined(ENABLE_WRITING_TOOLS) && ENABLE_WRITING_TOOLS
     boolean hasWritingToolsTextSuggestionMarker(long from, long length);
+    boolean writingToolsAvailable();
 #endif
     boolean hasTransparentContentMarker(long from, long length);
     boolean hasDictationStreamingOpacityMarker(long from, long length);
@@ -796,9 +854,9 @@ enum ContentsFormat {
     undefined setImageFrameDecodingDuration(HTMLImageElement element, unrestricted float duration);
     undefined resetImageAnimation(HTMLImageElement element);
     boolean isImageAnimating(HTMLImageElement element);
-    [Conditional=ACCESSIBILITY_ANIMATION_CONTROL] undefined setImageAnimationEnabled(boolean enabled);
-    [Conditional=ACCESSIBILITY_ANIMATION_CONTROL] undefined resumeImageAnimation(HTMLImageElement element);
-    [Conditional=ACCESSIBILITY_ANIMATION_CONTROL] undefined pauseImageAnimation(HTMLImageElement element);
+    undefined setImageAnimationEnabled(boolean enabled);
+    undefined resumeImageAnimation(HTMLImageElement element);
+    undefined pauseImageAnimation(HTMLImageElement element);
     [Conditional=ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL] undefined setVideoAutoplayPreviewsEnabled(boolean enabled);
     unsigned long imagePendingDecodePromisesCountForTesting(HTMLImageElement element);
     undefined setClearDecoderAfterAsyncFrameRequestForTesting(HTMLImageElement element, boolean enabled);
@@ -806,6 +864,7 @@ enum ContentsFormat {
     unsigned long imageBlankDrawCount(HTMLImageElement element);
     DOMString imageLastDecodingOptions(HTMLImageElement element);
     unsigned long imageCachedSubimageCreateCount(HTMLImageElement element);
+    sequence<BackgroundGradientCacheEntry> backgroundGradientCache(Element element);
     unsigned long remoteImagesCountForTesting();
     undefined setAsyncDecodingEnabledForTesting(HTMLImageElement element, boolean enabled);
     undefined setForceUpdateImageDataEnabledForTesting(HTMLImageElement element, boolean enabled);
@@ -827,9 +886,10 @@ enum ContentsFormat {
     boolean testProcessIncomingSyncMessagesWhenWaitingForSyncReply();
 
     undefined setResourceCachingDisabledByWebInspector(boolean disabled);
+    boolean isNetworkInterceptionConfiguredForTesting(DOMString url);
     undefined lowerAllFrameMemoryMonitorLimits();
 
-    [Conditional=DAMAGE_TRACKING] sequence<FrameDamage> getFrameDamageHistory();
+    [Conditional=DAMAGE_TESTING] sequence<FrameDamage> getFrameDamageHistory();
 
     // Flags for layerTreeAsText.
     const unsigned short LAYER_TREE_INCLUDES_VISIBLE_RECTS = 1;
@@ -848,8 +908,9 @@ enum ContentsFormat {
     DOMString layerTreeAsText(Document document, optional unsigned short flags = 0);
 
     DOMString viewTransitionOldCaptureState(Document document, [AtomString] DOMString name);
+    unsigned long viewTransitionCapturedElementCount(ViewTransition transition);
 
-    unsigned long long layerIDForElement(Element element);
+    unsigned long long layerIDForElement(Element element, optional LayerType layerType = "primary");
     unsigned long long horizontalScrollbarLayerID(optional Node? node = null);
     unsigned long long verticalScrollbarLayerID(optional Node? node = null);
     DOMRect horizontalScrollbarFrameRect(optional Node? node = null);
@@ -945,6 +1006,7 @@ enum ContentsFormat {
 
     undefined setUseFixedLayout(boolean useFixedLayout);
     undefined setFixedLayoutSize(long width, long height);
+    undefined setVisualUpdatesAllowed(boolean allowed);
     undefined setPrinting(long width, long height);
 
     undefined setViewExposedRect(unrestricted float x, unrestricted float y, unrestricted float width, unrestricted float height);
@@ -953,6 +1015,9 @@ enum ContentsFormat {
     undefined setFooterHeight(unrestricted float height);
 
     float obscuredContentInsetTop();
+
+    // Covers the bottom of the view with a fake software keyboard; 0 removes it.
+    undefined setSoftwareKeyboardHeight(unrestricted float height);
 
     undefined setFullscreenInsets(FullscreenInsets insets);
     undefined setFullscreenAutoHideDuration(double duration);
@@ -984,6 +1049,7 @@ enum ContentsFormat {
     undefined setCanvasNoiseInjectionSalt(HTMLCanvasElement element, unsigned long long salt);
     boolean doesCanvasHavePendingCanvasNoiseInjection(HTMLCanvasElement element);
 
+    long timerNestingLevel();
     // Query if a timer is currently throttled, to debug timer throttling.
     boolean isTimerThrottled(long timerHandle);
     boolean isTimerAligned(long timerHandle);
@@ -1051,6 +1117,7 @@ enum ContentsFormat {
 
     boolean isFromCurrentWorld(any obj);
     any evaluateInWorldIgnoringException(DOMString name, DOMString source);
+    undefined clearWorldWrappers(DOMString name);
 
     undefined setUsesOverlayScrollbars(boolean enabled);
 
@@ -1089,7 +1156,9 @@ enum ContentsFormat {
 
     [Conditional=VIDEO] double effectiveDynamicRangeLimitValue(HTMLMediaElement media);
     double getContextEffectiveDynamicRangeLimitValue(HTMLCanvasElement canvas);
+    boolean isCanvasContextHDR(HTMLCanvasElement canvas);
     undefined setPageShouldSuppressHDR(boolean shouldSuppressHDR);
+    boolean pageIsTakingSnapshotsForApplicationSuspension();
 
     [Conditional=VIDEO&FULLSCREEN_API] boolean isChildOfElementFullscreen(HTMLMediaElement media);
 
@@ -1132,6 +1201,7 @@ enum ContentsFormat {
     [Conditional=VIDEO] undefined hideCaptionDisplaySettingsPreviewForMediaElement(HTMLMediaElement element);
     [Conditional=VIDEO] undefined setMockCaptionDisplaySettingsClientCallback(MockCaptionDisplaySettingsClientCallback? callback);
     [Conditional=VIDEO] MediaControlsHost? controlsHostForMediaElement(HTMLMediaElement element);
+    [Conditional=VIDEO] undefined setProjectionViewportSizeForVideoElement(HTMLVideoElement element, unrestricted double width, unrestricted double height);
 
     boolean isSelectPopupVisible(HTMLSelectElement element);
     DOMPointReadOnly? lastSelectPopupLocation(HTMLSelectElement element);
@@ -1165,6 +1235,8 @@ enum ContentsFormat {
     // allowTestOnlyIPC test option, otherwise the GPU message is rejected and the WebContent process is killed.
     [Conditional=VIDEO] undefined postSystemRemoteControlCommand(DOMString command, optional unrestricted float argument = 0);
     [Conditional=VIDEO] undefined activeAudioRouteDidChange(boolean shouldPause);
+    [Conditional=VIDEO] undefined simulateActiveOutputDeviceChange();
+    [Conditional=VIDEO] boolean activeVideoRouteSupportsAirPlayVideo();
     [Conditional=VIDEO] undefined beginAudioSessionInterruption();
     [Conditional=VIDEO] undefined endAudioSessionInterruption();
     [Conditional=VIDEO] undefined clearAudioSessionInterruptionFlag();
@@ -1191,6 +1263,7 @@ enum ContentsFormat {
     [Conditional=WEB_RTC] undefined clearWebRTCCodecsConnection();
     [Conditional=WEB_RTC] undefined setEnableWebRTCEncryption(boolean enabled);
     [Conditional=WEB_RTC] boolean hasPeerConnectionEnabledServiceClass(RTCPeerConnection connection);
+    [Conditional=WEB_RTC] DOMString dtlsKeyExchangeGroup(RTCDtlsTransport transport);
 
     [Conditional=VIDEO] undefined simulateSystemSleep();
     [Conditional=VIDEO] undefined simulateSystemWake();
@@ -1202,8 +1275,9 @@ enum ContentsFormat {
     [Conditional=VIDEO] double effectiveRate(HTMLMediaElement element);
     [Conditional=VIDEO] undefined forceStereoDecoding(HTMLMediaElement element);
 
-    MockPageOverlay installMockPageOverlay(PageOverlayType type);
+    MockPageOverlay installMockPageOverlay(PageOverlayType type, optional MockPageOverlayOptions options = {});
     DOMString pageOverlayLayerTreeAsText(optional unsigned short flags = 0);
+    unsigned long pageOverlayCount();
 
     undefined setPageMuted(DOMString mutedState);
     DOMString pageMediaState();
@@ -1252,7 +1326,7 @@ enum ContentsFormat {
 
     DOMString resourceLoadStatisticsForURL(DOMURL url);
     undefined setTrackingPreventionEnabled(boolean enable);
-    boolean isPrevalentDomainScriptOnStack();
+    boolean isThirdPartyScriptOnStack();
 
     undefined setCanShowModalDialogOverride(boolean allow);
 
@@ -1299,6 +1373,10 @@ enum ContentsFormat {
     [Conditional=WEBGL] sequence<long> webglMaxDrawingBufferSize(WebGL2RenderingContext context);
     [Conditional=WEBGL] sequence<long> webglDefaultFramebufferAllocatedSize(WebGLRenderingContext context);
     [Conditional=WEBGL] sequence<long> webglDefaultFramebufferAllocatedSize(WebGL2RenderingContext context);
+    [Conditional=WEBGL&VIDEO] undefined setWebGLVideoUploadPath(WebGLRenderingContext context, WebGLVideoUploadPath path);
+    [Conditional=WEBGL&VIDEO] undefined setWebGLVideoUploadPath(WebGL2RenderingContext context, WebGLVideoUploadPath path);
+    [Conditional=WEBGL&VIDEO] WebGLVideoUploadRecord? webglLastVideoUpload(WebGLRenderingContext context);
+    [Conditional=WEBGL&VIDEO] WebGLVideoUploadRecord? webglLastVideoUpload(WebGL2RenderingContext context);
 
     undefined setPageVisibility(boolean isVisible);
     undefined setPageIsFocused(boolean isFocused);
@@ -1353,6 +1431,7 @@ enum ContentsFormat {
     unsigned long long pageIdentifier(Document document);
 
     boolean isAnyWorkletGlobalScopeAlive();
+    [Conditional=WEB_AUDIO] boolean hasAudioWorkletGlobalScope(Document document);
 
     readonly attribute long processIdentifier;
     DOMString serviceWorkerClientInternalIdentifier(Document document);
@@ -1425,7 +1504,10 @@ enum ContentsFormat {
     [Conditional=VIDEO] boolean elementIsActiveNowPlayingSession(HTMLMediaElement element);
     [Conditional=VIDEO] Promise<boolean> elementIsActiveNowPlayingSessionInGPUProcess(HTMLMediaElement element);
     [Conditional=VIDEO] Promise<boolean> elementIsRemoteCommandTargetInGPUProcess(HTMLMediaElement element);
+    [Conditional=VIDEO] Promise<DOMRect> hostedVideoLayerBoundsInGPUProcess(HTMLMediaElement element);
     [Conditional=VIDEO] attribute double nowPlayingUpdateInterval;
+    [Conditional=VIDEO] readonly attribute unsigned long mediaSessionStatusUpdateCount;
+    [Conditional=VIDEO] readonly attribute unsigned long activeMediaElementPageSearchCount;
 
     [Conditional=VIDEO] HTMLMediaElement? bestMediaElementForRemoteControls(PlaybackControlsPurpose purpose);
     [Conditional=VIDEO] MediaSessionState mediaSessionState(HTMLMediaElement element);
@@ -1466,6 +1548,7 @@ enum ContentsFormat {
     boolean validateAV1PerLevelConstraints(DOMString codecParameters, VideoConfiguration configuration);
 
     undefined setCookie(CookieData cookieData);
+    undefined deleteCookie(DOMString cookieName);
     sequence<CookieData> getCookies();
     sequence<WebDriverCookieData> webDriverGetCookies(Document document);
 
@@ -1486,6 +1569,7 @@ enum ContentsFormat {
     undefined addPrefetchLoadEventListener(HTMLLinkElement link, EventListener? callback);
 
     [Conditional=WEB_AUTHN] undefined setMockWebAuthenticationConfiguration(MockWebAuthenticationConfiguration configuration);
+    [Conditional=PHONE_NUMBER_POSSESSION] undefined setMockPhoneNumberPossessionConfiguration(MockPhoneNumberPossessionConfiguration configuration);
 
     InternalsMapLike createInternalsMapLike();
     InternalsSetLike createInternalsSetLike();
@@ -1505,6 +1589,7 @@ enum ContentsFormat {
 
     DOMString systemColorForCSSValue(DOMString cssValue, boolean useDarkModeAppearance, boolean useElevatedUserInterfaceLevel);
     DOMString focusRingColor();
+    DOMString autocorrectionReplacementMarkerColor(Node textNode);
 
     readonly attribute double switchAnimationVisuallyOnDuration;
 
@@ -1531,6 +1616,7 @@ enum ContentsFormat {
 
     [Conditional=APP_HIGHLIGHTS] readonly attribute sequence<DOMString> appHighlightContextMenuItemTitles;
     [Conditional=APP_HIGHLIGHTS] unsigned long numberOfAppHighlights();
+    [Conditional=APP_HIGHLIGHTS] boolean appHighlightsVisible();
 
     readonly attribute sequence<AbstractRange> textExtractionHighlightRanges;
 
@@ -1542,6 +1628,7 @@ enum ContentsFormat {
     [Conditional=ENCRYPTED_MEDIA] unsigned long mediaKeySessionInternalInstanceSessionObjectRefCount(MediaKeySession session);
 
     undefined setContentSizeCategory(ContentSizeCategory category);
+    undefined setTextScaleFactor(float textScaleFactor);
 
     [Conditional=TELEPHONE_NUMBER_DETECTION] unsigned long telephoneNumberRangesChangedCount();
     [Conditional=SERVICE_CONTROLS] undefined setHasRelevantSelectionServicesForTesting(boolean hasServices);
@@ -1551,6 +1638,7 @@ enum ContentsFormat {
 
     [Conditional=MEDIA_SESSION] double currentMediaSessionPosition(MediaSession session);
     [Conditional=MEDIA_SESSION] undefined sendMediaSessionAction(MediaSession session, MediaSessionActionDetails actionDetails);
+    [Conditional=MEDIA_SESSION&MEDIA_SESSION_CALL_TO_ACTION] CallToActionLabel? mediaSessionCallToActionLabel(MediaSession session);
     [Conditional=MEDIA_SESSION&WEB_CODECS] Promise<WebCodecsVideoFrame> loadArtworkImage(DOMString url);
     [Conditional=MEDIA_SESSION] sequence<DOMString> platformSupportedCommands();
 
@@ -1603,6 +1691,7 @@ enum ContentsFormat {
     undefined unlockPDFDocumentForTesting(Element element, DOMString password);
     boolean sendEditingCommandToPDFForTesting(Element element, DOMString commandName, optional DOMString argument = "");
     sequence<DOMString> pdfContextMenuItemTitlesForTesting(Element element, long x, long y);
+    DOMRect pdfBoundsOnScreenForTesting(Element element);
 
     readonly attribute DOMString defaultSpatialTrackingLabel;
 
@@ -1616,6 +1705,8 @@ enum ContentsFormat {
     undefined setSubframeURLForQuirks(DOMString urlString);
     undefined setTopDocumentHostForQuirks(DOMString host);
     sequence<DOMString> activeQuirks();
+    sequence<DOMString> activeQuirkNames();
+    [CallWith=CurrentGlobalObject] undefined setQuirkTableForTesting(any table);
 
     [CallWith=CurrentGlobalObject] ReadableStream readableStreamFromMessagePort(MessagePort port);
     [CallWith=CurrentGlobalObject] WritableStream writableStreamFromMessagePort(MessagePort port);
@@ -1625,12 +1716,17 @@ enum ContentsFormat {
     [Conditional=MODEL_ELEMENT] boolean isModelElementIntersectingViewport(HTMLModelElement element);
 
     [Conditional=MODEL_PROCESS] Promise<DOMString> modelSceneGraphAsText(Element element, optional ModelSceneGraphAsTextOptions options = {});
+    [Conditional=MODEL_PROCESS] Promise<DOMString> modelLayerTreeAsText(Element element, optional unsigned long options = 0);
 
     [Conditional=SPATIAL_PORTAL] unsigned long numberOfHostedModelsInSpatialPortal(Element element);
+    [Conditional=SPATIAL_PORTAL] unsigned long numberOfHostedPromotedChildrenInSpatialPortal(Element element);
     [Conditional=SPATIAL_PORTAL] boolean establishesSpatialPortal(Element element);
     [Conditional=SPATIAL_PORTAL] Element? spatialPortalAnchorForModel(HTMLModelElement model);
+    [Conditional=SPATIAL_PORTAL] Element? spatialPortalAnchorForPromotedChild(Element element);
     [Conditional=SPATIAL_PORTAL] sequence<unrestricted double>? spatialPortalResolvedTransform(Element element);
     [Conditional=SPATIAL_PORTAL] DOMString effectiveEnvironmentMap(Element element);
+
+    [Conditional=ADAPTIVE_DARK_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
 
     [Conditional=CONNECTED_VOLUMETRIC_SCENE] DOMString volumetricScenePresentationMode(Element element);
 
@@ -1643,6 +1739,8 @@ enum ContentsFormat {
     // Navigation API rate limiter testing
     undefined setNavigationRateLimiterParameters(DOMWindow window, unsigned long maxNavigations, double windowDurationSeconds);
     undefined resetNavigationRateLimiter(DOMWindow window);
+
+    [Conditional=GEOLOCATION] ReceivedGeolocationPosition lastReceivedGeolocationPosition();
 
     [Conditional=WIRELESS_PLAYBACK_MEDIA_PLAYER, EnabledBySetting=WirelessPlaybackMediaPlayerEnabled] readonly attribute MockMediaDeviceRouteController mockMediaDeviceRouteController;
 };

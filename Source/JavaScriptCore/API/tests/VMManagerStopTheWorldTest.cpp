@@ -394,11 +394,7 @@ static int abortTest()
 
 static std::vector<std::thread>& threadsList()
 {
-    static std::vector<std::thread>* list;
-    static std::once_flag flag;
-    std::call_once(flag, [] () {
-        list = new std::vector<std::thread>();
-    });
+    static std::vector<std::thread>* list = new std::vector<std::thread>();
     return *list;
 }
 
@@ -816,7 +812,7 @@ static int test()
     Options::setOptions("--useBaselineJIT=false");
 
     auto resetSettings = makeScopeExit([&] {
-        Options::setOptions(savedOptionsBuilder.toString().ascii().data());
+        Options::setOptions(makeUTF8CString(savedOptionsBuilder.toString()).legacyCStringPointer());
         VMManager::setWasmDebuggerOnStop(originalWasmDebugger);
         VMManager::setWasmDebuggerOnResume(originalWasmDebuggerOnResume);
         VMManager::setMemoryDebuggerCallback(originalMemoryDebugger);
@@ -952,7 +948,7 @@ static int test()
         return ret;
     };
 
-    UncheckedKeyHashSet<VM*> preexistingVMs;
+    HashSet<VM*> preexistingVMs;
     Vector<VM*> testVMs;
     VM* inactiveVM = nullptr;
 

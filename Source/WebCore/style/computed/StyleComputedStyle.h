@@ -26,50 +26,57 @@
 
 #pragma once
 
+#include <WebCore/DocumentEnums.h>
 #include <WebCore/StyleComputedStyleProperties.h>
+#include <wtf/UniqueRef.h>
 
 namespace WebCore {
+
+class Document;
+
+namespace Layout {
+class Box;
+}
+
 namespace Style {
+
+class Image;
 
 class ComputedStyle final : public ComputedStyleProperties {
 public:
-    ComputedStyle(ComputedStyle&&);
-    ComputedStyle& operator=(ComputedStyle&&);
+    NODELETE [[nodiscard]] UniqueRef<ComputedStyle> replace(UniqueRef<ComputedStyle>&&);
+    // Same result as replace(clone(other)), without allocating.
+    void cloneFrom(const ComputedStyle&);
 
-    explicit ComputedStyle(CreateDefaultStyleTag);
-    ComputedStyle(const ComputedStyle&, CloneTag);
-
-    [[nodiscard]] ComputedStyle LEGACY_NODELETE replace(ComputedStyle&&);
-
-    static ComputedStyle& LEGACY_NODELETE defaultStyleSingleton();
+    NODELETE static ComputedStyle& defaultStyleSingleton();
 
     // MARK: - Initialization
 
-    WEBCORE_EXPORT static ComputedStyle LEGACY_NODELETE create();
+    NODELETE WEBCORE_EXPORT static UniqueRef<ComputedStyle> create();
     static std::unique_ptr<ComputedStyle> createPtr();
     static std::unique_ptr<ComputedStyle> createPtrWithRegisteredInitialValues(const Style::CustomPropertyRegistry&);
 
-    static ComputedStyle LEGACY_NODELETE clone(const ComputedStyle&);
-    static ComputedStyle cloneIncludingPseudoElements(const ComputedStyle&);
+    NODELETE static UniqueRef<ComputedStyle> clone(const ComputedStyle&);
+    static UniqueRef<ComputedStyle> cloneIncludingPseudoElements(const ComputedStyle&);
     static std::unique_ptr<ComputedStyle> clonePtr(const ComputedStyle&);
 
-    static ComputedStyle createAnonymousStyleWithDisplay(const ComputedStyle& parentStyle, Style::Display);
-    static ComputedStyle createStyleInheritingFromPseudoStyle(const ComputedStyle& pseudoStyle);
+    static UniqueRef<ComputedStyle> createAnonymousStyleWithDisplay(const ComputedStyle& parentStyle, Style::Display);
+    static UniqueRef<ComputedStyle> createStyleInheritingFromPseudoStyle(const ComputedStyle& pseudoStyle);
 
     void inheritFrom(const ComputedStyle&);
     void inheritIgnoringCustomPropertiesFrom(const ComputedStyle&);
-    void LEGACY_NODELETE inheritUnicodeBidiFrom(const ComputedStyle&);
+    NODELETE void inheritUnicodeBidiFrom(const ComputedStyle&);
     inline void inheritColumnPropertiesFrom(const ComputedStyle&);
     void fastPathInheritFrom(const ComputedStyle&);
     void copyNonInheritedFrom(const ComputedStyle&);
     void copyContentFrom(const ComputedStyle&);
     void copyPseudoElementsFrom(const ComputedStyle&);
-    void LEGACY_NODELETE copyPseudoElementBitsFrom(const ComputedStyle&);
+    NODELETE void copyPseudoElementBitsFrom(const ComputedStyle&);
 
     // MARK: - Specific style change queries
 
     bool scrollAnchoringSuppressionStyleDidChange(const ComputedStyle*) const;
-    bool LEGACY_NODELETE outOfFlowPositionStyleDidChange(const ComputedStyle*) const;
+    NODELETE bool outOfFlowPositionStyleDidChange(const ComputedStyle*) const;
 
     // MARK: - Comparisons
 
@@ -77,15 +84,15 @@ public:
 
     bool inheritedEqual(const ComputedStyle&) const;
     bool nonInheritedEqual(const ComputedStyle&) const;
-    bool LEGACY_NODELETE fastPathInheritedEqual(const ComputedStyle&) const;
+    NODELETE bool fastPathInheritedEqual(const ComputedStyle&) const;
     bool nonFastPathInheritedEqual(const ComputedStyle&) const;
-    bool LEGACY_NODELETE descendantAffectingNonInheritedPropertiesEqual(const ComputedStyle&) const;
+    NODELETE bool descendantAffectingNonInheritedPropertiesEqual(const ComputedStyle&) const;
     bool borderAndBackgroundEqual(const ComputedStyle&) const;
     inline bool containerTypeAndNamesEqual(const ComputedStyle&) const;
     inline bool columnSpanEqual(const ComputedStyle&) const;
     inline bool scrollPaddingEqual(const ComputedStyle&) const;
     inline bool fontCascadeEqual(const ComputedStyle&) const;
-    bool LEGACY_NODELETE scrollSnapDataEquivalent(const ComputedStyle&) const;
+    NODELETE bool scrollSnapDataEquivalent(const ComputedStyle&) const;
 
     // MARK: - Style reset utilities
 
@@ -113,10 +120,10 @@ public:
     inline const Style::InsetEdge& logicalBottom() const LIFETIME_BOUND;
 
     // Logical Border (aggregate)
-    const BorderValue& LEGACY_NODELETE borderBefore(const WritingMode) const LIFETIME_BOUND;
-    const BorderValue& LEGACY_NODELETE borderAfter(const WritingMode) const LIFETIME_BOUND;
-    const BorderValue& LEGACY_NODELETE borderStart(const WritingMode) const LIFETIME_BOUND;
-    const BorderValue& LEGACY_NODELETE borderEnd(const WritingMode) const LIFETIME_BOUND;
+    NODELETE const BorderValue& borderBefore(const WritingMode) const LIFETIME_BOUND;
+    NODELETE const BorderValue& borderAfter(const WritingMode) const LIFETIME_BOUND;
+    NODELETE const BorderValue& borderStart(const WritingMode) const LIFETIME_BOUND;
+    NODELETE const BorderValue& borderEnd(const WritingMode) const LIFETIME_BOUND;
     inline const BorderValue& borderBefore() const LIFETIME_BOUND;
     inline const BorderValue& borderAfter() const LIFETIME_BOUND;
     inline const BorderValue& borderStart() const LIFETIME_BOUND;
@@ -142,35 +149,37 @@ public:
     LayoutBoxExtent borderImageOutsets(float deviceScaleFactor) const;
     LayoutBoxExtent maskBorderOutsets(float deviceScaleFactor) const;
     inline bool hasBorderImageOutsets() const;
+    NODELETE Image* contentReplacementImage(const Document&) const; // The image that `content` replaces this element with, if any.
 
     // MARK: - Used Values
 
     WEBCORE_EXPORT float usedLineHeight() const;
     const WTF::String& hyphenString() const LIFETIME_BOUND;
     float usedStrokeWidth(const IntSize& viewportSize) const;
-    WebCore::Color usedStrokeColor() const;
+    WebCore::Color usedStrokeColor(StyleColorOptionsPurpose = StyleColorOptionsPurpose::ComputedStyle) const;
     WebCore::Color usedStrokeColorApplyingColorFilter() const;
     inline PointerEvents usedPointerEvents() const;
     inline UserModify usedUserModify() const;
-    WEBCORE_EXPORT UserSelect LEGACY_NODELETE usedUserSelect() const;
-    Style::Contain usedContain() const;
+    NODELETE WEBCORE_EXPORT UserSelect usedUserSelect() const;
+    NODELETE Style::Contain usedContain() const;
     inline TransformStyle3D usedTransformStyle3D() const;
     WebCore::Color usedScrollbarThumbColor() const;
     WebCore::Color usedScrollbarTrackColor() const;
     WebCore::Color usedAccentColor(OptionSet<StyleColorOptions>) const;
-    BlendMode LEGACY_NODELETE usedBlendMode() const;
+    NODELETE BlendMode usedBlendMode() const;
 
     // MARK: - Used background color
 
     Color usedBackgroundColor() const;
-    WEBCORE_EXPORT WebCore::Color usedBackgroundColorResolvingCurrentColor() const;
+    WEBCORE_EXPORT WebCore::Color usedBackgroundColorResolvingCurrentColor(StyleColorOptionsPurpose = StyleColorOptionsPurpose::ComputedStyle) const;
     WebCore::Color usedBackgroundColorResolvingCurrentColorApplyingColorFilter() const;
-    WebCore::Color visitedDependentUsedBackgroundColor(OptionSet<PaintBehavior> = { }) const;
+    WebCore::Color visitedDependentUsedBackgroundColor(OptionSet<PaintBehavior> = { }, StyleColorOptionsPurpose = StyleColorOptionsPurpose::ComputedStyle) const;
     WEBCORE_EXPORT WebCore::Color visitedDependentUsedBackgroundColorApplyingColorFilter(OptionSet<PaintBehavior> = { }) const;
 
     // MARK: - has*()
 
     inline bool hasBackground() const;
+    inline bool hasBorderShape() const;
     inline bool hasInlineColumnAxis() const;
     inline bool hasMarkers() const;
     inline bool hasMask() const;
@@ -186,6 +195,9 @@ public:
     inline bool hasStaticInlinePosition(bool horizontal) const;
     inline bool hasStaticBlockPosition(bool horizontal) const;
     inline bool hasOutOfFlowPosition() const;
+    inline bool insetsAffectPageLayout() const;
+    inline bool insetsConstrainLogicalWidth() const;
+    inline bool insetsConstrainLogicalHeight() const;
     inline bool hasInFlowPosition() const;
     inline bool hasViewportConstrainedPosition() const;
 
@@ -201,7 +213,7 @@ public:
     inline bool isOverflowVisible() const;
     inline bool isSkippedRootOrSkippedContent() const;
 
-    bool LEGACY_NODELETE isListItemType() const;
+    NODELETE bool isListItemType() const;
 
     inline bool specifiesColumns() const;
 
@@ -226,18 +238,24 @@ public:
     inline bool has3DTransformOperation() const;
 
 private:
-    ComputedStyle(ComputedStyle&, ComputedStyle&&);
+    // Layout::Box stores its style inline and folds it into its CheckedPtr deletion check.
+    friend class Layout::Box;
+    ComputedStyle(ComputedStyle&&);
+
+    explicit ComputedStyle(CreateDefaultStyleTag);
+    ComputedStyle(const ComputedStyle&, CloneTag);
 };
 
 // The outline and column rule widths after the used-value rules: zero for style none (and hidden for
 // column rules), the platform focus ring width for outline-style auto. Unzoomed style values.
 // Code with a renderer reads the resolved values through UsedStyle.
-LineWidth LEGACY_NODELETE effectiveColumnRuleWidth(const ComputedStyle&);
+NODELETE LineWidth effectiveColumnRuleWidth(const ComputedStyle&);
 LineWidth effectiveOutlineWidth(const ComputedStyle&);
 // outline-offset with `inset` resolved against the effective outline width.
 WEBCORE_EXPORT UsedOutlineOffset effectiveOutlineOffset(const ComputedStyle&);
 // How far the outline reaches outside the border box.
 float effectiveOutlineSize(const ComputedStyle&, ZoomFactor, float deviceScaleFactor);
+NODELETE Visibility effectiveVisibility(const ComputedStyle&);
 
 } // namespace Style
 } // namespace WebCore

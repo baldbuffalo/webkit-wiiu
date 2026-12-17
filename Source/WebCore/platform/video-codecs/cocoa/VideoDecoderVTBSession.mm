@@ -30,6 +30,7 @@
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreMedia/CMFormatDescription.h>
+#import <pal/cocoa/SPIConstants.h>
 
 #import "CoreVideoSoftLink.h"
 #import "VideoToolboxSoftLink.h"
@@ -37,9 +38,19 @@
 
 namespace WebCore {
 
-RefPtr<VideoDecoderVTBSession> VideoDecoderVTBSession::create(CMVideoFormatDescriptionRef videoFormatDescription, CFDictionaryRef pixelBufferAttributes)
+NSDictionary *VideoDecoderVTBSession::defaultIOSurfacePixelBufferAttributes()
 {
-    auto videoDecoderSpecification = @{ (__bridge NSString *)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES };
+    return @{
+        (__bridge NSString *)kCVPixelBufferIOSurfaceCoreAnimationCompatibilityKey: (id)kCFBooleanTrue,
+        (__bridge NSString *)PAL::kCVPixelBufferPreferRealTimeCacheModeIfEveryoneDoesKey: (id)kCFBooleanTrue,
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{ /* empty dictionary */ }
+    };
+}
+
+RefPtr<VideoDecoderVTBSession> VideoDecoderVTBSession::create(CMVideoFormatDescriptionRef videoFormatDescription, CFDictionaryRef pixelBufferAttributes, HardwareDecoder hardwareDecoder)
+{
+    auto specificationKey = hardwareDecoder == HardwareDecoder::Required ? kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder : kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder;
+    auto videoDecoderSpecification = @{ (__bridge NSString *)specificationKey: @YES };
 
     VTDecompressionSessionRef decompressionSession = nullptr;
     auto result = VTDecompressionSessionCreate(kCFAllocatorDefault, videoFormatDescription, (__bridge CFDictionaryRef)videoDecoderSpecification, pixelBufferAttributes, nullptr, &decompressionSession);

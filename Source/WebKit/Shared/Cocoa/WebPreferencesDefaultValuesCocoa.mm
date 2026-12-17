@@ -29,20 +29,28 @@
 #if PLATFORM(COCOA)
 
 #import "ImageAnalysisUtilities.h"
+#import "SandboxUtilities.h"
+#import "WebProcess.h"
 #import <Foundation/NSBundle.h>
 #import <pal/spi/cocoa/FeatureFlagsSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cocoa/Entitlements.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#import <wtf/spi/darwin/SandboxSPI.h>
 #import <wtf/text/WTFString.h>
+
+#if PLATFORM(APPLETV)
+#import <pal/system/ios/Device.h>
+#endif
 
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>)
 #import <WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>
 #else
 
 #if HAVE(LIQUID_GLASS)
-static bool LEGACY_NODELETE platformIsLiquidGlassEnabled()
+NODELETE static bool platformIsLiquidGlassEnabled()
 {
     return true;
 }
@@ -52,7 +60,7 @@ namespace WebKit {
 
 #if ENABLE(VIDEO)
 
-bool LEGACY_NODELETE defaultCaptionDisplaySettingsEnabled()
+NODELETE bool defaultCaptionDisplaySettingsEnabled()
 {
     return false;
 }
@@ -61,50 +69,78 @@ bool LEGACY_NODELETE defaultCaptionDisplaySettingsEnabled()
 
 #if PLATFORM(MAC)
 
-bool LEGACY_NODELETE defaultUseAppKitGestures()
-{
-    return false;
-}
-
-bool LEGACY_NODELETE defaultTextInputClientSelectionUpdatesEnabled()
+NODELETE bool defaultTextInputClientSelectionUpdatesEnabled()
 {
     return false;
 }
 
 #endif // PLATFORM(MAC)
 
-#if ENABLE(CONTENT_CHANGE_OBSERVER)
-bool defaultContentChangeObserverEnabled()
-{
-#if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
-    return true;
-#else
-    return false;
-#endif
-}
-#endif
-
 #if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
-bool LEGACY_NODELETE defaultWebContentRestrictionsAskToEnabled()
+NODELETE bool defaultWebContentRestrictionsAskToEnabled()
 {
     return false;
 }
 #endif
 
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+NODELETE bool defaultApplePayDelegatedWebCheckoutEnabled()
+{
+    return false;
 }
+#endif
 
-#endif // namespace WebKit
+} // namespace WebKit
+
+#endif // USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>)
 
 namespace WebKit {
 
+bool defaultCompressionDictionaryEnabled()
+{
+    static SEL sel = NSSelectorFromString(@"_supportsCompressionDictionary");
+    return [NSURLSession.class respondsToSelector:sel];
+}
+
+#if ENABLE(WEB_AUTHN)
+bool uiProcessMayPresentDigitalCredentials()
+{
+    static bool mayPresent = [] {
+        bool inWebProcess = isInWebProcess();
+        auto hasEntitlement = [inWebProcess](ASCIILiteral entitlement) {
+            if (inWebProcess)
+                return WebProcess::singleton().parentProcessHasEntitlement(entitlement);
+            return WTF::processHasEntitlement(entitlement);
+        };
+        if (hasEntitlement("com.apple.developer.web-browser"_s) || hasEntitlement("com.apple.developer.identity-document-services.web-presentment-controller"_s))
+            return true;
+#if PLATFORM(IOS)
+        // Other apps may present requests if the system sandbox lets them reach the presentment service.
+        auto lookUp = static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT);
+        static constexpr auto presentmentService = "com.apple.coreidvd.web-presentment.xpc";
+        if (inWebProcess) {
+            auto uiProcessAuditToken = WebProcess::singleton().parentProcessConnection()->getAuditToken();
+            return uiProcessAuditToken
+                && sandbox_check_by_audit_token(*uiProcessAuditToken, nullptr, SANDBOX_FILTER_NONE)
+                && !sandbox_check_by_audit_token(*uiProcessAuditToken, "mach-lookup", lookUp, presentmentService);
+        }
+        return currentProcessIsSandboxed() && !sandbox_check(getpid(), "mach-lookup", lookUp, presentmentService);
+#else
+        return false;
+#endif
+    }();
+    return mayPresent;
+}
+#endif
+
 #if HAVE(LIQUID_GLASS)
-static std::optional<bool>& LEGACY_NODELETE cachedIsLiqudGlassEnabled()
+NODELETE static std::optional<bool>& cachedIsLiqudGlassEnabled()
 {
     static std::optional<bool> isLiquidGlassEnabled;
     return isLiquidGlassEnabled;
 }
 
-bool LEGACY_NODELETE isLiquidGlassEnabled()
+NODELETE bool isLiquidGlassEnabled()
 {
     if (auto isLiquidGlassEnabled = cachedIsLiqudGlassEnabled())
         return *isLiquidGlassEnabled;
@@ -112,11 +148,22 @@ bool LEGACY_NODELETE isLiquidGlassEnabled()
     return platformIsLiquidGlassEnabled();
 }
 
-void LEGACY_NODELETE setLiquidGlassEnabled(bool isLiquidGlassEnabled)
+NODELETE void setLiquidGlassEnabled(bool isLiquidGlassEnabled)
 {
     cachedIsLiqudGlassEnabled() = isLiquidGlassEnabled;
 }
 #endif // HAVE(LIQUID_GLASS)
+
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
+bool defaultContentChangeObserverEnabled()
+{
+#if (PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)) || HAVE(APPKIT_GESTURES_SUPPORT)
+    return true;
+#else
+    return false;
+#endif
+}
+#endif
 
 #if PLATFORM(MAC)
 bool defaultScrollAnimatorEnabled()
@@ -185,7 +232,7 @@ bool defaultScreenTimeEnabled()
 }
 #endif // ENABLE(SCREEN_TIME)
 
-bool LEGACY_NODELETE defaultContentInsetBackgroundFillEnabled()
+NODELETE bool defaultContentInsetBackgroundFillEnabled()
 {
 #if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
     return isLiquidGlassEnabled();
@@ -195,7 +242,7 @@ bool LEGACY_NODELETE defaultContentInsetBackgroundFillEnabled()
 }
 
 #if HAVE(MATERIAL_HOSTING)
-bool LEGACY_NODELETE defaultHostedBlurMaterialInMediaControlsEnabled()
+NODELETE bool defaultHostedBlurMaterialInMediaControlsEnabled()
 {
     return isLiquidGlassEnabled();
 }
@@ -213,10 +260,12 @@ bool defaultIOSurfaceLosslessCompressionEnabled()
 }
 
 #if ENABLE(UNIFIED_PDF)
-bool LEGACY_NODELETE defaultUnifiedPDFEnabled()
+NODELETE bool defaultUnifiedPDFEnabled()
 {
 #if ENABLE(UNIFIED_PDF_BY_DEFAULT)
     return true;
+#elif PLATFORM(APPLETV)
+    return PAL::deviceClassIsHomeView();
 #else
     return false;
 #endif
@@ -225,7 +274,7 @@ bool LEGACY_NODELETE defaultUnifiedPDFEnabled()
 
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS) && !USE(APPLE_INTERNAL_SDK)
 
-bool LEGACY_NODELETE defaultHorizontalBannerViewOverlaysEnabled()
+NODELETE bool defaultHorizontalBannerViewOverlaysEnabled()
 {
     return false;
 }

@@ -27,6 +27,7 @@
 #include "DocumentTimeline.h"
 
 #include "AnimationEventBase.h"
+#include "AnimationPlaybackEvent.h"
 #include "AnimationTimelinesController.h"
 #include "CSSProperty.h"
 #include "CSSTransition.h"
@@ -184,7 +185,8 @@ bool DocumentTimeline::shouldRunUpdateAnimationsAndSendEventsIgnoringSuspensionS
         }
     }
 #endif
-    return !m_animations.isEmpty() || !m_pendingAnimationEvents.isEmpty() || !m_acceleratedAnimationsPendingRunningStateChange.isEmpty();
+    return !m_animations.isEmpty() || !m_pendingAnimationEvents.isEmpty() || !m_acceleratedAnimationsPendingRunningStateChange.isEmpty()
+        || m_hasPendingTriggeredAnimations;
 }
 
 AnimationTimeline::ShouldUpdateAnimationsAndSendEvents DocumentTimeline::documentWillUpdateAnimationsAndSendEvents()
@@ -202,6 +204,8 @@ AnimationTimeline::ShouldUpdateAnimationsAndSendEvents DocumentTimeline::documen
     // procedure is run and enqueued events are dispatched in the next frame. However, events that are enqueued while
     // this procedure is running should not schedule animation resolution until the event queue has been cleared.
     m_shouldScheduleAnimationResolutionForNewPendingEvents = false;
+
+    m_hasPendingTriggeredAnimations = false;
 
     return AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::Yes;
 }
@@ -244,7 +248,7 @@ bool DocumentTimeline::animationCanBeRemoved(WebAnimation& animation)
         return false;
 
     auto target = keyframeEffect->targetStyleable();
-    if (!target || !target->element.isDescendantOf(*m_document))
+    if (!target || !target->element->isDescendantOf(*m_document))
         return false;
 
 IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
@@ -336,8 +340,9 @@ void DocumentTimeline::removeReplacedAnimations()
     }
 }
 
-void DocumentTimeline::transitionDidComplete(Ref<CSSTransition>&& transition)
+void DocumentTimeline::transitionDidComplete(Ref<CSSTransition>&& transitionMoveIn)
 {
+    Ref transition = WTF::move(transitionMoveIn);
     removeAnimation(transition.get());
     if (RefPtr keyframeEffect = transition->keyframeEffect()) {
         if (auto styleable = keyframeEffect->targetStyleable()) {
@@ -463,19 +468,25 @@ void DocumentTimeline::applyPendingAcceleratedAnimations()
 
 void DocumentTimeline::enqueueAnimationEvent(AnimationEventBase& event)
 {
-    m_pendingAnimationEvents.append(event);
+    // Keep the JS wrapper of the animation, and thus its event listeners, alive until an event targeting it is dispatched.
+    // AnimationTimelinesController holds onto pending events until they are all dispatched, so this also covers garbage
+    // collection triggered by a listener for an earlier event.
+    RefPtr<ActiveDOMObject::PendingActivity<WebAnimation>> animationPendingActivity;
+    if (RefPtr animation = event.animation(); animation && is<AnimationPlaybackEvent>(event))
+        animationPendingActivity = animation->makePendingActivity(*animation);
+    m_pendingAnimationEvents.append({ event, WTF::move(animationPendingActivity) });
     if (m_shouldScheduleAnimationResolutionForNewPendingEvents)
         scheduleAnimationResolution();
 }
 
 bool DocumentTimeline::hasPendingAnimationEventForAnimation(const WebAnimation& animation) const
 {
-    return m_pendingAnimationEvents.containsIf([&](auto& event) {
-        return event->animation() == &animation;
+    return m_pendingAnimationEvents.containsIf([&](auto& pendingEvent) {
+        return pendingEvent.event->animation() == &animation;
     });
 }
 
-AnimationEvents DocumentTimeline::prepareForPendingAnimationEventsDispatch()
+Vector<PendingAnimationEvent> DocumentTimeline::prepareForPendingAnimationEventsDispatch()
 {
     m_shouldScheduleAnimationResolutionForNewPendingEvents = true;
     return std::exchange(m_pendingAnimationEvents, { });
@@ -553,5 +564,14 @@ Ref<AcceleratedTimeline> DocumentTimeline::createAcceleratedRepresentation() con
     return AcceleratedTimeline::create(m_acceleratedTimelineIdentifier, convertedOriginTime);
 }
 #endif
+
+void DocumentTimeline::scheduleUpdateForTriggeredAnimation()
+{
+    if (m_hasPendingTriggeredAnimations)
+        return;
+
+    m_hasPendingTriggeredAnimations = true;
+    scheduleAnimationResolution();
+}
 
 } // namespace WebCore

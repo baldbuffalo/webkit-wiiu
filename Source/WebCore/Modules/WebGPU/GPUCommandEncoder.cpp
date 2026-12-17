@@ -26,11 +26,14 @@
 #include "config.h"
 #include "GPUCommandEncoder.h"
 
+#if ENABLE(WEBGPU)
+
 #include "ExceptionOr.h"
 #include "GPUBuffer.h"
 #include "GPUCommandBuffer.h"
 #include "GPUDevice.h"
 #include "GPUQuerySet.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -44,8 +47,9 @@ static bool isCanvasBacking(const auto& textureOrView)
 static uint8_t canvasColorAttachmentMaskForDescriptor(const GPURenderPassDescriptor& descriptor)
 {
     uint8_t result = 0;
-    for (size_t i = 0; i < descriptor.colorAttachments.size() && i < 8; ++i) {
-        auto& colorAttachment = descriptor.colorAttachments[i];
+    Borrow colorAttachments { descriptor.colorAttachments };
+    for (size_t i = 0; i < colorAttachments->size() && i < 8; ++i) {
+        auto& colorAttachment = colorAttachments[i];
         if (!colorAttachment)
             continue;
         bool rendersDirectlyToCanvas = isCanvasBacking(colorAttachment->view);
@@ -185,7 +189,7 @@ void GPUCommandEncoder::resolveQuerySet(
     protect(backing())->resolveQuerySet(querySet.backing(), firstQuery, queryCount, destination.backing(), destinationOffset);
 }
 
-static WebGPU::CommandBufferDescriptor LEGACY_NODELETE convertToBacking(const std::optional<GPUCommandBufferDescriptor>& commandBufferDescriptor)
+NODELETE static WebGPU::CommandBufferDescriptor convertToBacking(const std::optional<GPUCommandBufferDescriptor>& commandBufferDescriptor)
 {
     if (!commandBufferDescriptor)
         return { };
@@ -213,3 +217,5 @@ void GPUCommandEncoder::setBacking(WebGPU::CommandEncoder& newBacking)
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

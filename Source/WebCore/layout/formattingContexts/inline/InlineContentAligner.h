@@ -30,8 +30,11 @@
 #include <WebCore/InlineLineRun.h>
 #include <WebCore/LayoutUnits.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
+
+class ElementBox;
+class LayoutState;
+class PlacedFloats;
 
 class InlineContentAligner {
 public:
@@ -39,14 +42,15 @@ public:
 
     static InlineLayoutUnit applyRubyAlign(RubyAlign, std::span<LineRun>, InlineLayoutUnit spaceToDistribute);
 
+    static std::optional<LayoutUnit> alignContentOffset(const ElementBox& rootBox, LayoutUnit contentBoxLogicalHeight, LayoutUnit contentLogicalHeight);
+    static void moveContentInBlockDirection(const ElementBox& rootBox, LayoutUnit offset, InlineDisplay::Content&, PlacedFloats&, LayoutState&);
+
     enum class AdjustContentOnlyInsideRubyBase : bool { No, Yes };
     static void adjustRubyBaseContentWithAlignmentOffset(std::span<InlineDisplay::Box>, const HashMap<const Box*, InlineLayoutUnit>& alignmentOffsetList, InlineFormattingContext&);
     static void adjustAnnotationContentWithAlignmentOffset(std::span<InlineDisplay::Box>, InlineLayoutUnit alignmentOffset, InlineFormattingContext&);
 
 private:
-    static InlineLayoutUnit LEGACY_NODELETE applyExpansionOnRange(std::span<LineRun>, const ExpansionInfo&, InlineLayoutUnit spaceToDistribute);
+    NODELETE static InlineLayoutUnit applyExpansionOnRange(std::span<LineRun>, const ExpansionInfo&, InlineLayoutUnit spaceToDistribute);
 };
 
 }
-}
-

@@ -31,12 +31,14 @@
 #include "ContentWorldShared.h"
 #include "LogInitialization.h"
 #include "Logging.h"
+#include "MessageNames.h"
 #include "SandboxInitializationParameters.h"
 #include "StreamClientConnection.h"
 #include "WebPageProxyIdentifier.h"
 #include <WebCore/LogInitialization.h>
 #include <pal/SessionID.h>
 #include <wtf/LogInitialization.h>
+#include <wtf/MemoryPressureHandler.h>
 #include <wtf/SetForScope.h>
 #include <wtf/WTFProcess.h>
 
@@ -44,11 +46,8 @@
 #include <unistd.h>
 #endif
 
-#if OS(LINUX)
-#include <wtf/MemoryPressureHandler.h>
-#if USE(GLIB)
+#if OS(LINUX) && USE(GLIB)
 #include <wtf/glib/Sandbox.h>
-#endif
 #endif
 
 namespace WebKit {
@@ -112,10 +111,16 @@ void AuxiliaryProcess::initialize(AuxiliaryProcessInitializationParameters&& par
     PAL::SessionID::enableGenerationProtection();
     WebPageProxyIdentifier::enableGenerationProtection();
 
+    IPC::setMessageTable(messageTable());
     Ref connection = IPC::Connection::createClientConnection(WTF::move(parameters.connectionIdentifier), connectionReceiveQueueQOS());
     lazyInitialize(m_connection, connection.copyRef());
     initializeConnection(connection.ptr());
     connection->open(*this);
+}
+
+void AuxiliaryProcess::enableIPCSendOnCallingThread()
+{
+    IPC::Connection::enableSendOnCallingThread();
 }
 
 void AuxiliaryProcess::setProcessSuppressionEnabled(bool enabled)
@@ -246,12 +251,20 @@ void AuxiliaryProcess::shutDown()
     terminate();
 }
 
+void AuxiliaryProcess::setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure)
+{
+    if (isUnderMemoryPressure)
+        MemoryPressureHandler::singleton().beginSimulatedMemoryPressure();
+    else
+        MemoryPressureHandler::singleton().endSimulatedMemoryPressure();
+}
+
 void AuxiliaryProcess::applyProcessCreationParameters(AuxiliaryProcessCreationParameters&& parameters)
 {
 #if !LOG_DISABLED || !RELEASE_LOG_DISABLED
-    WTF::logChannels().initializeLogChannelsIfNecessary(parameters.wtfLoggingChannels);
-    WebCore::logChannels().initializeLogChannelsIfNecessary(parameters.webCoreLoggingChannels);
-    WebKit::logChannels().initializeLogChannelsIfNecessary(parameters.webKitLoggingChannels);
+    WTF::logChannels().initializeLogChannelsIfNecessary(parameters.wtfLoggingChannels.impl());
+    WebCore::logChannels().initializeLogChannelsIfNecessary(parameters.webCoreLoggingChannels.impl());
+    WebKit::logChannels().initializeLogChannelsIfNecessary(parameters.webKitLoggingChannels.impl());
 #endif
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     if (parameters.shouldEnableIPCSignposts)
@@ -259,6 +272,8 @@ void AuxiliaryProcess::applyProcessCreationParameters(AuxiliaryProcessCreationPa
     if (parameters.shouldEnableStreamingIPCSignposts)
         IPC::StreamClientConnection::forceEnableSignposts();
 #endif
+    if (parameters.shouldEnableIPCSendOnCallingThread)
+        IPC::Connection::enableSendOnCallingThread();
 }
 
 void AuxiliaryProcess::grantAccessToContainerTempDirectory(const SandboxExtension::Handle& handle)
@@ -285,7 +300,7 @@ void AuxiliaryProcess::initializeSandbox(const AuxiliaryProcessInitializationPar
 
 void AuxiliaryProcess::didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName messageName, const Vector<uint32_t>&)
 {
-    SAFE_WTFLOGALWAYS("Received invalid message: '%s'", description(messageName));
+    SAFE_WTFLOGALWAYS("Received invalid message: '%s' (%u)", description(messageName), static_cast<unsigned>(messageName));
     CRASH();
 }
 

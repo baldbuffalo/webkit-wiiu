@@ -26,12 +26,13 @@
 // https://gpuweb.github.io/gpuweb/#gpu
 
 [
+    Conditional=WEBGPU,
     EnabledBySetting=WebGPUEnabled,
     Exposed=(Window,Worker),
     SecureContext
 ]
 interface GPU {
-    Promise<GPUAdapter?> requestAdapter(optional GPURequestAdapterOptions options = {});
+    [CallWith=RelevantScriptExecutionContext] Promise<GPUAdapter?> requestAdapter(optional GPURequestAdapterOptions options = {});
     GPUTextureFormat getPreferredCanvasFormat();
     [SameObject] readonly attribute WGSLLanguageFeatures wgslLanguageFeatures;
 };

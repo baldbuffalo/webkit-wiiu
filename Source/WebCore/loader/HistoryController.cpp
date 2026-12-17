@@ -52,7 +52,6 @@
 #include "Navigation.h"
 #include "NavigationScheduler.h"
 #include "Page.h"
-#include "ProcessSwapDisposition.h"
 #include "ScrollingCoordinator.h"
 #include "SerializedScriptValue.h"
 #include "Settings.h"
@@ -60,6 +59,7 @@
 #include "ShouldTreatAsContinuingLoad.h"
 #include "VisitedLinkStore.h"
 #include <WebCore/HTTPStatusCodes.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/TextStream.h>
 
@@ -74,7 +74,7 @@ static inline void addVisitedLink(Page& page, const URL& url)
     protect(page.visitedLinkStore())->addVisitedLink(page, computeSharedStringHash(url.string()));
 }
 
-static inline bool LEGACY_NODELETE canRecordHistoryForFrame(const LocalFrame& frame)
+NODELETE static inline bool canRecordHistoryForFrame(const LocalFrame& frame)
 {
     auto* page = frame.page();
     if (!page)
@@ -125,7 +125,7 @@ void HistoryController::saveScrollPositionAndViewStateToItem(HistoryItem* item)
         item->setScrollPosition(frameView->scrollPosition());
 #if PLATFORM(IOS_FAMILY)
         item->setUnobscuredContentRect(frameView->unobscuredContentRect());
-        item->setExposedContentRect(frameView->exposedContentRect());
+        item->setExposedContentRect(frameView->exposedContentRect().raw());
 #endif
     }
 
@@ -435,7 +435,7 @@ void HistoryController::goToItemForNavigationAPI(HistoryItem& targetItem, FrameL
         // all frames have provisional items set before the commit.
         protectedThis->recursiveSetProvisionalItem(targetItem, currentItem.get(), ForNavigationAPI::Yes);
 
-        for (auto& frameToNavigate : framesToNavigate) {
+        for (auto& frameToNavigate : borrow(framesToNavigate)) {
             Ref abortHandler = protect(protect(frameToNavigate.frame->window())->navigation())->registerAbortHandler();
             frameToNavigate.frame->loader().loadItem(frameToNavigate.toItem, frameToNavigate.fromItem.get(), frameLoadType, ShouldTreatAsContinuingLoad::No);
             // If the navigation was aborted (by the JS called preventDefault() on the navigate event), then
@@ -561,7 +561,7 @@ void HistoryController::updateForReloadOrReplace()
 
 void HistoryController::updateForStandardLoad(HistoryUpdateType updateType)
 {
-    LOG(History, "HistoryController %p updateForStandardLoad: Updating History for standard load in frame %p (main frame %d) %s", this, m_frame.ptr(), m_frame->isMainFrame(), m_frame->loader().documentLoader()->url().string().utf8());
+    LOG(History, "HistoryController %p updateForStandardLoad: Updating History for standard load in frame %p (main frame %d) %s", this, m_frame.ptr(), m_frame->isMainFrame(), m_frame->loader().documentLoader()->url());
 
     Ref frameLoader = m_frame->loader();
 
@@ -577,7 +577,9 @@ void HistoryController::updateForStandardLoad(HistoryUpdateType updateType)
                 && m_frame->isMainFrame()
                 && !documentLoader->triggeringAction().processingUserGesture()
                 && !documentLoader->isRequestFromClientOrUserInput()) {
-                if (RefPtr document = m_frame->document(); document && !document->hasRecentUserInteractionForNavigationFromJS())
+                RefPtr document = m_frame->document();
+                RefPtr window = document ? document->window() : nullptr;
+                if (document && !document->hasRecentUserInteractionForNavigationFromJS() && !(window && window->hasStickyActivation()))
                     wasCreatedByJSWithoutUserInteraction = WasCreatedByJSWithoutUserInteraction::Yes;
             }
 #endif
@@ -837,8 +839,11 @@ bool HistoryController::currentItemShouldBeReplaced() const
     //  "If the browsing context's session history contains only one Document,
     //   and that was the about:blank Document created when the browsing context
     //   was created, then the navigation must be done with replacement enabled."
+    if (auto* documentLoader = m_frame->loader().documentLoader(); !documentLoader || documentLoader->isInitialAboutBlank() != IsInitialAboutBlank::Yes)
+        return false;
+
     RefPtr currentItem = m_currentItem;
-    return currentItem && !m_previousItem && equalIgnoringASCIICase(currentItem->urlString(), aboutBlankURL().string());
+    return currentItem && !m_previousItem && equalIgnoringASCIICase(currentItem->urlString().impl(), aboutBlankURL().string());
 }
 
 void HistoryController::clearPreviousItem()
@@ -951,8 +956,14 @@ Ref<HistoryItem> HistoryController::createItemTree(HistoryItemClient& client, Lo
             item->setDocumentSequenceNumber(previousItem->documentSequenceNumber());
         }
 
-        for (RefPtr child = m_frame->tree().firstLocalDescendant(); child; child = child->tree().nextLocalSibling())
-            item->addChildItem(child->loader().history().createItemTree(client, targetFrame, clipAtTarget, itemID));
+        Ref frame = m_frame;
+        for (RefPtr child = frame->tree().firstChild(); child;) {
+            if (RefPtr localChild = dynamicDowncast<LocalFrame>(*child)) {
+                item->addChildItem(localChild->loader().history().createItemTree(client, targetFrame, clipAtTarget, itemID));
+                child = child->tree().traverseNextSkippingChildren(frame.ptr());
+            } else
+                child = child->tree().traverseNext(frame.ptr());
+        }
     }
 
     // FIXME: Eliminate the isTargetItem flag in favor of itemSequenceNumber.
@@ -1107,7 +1118,7 @@ void HistoryController::pushState(RefPtr<SerializedScriptValue>&& stateObject, c
     currentItem->setURLString(urlString);
     currentItem->setShouldRestoreScrollPosition(shouldRestoreScrollPosition);
 
-    LOG(History, "HistoryController %p pushState: Adding top item %p, setting url of current item %p to %s, scrollRestoration is %s", this, topItem.ptr(), m_currentItem.get(), urlString.utf8(), topItem->shouldRestoreScrollPosition() ? "auto" : "manual");
+    LOG(History, "HistoryController %p pushState: Adding top item %p, setting url of current item %p to %s, scrollRestoration is %s", this, topItem.ptr(), m_currentItem.get(), urlString, topItem->shouldRestoreScrollPosition() ? "auto" : "manual");
 
     protect(protect(m_frame)->navigationScheduler())->adjustPendingHistoryNavigationForNewBackForwardEntry();
     protect(page->backForward())->addItem(WTF::move(topItem));
@@ -1118,7 +1129,7 @@ void HistoryController::pushState(RefPtr<SerializedScriptValue>&& stateObject, c
     if (!canRecordHistoryForFrame(frame))
         return;
 
-    addVisitedLink(*page, URL({ }, urlString));
+    addVisitedLink(*page, URL({ }, urlString.impl()));
     protect(frame->loader().client())->updateGlobalHistory();
 }
 
@@ -1128,7 +1139,7 @@ void HistoryController::updateBackForwardListForReplaceState(RefPtr<SerializedSc
     if (!currentItem)
         return;
 
-    LOG(History, "HistoryController %p updateBackForwardListForReplaceState: Setting url of current item %p to %s scrollRestoration %s", this, currentItem.get(), urlString.utf8(), currentItem->shouldRestoreScrollPosition() ? "auto" : "manual");
+    LOG(History, "HistoryController %p updateBackForwardListForReplaceState: Setting url of current item %p to %s scrollRestoration %s", this, currentItem.get(), urlString, currentItem->shouldRestoreScrollPosition() ? "auto" : "manual");
 
     if (!urlString.isEmpty())
         currentItem->setURLString(urlString);
@@ -1160,7 +1171,7 @@ void HistoryController::replaceState(RefPtr<SerializedScriptValue>&& stateObject
     if (!canRecordHistoryForFrame(frame))
         return;
 
-    addVisitedLink(*page, URL({ }, urlString));
+    addVisitedLink(*page, URL({ }, urlString.impl()));
     protect(frame->loader().client())->updateGlobalHistory();
 }
 

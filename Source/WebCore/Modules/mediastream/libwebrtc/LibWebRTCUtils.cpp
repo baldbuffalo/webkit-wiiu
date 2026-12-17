@@ -34,6 +34,7 @@
 #include "RTCIceCandidate.h"
 #include "RTCPeerConnection.h"
 #include "RTCRtpSendParameters.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/WTFString.h>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -92,7 +93,7 @@ RTCPriorityType toRTCPriorityType(webrtc::Priority priority)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static inline double LEGACY_NODELETE toWebRTCBitRatePriority(RTCPriorityType priority)
+NODELETE static inline double toWebRTCBitRatePriority(RTCPriorityType priority)
 {
     switch (priority) {
     case RTCPriorityType::VeryLow:
@@ -108,7 +109,7 @@ static inline double LEGACY_NODELETE toWebRTCBitRatePriority(RTCPriorityType pri
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static inline RTCPriorityType LEGACY_NODELETE fromWebRTCBitRatePriority(double priority)
+NODELETE static inline RTCPriorityType fromWebRTCBitRatePriority(double priority)
 {
     if (priority < 0.7)
         return RTCPriorityType::VeryLow;
@@ -169,6 +170,8 @@ static inline RTCRtpEncodingParameters toRTCEncodingParameters(const webrtc::Rtp
         parameters.rid = fromStdString(rtcParameters.rid);
     if (rtcParameters.scale_resolution_down_by && !isAudio)
         parameters.scaleResolutionDownBy = *rtcParameters.scale_resolution_down_by;
+    if (rtcParameters.scalability_mode && !isAudio)
+        parameters.scalabilityMode = fromStdString(*rtcParameters.scalability_mode);
 
     parameters.priority = fromWebRTCBitRatePriority(rtcParameters.bitrate_priority);
     parameters.networkPriority = toRTCPriorityType(rtcParameters.network_priority);
@@ -183,7 +186,7 @@ static inline webrtc::RtpCodec fromRTCRtpCodec(const RTCRtpCodec& codec, webrtc:
         return { };
 
     webrtc::RtpCodec rtcCodec;
-    rtcCodec.name = StringView(codec.mimeType).substring(6).utf8().toStdString();
+    rtcCodec.name = makeUTF8CString(StringView(codec.mimeType).substring(6)).toStdString();
     rtcCodec.kind = type;
     if (codec.clockRate)
         rtcCodec.clock_rate = static_cast<int>(codec.clockRate);
@@ -193,12 +196,25 @@ static inline webrtc::RtpCodec fromRTCRtpCodec(const RTCRtpCodec& codec, webrtc:
     for (auto parameter : StringView(codec.sdpFmtpLine).split(';')) {
         auto position = parameter.find('=');
         if (position != notFound)
-            rtcCodec.parameters.emplace(parameter.left(position).utf8().toStdString(), parameter.substring(position + 1).utf8().toStdString());
+            rtcCodec.parameters.emplace(makeUTF8CString(parameter.left(position)).toStdString(), makeUTF8CString(parameter.substring(position + 1)).toStdString());
         else
-            rtcCodec.parameters.emplace("", parameter.utf8().toStdString());
+            rtcCodec.parameters.emplace("", makeUTF8CString(parameter).toStdString());
     }
 
     return rtcCodec;
+}
+
+static void updateMutableRTCEncodingParameters(const RTCRtpEncodingParameters& parameters, webrtc::RtpEncodingParameters& rtcParameters, webrtc::MediaType type)
+{
+    rtcParameters.active = parameters.active;
+    rtcParameters.codec = parameters.codec ? std::optional { fromRTCRtpCodec(*parameters.codec, type) } : std::nullopt;
+    rtcParameters.max_bitrate_bps = parameters.maxBitrate;
+    rtcParameters.max_framerate = parameters.maxFramerate;
+    rtcParameters.scale_resolution_down_by = parameters.scaleResolutionDownBy;
+    rtcParameters.scalability_mode = !parameters.scalabilityMode.isNull() ? std::optional { makeUTF8CString(parameters.scalabilityMode).toStdString() } : std::nullopt;
+    rtcParameters.bitrate_priority = toWebRTCBitRatePriority(parameters.priority);
+    if (parameters.networkPriority)
+        rtcParameters.network_priority = fromRTCPriorityType(*parameters.networkPriority);
 }
 
 static inline webrtc::RtpEncodingParameters fromRTCEncodingParameters(const RTCRtpEncodingParameters& parameters, webrtc::MediaType type)
@@ -207,21 +223,9 @@ static inline webrtc::RtpEncodingParameters fromRTCEncodingParameters(const RTCR
 
     if (parameters.ssrc)
         rtcParameters.ssrc = parameters.ssrc;
+    rtcParameters.rid = makeUTF8CString(parameters.rid).toStdString();
 
-    rtcParameters.active = parameters.active;
-    if (parameters.codec)
-        rtcParameters.codec = fromRTCRtpCodec(*parameters.codec, type);
-    if (parameters.maxBitrate)
-        rtcParameters.max_bitrate_bps = parameters.maxBitrate;
-    if (parameters.maxFramerate)
-        rtcParameters.max_framerate = parameters.maxFramerate;
-    rtcParameters.rid = parameters.rid.utf8().toStdString();
-    if (parameters.scaleResolutionDownBy)
-        rtcParameters.scale_resolution_down_by = parameters.scaleResolutionDownBy;
-
-    rtcParameters.bitrate_priority = toWebRTCBitRatePriority(parameters.priority);
-    if (parameters.networkPriority)
-        rtcParameters.network_priority = fromRTCPriorityType(*parameters.networkPriority);
+    updateMutableRTCEncodingParameters(parameters, rtcParameters, type);
     return rtcParameters;
 }
 
@@ -240,7 +244,7 @@ static inline webrtc::RtpExtension fromRTCHeaderExtensionParameters(const RTCRtp
 {
     webrtc::RtpExtension rtcParameters;
 
-    rtcParameters.uri = parameters.uri.utf8().toStdString();
+    rtcParameters.uri = makeUTF8CString(parameters.uri).toStdString();
     rtcParameters.id = webrtc::RtpHeaderExtensionId { parameters.id };
     rtcParameters.encrypt = parameters.encrypted;
 
@@ -298,7 +302,7 @@ RTCRtpSendParameters toRTCRtpSendParameters(const webrtc::RtpParameters& rtcPara
 
 void updateRTCRtpSendParameters(const RTCRtpSendParameters& parameters, webrtc::RtpParameters& rtcParameters, webrtc::MediaType mediaType)
 {
-    rtcParameters.transaction_id = parameters.transactionId.utf8().toStdString();
+    rtcParameters.transaction_id = makeUTF8CString(parameters.transactionId).toStdString();
 
     if (parameters.encodings.size() != rtcParameters.encodings.size()) {
         // If encodings size is different, setting parameters will fail. Let's make it so.
@@ -306,32 +310,11 @@ void updateRTCRtpSendParameters(const RTCRtpSendParameters& parameters, webrtc::
         return;
     }
 
-    // We copy all current encodings parameters and only update parameters that can actually be usefully updated.
-    for (size_t i = 0; i < parameters.encodings.size(); ++i) {
-        rtcParameters.encodings[i].active = parameters.encodings[i].active;
-        if (parameters.encodings[i].maxBitrate)
-            rtcParameters.encodings[i].max_bitrate_bps = *parameters.encodings[i].maxBitrate;
-        else
-            rtcParameters.encodings[i].max_bitrate_bps = std::nullopt;
-        if (parameters.encodings[i].maxFramerate)
-            rtcParameters.encodings[i].max_framerate = *parameters.encodings[i].maxFramerate;
-        else
-            rtcParameters.encodings[i].max_framerate = std::nullopt;
-        if (parameters.encodings[i].scaleResolutionDownBy)
-            rtcParameters.encodings[i].scale_resolution_down_by = *parameters.encodings[i].scaleResolutionDownBy;
-        else
-            rtcParameters.encodings[i].scale_resolution_down_by = std::nullopt;
-        rtcParameters.encodings[i].bitrate_priority = toWebRTCBitRatePriority(parameters.encodings[i].priority);
-        if (parameters.encodings[i].networkPriority)
-            rtcParameters.encodings[i].network_priority = fromRTCPriorityType(*parameters.encodings[i].networkPriority);
-        if (parameters.encodings[i].codec)
-            rtcParameters.encodings[i].codec = fromRTCRtpCodec(*parameters.encodings[i].codec, mediaType);
-        else
-            rtcParameters.encodings[i].codec = { };
-    }
+    for (size_t i = 0; i < parameters.encodings.size(); ++i)
+        updateMutableRTCEncodingParameters(borrow(parameters.encodings)[i], rtcParameters.encodings[i], mediaType);
 
     rtcParameters.header_extensions.clear();
-    for (auto& extension : parameters.headerExtensions)
+    for (auto& extension : borrow(parameters.headerExtensions))
         rtcParameters.header_extensions.push_back(fromRTCHeaderExtensionParameters(extension));
     // Codecs parameters are readonly
 
@@ -354,7 +337,7 @@ void updateRTCRtpSendParameters(const RTCRtpSendParameters& parameters, webrtc::
     if (parameters.rtcp.reducedSize)
         rtcParameters.rtcp.reduced_size = *parameters.rtcp.reducedSize;
     if (!parameters.rtcp.cname.isNull())
-        rtcParameters.rtcp.cname = parameters.rtcp.cname.utf8().toStdString();
+        rtcParameters.rtcp.cname = makeUTF8CString(parameters.rtcp.cname).toStdString();
 }
 
 RTCRtpTransceiverDirection toRTCRtpTransceiverDirection(webrtc::RtpTransceiverDirection rtcDirection)
@@ -397,14 +380,14 @@ webrtc::RtpTransceiverInit fromRtpTransceiverInit(const RTCRtpTransceiverInit& i
 {
     webrtc::RtpTransceiverInit rtcInit;
     rtcInit.direction = fromRTCRtpTransceiverDirection(init.direction);
-    for (auto& stream : init.streams)
-        rtcInit.stream_ids.push_back(stream->id().utf8().toStdString());
+    for (auto& stream : borrow(init.streams))
+        rtcInit.stream_ids.push_back(makeUTF8CString(stream->id()).toStdString());
 
     if (type == webrtc::MediaType::AUDIO) {
         if (!init.sendEncodings.isEmpty())
-            rtcInit.send_encodings.push_back(fromRTCEncodingParameters(init.sendEncodings[0], type));
+            rtcInit.send_encodings.push_back(fromRTCEncodingParameters(borrow(init.sendEncodings)[0], type));
     } else {
-        for (auto& encoding : init.sendEncodings)
+        for (auto& encoding : borrow(init.sendEncodings))
             rtcInit.send_encodings.push_back(fromRTCEncodingParameters(encoding, type));
     }
     return rtcInit;
@@ -437,7 +420,7 @@ Exception toException(const webrtc::RTCError& error)
     return Exception { toExceptionCode(error.type()), String::fromLatin1(error.message()) };
 }
 
-static inline RTCIceComponent LEGACY_NODELETE toRTCIceComponent(int component)
+NODELETE static inline RTCIceComponent toRTCIceComponent(int component)
 {
     return component == webrtc::ICE_CANDIDATE_COMPONENT_RTP ? RTCIceComponent::Rtp : RTCIceComponent::Rtcp;
 }

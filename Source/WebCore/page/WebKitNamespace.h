@@ -28,9 +28,11 @@
 #if ENABLE(USER_MESSAGE_HANDLERS)
 
 #include "LocalDOMWindowProperty.h"
+#include <JavaScriptCore/ArrayBuffer.h>
 #include <JavaScriptCore/Strong.h>
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
+#include <wtf/Vector.h>
 
 namespace JSC {
 class JSGlobalObject;
@@ -57,7 +59,7 @@ public:
     virtual ~WebKitNamespace();
 
     UserMessageHandlersNamespace* messageHandlers();
-    WebKitBufferNamespace& LEGACY_NODELETE buffers();
+    NODELETE WebKitBufferNamespace& buffers();
     JSC::JSValue evaluateScript(JSC::JSGlobalObject&, const String& source, const String& url);
     Ref<WebKitJSHandle> createJSHandle(JSC::Strong<JSC::JSObject>);
 
@@ -65,6 +67,16 @@ public:
         bool deep { false };
     };
     ExceptionOr<Ref<WebKitNodeSnapshot>> createNodeSnapshot(Node&, NodeSnapshotInit&&);
+
+    struct ResolvedFont {
+        String familyName;
+        String postScriptName;
+        bool isWebFont { false };
+        bool isSystemFont { false };
+        RefPtr<JSC::ArrayBuffer> data;
+        String sourceURL;
+    };
+    Vector<ResolvedFont> resolvedFontsForNode(Node&);
 
 private:
     explicit WebKitNamespace(LocalDOMWindow&, UserContentProvider&);

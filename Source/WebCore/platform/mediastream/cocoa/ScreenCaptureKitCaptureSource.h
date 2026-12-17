@@ -39,12 +39,10 @@
 
 OBJC_CLASS NSDictionary;
 OBJC_CLASS NSError;
-OBJC_CLASS SCDisplay;
 OBJC_CLASS SCShareableContent;
 OBJC_CLASS SCStream;
 OBJC_CLASS SCContentFilter;
 OBJC_CLASS SCStreamConfiguration;
-OBJC_CLASS SCWindow;
 OBJC_CLASS WebCoreScreenCaptureKitHelper;
 using CMSampleBufferRef = struct opaqueCMSampleBuffer*;
 
@@ -59,9 +57,7 @@ class ScreenCaptureKitCaptureSource final
     WTF_MAKE_TZONE_ALLOCATED(ScreenCaptureKitCaptureSource);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ScreenCaptureKitCaptureSource);
 public:
-    static std::expected<uint32_t, CaptureSourceError> computeDeviceID(const CaptureDevice&);
-
-    ScreenCaptureKitCaptureSource(CapturerObserver&, const CaptureDevice&, uint32_t);
+    ScreenCaptureKitCaptureSource(CapturerObserver&, const CaptureDevice&, UniqueRef<ScreenCaptureKitSelection>&&);
     virtual ~ScreenCaptureKitCaptureSource();
 
     WEBCORE_EXPORT static bool isAvailable();
@@ -81,10 +77,6 @@ public:
     void decrementCheckedPtrCount() const final { CanMakeCheckedPtr::decrementCheckedPtrCount(); }
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
-#if HAVE(WINDOW_CAPTURE)
-    using Content = Variant<RetainPtr<SCWindow>, RetainPtr<SCDisplay>>;
-#endif
-
 private:
     // DisplayCaptureSourceCocoa::Capturer
     bool start() final;
@@ -92,7 +84,6 @@ private:
     void end() final;
     DisplayCaptureSourceCocoa::DisplayFrameType generateFrame() final;
     CaptureDevice::DeviceType deviceType() const final;
-    DisplaySurfaceType surfaceType() const final;
     void commitConfiguration(const RealtimeMediaSourceSettings&) final;
     IntSize intrinsicSize() const final;
     void whenReady(CompletionHandler<void(CaptureSourceError&&)>&&) final;
@@ -118,28 +109,22 @@ private:
 
     void clearSharingSession();
 
-#if HAVE(WINDOW_CAPTURE)
-    std::optional<Content> m_content;
-#endif
     const RetainPtr<WebCoreScreenCaptureKitHelper> m_captureHelper;
-    RetainPtr<SCContentFilter> m_contentFilter;
+    const UniqueRef<ScreenCaptureKitSelection> m_contentSelection;
     RetainPtr<CMSampleBufferRef> m_currentFrame;
     RefPtr<ScreenCaptureSessionSource> m_sessionSource;
     RetainPtr<SCStreamConfiguration> m_streamConfiguration;
     OSObjectPtr<dispatch_queue_t> m_captureQueue;
     CaptureDevice m_captureDevice;
-    uint32_t m_deviceID { 0 };
-    mutable std::optional<IntSize> m_intrinsicSize;
     const std::unique_ptr<ImageTransferSessionVT> m_transferSession;
 
     FloatSize m_contentSize;
-    uint32_t m_width { 0 };
-    uint32_t m_height { 0 };
     float m_frameRate { 0 };
     bool m_isRunning { false };
     bool m_isVideoEffectEnabled { false };
     bool m_didReceiveVideoFrame { false };
     bool m_isPrewarming { false };
+    bool m_isContentSizeKnown { false };
     CompletionHandler<void(CaptureSourceError&&)> m_whenReadyCallback;
 };
 

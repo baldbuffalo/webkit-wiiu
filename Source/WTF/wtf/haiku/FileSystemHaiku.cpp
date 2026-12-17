@@ -32,17 +32,14 @@
 #include <FindDirectory.h>
 #include <Path.h>
 
-namespace WTF {
-
-namespace FileSystemImpl {
+namespace WTF::FileSystemImpl {
 
 
-String localUserSpecificStorageDirectory()
+RefPtr<StringImpl> localUserSpecificStorageDirectory()
 {
     BPath path;
     find_directory(B_USER_SETTINGS_DIRECTORY, &path);
-    return String::fromUTF8(path.Path());
+    return StringImpl::fromUTF8(path.Path());
 }
 
-} // namespace FileSystemImpl
-} // namespace WTF
+} // namespace WTF::FileSystemImpl

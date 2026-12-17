@@ -182,11 +182,10 @@ HostWindow* FrameView::hostWindow() const
 void FrameView::scrollbarStyleChanged(ScrollbarStyle newStyle, bool forceUpdate)
 {
     Ref frame = this->frame();
-    if (!frame->isMainFrame())
-        return;
-
-    if (RefPtr page = frame->page())
-        page->chrome().client().recommendedScrollbarStyleDidChange(newStyle);
+    if (frame->isMainFrame()) {
+        if (RefPtr page = frame->page())
+            page->chrome().client().recommendedScrollbarStyleDidChange(newStyle);
+    }
 
     ScrollView::scrollbarStyleChanged(newStyle, forceUpdate);
 }
@@ -324,6 +323,29 @@ FloatRect FrameView::absoluteToLayoutViewportRect(FloatRect rect) const
     rect.scale(1 / frame->frameScaleFactor());
     rect.moveBy(-layoutViewportRect().location());
     return rect;
+}
+
+LayoutRect FrameView::layoutViewportRectIncludingObscuredInsets() const
+{
+    auto layoutViewportRect = this->layoutViewportRect();
+    if (!frame().isMainFrame())
+        return layoutViewportRect;
+
+    FloatBoxExtent insets;
+    if (auto* page = frame().page()) {
+#if PLATFORM(IOS_FAMILY)
+        insets = page->obscuredInsets();
+#else
+        insets = page->obscuredContentInsets();
+#endif
+    }
+    layoutViewportRect.expand({
+        LayoutUnit::fromFloatRound(insets.top()),
+        LayoutUnit::fromFloatRound(insets.right()),
+        LayoutUnit::fromFloatRound(insets.bottom()),
+        LayoutUnit::fromFloatRound(insets.left()),
+    });
+    return layoutViewportRect;
 }
 
 // MARK: -

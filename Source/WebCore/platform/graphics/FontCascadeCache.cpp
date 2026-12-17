@@ -30,45 +30,83 @@
 #include "config.h"
 #include "FontCascadeCache.h"
 
-#include "CSSFontSelector.h"
 #include "FontCache.h"
 #include "FontCascadeDescription.h"
+#include "FontSelector.h"
 #include "TextShapingResultAndDisplayList.h"
+#include "ThreadGlobalData.h"
+#include <wtf/Borrow.h>
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
 
-WTF_MAKE_TZONE_ALLOCATED_IMPL(FontDescriptionKeyRareData);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FontCascadeCache);
 
-FontFamilyName::FontFamilyName() = default;
-
-FontFamilyName::FontFamilyName(const AtomString& name)
-    : m_name { name }
+FontCascadeCache::FontCascadeCache()
+    : m_fontCache(FontCache::forCurrentThread())
 {
+    m_fontCache->addObserver(*this);
 }
 
-const AtomString& FontFamilyName::string() const
+FontCascadeCache::~FontCascadeCache()
 {
-    return m_name;
-}
-
-void add(Hasher& hasher, const FontFamilyName& name)
-{
-    // FIXME: Would be better to hash the characters in the name instead of hashing a hash.
-    if (!name.string().isNull())
-        add(hasher, FontCascadeDescription::familyNameHash(name.string()));
-}
-
-bool operator==(const FontFamilyName& a, const FontFamilyName& b)
-{
-    return (a.string().isNull() || b.string().isNull()) ? a.string() == b.string() : FontCascadeDescription::familyNamesAreEqual(a.string(), b.string());
+    m_fontCache->removeObserver(*this);
 }
 
 FontCascadeCache& FontCascadeCache::forCurrentThread()
 {
-    return FontCache::forCurrentThread().fontCascadeCache();
+    return threadGlobalDataSingleton().fontCascadeCache();
+}
+
+FontCascadeCache* FontCascadeCache::forCurrentThreadIfNotDestroyed()
+{
+    return threadGlobalDataSingleton().fontCascadeCacheIfNotDestroyed();
+}
+
+void FontCascadeCache::addFontSelector(FontSelector& fontSelector)
+{
+    ASSERT(!m_fontSelectors.contains(fontSelector));
+    m_fontSelectors.add(fontSelector);
+}
+
+void FontCascadeCache::removeFontSelector(FontSelector& fontSelector)
+{
+    ASSERT(m_fontSelectors.contains(fontSelector));
+    m_fontSelectors.remove(fontSelector);
+}
+
+void FontCascadeCache::willInvalidateFontCache()
+{
+    invalidate();
+}
+
+void FontCascadeCache::fontCacheInvalidated()
+{
+    for (Ref fontSelector : copyToVectorOf<Ref<FontSelector>>(m_fontSelectors))
+        fontSelector->fontCacheInvalidated();
+}
+
+void FontCascadeCache::willPurgeInactiveFontData()
+{
+    pruneUnreferencedEntries();
+    pruneSystemFallbackFonts();
+    clearShapedTextCaches();
+}
+
+void FontCascadeCache::releaseNoncriticalMemory()
+{
+    clearMeasurementCaches();
+    for (auto& entry : borrow(m_entries).values()) {
+        Ref { entry->fonts }->forEachRealizedFont([](const Font& font) {
+            font.platformData().releaseNoncriticalMemory();
+        });
+    }
+}
+
+void FontCascadeCache::releaseCriticalMemory()
+{
+    clearShapedTextCaches();
 }
 
 void FontCascadeCache::invalidate()
@@ -78,14 +116,18 @@ void FontCascadeCache::invalidate()
 
 void FontCascadeCache::clearMeasurementCaches()
 {
-    for (auto& value : m_entries.values())
+    for (auto& value : borrow(m_entries).values()) {
         value->fonts.get().glyphGeometryCache().clear();
+        value->fonts.get().characterAdvancesCache().clear();
+    }
 }
 
 void FontCascadeCache::clearShapedTextCaches()
 {
-    for (auto& value : m_entries.values())
+    for (auto& value : borrow(m_entries).values()) {
         value->fonts.get().shapedTextCache().clear();
+        value->fonts.get().characterAdvancesCache().clear();
+    }
 }
 
 void FontCascadeCache::pruneUnreferencedEntries()
@@ -97,7 +139,7 @@ void FontCascadeCache::pruneUnreferencedEntries()
 
 void FontCascadeCache::pruneSystemFallbackFonts()
 {
-    for (auto& entry : m_entries.values())
+    for (auto& entry : borrow(m_entries).values())
         Ref { entry->fonts }->pruneSystemFallbacks();
 }
 
@@ -127,8 +169,7 @@ Ref<FontCascadeFonts> FontCascadeCache::retrieveOrAddCachedFonts(const FontCasca
     newEntry = makeUnique<FontCascadeCacheEntry>(FontCascadeCacheEntry { WTF::move(key), FontCascadeFonts::create() });
     Ref<FontCascadeFonts> fonts = newEntry->fonts.get();
 
-
-#if !PLATFORM(IOS_FAMILY)
+#if !ENABLE(SMALL_FONT_CASCADE_CACHE)
     static constexpr unsigned unreferencedPruneInterval = 1000;
     static constexpr int maximumEntries = 5000;
 #else

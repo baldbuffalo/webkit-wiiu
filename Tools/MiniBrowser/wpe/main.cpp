@@ -86,6 +86,7 @@ static gboolean useLegacyAPI;
 #endif
 static const char* defaultWindowTitle = "WPEWebKit MiniBrowser";
 #endif
+static WebKitGlobalPrivacyControlPolicy gpcPolicy = WEBKIT_GLOBAL_PRIVACY_CONTROL_POLICY_UNSET;
 
 static gboolean parseWindowSize(const char*, const char* value, gpointer, GError** error)
 {
@@ -120,6 +121,21 @@ static gboolean parseWindowSize(const char*, const char* value, gpointer, GError
     return TRUE;
 }
 
+static gboolean parseGPCPolicy(const char*, const char* value, gpointer, GError** error)
+{
+    if (!value)
+        value = "";
+
+    g_autoptr(GEnumClass) enumClass = static_cast<GEnumClass*>(g_type_class_ref(WEBKIT_TYPE_GLOBAL_PRIVACY_CONTROL_POLICY));
+    if (auto* enumValue = g_enum_get_value_by_nick(enumClass, value)) {
+        gpcPolicy = static_cast<WebKitGlobalPrivacyControlPolicy>(enumValue->value);
+        return TRUE;
+    }
+
+    g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_FAILED, "Invalid Global Privacy Control policy: '%s'", value);
+    return FALSE;
+}
+
 static const GOptionEntry commandLineOptions[] =
 {
     { "headless", 'h', 0, G_OPTION_ARG_NONE, &headlessMode, "Run in headless mode", nullptr },
@@ -129,6 +145,7 @@ static const GOptionEntry commandLineOptions[] =
     { "automation", 0, 0, G_OPTION_ARG_NONE, &automationMode, "Run in automation mode", nullptr },
     { "cookies-file", 'c', 0, G_OPTION_ARG_FILENAME, &cookiesFile, "Persistent cookie storage database file", "FILE" },
     { "cookies-policy", 0, 0, G_OPTION_ARG_STRING, &cookiesPolicy, "Cookies accept policy (always, never, no-third-party). Default: no-third-party", "POLICY" },
+    { "gpc-policy", 0, 0, G_OPTION_ARG_CALLBACK, reinterpret_cast<gpointer>(parseGPCPolicy), "Global Privacy Control policy (unset, enabled, disabled). Default: unset", "POLICY" },
     { "proxy", 0, 0, G_OPTION_ARG_STRING, &proxy, "Set proxy", "PROXY" },
     { "ignore-host", 0, 0, G_OPTION_ARG_STRING_ARRAY, &ignoreHosts, "Set proxy ignore hosts", "HOSTS" },
     { "ignore-tls-errors", 0, 0, G_OPTION_ARG_NONE, &ignoreTLSErrors, "Ignore TLS errors", nullptr },
@@ -313,6 +330,28 @@ static gboolean decidePermissionRequest(WebKitWebView *, WebKitPermissionRequest
     return TRUE;
 }
 
+static void webProcessTerminated(WebKitWebView* webView, WebKitWebProcessTerminationReason reason, gpointer)
+{
+    const char* message;
+    switch (reason) {
+    case WEBKIT_WEB_PROCESS_CRASHED:
+        g_warning("WebProcess CRASHED");
+        message = "The web process crashed";
+        break;
+    case WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT:
+        g_warning("WebProcess exceeded memory limit");
+        message = "The web process exceeded the memory limit";
+        break;
+    default:
+        return;
+    }
+
+    const char* uri = webkit_web_view_get_uri(webView);
+    g_autofree char* escapedURI = g_markup_escape_text(uri ? uri : "", -1);
+    g_autofree char* html = g_strdup_printf("<html><head><title>%s</title></head><body><h1>%s</h1><p>%s</p></body></html>", message, message, escapedURI);
+    webkit_web_view_load_alternate_html(webView, html, uri, nullptr);
+}
+
 #if defined(USE_LIBWPE) && USE_LIBWPE
 static std::unique_ptr<WPEToolingBackends::ViewBackend> createViewBackend(uint32_t width, uint32_t height)
 {
@@ -350,6 +389,7 @@ static void webViewClose(WebKitWebView* webView, gpointer user_data)
 static WebKitWebView* createWebView(WebKitWebView* webView, WebKitNavigationAction*, gpointer user_data)
 {
 #if defined(USE_LIBWPE) && USE_LIBWPE
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     auto backend = createViewBackend(defaultWindowWidthLegacyAPI, defaultWindowHeightLegacyAPI);
     WebKitWebViewBackend* viewBackend = nullptr;
     if (backend) {
@@ -362,6 +402,7 @@ static WebKitWebView* createWebView(WebKitWebView* webView, WebKitNavigationActi
                 delete static_cast<WPEToolingBackends::ViewBackend*>(data);
             }, backend.release());
     }
+    ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
     auto* newWebView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -383,6 +424,7 @@ static WebKitWebView* createWebView(WebKitWebView* webView, WebKitNavigationActi
 
     g_signal_connect(newWebView, "create", G_CALLBACK(createWebView), user_data);
     g_signal_connect(newWebView, "close", G_CALLBACK(webViewClose), user_data);
+    g_signal_connect(newWebView, "web-process-terminated", G_CALLBACK(webProcessTerminated), nullptr);
 
     g_hash_table_add(openViews, newWebView);
 
@@ -426,6 +468,7 @@ static WebKitWebView* createWebViewForAutomationCallback(WebKitAutomationSession
     auto* application = g_application_get_default();
     g_signal_connect(newWebView, "create", G_CALLBACK(createWebView), application);
     g_signal_connect(newWebView, "close", G_CALLBACK(webViewClose), application);
+    g_signal_connect(newWebView, "web-process-terminated", G_CALLBACK(webProcessTerminated), nullptr);
     webkit_web_view_load_uri(newWebView, "about:blank");
 
     g_hash_table_add(openViews, newWebView);
@@ -612,9 +655,11 @@ static void activate(GApplication* application, gpointer)
     }
 
 #if defined(USE_LIBWPE) && USE_LIBWPE
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     auto* viewBackend = backend ? webkit_web_view_backend_new(backend->backend(), [](gpointer data) {
         delete static_cast<WPEToolingBackends::ViewBackend*>(data);
     }, backend) : nullptr;
+    ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if ENABLE_WPE_PLATFORM_HEADLESS
@@ -630,6 +675,7 @@ static void activate(GApplication* application, gpointer)
 
     auto* defaultWebsitePolicies = webkit_website_policies_new_with_policies(
         "autoplay", WEBKIT_AUTOPLAY_ALLOW,
+        "global-privacy-control", gpcPolicy,
         nullptr);
 
     auto* webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -703,6 +749,7 @@ static void activate(GApplication* application, gpointer)
     g_signal_connect(webView, "permission-request", G_CALLBACK(decidePermissionRequest), nullptr);
     g_signal_connect(webView, "create", G_CALLBACK(createWebView), application);
     g_signal_connect(webView, "close", G_CALLBACK(webViewClose), application);
+    g_signal_connect(webView, "web-process-terminated", G_CALLBACK(webProcessTerminated), nullptr);
     g_hash_table_add(openViews, webView);
 
     WebKitColor color;

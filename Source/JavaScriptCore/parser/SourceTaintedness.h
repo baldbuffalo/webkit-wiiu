@@ -59,10 +59,10 @@ inline TriState taintednessToTriState(SourceTaintedOrigin origin)
 
 enum class SourceTaintKind : uint8_t {
     ScriptTrackingPrivacy,
-    PrevalentDomain,
+    ThirdParty,
 };
 
-static constexpr std::array allSourceTaintKinds { SourceTaintKind::ScriptTrackingPrivacy, SourceTaintKind::PrevalentDomain };
+static constexpr std::array allSourceTaintKinds { SourceTaintKind::ScriptTrackingPrivacy, SourceTaintKind::ThirdParty };
 
 class SourceTaintedness {
 public:
@@ -83,7 +83,7 @@ public:
     constexpr SourceTaintedOrigin operator[](SourceTaintKind kind) const { return m_origins[kind]; }
     constexpr SourceTaintedOrigin& operator[](SourceTaintKind kind) LIFETIME_BOUND { return m_origins[kind]; }
 
-    bool LEGACY_NODELETE couldBeTainted() const
+    NODELETE bool couldBeTainted() const
     {
         for (auto origin : m_origins) {
             if (origin != SourceTaintedOrigin::Untainted)
@@ -92,7 +92,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE isTainted() const
+    NODELETE bool isTainted() const
     {
         for (auto origin : m_origins) {
             if (origin >= SourceTaintedOrigin::IndirectlyTainted)
@@ -113,8 +113,8 @@ JS_EXPORT_PRIVATE SourceTaintedness computeNewSourceTaintednessFromStack(VM&, Ca
 
 JS_EXPORT_PRIVATE String sourceTaintedOriginToString(SourceTaintedOrigin taintedness);
 
-JS_EXPORT_PRIVATE void markSourceAsPrevalentDomainTainted(VM&, SourceProvider&);
-JS_EXPORT_PRIVATE bool isPrevalentDomainTaintedCodeOnStack(VM&, CallFrame*);
+JS_EXPORT_PRIVATE void markSourceAsThirdPartyTainted(VM&, SourceProvider&);
+JS_EXPORT_PRIVATE bool isThirdPartyTaintedCodeOnStack(VM&, CallFrame*);
 
 }
 

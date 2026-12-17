@@ -75,6 +75,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebCore/CSSStyleProperties.h>
 #import <WebCore/CachedImage.h>
+#import <WebCore/CachedImageClient.h>
 #import <WebCore/CachedResourceClient.h>
 #import <WebCore/Chrome.h>
 #import <WebCore/ColorMac.h>
@@ -112,6 +113,7 @@
 #import <WebCore/HitTestResult.h>
 #import <WebCore/Image.h>
 #import <WebCore/ImageAdapter.h>
+#import <WebCore/ImageDrawDescriptor.h>
 #import <WebCore/KeyboardEvent.h>
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/LegacyWebArchive.h>
@@ -144,6 +146,7 @@
 #import <WebKitLegacy/DOMPrivate.h>
 #import <dlfcn.h>
 #import <limits>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFUtilitiesSPI.h>
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
 #import <pal/spi/cocoa/NSURLFileTypeMappingsSPI.h>
@@ -245,7 +248,7 @@ const auto WebEventMouseDown = NSEventTypeLeftMouseDown;
 - (void)forwardContextMenuAction:(id)sender;
 @end
 
-static std::optional<WebCore::ContextMenuAction> LEGACY_NODELETE toAction(NSInteger tag)
+NODELETE static std::optional<WebCore::ContextMenuAction> toAction(NSInteger tag)
 {
     using namespace WebCore;
     if (tag >= ContextMenuItemBaseCustomTag && tag <= ContextMenuItemLastCustomTag) {
@@ -430,7 +433,7 @@ static std::optional<WebCore::ContextMenuAction> LEGACY_NODELETE toAction(NSInte
     return std::nullopt;
 }
 
-static std::optional<NSInteger> LEGACY_NODELETE toTag(WebCore::ContextMenuAction action)
+NODELETE static std::optional<NSInteger> toTag(WebCore::ContextMenuAction action)
 {
     using namespace WebCore;
     switch (action) {
@@ -721,7 +724,7 @@ static BOOL forceNSViewHitTest;
 // if YES, do the "top WebHTMLView" hit test (which we'd like to do all the time but can't because of Java requirements [see bug 4349721])
 static BOOL forceWebHTMLViewHitTest;
 
-static RetainPtr<WebHTMLView>& LEGACY_NODELETE lastHitView()
+NODELETE static RetainPtr<WebHTMLView>& lastHitView()
 {
     static NeverDestroyed<RetainPtr<WebHTMLView>> lastHitView;
     return lastHitView;
@@ -813,6 +816,9 @@ static void setCursor(NSWindow *self, SEL cmd, NSPoint point)
 
 const float _WebHTMLViewPrintingMinimumShrinkFactor = WebCore::PrintContext::minimumShrinkFactor();
 const float _WebHTMLViewPrintingMaximumShrinkFactor = WebCore::PrintContext::maximumShrinkFactor();
+
+// Screen pagination isn't printing, so it keeps the old factor.
+static constexpr float screenPaginationMinimumShrinkFactor = 1.25;
 
 // Any non-zero value will do, but using something recognizable might help us debug some day.
 #define TRACKING_RECT_TAG 0xBADFACE
@@ -1024,6 +1030,7 @@ struct WebHTMLViewInterpretKeyEventsParameters {
 
 #if PLATFORM(MAC)
     NakedPtr<WebCore::CachedImage> promisedDragTIFFDataSource;
+    std::optional<WebCore::ImageDrawDescriptor> promisedDragTIFFDataDescriptor;
 #endif
 
     SEL selectorForDoCommandBySelector;
@@ -1043,7 +1050,7 @@ struct WebHTMLViewInterpretKeyEventsParameters {
 
 #if PLATFORM(MAC)
 
-static NSControlStateValue LEGACY_NODELETE kit(TriState state)
+NODELETE static NSControlStateValue kit(TriState state)
 {
     switch (state) {
     case TriState::False:
@@ -1125,6 +1132,7 @@ static NSControlStateValue LEGACY_NODELETE kit(TriState state)
     dataSource = nil;
 #if PLATFORM(MAC)
     promisedDragTIFFDataSource = nullptr;
+    promisedDragTIFFDataDescriptor = std::nullopt;
 #endif
 
     layerHostingView = nil;
@@ -1160,8 +1168,7 @@ static NSControlStateValue LEGACY_NODELETE kit(TriState state)
 {
     auto textNodes = adoptNS([[NSMutableArray alloc] init]);
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *path in paths) {
+    for (NSString *path in paths) {
         // Non-image file types; _web_userVisibleString is appropriate here because this will
         // be pasted as visible text.
         NSString *url = [[[NSURL fileURLWithPath:path] _webkit_canonicalize] _web_userVisibleString];
@@ -1448,8 +1455,7 @@ static NSControlStateValue LEGACY_NODELETE kit(TriState state)
 {
     auto array = adoptNS([[NSMutableArray alloc] initWithObjects:self, nil]);
     [self _web_addDescendentWebHTMLViewsToArray:array.get()];
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL WebHTMLView *view in array.get())
+    for (WebHTMLView *view in array.get())
         [view _setPrinting:printing minimumPageLogicalWidth:0 logicalHeight:0 originalPageWidth:0 originalPageHeight:0 maximumShrinkRatio:0 adjustViewSize:adjustViewSize paginateScreenContent:[self _isInScreenPaginationMode]];
 }
 
@@ -1546,7 +1552,7 @@ static NSControlStateValue LEGACY_NODELETE kit(TriState state)
     WebDynamicScrollBarsView *scrollView = [[[webView mainFrame] frameView] _scrollView];
 
     NSPoint origin = [[self superview] bounds].origin;
-    if (!NSEqualPoints(_private->lastScrollPosition, origin) && ![scrollView inProgrammaticScroll]) {
+    if (!CGPointEqualToPoint(_private->lastScrollPosition, origin) && ![scrollView inProgrammaticScroll]) {
         if (RefPtr coreFrame = core([self _frame])) {
             if (RefPtr coreView = coreFrame->view()) {
                 _private->inScrollPositionChanged = YES;
@@ -1833,8 +1839,7 @@ static BOOL isQuickLookEvent(NSEvent *event)
     if (id owner = _private->trackingRectOwner.getAutoreleased())
         return owner;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTrackingArea *trackingArea in self.trackingAreas) {
+    for (NSTrackingArea *trackingArea in self.trackingAreas) {
         static Class managerClass = NSClassFromString(@"NSToolTipManager");
 
         id owner = trackingArea.owner;
@@ -2003,7 +2008,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
 - (void)pasteboardChangedOwner:(NSPasteboard *)pasteboard
 ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 {
-    [self setPromisedDragTIFFDataSource:nullptr];
+    [self clearPromisedDragTIFFDataSource];
 }
 
 ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
@@ -2013,10 +2018,10 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     if ([type isEqualToString:WebCore::legacyRTFDPasteboardTypeSingleton()] && [[pasteboard types] containsObject:WebArchivePboardType]) {
         auto archive = adoptNS([[WebArchive alloc] initWithData:[pasteboard dataForType:WebArchivePboardType]]);
         [pasteboard _web_writePromisedRTFDFromArchive:archive.get() containsImage:[[pasteboard types] containsObject:WebCore::legacyTIFFPasteboardTypeSingleton()]];
-    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource) {
+    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource && _private->promisedDragTIFFDataDescriptor) {
         if (RefPtr image = protect(_private->promisedDragTIFFDataSource.get())->image())
-            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation()) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
-        [self setPromisedDragTIFFDataSource:nullptr];
+            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation(*_private->promisedDragTIFFDataDescriptor)) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+        [self clearPromisedDragTIFFDataSource];
     }
 }
 
@@ -2179,10 +2184,10 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     if (!coreFrame)
         return nil;
 
-    auto [dragImageRef, textIndicator] = createDragImageForSelection(*coreFrame);
-    [dragImageRef _web_dissolveToFraction:WebDragImageAlpha];
+    RetainPtr dragImage = WebCore::DragController::dragImageAndTextIndicatorForSelection(*coreFrame).first.takePlatformImage();
+    [dragImage _web_dissolveToFraction:WebDragImageAlpha];
 
-    return dragImageRef.autorelease();
+    return dragImage.autorelease();
 }
 
 - (NSRect)_selectionDraggingRect
@@ -2360,8 +2365,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         if (subresources)
             *subresources = localSubresources;
 
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL WebResource *resource in localSubresources)
+        for (WebResource *resource in localSubresources)
             [[self _dataSource] addSubresource:resource];
 
         if (!wasDeferringCallbacks)
@@ -2495,8 +2499,8 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     // If we are a frameset just print with the layout we have onscreen, otherwise relayout
     // according to the page width.
     if (shrinkToFit && (!frame->document() || !protect(frame->document())->isFrameSet())) {
-        minLayoutSize = frame->resizePageRectsKeepingRatio(WebCore::FloatSize(pageLogicalWidth, pageLogicalHeight), WebCore::FloatSize(pageLogicalWidth * _WebHTMLViewPrintingMinimumShrinkFactor, pageLogicalHeight * _WebHTMLViewPrintingMinimumShrinkFactor));
-        maximumShrinkRatio = _WebHTMLViewPrintingMaximumShrinkFactor / _WebHTMLViewPrintingMinimumShrinkFactor;
+        minLayoutSize = frame->resizePageRectsKeepingRatio(WebCore::FloatSize(pageLogicalWidth, pageLogicalHeight), WebCore::FloatSize(pageLogicalWidth * screenPaginationMinimumShrinkFactor, pageLogicalHeight * screenPaginationMinimumShrinkFactor));
+        maximumShrinkRatio = _WebHTMLViewPrintingMaximumShrinkFactor / screenPaginationMinimumShrinkFactor;
     }
 
     [self _setPrinting:[self _isInPrintMode] minimumPageLogicalWidth:minLayoutSize.width() logicalHeight:minLayoutSize.height() originalPageWidth:pageLogicalWidth originalPageHeight:pageLogicalHeight maximumShrinkRatio:maximumShrinkRatio adjustViewSize:YES paginateScreenContent:[self _isInScreenPaginationMode]];
@@ -2511,22 +2515,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (CGFloat)_adjustedBottomOfPageWithTop:(CGFloat)top bottom:(CGFloat)bottom limit:(CGFloat)bottomLimit
 {
-    RefPtr frame = core([self _frame]);
-    if (!frame)
-        return bottom;
-
-    RefPtr view = frame->view();
-    if (!view)
-        return bottom;
-
-    float newBottom;
-    view->adjustPageHeightDeprecated(&newBottom, top, bottom, bottomLimit);
-
-    // If the new bottom is equal to the old bottom (when both are treated as floats), we just return the original
-    // bottom. This prevents rounding errors that can occur when converting newBottom to a double.
-    if (WTF::areEssentiallyEqual(static_cast<float>(bottom), newBottom))
-        return bottom;
-    return newBottom;
+    return bottom;
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -2558,8 +2547,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)_web_addDescendentWebHTMLViewsToArray:(NSMutableArray *)array
 {
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSView *child in [self subviews]) {
+    for (NSView *child in [self subviews]) {
         if ([child isKindOfClass:[WebHTMLView class]])
             [array addObject:child];
         [child _web_addDescendentWebHTMLViewsToArray:array];
@@ -2600,7 +2588,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     [[NSNotificationCenter defaultCenter] 
             addObserver:self selector:@selector(markedTextUpdate:) 
                    name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     auto notificationBehavior = static_cast<CFNotificationSuspensionBehavior>(CFNotificationSuspensionBehaviorCoalesce | _CFNotificationObserverIsObjC);
     CFNotificationCenterAddObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), hardwareKeyboardAvailabilityChangedCallback, (__bridge CFStringRef)notificationName.get(), nullptr, notificationBehavior);
 #endif
@@ -2619,7 +2607,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if PLATFORM(IOS_FAMILY)
     [[NSNotificationCenter defaultCenter] removeObserver:self name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     CFNotificationCenterRemoveObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), (__bridge CFStringRef)notificationName.get(), nullptr);
 #endif
 
@@ -2666,9 +2654,8 @@ static String commandNameForSelector(SEL selector)
 {
     // Check the exception map first.
     static const SelectorNameMap* exceptionMap = createSelectorExceptionMap();
-    SelectorNameMap::const_iterator it = exceptionMap->find(selector);
-    if (it != exceptionMap->end())
-        return it->value;
+    if (auto commandName = exceptionMap->getOptional(selector))
+        return *commandName;
 
     // Remove the trailing colon.
     // No need to capitalize the command name since Editor command names are
@@ -3106,7 +3093,7 @@ IGNORE_WARNINGS_END
 #endif
     if (event && event.type == WebEventMouseDown
             && !_private->handlingMouseDownEvent
-            && NSPointInRect([event locationInWindow], [self convertRect:[self visibleRect] toView:nil]))
+            && CGRectContainsPoint([self convertRect:[self visibleRect] toView:nil], [event locationInWindow]))
         return NO;
     return YES;
 }
@@ -3263,7 +3250,7 @@ IGNORE_WARNINGS_END
         // WebView. It would be nice to have a single mechanism instead of two.
         [[self _pluginController] startAllPlugins];
 
-        _private->lastScrollPosition = NSZeroPoint;
+        _private->lastScrollPosition = CGPointZero;
 
 #if PLATFORM(MAC)
         if (!_private->flagsChangedEventMonitor) {
@@ -3417,8 +3404,7 @@ static RetainPtr<NSArray> fixMenusToSendToOldClients(NSMutableArray *defaultMenu
     if (!preVersion3Client)
         return savedItems;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *item in defaultMenuItems) {
+    for (NSMenuItem *item in defaultMenuItems) {
         int tag = item.tag;
         int oldStyleTag = tag;
 
@@ -3468,8 +3454,7 @@ static RetainPtr<NSArray> fixMenusReceivedFromOldClients(NSArray *delegateSuppli
         return newMenuItems;
     
     // Restore the modern tags to the menu items whose tags we altered in fixMenusToSendToOldClients. 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *item in newMenuItems.get()) {
+    for (NSMenuItem *item in newMenuItems.get()) {
         int tag = [item tag];
         int modernTag = tag;
         
@@ -3651,8 +3636,7 @@ static RetainPtr<NSMenuItem> createMenuItem(const WebCore::HitTestResult& hitTes
         auto menu = adoptNS([[NSMenu alloc] init]);
         {
             auto submenuItems = createMenuItems(hitTestResult, item.subMenuItems());
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *menuItem in submenuItems.get())
+            for (NSMenuItem *menuItem in submenuItems.get())
                 [menu addItem:menuItem];
         }
 
@@ -3698,8 +3682,7 @@ static RetainPtr<NSArray> customMenuFromDefaultItems(WebView *webView, const Web
             return defaultMenuItems;
     }
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *menuItem in defaultMenuItems.get()) {
+    for (NSMenuItem *menuItem in defaultMenuItems.get()) {
         if (!menuItem.representedObject)
             menuItem.representedObject = element.get();
     }
@@ -3753,8 +3736,7 @@ static RetainPtr<NSArray> customMenuFromDefaultItems(WebView *webView, const Web
 
     auto menu = adoptNS([[NSMenu alloc] init]);
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *item in menuItems.get()) {
+    for (NSMenuItem *item in menuItems.get()) {
         [menu addItem:item];
 
         if (item.tag == WebCore::ContextMenuItemTagShareMenu) {
@@ -3964,7 +3946,7 @@ static BOOL currentScrollIsBlit(NSView *clipView)
 
 #ifdef LOG_TIMES
     double thisTime = CFAbsoluteTimeGetCurrent() - start;
-    LOG(Timing, "%s draw seconds = %f", widget->part()->baseURL().URL().utf8(), thisTime);
+    LOG(Timing, "%s draw seconds = %f", widget->part()->baseURL().URL(), thisTime);
 #endif
 
 #if PLATFORM(MAC)
@@ -4245,7 +4227,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if ENABLE(DRAG_SUPPORT) && PLATFORM(MAC)
 
-static NSDragOperation LEGACY_NODELETE kit(OptionSet<WebCore::DragOperation> operationMask)
+NODELETE static NSDragOperation kit(OptionSet<WebCore::DragOperation> operationMask)
 {
     NSDragOperation result = NSDragOperationNone;
     if (operationMask.contains(WebCore::DragOperation::Copy))
@@ -4745,17 +4727,15 @@ static RefPtr<WebCore::KeyboardEvent> currentKeyboardEvent(WebCore::LocalFrame* 
     return YES;
 }
 
-// This is needed for the case where the webview is embedded in the view that's being printed.
-// It shouldn't be called when the webview is being printed directly.
+// AppKit calls this when the webview is embedded in the view being printed. Entering print mode
+// applies print styles. Page breaks are left to AppKit.
 - (void)adjustPageHeightNew:(CGFloat *)newBottom top:(CGFloat)oldTop bottom:(CGFloat)oldBottom limit:(CGFloat)bottomLimit
 {
-    // This helps when we print as part of a larger print process.
-    // If the WebHTMLView itself is what we're printing, then we will never have to do this.
     BOOL wasInPrintingMode = _private->printing;
     if (!wasInPrintingMode)
         [self _setPrinting:YES minimumPageLogicalWidth:0 logicalHeight:0 originalPageWidth:0 originalPageHeight:0 maximumShrinkRatio:0 adjustViewSize:NO paginateScreenContent:[self _isInScreenPaginationMode]];
 
-    *newBottom = [self _adjustedBottomOfPageWithTop:oldTop bottom:oldBottom limit:bottomLimit];
+    *newBottom = oldBottom;
 
     if (!wasInPrintingMode) {
         NSPrintOperation *currenPrintOperation = [NSPrintOperation currentOperation];
@@ -6111,7 +6091,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if PLATFORM(MAC)
 
-- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source
+- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source descriptor:(const WebCore::ImageDrawDescriptor&)descriptor
 {
     if (RefPtr cachedImage = source.get())
         cachedImage->addClient(promisedDataClientSingleton());
@@ -6119,6 +6099,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
         cachedImage->removeClient(promisedDataClientSingleton());
     _private->promisedDragTIFFDataSource = source;
+    _private->promisedDragTIFFDataDescriptor = descriptor;
+}
+
+- (void)clearPromisedDragTIFFDataSource
+{
+    if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
+        cachedImage->removeClient(promisedDataClientSingleton());
+    _private->promisedDragTIFFDataSource = nullptr;
+    _private->promisedDragTIFFDataDescriptor = std::nullopt;
 }
 
 #endif
@@ -6334,7 +6323,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     WebFrame *frame = [self _frame];
 
     if (window) {
-        NSRect screenRect = { thePoint, NSZeroSize };
+        NSRect screenRect = { thePoint, CGSizeZero };
         thePoint = [window convertRectFromScreen:screenRect].origin;
     }
     thePoint = [self convertPoint:thePoint fromView:nil];
@@ -6367,7 +6356,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     DOMRange *range = [frame _convertNSRangeToDOMRange:theRange];
     if (!range) {
         LOG(TextInput, "firstRectForCharacterRange:(%zu, %zu) -> (0, 0, 0, 0)", theRange.location, theRange.length);
-        return NSZeroRect;
+        return CGRectZero;
     }
     
     ASSERT([range startContainer]);
@@ -6560,7 +6549,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 #if PLATFORM(MAC)
     if (isAttributedString) {
         // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
-        text = [string string];
+        text = [checked_objc_cast<NSAttributedString>(string) string];
         NSString *rangeString = [string attribute:NSTextInputReplacementRangeAttributeName atIndex:0 longestEffectiveRange:0 inRange:NSMakeRange(0, [text length])];
         LOG(TextInput, "    ReplacementRange: %@", rangeString);
         // The AppKit adds a 'secret' property to the string that contains the replacement range.
@@ -6676,7 +6665,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         registerUndoGroup = WebCore::shouldRegisterInsertionUndoGroup(checked_objc_cast<NSAttributedString>(string));
         // FIXME: We ignore most attributes from the string, so for example inserting from Character Palette loses font and glyph variation data.
         // It does not look like any input methods ever use insertText: with attributes other than NSTextInputReplacementRangeAttributeName.
-        text = [string string];
+        text = [checked_objc_cast<NSAttributedString>(string) string];
         NSString *rangeString = [string attribute:NSTextInputReplacementRangeAttributeName atIndex:0 longestEffectiveRange:0 inRange:NSMakeRange(0, [text length])];
         LOG(TextInput, "    ReplacementRange: %@", rangeString);
         if (rangeString) {
@@ -6861,7 +6850,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (NSRect)selectionRect
 {
     if (![self _hasSelection])
-        return NSZeroRect;
+        return CGRectZero;
     return protect(core([self _frame])->selection())->selectionBounds();
 }
 
@@ -6975,15 +6964,14 @@ static CGImageRef selectionImage(WebCore::LocalFrame* frame, bool forceBlackText
 #if PLATFORM(IOS_FAMILY)
     return selectionImage(coreFrame.get(), forceBlackText);
 #else
-    auto [dragImageRef, textIndicator] = createDragImageForSelection(*coreFrame, forceBlackText);
-    return dragImageRef.autorelease();
+    return WebCore::DragController::dragImageAndTextIndicatorForSelection(*coreFrame, forceBlackText).first.takePlatformImage().autorelease();
 #endif
 }
 
 - (NSRect)selectionImageRect
 {
     if (![self _hasSelection])
-        return NSZeroRect;
+        return CGRectZero;
     return protect(core([self _frame])->selection())->selectionBounds();
 }
 

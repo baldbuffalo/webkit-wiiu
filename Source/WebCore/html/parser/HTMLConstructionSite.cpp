@@ -53,6 +53,7 @@
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "LocalFrameLoaderClient.h"
+#include "NameValidation.h"
 #include "NodeName.h"
 #include "NotImplemented.h"
 #include "ProcessingInstruction.h"
@@ -85,7 +86,7 @@ static inline void setAttributes(Element& element, AtomHTMLToken& token, OptionS
     setAttributes(element, token.attributes(), token.hasDuplicateAttribute() ? HasDuplicateAttribute::Yes : HasDuplicateAttribute::No, parserContentPolicy);
 }
 
-static bool LEGACY_NODELETE hasImpliedEndTag(const HTMLStackItem& item)
+NODELETE static bool hasImpliedEndTag(const HTMLStackItem& item)
 {
     switch (item.elementName()) {
     case HTML::dd:
@@ -104,7 +105,7 @@ static bool LEGACY_NODELETE hasImpliedEndTag(const HTMLStackItem& item)
     }
 }
 
-static bool LEGACY_NODELETE shouldUseLengthLimit(const ContainerNode& node)
+NODELETE static bool shouldUseLengthLimit(const ContainerNode& node)
 {
     auto* element = dynamicDowncast<Element>(node);
     if (!element)
@@ -120,7 +121,7 @@ static bool LEGACY_NODELETE shouldUseLengthLimit(const ContainerNode& node)
     }
 }
 
-static inline bool LEGACY_NODELETE causesFosterParenting(const HTMLStackItem& item)
+NODELETE static inline bool causesFosterParenting(const HTMLStackItem& item)
 {
     switch (item.elementName()) {
     case HTML::table:
@@ -521,13 +522,13 @@ void HTMLConstructionSite::insertDoctype(AtomHTMLToken&& token)
 void HTMLConstructionSite::insertProcessingInstruction(AtomHTMLToken&& token)
 {
     ASSERT(token.type() == HTMLToken::Type::ProcessingInstruction);
-    attachLater(protect(currentNode()), ProcessingInstruction::create(protect(ownerDocumentForCurrentNode()), token.processingInstructionTarget(), token.processingInstructionData()));
+    attachLater(protect(currentNode()), ProcessingInstruction::createWithoutValidation(protect(ownerDocumentForCurrentNode()), AtomString { token.processingInstructionTarget() }, String { token.processingInstructionData() }));
 }
 
 void HTMLConstructionSite::insertProcessingInstructionOnDocument(AtomHTMLToken&& token)
 {
     ASSERT(token.type() == HTMLToken::Type::ProcessingInstruction);
-    attachLater(protect(m_attachmentRoot), ProcessingInstruction::create(protect(m_document), token.processingInstructionTarget(), token.processingInstructionData()));
+    attachLater(protect(m_attachmentRoot), ProcessingInstruction::createWithoutValidation(protect(m_document), AtomString { token.processingInstructionTarget() }, String { token.processingInstructionData() }));
 }
 
 void HTMLConstructionSite::insertProcessingInstructionOnHTMLHtmlElement(AtomHTMLToken&& token)
@@ -535,7 +536,7 @@ void HTMLConstructionSite::insertProcessingInstructionOnHTMLHtmlElement(AtomHTML
     ASSERT(token.type() == HTMLToken::Type::ProcessingInstruction);
     Ref root = m_openElements.rootNode();
     Ref rootDocument = root->document();
-    attachLater(WTF::move(root), ProcessingInstruction::create(rootDocument, token.processingInstructionTarget(), token.processingInstructionData()));
+    attachLater(WTF::move(root), ProcessingInstruction::createWithoutValidation(rootDocument, AtomString { token.processingInstructionTarget() }, String { token.processingInstructionData() }));
 }
 
 void HTMLConstructionSite::insertComment(AtomHTMLToken&& token)
@@ -619,7 +620,7 @@ void HTMLConstructionSite::insertHTMLTemplateElement(AtomHTMLToken&& token)
                 registryKind = Element::CustomElementRegistryKind::Null;
         }
         if (mode && is<Element>(currentNode())) {
-            auto exceptionOrShadowRoot = protect(currentElement())->attachDeclarativeShadow(*mode, delegatesFocus, clonable, serializable, slotAssignment, referenceTarget, registryKind);
+            auto exceptionOrShadowRoot = protect(currentElement())->attachDeclarativeShadow(*mode, delegatesFocus, clonable, serializable, slotAssignment, WTF::move(referenceTarget), registryKind);
             if (!exceptionOrShadowRoot.hasException()) {
                 Ref shadowRoot = exceptionOrShadowRoot.releaseReturnValue();
                 auto element = createHTMLElement(token);
@@ -644,8 +645,9 @@ std::unique_ptr<CustomElementConstructionData> HTMLConstructionSite::insertHTMLE
     return nullptr;
 }
 
-void HTMLConstructionSite::insertCustomElement(Ref<Element>&& element, Vector<Attribute>&& attributes)
+void HTMLConstructionSite::insertCustomElement(Ref<Element>&& elementMoveIn, Vector<Attribute>&& attributes)
 {
+    Ref element = WTF::move(elementMoveIn);
     setAttributes(element, attributes, HasDuplicateAttribute::No, m_parserContentPolicy);
     attachLater(protect(currentNode()), element.copyRef());
     m_openElements.push(HTMLStackItem(WTF::move(element), WTF::move(attributes)));
@@ -840,6 +842,8 @@ static inline QualifiedName qualifiedNameForHTMLTag(const AtomHTMLToken& token)
 Ref<Element> HTMLConstructionSite::createElement(AtomHTMLToken& token, const AtomString& namespaceURI)
 {
     SUPPRESS_UNCOUNTED_ARG auto element = ownerDocumentForCurrentNode().createElement(qualifiedNameForTag(token, namespaceURI), true);
+    Ref treeScope = treeScopeForCurrentNode();
+    setCustomElementRegistry(element, registryForCurrentNode(treeScope).get(), treeScope);
     setAttributes(element, token, m_parserContentPolicy);
     return element;
 }
@@ -865,9 +869,12 @@ inline Document& HTMLConstructionSite::ownerDocumentForCurrentNode()
     return currentNode().document();
 }
 
-static CustomElementRegistry* registryForCurrentNode(Node& currentNode, TreeScope& treeScope)
+RefPtr<CustomElementRegistry> HTMLConstructionSite::registryForCurrentNode(TreeScope& treeScope)
 {
-    if (auto* templateElement = dynamicDowncast<HTMLTemplateElement>(currentNode)) {
+    if (m_openElements.stackDepth() <= 1)
+        return m_registry;
+    Ref currentNode = this->currentNode();
+    if (RefPtr templateElement = dynamicDowncast<HTMLTemplateElement>(currentNode)) {
         Ref templateFragmentTreeScope = templateElement->fragmentForInsertion().treeScope();
         if (templateFragmentTreeScope->rootNode().usesNullCustomElementRegistry())
             return nullptr;
@@ -875,12 +882,20 @@ static CustomElementRegistry* registryForCurrentNode(Node& currentNode, TreeScop
     return CustomElementRegistry::registryForNodeOrTreeScope(currentNode, treeScope);
 }
 
+void HTMLConstructionSite::setCustomElementRegistry(Element& element, CustomElementRegistry* registry, TreeScope& treeScope)
+{
+    if (!registry && element.document().customElementRegistry() && containerForCurrentNode().usesNullCustomElementRegistry()) [[unlikely]]
+        element.setUsesNullCustomElementRegistry();
+    if (registry && registry->isScoped() && registry != treeScope.customElementRegistry()) [[unlikely]]
+        CustomElementRegistry::addToScopedCustomElementRegistryMap(element, *registry);
+}
+
 std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomElementRegistry>> HTMLConstructionSite::createHTMLElementOrFindCustomElementInterface(AtomHTMLToken& token)
 {
     Ref treeScope = treeScopeForCurrentNode();
     Ref ownerDocument = treeScope->documentScope();
     RefPtr element = HTMLElementFactory::createKnownElement(token.tagName(), ownerDocument, true);
-    RefPtr<CustomElementRegistry> registry = m_openElements.stackDepth() > 1 ? RefPtr { registryForCurrentNode(protect(currentNode()), treeScope) } : m_registry;
+    RefPtr registry = registryForCurrentNode(treeScope);
     if (!element) [[unlikely]] {
         RefPtr elementInterface = registry ? registry->findInterface(token.name()) : nullptr;
         if (elementInterface) [[unlikely]] {
@@ -902,7 +917,9 @@ std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomE
         }
         if (!element) {
             auto qualifiedName = qualifiedNameForHTMLTag(token);
-            if (Document::validateCustomElementName(token.name()) == CustomElementNameValidationStatus::Valid) {
+            // HTMLTagNames.in lists builtin SVG/MathML elements with "-" in their names explicitly as HTMLUnknownElement.
+            ASSERT(NameValidation::validateCustomElementName(token.name()) != CustomElementNameValidationStatus::ConflictsWithStandardElementName);
+            if (NameValidation::classifyElementName(token.name()) == NameValidation::ElementNameKind::CustomElementName) {
                 element = HTMLMaybeFormAssociatedCustomElement::create(qualifiedName, ownerDocument);
                 element->setIsCustomElementUpgradeCandidate();
             } else
@@ -910,10 +927,7 @@ std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomE
         }
     }
     ASSERT(element);
-    if (!registry && containerForCurrentNode().usesNullCustomElementRegistry())
-        element->setUsesNullCustomElementRegistry();
-    if (registry && registry->isScoped() && registry != treeScope->customElementRegistry()) [[unlikely]]
-        CustomElementRegistry::addToScopedCustomElementRegistryMap(*element, *registry);
+    setCustomElementRegistry(*element, registry.get(), treeScope);
 
     if (form() && !m_openElements.containsTemplateElement()) {
         if (auto* formAssociated = element->asFormAssociatedElement())

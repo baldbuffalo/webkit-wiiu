@@ -35,7 +35,7 @@ class AbsolutePositionConstraints {
     WTF_MAKE_TZONE_ALLOCATED(AbsolutePositionConstraints);
 public:
     AbsolutePositionConstraints() = default;
-    WEBCORE_EXPORT AbsolutePositionConstraints(const FloatSize&, const FloatPoint&);
+    NODELETE WEBCORE_EXPORT AbsolutePositionConstraints(const FloatSize&, const FloatPoint&);
 
     friend bool operator==(const AbsolutePositionConstraints&, const AbsolutePositionConstraints&) = default;
 
@@ -80,7 +80,7 @@ public:
     FloatSize alignmentOffset() const { return m_alignmentOffset; }
     void setAlignmentOffset(FloatSize offset) { m_alignmentOffset = offset; }
 
-    WEBCORE_EXPORT FloatPoint LEGACY_NODELETE viewportRelativeLayerPosition(const FloatRect& viewportRect) const;
+    NODELETE WEBCORE_EXPORT FloatPoint viewportRelativeLayerPosition(const FloatRect& viewportRect) const;
 
     const FloatRect& viewportRectAtLastLayout() const LIFETIME_BOUND { return m_viewportRectAtLastLayout; }
     void setViewportRectAtLastLayout(const FloatRect& rect) { m_viewportRectAtLastLayout = rect; }
@@ -145,7 +145,7 @@ public:
         , m_anchorLayerOffsetAtLastLayout(WTF::move(anchorLayerOffsetAtLastLayout))
     { }
 
-    FloatSize LEGACY_NODELETE computeStickyOffset(const FloatRect& constrainingRect) const;
+    NODELETE FloatSize computeStickyOffset(const FloatRect& constrainingRect) const;
 
     const FloatSize& anchorLayerOffsetAtLastLayout() const LIFETIME_BOUND { return m_anchorLayerOffsetAtLastLayout; }
     void setAnchorLayerOffsetAtLastLayout(FloatSize offset) { m_anchorLayerOffsetAtLastLayout = offset; }
@@ -153,8 +153,8 @@ public:
     const FloatSize stickyOffsetAtLastLayout() const { return m_stickyOffsetAtLastLayout; }
     void setStickyOffsetAtLastLayout(FloatSize offset) { m_stickyOffsetAtLastLayout = offset; }
 
-    WEBCORE_EXPORT FloatPoint LEGACY_NODELETE anchorLayerPositionForConstrainingRect(const FloatRect& constrainingRect) const;
-    FloatPoint LEGACY_NODELETE anchorLayerPositionAtLastLayout() const;
+    NODELETE WEBCORE_EXPORT FloatPoint anchorLayerPositionForConstrainingRect(const FloatRect& constrainingRect) const;
+    NODELETE FloatPoint anchorLayerPositionAtLastLayout() const;
 
     float leftOffset() const { return m_leftOffset; }
     float rightOffset() const { return m_rightOffset; }
@@ -181,7 +181,13 @@ public:
 
     // Sticky extent is the smallest rectangle, in the scrolling ancestor's coordinate space, that encloses
     // the sticky box at every permissible position during its sticky travel.
-    FloatRect LEGACY_NODELETE computeStickyExtent() const;
+    NODELETE FloatRect computeStickyExtent() const;
+
+    // When the nearest scroll containers in the two axes differ, the horizontal parts of the rects above
+    // (x and width) are in the coordinate space of the horizontal one and the vertical parts (y and height)
+    // are in that of the vertical one. Each axis of the sticky offset only depends on its own parts.
+    // This replaces the vertical parts with those of constraints computed for the vertical scroll container.
+    void copyVerticalConstraintsFrom(const StickyPositionViewportConstraints&);
 
     friend bool operator==(const StickyPositionViewportConstraints&, const StickyPositionViewportConstraints&) = default;
 

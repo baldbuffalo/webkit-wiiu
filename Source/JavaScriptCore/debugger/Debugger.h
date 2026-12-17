@@ -72,7 +72,7 @@ public:
     };
     JS_EXPORT_PRIVATE void attach(JSGlobalObject*);
     JS_EXPORT_PRIVATE void detach(JSGlobalObject*, ReasonForDetach);
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isAttached(JSGlobalObject*);
+    NODELETE JS_EXPORT_PRIVATE bool isAttached(JSGlobalObject*);
 
     void forEachBreakpointLocation(SourceID, SourceProvider*, int startLine, int startColumn, int endLine, int endColumn, NOESCAPE const Function<void(int, int)>&);
 
@@ -120,12 +120,13 @@ public:
         PausedAfterAwait,
     };
     ReasonForPause reasonForPause() const { return m_reasonForPause; }
-    BreakpointID pausingBreakpointID() const { return m_pausingBreakpointID; }
+    const Breakpoint* pausingBreakpoint() const { return m_pausingBreakpoint.get(); }
 
     void schedulePauseAtNextOpportunity();
-    void LEGACY_NODELETE cancelPauseAtNextOpportunity();
+    NODELETE void cancelPauseAtNextOpportunity();
     bool schedulePauseForSpecialBreakpoint(Breakpoint&);
     bool cancelPauseForSpecialBreakpoint(Breakpoint&);
+    bool canBreakProgram() const;
     void breakProgram(RefPtr<Breakpoint>&& specialBreakpoint = nullptr);
     void continueProgram();
     void stepNextExpression();
@@ -139,12 +140,13 @@ public:
         Defer = 1 << 1,
     };
     using BlackboxFlags = OptionSet<BlackboxFlag>;
-    using BlackboxConfiguration = UncheckedKeyHashMap<BlackboxRange, BlackboxFlags>;
+    using BlackboxConfiguration = HashMap<BlackboxRange, BlackboxFlags>;
     void setBlackboxConfiguration(SourceID, BlackboxConfiguration&&);
-    void LEGACY_NODELETE setBlackboxBreakpointEvaluations(bool);
+    NODELETE void setBlackboxBreakpointEvaluations(bool);
     void clearBlackbox();
 
     bool isPaused() const { return m_isPaused; }
+    bool isPauseAtNextOpportunityScheduled() const { return m_pauseAtNextOpportunity; }
     bool isStepping() const { return m_steppingMode == SteppingModeEnabled; }
 
     bool suppressAllPauses() const { return m_suppressAllPauses; }
@@ -191,7 +193,7 @@ public:
     };
 
     Client* client() const { return m_client; }
-    void LEGACY_NODELETE setClient(Client*);
+    NODELETE void setClient(Client*);
 
     // FIXME: <https://webkit.org/b/162773> Web Inspector: Simplify Debugger::Script to use SourceProvider
     struct Script {
@@ -207,7 +209,10 @@ public:
         int endLine { 0 };
         int endColumn { 0 };
         bool isContentScript { false };
+        bool isInternalScript { false };
     };
+
+    static bool isWebKitInjectedScript(const String& sourceURL);
 
     class Observer {
     public:
@@ -234,7 +239,8 @@ public:
         virtual void breakpointActionLog(JSGlobalObject*, const String& /* data */) { }
         virtual void breakpointActionSound(BreakpointActionID) { }
         virtual void breakpointActionProbe(JSGlobalObject*, BreakpointActionID, unsigned /* batchId */, unsigned /* sampleId */, JSValue /* result */) { }
-        virtual void didDeferBreakpointPause(BreakpointID) { }
+        virtual void didDropPauseAtNextOpportunity() { }
+        virtual void didStepEndInAnotherDebugger() { }
     };
 
     JS_EXPORT_PRIVATE void addObserver(Observer&);
@@ -248,7 +254,7 @@ public:
         virtual void didEvaluateScript(Seconds startTime, ProfilingReason) = 0;
     };
 
-    void LEGACY_NODELETE setProfilingClient(ProfilingClient*);
+    NODELETE void setProfilingClient(ProfilingClient*);
     bool hasProfilingClient() const { return m_profilingClient != nullptr; }
     // Lets a client find the debuggers it installed itself into without keeping pointers to them.
     bool hasProfilingClient(const ProfilingClient& client) const { return m_profilingClient == &client; }
@@ -282,7 +288,11 @@ protected:
 
     virtual bool isPauseBlockedByAnotherDebugger() const { return false; }
 
+    // True if a step carries on into the code of the other debuggers of the VM that return true too, as when one debugger covers all the code.
+    virtual bool sharesSteppingWithOtherDebuggers() const { return false; }
+
     virtual bool isContentScript(JSGlobalObject*) const { return false; }
+    virtual bool isInternalScript(JSGlobalObject*) const { return false; }
 
     virtual URL sourceURLBase(JSGlobalObject*) const { return { }; }
 
@@ -313,10 +323,22 @@ private:
     enum CallFrameUpdateAction { AttemptPause, NoPause };
     void updateCallFrame(JSC::JSGlobalObject*, JSC::CallFrame*, CallFrameUpdateAction);
     void updateCallFrameInternal(JSC::CallFrame*);
-    void pauseIfNeeded(JSC::JSGlobalObject*);
+    void pauseIfNeeded(JSC::JSGlobalObject*, RefPtr<Breakpoint>&& breakpointEnteringDefaultClassConstructor = nullptr);
+    enum class BreakpointEvaluation { Detached, Continue, Pause };
+    BreakpointEvaluation evaluateBreakpoint(Breakpoint&, JSC::JSGlobalObject*);
+    void disableSteppingIfNothingIsPending();
+    BlackboxFlags blackboxFlagsAtPosition(SourceID, const TextPosition&) const;
     void resetImmediatePauseState();
-    void LEGACY_NODELETE resetEventualPauseState();
+    NODELETE void resetEventualPauseState();
     void resetAsyncPauseState();
+    void dropPauseDeferredOnlyForBreakpoints();
+
+    Debugger* debuggerSharingSteppingWithCodeOf(CallFrame*) const;
+    bool handOffStepOut(CallFrame* callerFrame, bool pauseAtNextExpression);
+    void followStepInto();
+    void followStepOut(CallFrame* callerFrame, bool pauseAtNextExpression);
+    void stepEndedInAnotherDebugger();
+    void endStepsOfOtherDebuggers();
 
     enum SteppingMode {
         SteppingModeDisabled,
@@ -336,17 +358,18 @@ private:
     void clearDebuggerRequests(JSGlobalObject*);
     void clearParsedData();
 
-    bool LEGACY_NODELETE canDispatchFunctionToObservers() const;
+    NODELETE bool canDispatchFunctionToObservers() const;
     void dispatchFunctionToObservers(Function<void(Observer&)>);
 
     VM& m_vm;
-    UncheckedKeyHashSet<JSGlobalObject*> m_globalObjects;
-    UncheckedKeyHashMap<SourceID, DebuggerParseData, WTF::IntHash<SourceID>, WTF::UnsignedWithZeroKeyHashTraits<SourceID>> m_parseDataMap;
-    UncheckedKeyHashSet<SourceID, WTF::IntHash<SourceID>, WTF::UnsignedWithZeroKeyHashTraits<SourceID>> m_reportedSourceIDs;
-    UncheckedKeyHashMap<SourceID, BlackboxConfiguration, WTF::IntHash<SourceID>, WTF::UnsignedWithZeroKeyHashTraits<SourceID>> m_blackboxConfigurations;
+    HashSet<JSGlobalObject*> m_globalObjects;
+    HashMap<SourceID, DebuggerParseData> m_parseDataMap;
+    HashSet<SourceID> m_reportedSourceIDs;
+    HashMap<SourceID, BlackboxConfiguration> m_blackboxConfigurations;
     bool m_blackboxBreakpointEvaluations : 1;
 
     bool m_pauseAtNextOpportunity : 1;
+    bool m_pauseAtNextOpportunityIsStep : 1;
     bool m_pauseOnStepNext : 1;
     bool m_pauseOnStepOut : 1;
     bool m_pastFirstExpressionInStatement : 1;
@@ -365,6 +388,7 @@ private:
     unsigned m_lastExecutedLine;
     SourceID m_lastExecutedSourceID;
     bool m_afterBlackboxedScript { false };
+    bool m_isDeferredPauseRequested { false };
 
     class AbandonPauseInAwaitTimer final : public JSRunLoopTimer {
     public:
@@ -375,12 +399,13 @@ private:
     };
     RefPtr<AbandonPauseInAwaitTimer> m_abandonPauseInAwaitTimer;
 
-    using LineToBreakpointsMap = UncheckedKeyHashMap<unsigned, BreakpointsVector, WTF::IntHash<int>, WTF::UnsignedWithZeroKeyHashTraits<int>>;
-    UncheckedKeyHashMap<SourceID, LineToBreakpointsMap, WTF::IntHash<SourceID>, WTF::UnsignedWithZeroKeyHashTraits<SourceID>> m_breakpointsForSourceID;
-    UncheckedKeyHashSet<Ref<Breakpoint>> m_breakpoints;
+    using LineToBreakpointsMap = HashMap<unsigned, BreakpointsVector>;
+    HashMap<SourceID, LineToBreakpointsMap> m_breakpointsForSourceID;
+    HashSet<Ref<Breakpoint>> m_breakpoints;
     RefPtr<Breakpoint> m_specialBreakpoint;
     ListHashSet<Ref<Breakpoint>> m_deferredBreakpoints;
-    BreakpointID m_pausingBreakpointID;
+    RefPtr<Breakpoint> m_pausingBreakpoint;
+    RefPtr<Breakpoint> m_afterBlackboxedScriptBreakpoint;
 
     RefPtr<Breakpoint> m_pauseOnAllExceptionsBreakpoint;
     RefPtr<Breakpoint> m_pauseOnUncaughtExceptionsBreakpoint;
@@ -391,7 +416,7 @@ private:
 
     RefPtr<JSC::DebuggerCallFrame> m_currentDebuggerCallFrame;
 
-    UncheckedKeyHashSet<Observer*> m_observers;
+    HashSet<Observer*> m_observers;
 
     Client* m_client { nullptr };
     ProfilingClient* m_profilingClient { nullptr };

@@ -76,6 +76,7 @@
 #include "StyleResolver.h"
 #include "StyleUpdate.h"
 #include "XMLNames.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RobinHoodHashMap.h>
@@ -104,7 +105,7 @@ SVGElement::SVGElement(const QualifiedName& tagName, Document& document, const S
 SVGElement::~SVGElement()
 {
     if (m_svgRareData) {
-        RELEASE_ASSERT(m_svgRareData->referencingElements().isEmptyIgnoringNullReferences());
+        RELEASE_ASSERT(m_svgRareData->referencingElements().computeIsEmpty());
         for (Ref instance : copyToVectorOf<Ref<SVGElement>>(instances()))
             instance->m_svgRareData->setCorrespondingElement(nullptr);
         RELEASE_ASSERT(!m_svgRareData->correspondingElement());
@@ -215,7 +216,7 @@ void SVGElement::removingSteps(RemovalType removalType, ContainerNode& oldParent
                 extensions->addElementToRebuild(element);
                 element->clearTarget();
             }
-            RELEASE_ASSERT(m_svgRareData->referencingElements().isEmptyIgnoringNullReferences());
+            RELEASE_ASSERT(m_svgRareData->referencingElements().computeIsEmpty());
         }
         extensions->removeElementToRebuild(*this);
     }
@@ -485,7 +486,7 @@ void SVGElement::finishParsingChildren()
     invalidateInstances();
 }
 
-static inline bool LEGACY_NODELETE isSVGLayerAwareElement(const SVGElement& element)
+NODELETE static inline bool isSVGLayerAwareElement(const SVGElement& element)
 {
     using namespace ElementNames;
 
@@ -598,8 +599,16 @@ void SVGElement::synchronizeAllAttributes()
     // SVGPropertyRegistry::synchronizeAllAttributes() returns the new values of
     // the properties which have changed but not committed yet.
     auto map = propertyRegistry().synchronizeAllAttributes(*this);
-    for (const auto& entry : map)
+    for (const auto& entry : borrow(map))
         setSynchronizedLazyAttribute(entry.key, AtomString { entry.value });
+}
+
+void SVGElement::invalidateStyleForPresentationAttributeChangedWithoutNotification()
+{
+    // The attribute changes without Element::attributeChanged(), so nothing has invalidated selectors that depend on it.
+    // FIXME: This covers only this element, not siblings or descendants (`rect[x="50"] + circle`). https://bugs.webkit.org/show_bug.cgi?id=333596
+    if (elementData() && elementData()->presentationalHintStyleIsDirty())
+        invalidateStyle();
 }
 
 void SVGElement::commitPropertyChange(SVGProperty* property)
@@ -610,7 +619,9 @@ void SVGElement::commitPropertyChange(SVGProperty* property)
     property->setDirty();
 
     setAnimatedSVGAttributesAreDirty();
-    svgAttributeChanged(propertyRegistry().propertyAttributeName(*this, *property));
+    auto attributeName = propertyRegistry().propertyAttributeName(*this, *property);
+    svgAttributeChanged(attributeName);
+    invalidateStyleForPresentationAttributeChangedWithoutNotification();
 }
 
 void SVGElement::commitPropertyChange(SVGAnimatedPropertyBase& animatedProperty)
@@ -622,11 +633,17 @@ void SVGElement::commitPropertyChange(SVGAnimatedPropertyBase& animatedProperty)
     // the attribute immediately. Otherwise it is okay to be lazy in this regard.
     if (!propertyRegistry().isAnimatedStylePropertyAttribute(attributeName))
         propertyRegistry().setAnimatedPropertyDirty(*this, attributeName, animatedProperty);
-    else
+    else {
         setSynchronizedLazyAttribute(attributeName, AtomString { animatedProperty.baseValAsString() });
+        // A value the attribute refuses in markup is reset as in markup. The attribute keeps what
+        // the script wrote, so this must come after the line above.
+        // https://w3c.github.io/svgwg/svg2-draft/types.html#InvalidValues
+        propertyRegistry().resetAnimatedPropertyBaseValIfOutOfRange(*this, attributeName);
+    }
 
     setAnimatedSVGAttributesAreDirty();
     svgAttributeChanged(attributeName);
+    invalidateStyleForPresentationAttributeChangedWithoutNotification();
 }
 
 bool SVGElement::isAnimatedPropertyAttribute(const QualifiedName& attributeName) const
@@ -675,7 +692,7 @@ std::optional<Style::UnadjustedStyle> SVGElement::resolveCustomStyle(const Style
         return styleElement->resolveStyle(styleElementResolutionContext);
     }
 
-    return resolveStyle(resolutionContext);
+    return std::nullopt;
 }
 
 MutableStyleProperties* SVGElement::animatedSMILStyleProperties() const
@@ -834,8 +851,8 @@ QualifiedName SVGElement::animatableAttributeForName(const AtomString& localName
         };
         MemoryCompactLookupOnlyRobinHoodHashMap<AtomString, QualifiedName> map;
         for (auto& name : names) {
-            auto addResult = map.add(name->get().localName(), *name);
-            ASSERT_UNUSED(addResult, addResult.isNewEntry);
+            bool isNewEntry = map.add(name->get().localName(), *name).isNewEntry;
+            ASSERT_UNUSED(isNewEntry, isNewEntry);
         }
         return map;
     }();
@@ -1066,11 +1083,45 @@ bool SVGElement::hasPresentationalHintsForAttribute(const QualifiedName& name) c
     return StyledElement::hasPresentationalHintsForAttribute(name);
 }
 
+bool SVGElement::hasIndependentPresentationalHintForAttribute(const QualifiedName& name) const
+{
+    auto propertyID = cssPropertyIdForSVGAttributeName(name);
+    if (propertyID == CSSPropertyID::Invalid || isShorthand(propertyID))
+        return false;
+    // font-stretch and font-width map to the same property, and the later attribute wins.
+    return propertyID != CSSPropertyID::FontWidth;
+}
+
+static void addPropertyToPresentationalHintStyleUsingCache(Document& document, MutableStyleProperties& style, CSSPropertyID propertyID, const AtomString& value)
+{
+    if (value.isEmpty() || style.cssParserMode() != SVGAttributeMode || !isLonghand(propertyID)) {
+        style.setProperty(propertyID, value.string(), document.cssParserContext());
+        return;
+    }
+
+    CheckedRef svgExtensions = document.svgExtensions();
+    if (auto cachedValue = svgExtensions->cachedPresentationalHintValue(propertyID, value)) {
+        if (RefPtr parsedValue = WTF::move(*cachedValue))
+            style.addParsedProperty(CSSProperty(propertyID, parsedValue.releaseNonNull()));
+        return;
+    }
+
+    bool didFailParsing = true;
+    style.setProperty(propertyID, value.string(), document.cssParserContext(), IsImportant::No, &didFailParsing);
+
+    RefPtr<CSSValue> parsedValue;
+    if (!didFailParsing) {
+        parsedValue = style.getPropertyCSSValue(propertyID);
+        ASSERT(parsedValue);
+    }
+    svgExtensions->cachePresentationalHintValue(propertyID, value, WTF::move(parsedValue));
+}
+
 void SVGElement::collectPresentationalHintsForAttribute(const QualifiedName& name, const AtomString& value, MutableStyleProperties& style)
 {
     CSSPropertyID propertyID = cssPropertyIdForSVGAttributeName(name);
     if (propertyID != CSSPropertyID::Invalid)
-        addPropertyToPresentationalHintStyle(style, propertyID, value);
+        addPropertyToPresentationalHintStyleUsingCache(protect(document()), style, propertyID, value);
     else if (name.matches(XMLNames::langAttr) || (name.matches(HTMLNames::langAttr) && !hasAttributeWithoutSynchronization(XMLNames::langAttr)))
         mapLanguageAttributeToLocale(value, style);
 }
@@ -1243,7 +1294,7 @@ void SVGElement::updateRelativeLengthsInformationForChild(bool hasRelativeLength
         notifyParent = !m_hasRegisteredWithParentForRelativeLengths;
     } else {
         m_childElementsWithRelativeLengths.remove(element);
-        notifyParent = m_childElementsWithRelativeLengths.isEmptyIgnoringNullReferences() && m_hasRegisteredWithParentForRelativeLengths;
+        notifyParent = m_childElementsWithRelativeLengths.computeIsEmpty() && m_hasRegisteredWithParentForRelativeLengths;
     }
 
     if (!notifyParent)

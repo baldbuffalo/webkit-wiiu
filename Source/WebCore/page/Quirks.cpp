@@ -37,11 +37,13 @@
 #include "DeprecatedGlobalSettings.h"
 #include "Document.h"
 #include "DocumentLoader.h"
+#include "DocumentInlines.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
 #include "DocumentStorageAccess.h"
 #include "DocumentView.h"
 #include "Element.h"
+#include "ExtensionStyleSheets.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementInlines.h"
 #include "ElementTargetingTypes.h"
@@ -69,13 +71,12 @@
 #include "OrganizationStorageAccessPromptQuirk.h"
 #include "Page.h"
 #include "PlatformMouseEvent.h"
-#include "QuirkBehaviorDefinitions.h"
+#include "QuirkTable.h"
 #include "QuirksData.h"
 #include "RegistrableDomain.h"
 #include "RenderView.h"
 #include "ResourceLoadObserver.h"
 #include "ResourceRequest.h"
-#include "RuntimeQuirkTable.h"
 #include "SVGElementTypeHelpers.h"
 #include "SVGPathElement.h"
 #include "SVGSVGElement.h"
@@ -87,6 +88,10 @@
 #include "StaticNodeList.h"
 #include "StorageAccessQuirks.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "CSSPropertyParser.h"
+#include "CSSSerializationContext.h"
+#include "CSSValuePool.h"
+#include "StyleExtractor.h"
 #include "TrustedFonts.h"
 #include "TypedElementDescendantIteratorInlines.h"
 #include "UserAgent.h"
@@ -102,6 +107,7 @@
 #include <JavaScriptCore/StackVisitor.h>
 #include <array>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -110,6 +116,7 @@
 #endif
 
 #if PLATFORM(IOS_FAMILY)
+#include <pal/system/ios/Device.h>
 #include <pal/system/ios/UserInterfaceIdiom.h>
 #endif
 
@@ -121,42 +128,10 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Quirks);
 
-static Vector<QuirkMatchPattern> parseCompiledPatterns(URLPatternList patterns)
-{
-    auto literals = patterns.span();
-    return WTF::compactMap(literals, [](ASCIILiteral pattern) {
-        auto parsed = QuirkMatchPattern::parse(pattern);
-        ASSERT_WITH_MESSAGE(parsed, "Invalid pattern in a compiled quirk behavior: %s", pattern.characters());
-        return parsed;
-    });
-}
-
-RuntimeQuirkBehavior RuntimeQuirkBehavior::from(const QuirkBehavior& behavior)
-{
-    RuntimeQuirkBehavior result { };
-    result.id = behavior.id;
-    if (auto& parameters = behavior.parameters) {
-        result.script = parameters->script;
-        result.userAgent = parameters->userAgent;
-        result.chromeCompatibilityVersion = parameters->chromeCompatibilityVersion;
-        result.cookieNames = WTF::map(parameters->cookieNames, [](ASCIILiteral name) {
-            return String { name };
-        });
-    }
-
-    auto& conditions = behavior.conditions;
-    if (conditions.elementSelector)
-        result.elementSelector = *conditions.elementSelector;
-    if (conditions.documentSelector)
-        result.documentSelector = *conditions.documentSelector;
-    result.secondaryURL = parseCompiledPatterns(conditions.secondaryURL);
-    return result;
-}
-
 static QuirksData resolveSiteSpecificQuirks(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument documentIsTopDocument)
 {
     QuirksData quirksData;
-    for (auto& quirk : quirkTable().quirks) {
+    for (auto& quirk : borrow(quirkTable().quirks)) {
         if (quirk.appliesTo(topContext, documentContext, documentIsTopDocument))
             quirk.apply(quirksData);
     }
@@ -174,7 +149,7 @@ QuirksData resolveTopURLQuirks(const URL& url)
     return resolveSiteSpecificQuirks(context, context, IsTopDocument::Yes);
 }
 
-static inline OptionSet<AutoplayQuirk> LEGACY_NODELETE allowedAutoplayQuirks(Document& document)
+NODELETE static inline OptionSet<AutoplayQuirk> allowedAutoplayQuirks(Document& document)
 {
     auto* loader = document.loader();
     if (!loader)
@@ -183,14 +158,14 @@ static inline OptionSet<AutoplayQuirk> LEGACY_NODELETE allowedAutoplayQuirks(Doc
     return loader->allowedAutoplayQuirks();
 }
 
-static inline OptionSet<AutoplayQuirk> LEGACY_NODELETE allowedAutoplayQuirks(Document* document)
+NODELETE static inline OptionSet<AutoplayQuirk> allowedAutoplayQuirks(Document* document)
 {
     if (!document)
         return { };
     return allowedAutoplayQuirks(*document);
 }
 
-static HashMap<RegistrableDomain, String>& LEGACY_NODELETE updatableStorageAccessUserAgentStringQuirks()
+NODELETE static HashMap<RegistrableDomain, String>& updatableStorageAccessUserAgentStringQuirks()
 {
     // FIXME: Make this a member of Quirks.
     static MainThreadNeverDestroyed<HashMap<RegistrableDomain, String>> map;
@@ -200,19 +175,19 @@ static HashMap<RegistrableDomain, String>& LEGACY_NODELETE updatableStorageAcces
 #if USE(APPLE_INTERNAL_SDK)
 #import <WebKitAdditions/QuirksAdditions.cpp>
 #else
-static inline bool LEGACY_NODELETE needsDesktopUserAgentInternal(const URL&) { return false; }
-static inline bool LEGACY_NODELETE shouldPreventOrientationMediaQueryFromEvaluatingToLandscapeInternal(const URL&) { return false; }
-static inline bool LEGACY_NODELETE shouldNotAutoUpgradeToHTTPSNavigationInternal(const URL&) { return false; }
-static inline bool LEGACY_NODELETE shouldDisableBlobFileAccessEnforcementInternal() { return false; }
-static inline bool LEGACY_NODELETE needsConsistentQueryParameterFilteringInternal(const URL&) { return false; }
+NODELETE static inline bool shouldNotAutoUpgradeToHTTPSNavigationInternal(const URL&) { return false; }
+NODELETE static inline bool shouldDisableBlobFileAccessEnforcementInternal() { return false; }
+NODELETE static inline bool shouldExemptCookieFromITPDataRemovalInternal(const String&) { return false; }
+NODELETE static inline bool isConsistentQueryParameterFilteringTrackingScriptInternal(const URL&) { return false; }
+NODELETE static inline ConsistentQueryParameterFilteringLevel needsConsistentQueryParameterFilteringInternal(const URL&, const URL&) { return ConsistentQueryParameterFilteringLevel::Disabled; }
 #if PLATFORM(COCOA)
-static inline String LEGACY_NODELETE standardUserAgentWithApplicationNameIncludingCompatOverridesInternal(const String&, const String&, UserAgentType) { return { }; }
+NODELETE static inline String standardUserAgentWithApplicationNameIncludingCompatOverridesInternal(const String&, const String&, UserAgentType) { return { }; }
 #endif
 #endif
 
-static bool urlHasQuirk(const URL& url, const QuirkBehavior& quirk)
+static bool urlHasQuirk(const URL& url, QuirkBehaviorID id)
 {
-    return resolveTopURLQuirks(url).isBehaviorEnabled(quirk.id);
+    return resolveTopURLQuirks(url).isBehaviorEnabled(id);
 }
 
 Quirks::Quirks(Document& document)
@@ -306,7 +281,7 @@ void Quirks::updateStorageAccessUserAgentStringQuirks(HashMap<RegistrableDomain,
 {
     auto& quirks = updatableStorageAccessUserAgentStringQuirks();
     quirks.clear();
-    for (auto&& [domain, userAgent] : userAgentStringQuirks)
+    for (auto&& [domain, userAgent] : borrow(userAgentStringQuirks))
         quirks.add(WTF::move(domain), WTF::move(userAgent));
 }
 
@@ -316,12 +291,9 @@ String Quirks::storageAccessUserAgentStringQuirkForDomain(const URL& url)
 
     const auto& quirks = updatableStorageAccessUserAgentStringQuirks();
     RegistrableDomain domain { url };
-    auto iterator = quirks.find(domain);
-    if (iterator == quirks.end())
-        return { };
     if (domain == "live.com"_s && url.host() != "teams.live.com"_s)
         return { };
-    return iterator->value;
+    return quirks.get(domain);
 }
 
 #if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
@@ -343,6 +315,20 @@ bool Quirks::shouldDispatchSimulatedMouseEvents(const EventTarget* target) const
         return false;
 
     return behaviorAppliesToNode(QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk, dynamicDowncast<Node>(target));
+}
+
+bool Quirks::mayDispatchSimulatedMouseEvents() const
+{
+    if (m_document->settings().mouseEventsSimulationEnabled())
+        return true;
+
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
+
+    RefPtr loader = m_document->loader();
+    if (!loader || loader->simulatedMouseEventsDispatchPolicy() != SimulatedMouseEventsDispatchPolicy::Allow)
+        return false;
+
+    return m_quirksData.isBehaviorEnabled(QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk);
 }
 
 bool Quirks::shouldPreventDispatchOfTouchEvent(const AtomString& touchEventType, EventTarget* target) const
@@ -469,10 +455,10 @@ bool Quirks::shouldOpenAsAboutBlank(const String& stringToOpen) const
         return false;
 
     auto openerURL = protect(m_document)->url();
-    if (!m_document->frame() || !m_document->frame()->loader().userAgent(openerURL).contains("Macintosh"_s))
+    if (!m_document->frame() || !protect(m_document->frame()->loader())->userAgent(openerURL).contains("Macintosh"_s))
         return false;
 
-    URL urlToOpen { URL { }, stringToOpen };
+    URL urlToOpen { URL { }, stringToOpen.impl() };
     if (!urlToOpen.protocolIsAbout())
         return false;
 
@@ -611,11 +597,25 @@ bool Quirks::hasStorageAccessForAllLoginDomains(const HashSet<RegistrableDomain>
     return true;
 }
 
+static HashSet<RegistrableDomain> singleOwnerLoginDomains(const QuirksData& quirksData)
+{
+    HashSet<RegistrableDomain> domains;
+    for (const auto& behavior : quirksData.behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk)) {
+        for (const auto& pattern : borrow(behavior.secondaryURL)) {
+            if (!pattern.host().isEmpty())
+                domains.add(RegistrableDomain { URL { makeString("https://"_s, pattern.host(), '/').releaseImpl() } });
+        }
+    }
+    return domains;
+}
+
 Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(CompletionHandler<void(ShouldDispatchClick)>&& completionHandler) const
 {
     RefPtr document = m_document.get();
     auto firstPartyDomain = RegistrableDomain(topDocumentURL());
     auto domainsInNeedOfStorageAccess = subResourceDomainsInNeedOfStorageAccessForFirstParty(firstPartyDomain);
+    if (!domainsInNeedOfStorageAccess || domainsInNeedOfStorageAccess->isEmpty())
+        domainsInNeedOfStorageAccess = singleOwnerLoginDomains(m_quirksData);
     if (!domainsInNeedOfStorageAccess || domainsInNeedOfStorageAccess.value().isEmpty()) {
         completionHandler(ShouldDispatchClick::No);
         return Quirks::StorageAccessResult::ShouldNotCancelEvent;
@@ -633,7 +633,7 @@ Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(Completio
         return Quirks::StorageAccessResult::ShouldNotCancelEvent;
     }
 
-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
+    document->addConsoleMessage(MessageSource::Storage, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
     DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, WTF::move(domainInNeedOfStorageAccess), [firstPartyDomain, domainInNeedOfStorageAccess, completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted storageAccessGranted) mutable {
         if (storageAccessGranted == StorageAccessWasGranted::No) {
             completionHandler(ShouldDispatchClick::Yes);
@@ -647,11 +647,6 @@ Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(Completio
     return Quirks::StorageAccessResult::ShouldCancelEvent;
 }
 
-static bool isProbablyRegistrableDomainForBrand(const RegistrableDomain& domain, const String& brandName)
-{
-    return PublicSuffixStore::singleton().topPrivatelyControlledDomain(domain.string()).startsWithIgnoringASCIICase(makeString(brandName, "."_s));
-}
-
 void Quirks::triggerOptionalStorageAccessIframeQuirk(const URL& frameURL, CompletionHandler<void()>&& completionHandler) const
 {
     if (RefPtr document = m_document.get()) {
@@ -663,11 +658,10 @@ void Quirks::triggerOptionalStorageAccessIframeQuirk(const URL& frameURL, Comple
             }
         }
 
-        bool isMSOLoginButNotMSTeams = document->url().hasQuery() && document->url().host() == "login.microsoftonline.com"_s && !document->url().query().contains("redirect_uri=https%3A%2F%2Fteams.microsoft.com"_s);
-        bool isProbablyGoogleCCTLD = isProbablyRegistrableDomainForBrand(RegistrableDomain { document->url() }, "google"_s);
-        bool isGoogleMyAccountForProfilePicture = isProbablyGoogleCCTLD && frameURL.hasQuery() && frameURL.host() == "myaccount.google.com"_s && frameURL.query().contains("startPath=profile-picture"_s);
+        bool isGoogleMyAccountForProfilePicture = m_quirksData.behaviorAppliesToURL(QuirkBehaviorID::NeedsStorageAccessForGoogleMyAccountProfilePictureIframeQuirk, frameURL);
+        bool shouldSkipDomainList = m_quirksData.isBehaviorEnabled(QuirkBehaviorID::ShouldSkipStorageAccessIframeDomainListQuirk);
         RegistrableDomain frameDomain { frameURL };
-        if (isGoogleMyAccountForProfilePicture || (!isMSOLoginButNotMSTeams && subFrameDomainsForStorageAccessQuirk().contains(frameDomain))) {
+        if (isGoogleMyAccountForProfilePicture || (!shouldSkipDomainList && subFrameDomainsForStorageAccessQuirk().contains(frameDomain))) {
             return DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, WTF::move(frameDomain), [completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted) mutable {
                 completionHandler();
             });
@@ -686,7 +680,7 @@ Quirks::StorageAccessResult Quirks::triggerOptionalStorageAccessQuirk(Element& e
 
     RegistrableDomain domain { protect(m_document)->url() };
 
-    static NeverDestroyed kinjaURL = URL { "https://kinja.com"_str };
+    static NeverDestroyed kinjaURL = URL { "https://kinja.com"_s };
     static NeverDestroyed<RegistrableDomain> kinjaDomain { kinjaURL };
 
     static NeverDestroyed<RegistrableDomain> youTubeDomain = RegistrableDomain::uncheckedCreateFromRegistrableDomainString("youtube.com"_s);
@@ -752,7 +746,7 @@ bool Quirks::shouldAllowNavigationToCustomProtocolWithoutUserGesture(StringView 
 {
     if (protocol != "msteams"_s)
         return false;
-    return urlHasQuirk(requesterOrigin.toURL(), QuirkBehaviors::shouldAllowMSTeamsProtocolWithoutUserGestureQuirk);
+    return urlHasQuirk(requesterOrigin.toURL(), QuirkBehaviorID::ShouldAllowMSTeamsProtocolWithoutUserGestureQuirk);
 }
 
 // play.hbomax.com https://bugs.webkit.org/show_bug.cgi?id=244737
@@ -834,7 +828,7 @@ bool Quirks::needsDisableDOMPasteAccessQuirk() const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
-    return isBehaviorEnabledAfterProbing(QuirkBehaviors::needsDisableDOMPasteAccessQuirk, [&] {
+    return isBehaviorEnabledAfterProbing(QuirkBehaviorID::NeedsDisableDOMPasteAccessQuirk, [&] {
         RefPtr document = m_document.get();
         if (!document)
             return false;
@@ -844,7 +838,7 @@ bool Quirks::needsDisableDOMPasteAccessQuirk() const
 
         Ref vm = globalObject->vm();
         JSC::JSLockHolder lock(vm);
-        auto tableauPrepProperty = JSC::Identifier::fromString(vm, "tableauPrep"_s);
+        auto tableauPrepProperty = JSC::Identifiers::tableauPrepAtom();
         return globalObject->hasProperty(globalObject, tableauPrepProperty);
     });
 }
@@ -881,14 +875,46 @@ std::optional<String> Quirks::needsCustomUserAgentOverride(const URL& url, const
 
 bool Quirks::needsDesktopUserAgent(const URL& url)
 {
-    return needsDesktopUserAgentInternal(url);
+    return urlHasQuirk(url, QuirkBehaviorID::NeedsDesktopUserAgentQuirk);
 }
 
 bool Quirks::needsPartitionedCookies(const ResourceRequest& request)
 {
     if (request.isTopSite())
         return false;
-    return urlHasQuirk(request.url(), QuirkBehaviors::needsPartitionedCookiesQuirk);
+    return urlHasQuirk(request.url(), QuirkBehaviorID::NeedsPartitionedCookiesQuirk);
+}
+
+Vector<String> Quirks::cnameCloakingCookieCapExemptTargetPatterns(const URL& firstPartyURL)
+{
+    Vector<String> patterns;
+    for (const auto& behavior : resolveTopURLQuirks(firstPartyURL).behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk)) {
+        for (const auto& pattern : borrow(behavior.secondaryURL))
+            patterns.append(pattern.string().isolatedCopy());
+    }
+    return patterns;
+}
+
+bool Quirks::anyPatternMatchesCNAMETarget(const Vector<String>& patterns, const String& cnameHostName)
+{
+    auto hostName = cnameHostName.endsWith('.') ? cnameHostName.left(cnameHostName.length() - 1) : cnameHostName;
+    URLMatchContext context { URL { makeString("https://"_s, hostName, '/').releaseImpl() } };
+    return patterns.containsIf([&](const String& patternString) {
+        auto pattern = QuirkMatchPattern::parse(patternString);
+        return pattern && pattern->matches(context);
+    });
+}
+
+bool Quirks::isSingleOwnerLoginDomainPair(const RegistrableDomain& topFrameDomain, const RegistrableDomain& subResourceDomain)
+{
+    URL topFrameURL { makeString("https://"_s, topFrameDomain.string(), '/').releaseImpl() };
+    URL subResourceURL { makeString("https://"_s, subResourceDomain.string(), '/').releaseImpl() };
+    return resolveTopURLQuirks(topFrameURL).behaviorAppliesToURL(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk, subResourceURL);
+}
+
+bool Quirks::shouldExemptCookieFromITPDataRemoval(const String& cookieName)
+{
+    return shouldExemptCookieFromITPDataRemovalInternal(cookieName);
 }
 
 // m365.cloud.microsoft rdar://157794706
@@ -904,38 +930,101 @@ bool Quirks::needsPopupFromMicrosoftOfficeToOneDrive(const String& targetURLStri
     return m_quirksData.behaviorAppliesToURL(id, protect(m_document)->encodingParseURL(targetURLString));
 }
 
-bool Quirks::needsConsistentQueryParameterFilteringQuirk(const URL& url) const
+static ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringLevelForTesting(const URL& sourceURL, const URL& destinationURL, bool isPrivateBrowsing)
+{
+    auto levelForDomain = [isPrivateBrowsing](const RegistrableDomain& domain) {
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering.internal"_s))
+            return ConsistentQueryParameterFilteringLevel::High;
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-private.internal"_s))
+            return ConsistentQueryParameterFilteringLevels { ConsistentQueryParameterFilteringLevel::Disabled, ConsistentQueryParameterFilteringLevel::High }.levelForBrowsingMode(isPrivateBrowsing);
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-mixed.internal"_s))
+            return ConsistentQueryParameterFilteringLevels { ConsistentQueryParameterFilteringLevel::Low, ConsistentQueryParameterFilteringLevel::High }.levelForBrowsingMode(isPrivateBrowsing);
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-medium.internal"_s))
+            return ConsistentQueryParameterFilteringLevel::Medium;
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-low.internal"_s))
+            return ConsistentQueryParameterFilteringLevel::Low;
+        return ConsistentQueryParameterFilteringLevel::Disabled;
+    };
+
+    RegistrableDomain sourceDomain { sourceURL };
+    RegistrableDomain destinationDomain { destinationURL };
+    auto level = std::max(levelForDomain(sourceDomain), levelForDomain(destinationDomain));
+
+    if (equalLettersIgnoringASCIICase(sourceURL.host(), "bundle-file"_s) || equalLettersIgnoringASCIICase(destinationURL.host(), "bundle-file"_s)) {
+        auto defaultBundleFileLevel =
+            queryParameters(destinationURL).containsIf([](auto& parameter) { return equal(parameter.key, "level"_s) && equal(parameter.value, "high"_s); })
+            ? ConsistentQueryParameterFilteringLevel::High
+            : ConsistentQueryParameterFilteringLevel::Low;
+        level = std::max(level, defaultBundleFileLevel);
+    }
+
+    if (equalLettersIgnoringASCIICase(sourceDomain.string(), "consistentqueryparameterfiltering-pair-source.internal"_s)
+        && equalLettersIgnoringASCIICase(destinationDomain.string(), "consistentqueryparameterfiltering-pair-destination.internal"_s))
+        level = std::max(level, ConsistentQueryParameterFilteringLevel::Medium);
+
+    return level;
+}
+
+ConsistentQueryParameterFilteringLevel Quirks::consistentQueryParameterFilteringLevel(const URL& sourceURL, const URL& destinationURL) const
+{
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(ConsistentQueryParameterFilteringLevel::Disabled);
+
+    static bool wasLoggedOnce { false };
+    if (!m_document->settings().consistentQueryParameterFilteringQuirkEnabled())
+        return ConsistentQueryParameterFilteringLevel::Disabled;
+
+    RefPtr page = m_document->page();
+    bool isPrivateBrowsing = page && page->usesEphemeralSession();
+
+    if (auto level = consistentQueryParameterFilteringLevelForTesting(sourceURL, destinationURL, isPrivateBrowsing); level != ConsistentQueryParameterFilteringLevel::Disabled)
+        return level;
+
+    auto level = ConsistentQueryParameterFilteringLevel::Disabled;
+    if (m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled())
+        level = needsConsistentQueryParameterFilteringInternal(URL { foldCase(sourceURL.string()) }, URL { foldCase(destinationURL.string()) });
+
+    if (page) {
+        if (page->requiresConsistentPrivacyQuirkForDomain(sourceURL) || (!destinationURL.isEmpty() && page->requiresConsistentPrivacyQuirkForDomain(destinationURL)))
+            level = std::max(level, ConsistentQueryParameterFilteringLevel::Medium);
+    }
+
+    if (level != ConsistentQueryParameterFilteringLevel::Disabled && !wasLoggedOnce) {
+        RELEASE_LOG(Loading, "Quirks::consistentQueryParameterFilteringLevel: Enabling consistent privacy protections");
+        protect(m_document)->addConsoleMessage(MessageSource::Security, MessageLevel::Info, "Enabling consistent privacy protections"_s);
+        wasLoggedOnce = true;
+    }
+
+    return level;
+}
+
+static bool isConsistentQueryParameterFilteringTrackingScriptForTesting(const URL& scriptURL)
+{
+    return equalLettersIgnoringASCIICase(scriptURL.host(), "bundle-file"_s)
+        || equalLettersIgnoringASCIICase(RegistrableDomain { scriptURL }.string(), "consistentqueryparameterfiltering-tracker.internal"_s);
+}
+
+bool Quirks::needsConsistentQueryParameterFilteringQuirkForScript(const URL& scriptURL) const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
     if (!m_document->settings().consistentQueryParameterFilteringQuirkEnabled())
         return false;
 
-    static bool wasLoggedOnce { false };
-
-    if (equalLettersIgnoringASCIICase(url.host(), "bundle-file"_s)
-        || equalLettersIgnoringASCIICase(RegistrableDomain { url }.string(), "consistentqueryparameterfiltering.internal"_s))
+    if (isConsistentQueryParameterFilteringTrackingScriptForTesting(scriptURL))
         return true;
 
-    bool enableQuirk = m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled()
-        && needsConsistentQueryParameterFilteringInternal(URL { url.string().foldCase() });
+    if (m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled()
+        && isConsistentQueryParameterFilteringTrackingScriptInternal(URL { foldCase(scriptURL.string()) }))
+        return true;
 
-    if (RefPtr page = m_document->page())
-        enableQuirk |= page->requiresConsistentPrivacyQuirkForDomain(url);
-
-    if (enableQuirk && !wasLoggedOnce) {
-        RELEASE_LOG(Loading, "Quirks::needsConsistentQueryParameterFilteringQuirk: Enabling consistent privacy protections");
-        protect(m_document)->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("Enabling consistent privacy protections on \""_s, url.string(), "\""_s));
-        wasLoggedOnce = true;
-    }
-
-    return enableQuirk;
+    RefPtr page = m_document->page();
+    return page && page->requiresConsistentPrivacyQuirkForDomain(scriptURL);
 }
 
 bool Quirks::mayBenefitFromFingerprintingProtectionQuirk(const URL& url) const
 {
     // FIXME: Placeholder for now.
-    return needsConsistentQueryParameterFilteringQuirk(url);
+    return needsConsistentQueryParameterFilteringQuirkForScript(url);
 }
 
 #if PLATFORM(COCOA)
@@ -964,16 +1053,6 @@ String Quirks::standardUserAgentWithApplicationNameIncludingCompatOverrides(cons
 
 #endif
 
-std::optional<TargetedElementSelectors> Quirks::defaultVisibilityAdjustmentSelectors(const URL& requestURL)
-{
-#if ENABLE(VISIBILITY_ADJUSTMENT_QUIRKS)
-    return defaultVisibilityAdjustmentSelectorsInternal(requestURL);
-#else
-    UNUSED_PARAM(requestURL);
-    return { };
-#endif
-}
-
 Vector<String, 1> Quirks::scriptsToEvaluateBeforeRunningScriptFromURL(const URL& scriptURL)
 {
     constexpr auto id = QuirkBehaviorID::NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk;
@@ -1001,6 +1080,32 @@ Vector<String, 1> Quirks::scriptsToEvaluateBeforeRunningScriptFromURL(const URL&
     }
 
     return scripts;
+}
+
+Vector<String> Quirks::styleSheetsToInject()
+{
+    constexpr auto id = QuirkBehaviorID::NeedsStyleSheetInjectedQuirk;
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE({ });
+
+    if (!m_quirksData.isBehaviorEnabled(id))
+        return { };
+
+    Vector<String> styleSheets;
+    for (const auto& behavior : m_quirksData.behaviorsMatching(id)) {
+        if (!behavior.styleSheet.isEmpty())
+            styleSheets.append(behavior.styleSheet);
+    }
+
+    return styleSheets;
+}
+
+void Quirks::updateInjectedStyleSheets()
+{
+    RefPtr document = m_document;
+    if (!document || !document->frame() || !needsQuirks())
+        return;
+
+    protect(document->extensionStyleSheets())->setQuirkStyleSheets(styleSheetsToInject());
 }
 
 bool Quirks::needsChromeOSNavigatorUserAgentQuirk(const Document& document) const
@@ -1037,10 +1142,10 @@ bool Quirks::needsPointerTouchCompatibility(const Element& target) const
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
     if (WTF::IOSApplication::isFeedly()) {
-        RefPtr pageContainer = [&target] -> const HTMLElement* {
+        RefPtr pageContainer = [&target] -> RefPtr<const HTMLElement> {
             for (Ref ancestor : lineageOfType<HTMLElement>(target)) {
                 if (ancestor->hasClassName("PageContainer"_s))
-                    return ancestor.unsafePtr();
+                    return WTF::move(ancestor);
             }
             return nullptr;
         }();
@@ -1059,6 +1164,56 @@ bool Quirks::needsPointerTouchCompatibility(const Element& target) const
 }
 
 #endif
+
+// Gmail app rdar://183372156
+bool Quirks::shouldNotMoveFocusWhenMutatingSelectionRange() const
+{
+#if PLATFORM(IOS_FAMILY)
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
+    return WTF::IOSApplication::isGmail();
+#else
+    return false;
+#endif
+}
+
+static RefPtr<CSSValue> parsedQuirkStyleValue(const QuirkStyleDeclaration& declaration)
+{
+    auto id = cssPropertyID(declaration.longhandProperty);
+    if (id == CSSPropertyID::Invalid || id == CSSPropertyID::Custom || isShorthand(id))
+        return nullptr;
+
+    static NeverDestroyed<HashMap<std::pair<String, String>, RefPtr<CSSValue>>> cache;
+    return cache.get().ensure({ declaration.longhandProperty, declaration.value }, [&] {
+        return CSSPropertyParser::parseStylePropertyLonghand(cssPropertyID(declaration.longhandProperty), declaration.value, strictCSSParserContext());
+    }).iterator->value;
+}
+
+Vector<std::pair<CSSPropertyID, Ref<CSSValue>>> Quirks::computedStyleOverrides(Element& element, const Style::ComputedStyle& computedStyle) const
+{
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE({ });
+
+    constexpr auto id = QuirkBehaviorID::NeedsComputedStyleOverrideQuirk;
+    if (!m_quirksData.isBehaviorEnabled(id))
+        return { };
+
+    Style::Extractor extractor { &element };
+    auto conditionsMatch = [&](const QuirkBehavior& behavior) {
+        return std::ranges::all_of(behavior.computedStyle, [&](auto& condition) {
+            return extractor.propertyValueSerializationInStyle(computedStyle, cssPropertyID(condition.longhandProperty), CSS::defaultSerializationContext(), CSSValuePool::singleton()) == condition.value;
+        });
+    };
+
+    Vector<std::pair<CSSPropertyID, Ref<CSSValue>>> overrides;
+    for (auto& behavior : m_quirksData.behaviors()) {
+        if (behavior.id != id || !elementMatchesSelectorCondition(behavior.elementSelector, &element) || !conditionsMatch(behavior))
+            continue;
+        for (auto& declaration : borrow(behavior.styleOverride)) {
+            if (RefPtr parsedValue = parsedQuirkStyleValue(declaration))
+                overrides.append({ cssPropertyID(declaration.longhandProperty), parsedValue.releaseNonNull() });
+        }
+    }
+    return overrides;
+}
 
 // facebook.com rdar://141103350
 bool Quirks::needsFacebookStoriesCreationFormQuirk(const Element& element, const Style::ComputedStyle& computedStyle) const
@@ -1116,7 +1271,7 @@ bool Quirks::needsClaudeSidebarViewportUnitQuirk(Element& element, const Style::
     if (!m_quirksData.isBehaviorEnabled(QuirkBehaviorID::NeedsClaudeSidebarViewportUnitQuirk))
         return false;
 
-    if (style.position() != PositionType::Fixed)
+    if (style.position() != Style::PositionType::Fixed)
         return false;
 
     if (!behaviorAppliesToNode(QuirkBehaviorID::NeedsClaudeSidebarViewportUnitQuirk, &element))
@@ -1130,8 +1285,34 @@ bool Quirks::needsClaudeSidebarViewportUnitQuirk(Element& element, const Style::
     return false;
 }
 
+std::optional<Quirks::OpenRiceAdPopupHeight> Quirks::needsOpenRiceAdPopupHeightQuirk(Element& element, const Style::ComputedStyle& style) const
+{
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(std::nullopt);
+
+    if (!m_quirksData.isBehaviorEnabled(QuirkBehaviorID::NeedsOpenRiceAdPopupHeightQuirk))
+        return std::nullopt;
+
+    auto fixedHeight = style.height().tryFixed();
+    if (!fixedHeight)
+        return std::nullopt;
+
+    if (!behaviorAppliesToNode(QuirkBehaviorID::NeedsOpenRiceAdPopupHeightQuirk, &element))
+        return std::nullopt;
+
+    CheckedPtr renderView = m_document->renderView();
+    if (!renderView)
+        return std::nullopt;
+
+    auto viewportHeight = renderView->sizeForCSSDynamicViewportUnits().height();
+    auto zoom = style.usedZoomForLength();
+    if (viewportHeight <= 0 || fixedHeight->resolveZoom(zoom) <= viewportHeight)
+        return OpenRiceAdPopupHeight { };
+
+    return OpenRiceAdPopupHeight { viewportHeight / zoom.value };
+}
+
 // amazon.design rdar://175953409
-bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle& style, const Style::ComputedStyle& parentStyle) const
+bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Element& element, const Style::ComputedStyle& style, const Style::ComputedStyle& parentStyle) const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
@@ -1141,7 +1322,7 @@ bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle& 
     if (style.display() != Style::DisplayType::BlockFlex)
         return false;
 
-    if (!style.usesViewportUnits())
+    if (!element.styleUsesViewportUnits())
         return false;
 
     auto fixedPaddingTop = parentStyle.paddingTop().tryFixed();
@@ -1193,7 +1374,7 @@ void Quirks::clearLogoutSurvivingIdentityCookiesIfNeeded(const URL& fetchURL, in
         if (behavior.id != id || !behavior.secondaryURLConditionMatches(fetchURLContext))
             continue;
 
-        for (auto& cookieName : behavior.cookieNames)
+        for (auto& cookieName : borrow(behavior.cookieNames))
             page->cookieJar().deleteCookie(*document, documentURL, cookieName, [] { });
     }
 }
@@ -1211,7 +1392,7 @@ std::optional<Quirks::TikTokOverflowingContentQuirkType> Quirks::needsTikTokOver
     if (parentStyle.display() != Style::DisplayType::BlockFlex)
         return { };
 
-    if (parentStyle.position() != PositionType::Fixed)
+    if (parentStyle.position() != Style::PositionType::Fixed)
         return { };
 
     if (!element.hasClass())
@@ -1302,6 +1483,8 @@ void Quirks::setTopDocumentURLForTesting(URL&& url)
 {
     m_topDocumentURLForTesting = WTF::move(url);
     determineRelevantQuirks();
+    protect(*m_document)->invalidateCachedCSSParserContext();
+    updateInjectedStyleSheets();
 }
 
 void Quirks::determineRelevantQuirks()
@@ -1315,20 +1498,20 @@ void Quirks::determineRelevantQuirks()
     static const bool needsResettingTransitionCancelsRunningTransitionQuirk = !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::ResettingTransitionCancelsRunningTransitionQuirk) && WTF::IOSApplication::isDOFUSTouch();
     static const bool shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk = !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::NoMediaLayerTeardownOnPageVisibilityChangeQuirk) && WTF::IOSApplication::isMoonPlayer();
 
-    m_quirksData.setEnabled(QuirkBehaviors::shouldDisableLazyIframeLoadingQuirk, shouldDisableLazyIframeLoadingQuirk);
+    m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisableLazyIframeLoadingQuirk, shouldDisableLazyIframeLoadingQuirk);
 
     // DOFUS Touch app (rdar://112679186)
-    m_quirksData.setEnabled(QuirkBehaviors::needsResettingTransitionCancelsRunningTransitionQuirk, needsResettingTransitionCancelsRunningTransitionQuirk);
+    m_quirksData.setEnabled(QuirkBehaviorID::NeedsResettingTransitionCancelsRunningTransitionQuirk, needsResettingTransitionCancelsRunningTransitionQuirk);
 
     // Moon Player app (rdar://162452658)
-    m_quirksData.setEnabled(QuirkBehaviors::shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk, shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk);
+    m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk, shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk);
 #endif
 
 #if PLATFORM(MAC)
     static const bool shouldDisablePushStateFilePathRestrictions = WTF::MacApplication::isMimeoPhotoProject();
 
     // Push state file path restrictions break Mimeo Photo Plugin (rdar://112445672).
-    m_quirksData.setEnabled(QuirkBehaviors::shouldDisablePushStateFilePathRestrictions, shouldDisablePushStateFilePathRestrictions);
+    m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisablePushStateFilePathRestrictions, shouldDisablePushStateFilePathRestrictions);
 #endif
 
     auto quirksURL = topDocumentURL();
@@ -1337,14 +1520,6 @@ void Quirks::determineRelevantQuirks()
 
     Ref document = *protect(m_document);
     m_quirksData.merge(resolveSiteSpecificQuirks(quirksURL, documentURL(), document->isTopDocument() ? IsTopDocument::Yes : IsTopDocument::No));
-
-#if ENABLE(FLIP_SCREEN_DIMENSIONS_QUIRKS)
-    // rdar://133423460
-    m_quirksData.setEnabled(QuirkBehaviors::shouldFlipScreenDimensionsQuirk, shouldFlipScreenDimensionsInternal(quirksURL));
-#endif
-
-    // rdar://133423460
-    m_quirksData.setEnabled(QuirkBehaviors::shouldPreventOrientationMediaQueryFromEvaluatingToLandscapeQuirk, shouldPreventOrientationMediaQueryFromEvaluatingToLandscapeInternal(quirksURL));
 
 #if PLATFORM(IOS)
     // Use the opt-in Document tracks while parsing and freezes afterwards, rather than the live
@@ -1355,8 +1530,10 @@ void Quirks::determineRelevantQuirks()
     // whatever its embedder did. Note a subframe's viewport-fit has no effect on the insets the
     // platform actually reports, so for a subframe this is a declaration of intent rather than a
     // description of the platform state.
-    if (PAL::currentUserInterfaceIdiomIsSmallScreen())
-        m_quirksData.setEnabled(QuirkBehaviors::shouldDisableElementFullscreenQuirk, document->safeAreaInsetOptIn() == Document::SafeAreaInsetOptIn::NotOptedIn);
+    if (document->settings().fullscreenSafeAreaQuirkEnabled()
+        && !m_quirksData.isBehaviorEnabled(QuirkBehaviorID::ShouldDisableElementFullscreenQuirk)
+        && document->safeAreaInsetOptIn() == Document::SafeAreaInsetOptIn::NotOptedIn)
+        m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisableElementFullscreenQuirk, true);
 #endif
 }
 
@@ -1367,6 +1544,8 @@ void Quirks::urlsDidChange()
 
     if (!m_quirksData.hasSameBehaviorFlags(previousQuirksData))
         protect(m_document)->scheduleFullStyleRebuild();
+
+    updateInjectedStyleSheets();
 }
 
 void Quirks::logQuirksToConsoleIfNecessary() const
@@ -1379,7 +1558,7 @@ void Quirks::logQuirksToConsoleIfNecessary() const
         return;
 
     // FIXME: should we log english sentences instead of the quirk enum names?
-    const auto quirks = activeQuirks();
+    const auto quirks = activeQuirkNames();
     if (quirks.isEmpty())
         return;
 
@@ -1392,8 +1571,22 @@ Vector<String> Quirks::activeQuirks() const
 {
     Vector<String> result;
 
-    for (auto quirk : m_quirksData.behaviors())
-        result.append(String { WTF::enumName(static_cast<QuirkBehaviorID>(quirk.id)) });
+    for (auto quirk : m_quirksData.behaviors()) {
+        TextStream stream;
+        stream << quirk;
+        result.append(stream.release());
+    }
+
+    std::ranges::sort(result, codePointCompareLessThan);
+    return result;
+}
+
+Vector<String> Quirks::activeQuirkNames() const
+{
+    Vector<String> result;
+
+    for (auto id : m_quirksData.behaviors() | std::views::transform(&QuirkBehavior::id))
+        result.append(WTF::enumName(id));
 
     std::ranges::sort(result, codePointCompareLessThan);
     return result;

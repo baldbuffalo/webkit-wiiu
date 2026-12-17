@@ -28,7 +28,6 @@
 
 #include <JavaScriptCore/RuntimeFlags.h>
 #include <WebCore/ClipboardAccessPolicy.h>
-#include <WebCore/ContentType.h>
 #include <WebCore/EditableLinkBehavior.h>
 #include <WebCore/EditingBehaviorType.h>
 #include <WebCore/FontGenericFamilies.h>
@@ -36,6 +35,7 @@
 #include <WebCore/ForcedAccessibilityValue.h>
 #include <WebCore/FourCC.h>
 #include <WebCore/HTMLParserScriptingFlagPolicy.h>
+#include <WebCore/MIMEType.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/NavigatorWebDriverActivePolicy.h>
 #include <WebCore/StorageBlockingPolicy.h>
@@ -60,14 +60,18 @@ namespace WebCore {
 
 class Page;
 
+#if PLATFORM(APPLETV)
+bool defaultTextAutosizingEnabledAtLargeInitialScale();
+#endif
+
 class SettingsBase : public AbstractRefCountedAndCanMakeWeakPtr<SettingsBase> {
     WTF_MAKE_TZONE_ALLOCATED(SettingsBase);
     WTF_MAKE_NONCOPYABLE(SettingsBase);
 public:
 
 #if ENABLE(MEDIA_SOURCE)
-    WEBCORE_EXPORT static bool LEGACY_NODELETE platformDefaultMediaSourceEnabled();
-    WEBCORE_EXPORT static uint64_t LEGACY_NODELETE defaultMaximumSourceBufferSize();
+    NODELETE WEBCORE_EXPORT static bool platformDefaultMediaSourceEnabled();
+    NODELETE WEBCORE_EXPORT static uint64_t defaultMaximumSourceBufferSize();
 #endif
 
     static const unsigned defaultMaximumHTMLParserDOMTreeDepth = 512;
@@ -76,6 +80,7 @@ public:
 
     virtual FontGenericFamilies& fontGenericFamilies() LIFETIME_BOUND = 0;
     virtual const FontGenericFamilies& fontGenericFamilies() const LIFETIME_BOUND = 0;
+    void setFontGenericFamilies(const FontGenericFamilies&);
 
     WEBCORE_EXPORT void setStandardFontFamily(const String&, UScriptCode = USCRIPT_COMMON);
     WEBCORE_EXPORT const String& standardFontFamily(UScriptCode = USCRIPT_COMMON) const LIFETIME_BOUND;
@@ -108,9 +113,9 @@ public:
     float multiLineTextMultiplierCoefficient() const { return m_multiLineTextMultiplierCoefficient; }
     float maxTextAutosizingScaleIncrease() const { return m_maxTextAutosizingScaleIncrease; }
 
-    WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const Vector<ContentType>&);
+    WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const Vector<MIMEType>&);
     WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const String&);
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const LIFETIME_BOUND { return m_mediaContentTypesRequiringHardwareSupport; }
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const LIFETIME_BOUND { return m_mediaContentTypesRequiringHardwareSupport; }
 
     void setAllowedMediaContainerTypes(std::optional<Vector<String>>&& types) { m_allowedMediaContainerTypes = WTF::move(types); }
     WEBCORE_EXPORT void setAllowedMediaContainerTypes(const String&);
@@ -170,6 +175,7 @@ protected:
     void mockCaptureDevicesEnabledChanged();
 #endif
     void layerBasedSVGEngineEnabledChanged();
+    void renderTreeSettingChanged();
     void useSystemAppearanceChanged();
     void fontFallbackPrefersPictographsChanged();
     void updateDisplayEDRHeadroom();
@@ -180,7 +186,7 @@ protected:
 
     Timer m_setImageLoadingSettingsTimer;
 
-    Vector<ContentType> m_mediaContentTypesRequiringHardwareSupport;
+    Vector<MIMEType> m_mediaContentTypesRequiringHardwareSupport;
     std::optional<Vector<String>> m_allowedMediaContainerTypes;
     std::optional<Vector<String>> m_allowedMediaCodecTypes;
     std::optional<Vector<FourCC>> m_allowedMediaVideoCodecIDs;

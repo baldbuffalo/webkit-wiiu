@@ -55,12 +55,28 @@ ASCIILiteral processTerminationReasonToString(ProcessTerminationReason reason)
         return "RequestedByGPUProcess"_s;
     case ProcessTerminationReason::RequestedByModelProcess:
         return "RequestedByModelProcess"_s;
+    case ProcessTerminationReason::InvalidMessageToUIProcess:
+        return "InvalidMessageToUIProcess"_s;
     case ProcessTerminationReason::GPUProcessCrashedTooManyTimes:
         return "GPUProcessCrashedTooManyTimes"_s;
     case ProcessTerminationReason::ModelProcessCrashedTooManyTimes:
         return "ModelProcessCrashedTooManyTimes"_s;
     case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
         return "NonMainFrameWebContentProcessCrash"_s;
+    }
+
+    return ""_s;
+}
+
+ASCIILiteral processTerminationScopeToString(ProcessTerminationScope scope)
+{
+    switch (scope) {
+    case ProcessTerminationScope::NoFrames:
+        return "no frames"_s;
+    case ProcessTerminationScope::Subframes:
+        return "subframes"_s;
+    case ProcessTerminationScope::MainFrame:
+        return "main frame"_s;
     }
 
     return ""_s;

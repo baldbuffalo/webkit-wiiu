@@ -33,33 +33,47 @@ class HTMLSelectElement;
 class RenderMenuList final : public RenderFlexibleBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderMenuList);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMenuList);
+    friend class RenderTreeUpdater;
+    friend class StyleChangeInvalidation;
 public:
-    RenderMenuList(HTMLSelectElement&, Style::ComputedStyle&&);
+    // The state of the <select> that the menu list shows. RenderTreeUpdater transfers it.
+    struct SelectState {
+        // The labels the button can show, which determine its width.
+        Vector<String> labels;
+        // The label of a multiple select without a selection, which size containment uses.
+        String labelWithoutOptions;
+        bool isMultiple { false };
+
+        bool operator==(const SelectState&) const = default;
+    };
+
+    RenderMenuList(HTMLSelectElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMenuList();
 
-    HTMLSelectElement& LEGACY_NODELETE selectElement() const;
+    NODELETE HTMLSelectElement& selectElement() const;
 
     // CheckedPtr interface.
     uint32_t checkedPtrCount() const { return RenderFlexibleBox::checkedPtrCount(); }
     uint32_t checkedPtrCountWithoutThreadCheck() const { return RenderFlexibleBox::checkedPtrCountWithoutThreadCheck(); }
     void incrementCheckedPtrCount() const { RenderFlexibleBox::incrementCheckedPtrCount(); }
     void decrementCheckedPtrCount() const { RenderFlexibleBox::decrementCheckedPtrCount(); }
-    void setDidBeginCheckedPtrDeletion() { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
+    void setDidBeginCheckedPtrDeletion() { RenderFlexibleBox::setDidBeginCheckedPtrDeletion(); }
 
-    void setOptionsChanged(bool changed) { m_needsOptionsWidthUpdate = changed; }
-
-#if PLATFORM(IOS_FAMILY)
-    void layout() override;
+    bool isMultiple() const
+    {
+        ASSERT(selectStateIsCurrent());
+        return m_selectState.isMultiple;
+    }
+#if ASSERT_ENABLED
+    // Whether the state matches the <select>, unless an update is pending.
+    bool selectStateIsCurrent() const;
 #endif
-
-    void getItemBackgroundColor(unsigned listIndex, Color&, bool& itemHasCustomBackgroundColor) const;
 
 #if PLATFORM(WIN)
     LayoutUnit clientPaddingLeft() const;
     LayoutUnit clientPaddingRight() const;
 #endif
 
-    void updateFromElement() final;
 
 private:
     void element() const = delete;
@@ -71,19 +85,19 @@ private:
     ASCIILiteral renderName() const override { return "RenderMenuList"_s; }
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override;
-    void computeIntrinsicLogicalWidthContributions() override;
+    std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     bool hasLineIfEmpty() const override { return true; }
 
     std::optional<LayoutUnit> firstLineBaseline() const override { return RenderBlock::firstLineBaseline(); }
 
+    void setSelectState(SelectState&&);
     void updateOptionsWidth();
 
     bool isFlexibleBoxImpl() const override { return true; }
 
-    bool m_needsOptionsWidthUpdate;
+    SelectState m_selectState;
     int m_optionsWidth;
     int m_widthWithoutOptions { 0 };
 };

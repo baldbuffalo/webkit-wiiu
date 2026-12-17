@@ -20,9 +20,14 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
-[AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::TextureBindingLayout {
-    ::WebGPU::TextureSampleType sampleType
-    ::WebGPU::TextureViewDimension viewDimension
-    bool multisampled
-}
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
+header: <WebGPU/WebGPUCpp.h>
+[AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct ::WebGPU::TextureBindingLayout {
+    ::WebGPU::TextureSampleType sampleType;
+    ::WebGPU::TextureViewDimension viewDimension;
+    bool multisampled;
+};
+
+header: "WebGPUTextureBindingLayout.h"
+using WebKit::WebGPU::TextureBindingLayout = ::WebGPU::TextureBindingLayout;
+#endif

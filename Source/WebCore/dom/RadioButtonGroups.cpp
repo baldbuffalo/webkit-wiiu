@@ -26,6 +26,7 @@
 #include "NodeDocument.h"
 #include "Range.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WeakPtr.h>
@@ -34,33 +35,19 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RadioButtonGroups);
 
-class RadioButtonGroup {
-    WTF_MAKE_TZONE_ALLOCATED(RadioButtonGroup);
-public:
-    bool LEGACY_NODELETE isEmpty() const { return m_members.isEmptyIgnoringNullReferences(); }
-    bool LEGACY_NODELETE isRequired() const { return m_requiredCount; }
-    RefPtr<HTMLInputElement> LEGACY_NODELETE checkedButton() const { return m_checkedButton; }
-    void add(HTMLInputElement&);
-    void updateCheckedState(HTMLInputElement&);
-    void requiredStateChanged(HTMLInputElement&);
-    void remove(HTMLInputElement&);
-    bool LEGACY_NODELETE contains(HTMLInputElement&) const;
-    Vector<Ref<HTMLInputElement>> members() const;
-
-private:
-    void setNeedsStyleRecalcForAllButtons();
-    void updateValidityForAllButtons();
-    bool LEGACY_NODELETE isValid() const;
-    void setCheckedButton(HTMLInputElement*);
-
-    WeakHashSet<HTMLInputElement, WeakPtrImplWithEventTargetData> m_members;
-    WeakPtr<HTMLInputElement, WeakPtrImplWithEventTargetData> m_checkedButton;
-    size_t m_requiredCount { 0 };
-};
-
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RadioButtonGroup);
 
-inline bool LEGACY_NODELETE RadioButtonGroup::isValid() const
+NODELETE inline bool RadioButtonGroup::isEmpty() const
+{
+    return m_members.computeIsEmpty();
+}
+
+NODELETE inline RefPtr<HTMLInputElement> RadioButtonGroup::checkedButton() const
+{
+    return m_checkedButton;
+}
+
+NODELETE inline bool RadioButtonGroup::isValid() const
 {
     return !isRequired() || m_checkedButton;
 }
@@ -163,7 +150,7 @@ void RadioButtonGroup::remove(HTMLInputElement& button)
         }
     }
 
-    if (m_members.isEmptyIgnoringNullReferences()) {
+    if (m_members.computeIsEmpty()) {
         ASSERT(!m_requiredCount);
         ASSERT(!m_checkedButton);
     } else if (wasValid != isValid())
@@ -191,7 +178,7 @@ void RadioButtonGroup::updateValidityForAllButtons()
     }
 }
 
-bool LEGACY_NODELETE RadioButtonGroup::contains(HTMLInputElement& button) const
+NODELETE bool RadioButtonGroup::contains(HTMLInputElement& button) const
 {
     return m_members.contains(button);
 }
@@ -199,7 +186,8 @@ bool LEGACY_NODELETE RadioButtonGroup::contains(HTMLInputElement& button) const
 // ----------------------------------------------------------------
 
 // Explicitly define default constructor and destructor here outside the header
-// so we can compile the header without including the definition of RadioButtonGroup.
+// so we can compile the header without the definition of WeakPtrImplWithEventTargetData,
+// which destroying a RadioButtonGroup needs.
 RadioButtonGroups::RadioButtonGroups() = default;
 RadioButtonGroups::~RadioButtonGroups() = default;
 
@@ -233,7 +221,8 @@ Vector<Ref<HTMLInputElement>> RadioButtonGroups::groupMembers(const HTMLInputEle
     if (name.isNull())
         return { };
 
-    auto* group = m_nameToGroupMap.get(name);
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    auto* group = nameToGroupMap->get(name);
     return group ? group->members() : Vector<Ref<HTMLInputElement>> { };
 }
 
@@ -242,7 +231,8 @@ void RadioButtonGroups::updateCheckedState(HTMLInputElement& element)
     ASSERT(element.isRadioButton());
     if (element.name().isEmpty())
         return;
-    if (auto* group = m_nameToGroupMap.get(element.name()))
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    if (auto* group = nameToGroupMap->get(element.name()))
         group->updateCheckedState(element);
 }
 
@@ -251,14 +241,16 @@ void RadioButtonGroups::requiredStateChanged(HTMLInputElement& element)
     ASSERT(element.isRadioButton());
     if (element.name().isEmpty())
         return;
-    if (auto* group = m_nameToGroupMap.get(element.name()))
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    if (auto* group = nameToGroupMap->get(element.name()))
         group->requiredStateChanged(element);
 }
 
 RefPtr<HTMLInputElement> RadioButtonGroups::checkedButtonForGroup(const AtomString& name) const
 {
     m_nameToGroupMap.checkConsistency();
-    auto* group = m_nameToGroupMap.get(name.impl());
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    auto* group = nameToGroupMap->get(name.impl());
     return group ? group->checkedButton() : nullptr;
 }
 
@@ -268,7 +260,8 @@ bool RadioButtonGroups::hasCheckedButton(const HTMLInputElement& element) const
     auto& name = element.name();
     if (name.isEmpty())
         return element.checked();
-    auto* group = m_nameToGroupMap.get(name.impl());
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    auto* group = nameToGroupMap->get(name.impl());
     // FIXME: Update the radio button group before author script had a chance to run in postConnectionSteps().
     return group && group->checkedButton();
 }
@@ -278,7 +271,8 @@ bool RadioButtonGroups::isInRequiredGroup(HTMLInputElement& element) const
     ASSERT(element.isRadioButton());
     if (element.name().isEmpty())
         return false;
-    auto* group = m_nameToGroupMap.get(element.name());
+    Borrow nameToGroupMap { m_nameToGroupMap };
+    auto* group = nameToGroupMap->get(element.name());
     return group && group->isRequired() && group->contains(element);
 }
 

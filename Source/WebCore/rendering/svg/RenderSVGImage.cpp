@@ -37,7 +37,6 @@
 #include "PointerEventsHitRules.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderObjectInlines.h"
 #include "RenderSVGModelObjectInlines.h"
@@ -47,31 +46,25 @@
 #include "SVGImageIntrinsicSizing.h"
 #include "SVGVisitedRendererTracking.h"
 #include "Settings.h"
-#include "StyleImageDrawingExtras.h"
+#include <wtf/ScopedLambda.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-#include <WebKitAdditions/AXCustomColorModeController.h>
-#endif
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGImage);
 
-RenderSVGImage::RenderSVGImage(SVGImageElement& element, Style::ComputedStyle&& style)
+RenderSVGImage::RenderSVGImage(SVGImageElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGModelObject(Type::SVGImage, element, WTF::move(style))
-    , m_imageResource(makeUniqueRef<RenderImageResource>())
 {
     ASSERT(isRenderSVGImage());
-    imageResource().initialize(*this);
 }
 
 RenderSVGImage::~RenderSVGImage() = default;
 
 void RenderSVGImage::willBeDestroyed()
 {
-    imageResource().willBeDestroyed();
+    loadedImageWillBeDestroyed(m_styleImage.get());
     RenderSVGModelObject::willBeDestroyed();
 }
 
@@ -82,7 +75,7 @@ SVGImageElement& RenderSVGImage::imageElement() const
 
 FloatRect RenderSVGImage::calculateObjectBoundingBox() const
 {
-    return calculateSVGImageObjectBoundingBox(protect(imageElement()), protect(style()), protect(imageResource().cachedImage()));
+    return calculateSVGImageObjectBoundingBox(protect(imageElement()), protect(style()), protect(cachedImage()));
 }
 
 void RenderSVGImage::layout()
@@ -95,7 +88,7 @@ void RenderSVGImage::layout()
 
     setCurrentSVGLayoutRect({ SVGContainerLayout::layoutLocationRelativeToContainer(*this), enclosingLayoutRect(m_objectBoundingBox).size() });
 
-    updateLayerTransform();
+    updateTransform();
     updateCachedVisualOverflowRect();
 
     repainter.repaintAfterLayout();
@@ -110,7 +103,7 @@ void RenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
     }
 
     OptionSet<PaintPhase> relevantPaintPhases { PaintPhase::Foreground, PaintPhase::ClippingMask, PaintPhase::Mask, PaintPhase::Outline, PaintPhase::SelfOutline };
-    if (!shouldPaintSVGLeafRenderer(paintInfo, relevantPaintPhases) || !imageResource().cachedImage())
+    if (!shouldPaintSVGLeafRenderer(paintInfo, relevantPaintPhases) || !cachedImage())
         return;
 
     if (paintInfo.phase == PaintPhase::ClippingMask) {
@@ -150,43 +143,20 @@ void RenderSVGImage::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 
 ImageDrawResult RenderSVGImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect& rect, const FloatRect& sourceRect, FloatSize imageRenderingSize)
 {
-    if (!imageResource().cachedImage() || rect.width() <= 0 || rect.height() <= 0)
+    if (!cachedImage() || rect.width() <= 0 || rect.height() <= 0)
         return ImageDrawResult::DidNothing;
 
-    RefPtr styleImage = imageResource().styleImage();
+    RefPtr styleImage = m_styleImage;
     if (!styleImage || !styleImage->canDrawAtSize(*this, rect.size()))
         return ImageDrawResult::DidNothing;
 
-    auto concreteObjectSize = ConcreteObjectSize::fixed(imageRenderingSize);
+    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(protect(document())->securityOrigin())))
+        return ImageDrawResult::DidNothing;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    auto invertContent = [&] {
-        if (styleImage->drawsSVGImage())
-            return AXCustomColorModeController::shouldInvertSVGImage(*this, *styleImage);
-
-        return AXCustomColorModeController::shouldInvertContentImage(*this, rect.size());
-    };
-#endif
-
-    ImageDrawingOptions options {
-        CompositeOperator::SourceOver,
-        DecodingMode::Synchronous,
-        imageOrientation(),
-        styleImage->interpolationQualityForImageDraw(paintInfo.context(), *this, concreteObjectSize, styleImage.get(), LayoutSize(rect.size())),
-        settings().imageSubsamplingEnabled() ? AllowImageSubsampling::Yes : AllowImageSubsampling::No,
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        invertContent() ? InvertContent::Yes : InvertContent::No,
-#endif
-        settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No,
-        IgnoreRootPreserveAspectRatio::Yes,
-        settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
-        paintInfo.paintBehavior.contains(PaintBehavior::DrawsHDRContent) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
-        style().dynamicRangeLimit().toPlatformDynamicRangeLimit()
-    };
-
-    auto drawResult = styleImage->draw(paintInfo.context(), *this, concreteObjectSize, rect, sourceRect, options);
+    auto descriptor = calculateSVGImageDrawDescriptor(*styleImage, *this, paintInfo.context(), imageRenderingSize, rect.size(), paintInfo.paintBehavior);
+    auto drawResult = styleImage->draw(paintInfo.context(), *this, descriptor, rect, sourceRect);
     if (drawResult == ImageDrawResult::DidRequestDecoding)
-        protect(imageResource().cachedImage())->addClientWaitingForAsyncDecoding(protect(cachedImageClient()));
+        protect(m_styleImage)->addClientWaitingForAsyncDecoding(protect(styleImageClient()));
 
     return drawResult;
 }
@@ -195,17 +165,17 @@ void RenderSVGImage::paintForeground(PaintInfo& paintInfo, const LayoutPoint& pa
 {
     GraphicsContext& context = paintInfo.context();
     if (context.invalidatingImagesWithAsyncDecodes()) {
-        if (cachedImage() && cachedImage()->isClientWaitingForAsyncDecoding(cachedImageClient()))
-            protect(cachedImage())->removeAllClientsWaitingForAsyncDecoding();
+        if (RefPtr styleImage = m_styleImage; styleImage && existingStyleImageClient() && styleImage->isClientWaitingForAsyncDecoding(protect(*existingStyleImageClient())))
+            styleImage->removeAllClientsWaitingForAsyncDecoding();
         return;
     }
 
-    if (!imageResource().cachedImage()) {
+    if (!cachedImage()) {
         protect(page())->addRelevantUnpaintedObject(*this, visualOverflowRectEquivalent());
         return;
     }
 
-    RefPtr styleImage = imageResource().styleImage();
+    RefPtr styleImage = m_styleImage;
     if (!styleImage || !styleImage->canDraw(*this)) {
         protect(page())->addRelevantUnpaintedObject(*this, visualOverflowRectEquivalent());
         return;
@@ -293,7 +263,7 @@ void RenderSVGImage::repaintOrMarkForLayout(const IntRect* rect)
     m_bufferedForeground = nullptr;
 
     FloatRect repaintRect = borderBoxRectEquivalent();
-    if (RefPtr styleImage = imageResource().styleImage(); styleImage && rect) {
+    if (RefPtr styleImage = m_styleImage; styleImage && rect) {
         auto placement = calculateSVGImagePlacement(*styleImage, *this, imageElement().preserveAspectRatio(), repaintRect);
         auto concreteObjectSize = ConcreteObjectSize::fixed(placement.imageRenderingRectangle.size());
         if (!concreteObjectSize.isEmpty()) {
@@ -309,44 +279,51 @@ void RenderSVGImage::repaintOrMarkForLayout(const IntRect* rect)
         protect(layer())->contentChanged(ContentChangeType::Image);
 }
 
-void RenderSVGImage::notifyFinished(CachedResource& newImage, const NetworkLoadMetrics& metrics, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
+void RenderSVGImage::imageFinishedLoading(const Style::Image& image)
 {
     if (renderTreeBeingDestroyed())
         return;
 
     invalidateBackgroundObscurationStatus();
 
-    if (&newImage == cachedImage()) {
+    if (&image == m_styleImage.get()) {
         // tell any potential compositing layers
         // that the image is done and they can reference it directly.
         if (hasLayer())
             protect(layer())->contentChanged(ContentChangeType::Image);
     }
 
-    RenderSVGModelObject::notifyFinished(newImage, metrics, loadWillContinueInAnotherProcess);
+    RenderSVGModelObject::imageFinishedLoading(image);
 }
 
-void RenderSVGImage::imageChanged(WrappedImagePtr newImage, const IntRect* rect)
+void RenderSVGImage::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>& function)
+{
+    RenderSVGModelObject::forEachStyleImage(function);
+    if (RefPtr image = m_styleImage)
+        function(*image);
+}
+
+void RenderSVGImage::imageChanged(const Style::Image& image, const IntRect* rect)
 {
     if (renderTreeBeingDestroyed() || !parent())
         return;
 
-    repaintClientsOfReferencedSVGResources();
+    repaintClientsOfEnclosingSVGResourceContainer();
 
     if (hasVisibleBoxDecorations() || hasMask() || hasShapeOutside())
-        RenderSVGModelObject::imageChanged(newImage, rect);
+        RenderSVGModelObject::imageChanged(image, rect);
 
-    if (newImage != imageResource().imagePtr() || !newImage)
+    if (&image != m_styleImage.get())
         return;
 
     repaintOrMarkForLayout(rect);
 
-    if (CheckedPtr cache = protect(document())->existingAXObjectCache())
+    if (CheckedPtr cache = document().existingAXObjectCache())
         cache->deferRecomputeIsIgnoredIfNeeded(protect(imageElement()).ptr());
 
-    if (RefPtr image = imageResource().cachedImage(); image && image->currentFrameIsComplete()) {
+    if (RefPtr image = cachedImage(); image && image->currentFrameIsComplete()) {
         if (auto styleable = Styleable::fromRenderer(*this))
-            protect(document())->didLoadImage(protect(styleable->element).get(), image);
+            protect(document())->didLoadImage(styleable->element, image);
     }
 }
 

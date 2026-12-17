@@ -27,9 +27,10 @@
 
 #import "NSAttributedStringPrivate.h"
 
-#import "ProcessThrottler.h"
+#import "ProcessActivityGroup.h"
 #import "WKErrorInternal.h"
 #import "WKWebViewInternal.h"
+#import "WebPageProxy.h"
 #import "WebProcessProxy.h"
 #import <WebKit/WKNavigationActionPrivate.h>
 #import <WebKit/WKNavigationDelegate.h>
@@ -41,6 +42,7 @@
 #import <WebKit/WKWebsiteDataStorePrivate.h>
 #import <WebKit/_WKProcessPoolConfiguration.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/Box.h>
 #import <wtf/Deque.h>
 #import <wtf/MemoryPressureHandler.h>
@@ -143,13 +145,13 @@ constexpr NSUInteger maximumReadOnlyAccessPaths = 2;
     return s_cache.get().get();
 }
 
-static RetainPtr<WKWebViewConfiguration>& LEGACY_NODELETE globalConfiguration()
+NODELETE static RetainPtr<WKWebViewConfiguration>& globalConfiguration()
 {
     static NeverDestroyed<RetainPtr<WKWebViewConfiguration>> configuration;
     return configuration;
 }
 
-static RetainPtr<NSString>& LEGACY_NODELETE sourceApplicationBundleIdentifier()
+NODELETE static RetainPtr<NSString>& sourceApplicationBundleIdentifier()
 {
     static NeverDestroyed<RetainPtr<NSString>> identifier;
     return identifier;
@@ -298,8 +300,7 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 
     [self clearConfigurationAndRaiseExceptionIfNecessary:errorMessage];
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id fileURL in readAccessFileURLs)
+    for (id fileURL in readAccessFileURLs)
         [self validateEntry:fileURL];
 
     if ([readAccessFileURLs isEqualToArray:readOnlyAccessPathsSingleton()])
@@ -396,9 +397,9 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 
 + (void)_loadFromHTMLWithOptions:(NSDictionary<NSAttributedStringDocumentReadingOptionKey, id> *)options contentLoader:(WKNavigation *(^)(WKWebView *))loadWebContent completionHandler:(NSAttributedStringCompletionHandler)completionHandler
 {
-    if (options[NSWebPreferencesDocumentOption])
+    if (options[PAL::NSWebPreferencesDocumentOption])
         [NSException raise:NSInvalidArgumentException format:@"NSWebPreferencesDocumentOption option is not supported"];
-    if (options[NSWebResourceLoadDelegateDocumentOption])
+    if (options[PAL::NSWebResourceLoadDelegateDocumentOption])
         [NSException raise:NSInvalidArgumentException format:@"NSWebResourceLoadDelegateDocumentOption option is not supported"];
     if (options[@"WebPolicyDelegate"])
         [NSException raise:NSInvalidArgumentException format:@"WebPolicyDelegate option is not supported"];
@@ -414,12 +415,12 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 
         webView.get().navigationDelegate = navigationDelegate.get();
 
-        if (auto* textZoomFactor = dynamic_objc_cast<NSNumber>(options[NSTextSizeMultiplierDocumentOption]))
+        if (auto* textZoomFactor = dynamic_objc_cast<NSNumber>(options[PAL::NSTextSizeMultiplierDocumentOption]))
             webView.get()._textZoomFactor = textZoomFactor.doubleValue;
         else
             webView.get()._textZoomFactor = 1;
 
-        __block RefPtr<WebKit::ProcessThrottler::Activity> attributedStringActivity;
+        __block RefPtr<WebKit::ProcessActivityGroup> attributedStringActivity;
         auto finish = ^(NSAttributedString *attributedString, NSDictionary<NSAttributedStringDocumentAttributeKey, id> *attributes, NSError *error) {
             if (finished)
                 return;
@@ -488,7 +489,7 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
         };
 
         auto timeoutInterval = defaultTimeoutInterval;
-        if (auto* timeoutOption = dynamic_objc_cast<NSNumber>(options[NSTimeoutDocumentOption])) {
+        if (auto* timeoutOption = dynamic_objc_cast<NSNumber>(options[PAL::NSTimeoutDocumentOption])) {
             if (timeoutOption.doubleValue >= 0)
                 timeoutInterval = timeoutOption.doubleValue;
         }
@@ -501,7 +502,7 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 
         contentNavigation = loadWebContent(webView.get());
         if (!finished)
-            attributedStringActivity = protect(protect(protect(*[webView _page])->legacyMainFrameProcess())->throttler())->foregroundActivity("NSAttributedString serialization"_s);
+            attributedStringActivity = protect(protect(*[webView _page])->activityGroupContext())->foregroundProcessActivityGroup("NSAttributedString serialization"_s);
 
         ASSERT(contentNavigation);
         ASSERT(webView.get().loading);
@@ -535,7 +536,7 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 + (void)loadFromHTMLWithString:(NSString *)string options:(NSDictionary<NSAttributedStringDocumentReadingOptionKey, id> *)options completionHandler:(NSAttributedStringCompletionHandler)completionHandler
 {
     [self _loadFromHTMLWithOptions:options contentLoader:^WKNavigation *(WKWebView *webView) {
-        RetainPtr baseURL = dynamic_objc_cast<NSURL>(options[NSBaseURLDocumentOption]);
+        RetainPtr baseURL = dynamic_objc_cast<NSURL>(options[PAL::NSBaseURLDocumentOption]);
         return [webView loadHTMLString:string baseURL:baseURL.get()];
     } completionHandler:completionHandler];
 }
@@ -543,9 +544,9 @@ static NSMutableArray<NSURL *> *readOnlyAccessPathsSingleton()
 + (void)loadFromHTMLWithData:(NSData *)data options:(NSDictionary<NSAttributedStringDocumentReadingOptionKey, id> *)options completionHandler:(NSAttributedStringCompletionHandler)completionHandler
 {
     [self _loadFromHTMLWithOptions:options contentLoader:^WKNavigation *(WKWebView *webView) {
-        RetainPtr textEncodingName = dynamic_objc_cast<NSString>(options[NSTextEncodingNameDocumentOption]);
+        RetainPtr textEncodingName = dynamic_objc_cast<NSString>(options[PAL::NSTextEncodingNameDocumentOption]);
         auto characterEncoding = static_cast<NSStringEncoding>(dynamic_objc_cast<NSNumber>(options[NSCharacterEncodingDocumentOption]).unsignedIntegerValue);
-        RetainPtr baseURL = dynamic_objc_cast<NSURL>(options[NSBaseURLDocumentOption]);
+        RetainPtr baseURL = dynamic_objc_cast<NSURL>(options[PAL::NSBaseURLDocumentOption]);
 
         if (characterEncoding && !textEncodingName) {
             auto stringEncoding = CFStringConvertNSStringEncodingToEncoding(characterEncoding);

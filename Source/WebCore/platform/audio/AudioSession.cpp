@@ -61,7 +61,7 @@ void AudioSession::setShouldManageAudioSessionCategory(bool flag)
     s_shouldManageAudioSessionCategory.store(flag);
 }
 
-static RefPtr<AudioSession>& LEGACY_NODELETE sharedAudioSession()
+NODELETE static RefPtr<AudioSession>& sharedAudioSession()
 {
     static NeverDestroyed<RefPtr<AudioSession>> session;
     return session.get();
@@ -73,7 +73,7 @@ static Ref<AudioSession>& dummyAudioSession()
     return dummySession.get();
 }
 
-static WeakHashSet<AudioSession::ChangedObserver>& LEGACY_NODELETE audioSessionChangedObservers()
+NODELETE static WeakHashSet<AudioSession::ChangedObserver>& audioSessionChangedObservers()
 {
     static NeverDestroyed<WeakHashSet<AudioSession::ChangedObserver>> observers;
     return observers;
@@ -113,8 +113,9 @@ AudioSession& AudioSession::singleton()
     return *sharedAudioSession();
 }
 
-void AudioSession::setSharedSession(Ref<AudioSession>&& session)
+void AudioSession::setSharedSession(Ref<AudioSession>&& sessionMoveIn)
 {
+    const Ref session = WTF::move(sessionMoveIn);
     sharedAudioSession() = session.copyRef();
 
     audioSessionChangedObservers().forEach([session] (auto& observer) {
@@ -133,6 +134,8 @@ void AudioSession::addAudioSessionChangedObserver(const ChangedObserver& observe
 
 Ref<AudioSession::SetActivePromise> AudioSession::tryToSetActive(bool active)
 {
+    if (!active)
+        ++m_deactivationRequestCountForTesting;
     bool previousIsActive = isActive();
     bool previousIsInterrupted = m_isInterrupted;
     auto logSiteIdentifier = LOGIDENTIFIER;
@@ -163,12 +166,17 @@ uint64_t AudioSession::activationCountForTesting() const
     return m_activationCountForTesting;
 }
 
+uint64_t AudioSession::deactivationRequestCountForTesting() const
+{
+    return m_deactivationRequestCountForTesting;
+}
+
 void AudioSession::setActive(bool active)
 {
     m_active = active;
 }
 
-static WeakHashSet<AudioSessionInterruptionObserver>& LEGACY_NODELETE audioSessionInterruptionObserversSingleton()
+NODELETE static WeakHashSet<AudioSessionInterruptionObserver>& audioSessionInterruptionObserversSingleton()
 {
     static NeverDestroyed<WeakHashSet<AudioSessionInterruptionObserver>> audioSessionInterruptionObservers;
     return audioSessionInterruptionObservers.get();
@@ -323,7 +331,7 @@ void AudioSession::setIsPlayingToBluetoothOverride(std::optional<bool>)
 Logger& AudioSession::logger()
 {
     if (!m_logger)
-        m_logger = Logger::create(this);
+        lazyInitialize(m_logger, Logger::create(this));
 
     return *m_logger;
 }

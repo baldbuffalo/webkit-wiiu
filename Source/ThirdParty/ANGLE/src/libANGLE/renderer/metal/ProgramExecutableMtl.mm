@@ -12,6 +12,9 @@
 
 #include "common/span_util.h"
 #include "common/unsafe_buffers.h"
+#include "common/utilities.h"
+#include "libANGLE/Display.h"
+#include "libANGLE/Shader.h"
 #include "libANGLE/renderer/metal/BufferMtl.h"
 #include "libANGLE/renderer/metal/ContextMtl.h"
 #include "libANGLE/renderer/metal/TextureMtl.h"
@@ -243,13 +246,29 @@ angle::Result ConvertUniformBufferData(ContextMtl *contextMtl,
     return angle::Result::Continue;
 }
 
-constexpr size_t PipelineParametersToFragmentShaderVariantIndex(bool multisampledRendering,
-                                                                bool allowFragDepthWrite)
+struct FragmentShaderVariantParameters
 {
-    const size_t index = (allowFragDepthWrite << 1) | multisampledRendering;
-    ASSERT(index < kFragmentShaderVariants);
-    return index;
-}
+    explicit FragmentShaderVariantParameters(const mtl::RenderPipelineDesc &pipelineDesc)
+        : multisampledRendering(pipelineDesc.outputDescriptor.getRasterSampleCount() > 1),
+          allowFragDepthWrite(pipelineDesc.outputDescriptor.getDepthAttachmentPixelFormat() !=
+                              MTLPixelFormatInvalid),
+          coverageMaskEnabled(pipelineDesc.getCoverageMaskEnabled())
+    {
+        ASSERT(!coverageMaskEnabled || multisampledRendering);
+    }
+
+    size_t variantIndex() const
+    {
+        const size_t index =
+            (coverageMaskEnabled << 2) | (allowFragDepthWrite << 1) | multisampledRendering;
+        ASSERT(index < kFragmentShaderVariants);
+        return index;
+    }
+
+    bool multisampledRendering;
+    bool allowFragDepthWrite;
+    bool coverageMaskEnabled;
+};
 
 void InitArgumentBufferEncoder(mtl::Context *context,
                                id<MTLFunction> function,
@@ -348,6 +367,35 @@ class StdMTLBLockLayoutEncoderFactory : public gl::CustomBlockLayoutEncoderFacto
   public:
     sh::BlockLayoutEncoder *makeEncoder() override { return new mtl::BlockLayoutEncoderMTL(); }
 };
+
+// Writes the MSL source given to the Metal compiler, preceded by the compile options and the
+// preprocessor macros it is compiled with.
+void DumpMslShaderSource(const std::string &source,
+                         const std::map<std::string, std::string> &substitutionMacros,
+                         bool disableFastMath,
+                         bool usesInvariance)
+{
+    std::ostringstream content;
+    content << "// disableFastMath: " << disableFastMath
+            << ", preserveInvariance: " << usesInvariance << "\n";
+    for (const auto &macro : substitutionMacros)
+    {
+        content << "#define " << macro.first << " " << macro.second << "\n";
+    }
+    content << source;
+    const std::string dump = content.str();
+
+    std::ostringstream path;
+    const std::string shaderDumpDir = gl::GetShaderDumpFileDirectory();
+    if (!shaderDumpDir.empty())
+    {
+        path << shaderDumpDir << "/";
+    }
+    path << std::hash<std::string>{}(dump) << ".metal";
+
+    writeFile(path.str().c_str(), dump);
+    INFO() << "Dumped Metal shader source: " << path.str();
+}
 }  // anonymous namespace
 
 angle::Result CreateMslShaderLib(mtl::Context *context,
@@ -363,6 +411,13 @@ angle::Result CreateMslShaderLib(mtl::Context *context,
         angle::ObjCPtr<NSError> err;
         const bool disableFastMath      = translatedMslInfo->hasIsnanOrIsinf;
         const bool usesInvariance       = translatedMslInfo->hasInvariant;
+        const angle::FrontendFeatures &frontendFeatures =
+            context->getDisplay()->getDisplay()->getFrontendFeatures();
+        if (frontendFeatures.dumpTranslatedShaders.enabled)
+        {
+            DumpMslShaderSource(*translatedMslInfo->metalShaderSource, substitutionMacros,
+                                disableFastMath, usesInvariance);
+        }
         translatedMslInfo->metalLibrary = libraryCache.getOrCompileShaderLibrary(
             context->getDisplay(), translatedMslInfo->metalShaderSource, substitutionMacros,
             disableFastMath, usesInvariance, &err);
@@ -909,13 +964,10 @@ angle::Result ProgramExecutableMtl::setupDraw(const gl::Context *glContext,
         mCurrentShaderVariants[gl::ShaderType::Vertex] =
             &mVertexShaderVariants[pipelineDesc.getRasterizationType()];
 
-        const bool multisampledRendering = pipelineDesc.outputDescriptor.getRasterSampleCount() > 1;
-        const bool allowFragDepthWrite =
-            pipelineDesc.outputDescriptor.getDepthAttachmentPixelFormat() != MTLPixelFormatInvalid;
         mCurrentShaderVariants[gl::ShaderType::Fragment] =
             pipelineDesc.rasterizationEnabled()
-                ? &mFragmentShaderVariants[PipelineParametersToFragmentShaderVariantIndex(
-                      multisampledRendering, allowFragDepthWrite)]
+                ? &mFragmentShaderVariants[FragmentShaderVariantParameters(pipelineDesc)
+                                               .variantIndex()]
                 : nullptr;
     }
 
@@ -990,15 +1042,10 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
     }  // if (shaderType == gl::ShaderType::Vertex)
     else if (shaderType == gl::ShaderType::Fragment)
     {
-        // For fragment shader, we need to create 4 variants,
-        // combining multisampled rendering and depth write enabled states.
-        const bool multisampledRendering =
-            renderPipelineDesc.outputDescriptor.getRasterSampleCount() > 1;
-        const bool allowFragDepthWrite =
-            renderPipelineDesc.outputDescriptor.getDepthAttachmentPixelFormat() !=
-            MTLPixelFormatInvalid;
-        shaderVariant = &mFragmentShaderVariants[PipelineParametersToFragmentShaderVariantIndex(
-            multisampledRendering, allowFragDepthWrite)];
+        // For fragment shader, we need to create variants combining multisampled rendering, depth
+        // write enabled and coverage mask enabled states.
+        const FragmentShaderVariantParameters parameters(renderPipelineDesc);
+        shaderVariant = &mFragmentShaderVariants[parameters.variantIndex()];
         if (shaderVariant->metalShader)
         {
             // Already created.
@@ -1014,13 +1061,19 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
             NSString *depthWriteEnabledStr =
                 [NSString stringWithUTF8String:sh::mtl::kDepthWriteEnabledConstName];
 
+            NSString *coverageMaskEnabledStr =
+                [NSString stringWithUTF8String:sh::mtl::kCoverageMaskEnabledConstName];
+
             funcConstants = angle::adoptObjCPtr([[MTLFunctionConstantValues alloc] init]);
-            [funcConstants setConstantValue:&multisampledRendering
+            [funcConstants setConstantValue:&parameters.multisampledRendering
                                        type:MTLDataTypeBool
                                    withName:multisampledRenderingStr];
-            [funcConstants setConstantValue:&allowFragDepthWrite
+            [funcConstants setConstantValue:&parameters.allowFragDepthWrite
                                        type:MTLDataTypeBool
                                    withName:depthWriteEnabledStr];
+            [funcConstants setConstantValue:&parameters.coverageMaskEnabled
+                                       type:MTLDataTypeBool
+                                   withName:coverageMaskEnabledStr];
         }
 
     }  // gl::ShaderType::Fragment
@@ -1029,18 +1082,6 @@ angle::Result ProgramExecutableMtl::getSpecializedShader(
         UNREACHABLE();
         return angle::Result::Stop;
     }
-    [funcConstants
-        setConstantValue:&(context->getDisplay()->getFeatures().allowSamplerCompareGradient.enabled)
-                    type:MTLDataTypeBool
-                withName:@"ANGLEUseSampleCompareGradient"];
-    [funcConstants
-        setConstantValue:&(context->getDisplay()->getFeatures().emulateAlphaToCoverage.enabled)
-                    type:MTLDataTypeBool
-                withName:@"ANGLEEmulateAlphaToCoverage"];
-    [funcConstants
-        setConstantValue:&(context->getDisplay()->getFeatures().writeHelperSampleMask.enabled)
-                    type:MTLDataTypeBool
-                withName:@"ANGLEWriteHelperSampleMask"];
     [funcConstants setConstantValue:&(context->getDisplay()
                                           ->getFeatures()
                                           .useBarycentricCoordinatesForHelperInvocations.enabled)
@@ -1155,6 +1196,15 @@ angle::Result ProgramExecutableMtl::updateTextures(const gl::Context *glContext,
                 gl::Sampler *sampler = contextMtl->getState().getSampler(textureUnit);
                 uint32_t textureSlot = mslBinding.textureBinding + arrayElement;
                 uint32_t samplerSlot = mslBinding.samplerBinding + arrayElement;
+                if (textureSlot >= mtl::kMaxShaderSamplers)
+                {
+                    // The remaining array elements of this binding have no slot assigned. The
+                    // per-stage sampler count is capped at kMaxShaderSamplers by
+                    // maxShaderTextureImageUnits, so a slot past the end means the binding
+                    // assignment computed in GetAssignedSamplerBindings was inconsistent; drop the
+                    // rest of the array rather than writing out of bounds.
+                    break;
+                }
                 if (!texture)
                 {
                     ANGLE_TRY(contextMtl->getIncompleteTexture(glContext, textureType,

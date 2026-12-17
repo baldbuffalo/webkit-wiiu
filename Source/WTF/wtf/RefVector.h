@@ -31,7 +31,7 @@
 namespace WTF {
 
 template<typename T>
-class RefVectorIterator {
+class WTF_VIEW_TYPE RefVectorIterator {
     using Iterator = RefVectorIterator<T>;
 
 public:
@@ -67,7 +67,7 @@ private:
 };
 
 template<typename T>
-class RefVectorConstIterator {
+class WTF_VIEW_TYPE RefVectorConstIterator {
     using Iterator = RefVectorConstIterator<T>;
 
 public:
@@ -103,7 +103,7 @@ private:
 };
 
 template<typename T, size_t inlineCapacity = 0>
-class RefVector : public WTF::Vector<WTF::Ref<T>, inlineCapacity> {
+class WTF_OWNER_TYPE RefVector : public WTF::Vector<WTF::Ref<T>, inlineCapacity> {
     using Base = WTF::Vector<WTF::Ref<T>, inlineCapacity>;
 
 public:

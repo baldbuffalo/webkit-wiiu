@@ -65,14 +65,18 @@ template<typename> struct InspectorCanvasArgumentProcessor;
 
 class InspectorCanvas final : public RefCountedAndCanMakeWeakPtr<InspectorCanvas> {
 public:
-    static Ref<InspectorCanvas> LEGACY_NODELETE create(CanvasRenderingContext&);
-    static Ref<InspectorCanvas> LEGACY_NODELETE create(GPUDevice&);
+    NODELETE static Ref<InspectorCanvas> create(CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
+    NODELETE static Ref<InspectorCanvas> create(GPUDevice&);
+#endif
     ~InspectorCanvas();
 
     const String& identifier() const LIFETIME_BOUND { return m_identifier; }
 
-    CanvasRenderingContext* LEGACY_NODELETE canvasContext() const;
-    GPUDevice* LEGACY_NODELETE deviceContext() const;
+    NODELETE CanvasRenderingContext* canvasContext() const;
+#if ENABLE(WEBGPU)
+    NODELETE GPUDevice* deviceContext() const;
+#endif
 
     HashSet<HTMLCanvasElement*> canvasElements() const;
 
@@ -92,8 +96,8 @@ public:
     void setHasActiveInspectorCanvasCallTracer(bool);
 
     void resetRecordingData();
-    bool LEGACY_NODELETE hasRecordingData() const;
-    bool LEGACY_NODELETE currentFrameHasData() const;
+    NODELETE bool hasRecordingData() const;
+    NODELETE bool currentFrameHasData() const;
 
     void recordAction(String&&, InspectorCanvasProcessedArguments&& = { });
     void recordAction(String&&, InspectorCanvasProcessedArgument&& receiver, InspectorCanvasProcessedArguments&& = { });
@@ -106,12 +110,12 @@ public:
 
     void setRecordingName(const String& name) { m_recordingName = name; }
 
-    void LEGACY_NODELETE setBufferLimit(long);
-    bool LEGACY_NODELETE hasBufferSpace() const;
+    NODELETE void setBufferLimit(long);
+    NODELETE bool hasBufferSpace() const;
     long bufferUsed() const { return m_bufferUsed; }
 
-    void LEGACY_NODELETE setFrameCount(long);
-    bool LEGACY_NODELETE overFrameCount() const;
+    NODELETE void setFrameCount(long);
+    NODELETE bool overFrameCount() const;
 
     Ref<Inspector::Protocol::Canvas::Canvas> buildObjectForCanvas(bool captureBacktrace);
     Ref<Inspector::Protocol::Recording::Recording> releaseObjectForRecording();
@@ -123,7 +127,9 @@ private:
     template<typename> friend struct InspectorCanvasArgumentProcessor;
 
     explicit InspectorCanvas(CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
     explicit InspectorCanvas(GPUDevice&);
+#endif
 
     void appendActionSnapshotIfNeeded();
     void recordAction(String&&, InspectorCanvasProcessedArguments&&, RefPtr<JSON::ArrayOf<int>> receiver);
@@ -161,9 +167,12 @@ private:
     String m_identifier;
 
     Variant<
-        WeakRef<CanvasRenderingContext>,
-        WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>
+        WeakRef<CanvasRenderingContext>
+#if ENABLE(WEBGPU)
+        , WeakRef<GPUDevice, WeakPtrImplWithEventTargetData>
+#endif
     > m_context;
+
 
     RefPtr<Inspector::Protocol::Recording::InitialState> m_initialState;
     RefPtr<JSON::ArrayOf<Inspector::Protocol::Recording::Frame>> m_frames;

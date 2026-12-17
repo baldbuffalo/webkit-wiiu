@@ -94,7 +94,7 @@
 #include <JavaScriptCore/BytecodeConventions.h>
 #include <JavaScriptCore/CellContainerInlines.h>
 #include <JavaScriptCore/CodeSpecializationKind.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/ConstantMode.h>
 #include <JavaScriptCore/ConstructAbility.h>
 #include <JavaScriptCore/DeferredWorkTimer.h>
@@ -217,7 +217,6 @@
 #include "PlatformGraphicsContext.h"
 #include "Position.h"
 #include "ProcessIdentity.h"
-#include "ProcessSwapDisposition.h"
 #include "PushSubscriptionIdentifier.h"
 #include "PushSubscriptionOwner.h"
 #include "ScriptTrackingPrivacyCategory.h"

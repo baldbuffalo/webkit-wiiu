@@ -51,6 +51,7 @@
 #include "WebCodecsUtilities.h"
 #include <JavaScriptCore/ArrayBuffer.h>
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -135,7 +136,7 @@ static bool isValidEncoderConfig(const WebCodecsAudioEncoderConfig& config)
     return true;
 }
 
-static ExceptionOr<AudioEncoder::Config> LEGACY_NODELETE createAudioEncoderConfig(const WebCodecsAudioEncoderConfig& config)
+NODELETE static ExceptionOr<AudioEncoder::Config> createAudioEncoderConfig(const WebCodecsAudioEncoderConfig& config)
 {
     std::optional<AudioEncoder::OpusConfig> opusConfig;
     if (config.opus) {
@@ -291,8 +292,9 @@ WebCodecsEncodedAudioChunkMetadata WebCodecsAudioEncoder::createEncodedChunkMeta
     return metadata;
 }
 
-ExceptionOr<void> WebCodecsAudioEncoder::encode(Ref<WebCodecsAudioData>&& frame)
+ExceptionOr<void> WebCodecsAudioEncoder::encode(Ref<WebCodecsAudioData>&& frameMoveIn)
 {
+    const Ref frame = WTF::move(frameMoveIn);
     auto audioData = frame->data().audioData;
     if (!audioData) {
         ASSERT(frame->isDetached());
@@ -321,7 +323,7 @@ ExceptionOr<void> WebCodecsAudioEncoder::encode(Ref<WebCodecsAudioData>&& frame)
 
             if (!result) {
                 if (RefPtr context = protectedThis->scriptExecutionContext())
-                    context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("AudioEncoder encode failed: "_s, result.error()));
+                    context->addConsoleMessage(MessageSource::Media, MessageLevel::Error, makeString("AudioEncoder encode failed: "_s, result.error()));
                 protectedThis->closeEncoder(Exception { ExceptionCode::EncodingError, WTF::move(result.error()) });
                 return;
             }
@@ -332,8 +334,9 @@ ExceptionOr<void> WebCodecsAudioEncoder::encode(Ref<WebCodecsAudioData>&& frame)
     return { };
 }
 
-void WebCodecsAudioEncoder::flush(Ref<DeferredPromise>&& promise)
+void WebCodecsAudioEncoder::flush(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (state() != WebCodecsCodecState::Configured) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "AudioEncoder is not configured"_s });
         return;
@@ -360,8 +363,9 @@ ExceptionOr<void> WebCodecsAudioEncoder::close()
     return closeEncoder(Exception { ExceptionCode::AbortError, "Close called"_s });
 }
 
-void WebCodecsAudioEncoder::isConfigSupported(ScriptExecutionContext& context, WebCodecsAudioEncoderConfig&& config, Ref<DeferredPromise>&& promise)
+void WebCodecsAudioEncoder::isConfigSupported(ScriptExecutionContext& context, WebCodecsAudioEncoderConfig&& config, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (!isValidEncoderConfig(config)) {
         promise->reject(Exception { ExceptionCode::TypeError, "Config is not valid"_s });
         return;
@@ -408,7 +412,7 @@ ExceptionOr<void> WebCodecsAudioEncoder::resetEncoder(const Exception& exception
     clearControlMessageQueueAndMaybeScheduleDequeueEvent();
 
     auto promises = std::exchange(m_pendingFlushPromises, { });
-    for (auto& promise : promises)
+    for (auto& promise : borrow(promises))
         promise->reject(exception);
 
     return { };

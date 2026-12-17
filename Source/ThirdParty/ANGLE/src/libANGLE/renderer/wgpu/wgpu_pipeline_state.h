@@ -102,7 +102,9 @@ struct PackedDepthStencilState final
 constexpr size_t kPackedDepthStencilStateSize = sizeof(PackedDepthStencilState);
 static_assert(kPackedDepthStencilStateSize == 24, "Size mismatch");
 
-constexpr uint32_t kVertexFormatBitCount = 5;
+// WGPUVertexFormat values go up to 0x29 (WGPUVertexFormat_Unorm8x4BGRA).
+constexpr uint32_t kVertexFormatBitCount = 6;
+static_assert(WGPUVertexFormat_Unorm8x4BGRA < (1u << kVertexFormatBitCount));
 
 // A maximum offset of 4096 covers almost every Vulkan driver on desktop (80%) and mobile (99%). The
 // next highest values to meet native drivers are 16 bits or 32 bits.
@@ -118,7 +120,7 @@ struct PackedVertexAttribute final
     uint16_t offset : kAttributeOffsetMaxBits;
     uint16_t enabled : 1;
     uint8_t format : kVertexFormatBitCount;
-    uint8_t pad1 : 3;
+    uint8_t pad1 : 2;
     uint8_t shaderLocation;
     uint16_t stride : kVertexAttributeStrideBits;
 };
@@ -164,14 +166,29 @@ class RenderPipelineDesc final
                            WGPUStencilOperation depthFailOp,
                            WGPUStencilOperation passOp);
 
+    bool setDepthBias(int32_t depthBias, float depthBiasSlopeScale, float depthBiasClamp);
+
     bool setStencilReadMask(uint8_t readeMask);
     bool setStencilWriteMask(uint8_t writeMask);
 
+    // The sample count of the attachments, 1 or 4.
+    bool setSampleCount(uint32_t sampleCount);
+    uint32_t getSampleCount() const { return mSampleCount; }
+
+    // Alpha to coverage, and the mask of the samples that sample coverage leaves covered. Single
+    // sampled pipelines have neither: alpha to coverage disabled and all the samples covered.
+    bool setMultisampleCoverage(bool alphaToCoverageEnabled, uint8_t coverageMask);
+    bool getAlphaToCoverageEnabled() const { return mAlphaToCoverageEnabled; }
+    uint8_t getCoverageMask() const { return mCoverageMask; }
+
     size_t hash() const;
 
+    // fragmentWritesSampleMask is whether the fragment shader writes gl_SampleMask, which makes it
+    // emulate alpha to coverage instead of the pipeline.
     angle::Result createPipeline(ContextWgpu *context,
                                  const PipelineLayoutHandle &pipelineLayout,
                                  const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                 bool fragmentWritesSampleMask,
                                  RenderPipelineHandle *pipelineOut) const;
 
   private:
@@ -179,7 +196,9 @@ class RenderPipelineDesc final
     std::array<PackedColorTargetState, gl::IMPLEMENTATION_MAX_DRAW_BUFFERS> mColorTargetStates;
     PackedDepthStencilState mDepthStencilState;
     PackedPrimitiveState mPrimitiveState;
-    uint8_t mPad0[3];
+    uint8_t mSampleCount;
+    uint8_t mAlphaToCoverageEnabled;
+    uint8_t mCoverageMask;
 };
 
 constexpr size_t kRenderPipelineDescSize = sizeof(RenderPipelineDesc);
@@ -218,6 +237,7 @@ class PipelineCache final
                                     const RenderPipelineDesc &desc,
                                     const PipelineLayoutHandle &pipelineLayout,
                                     const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                    bool fragmentWritesSampleMask,
                                     RenderPipelineHandle *pipelineOut);
 
   private:

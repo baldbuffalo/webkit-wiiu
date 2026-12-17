@@ -39,7 +39,7 @@ using namespace WebCore;
 
 using DOMStyleDeclarationHandleCache = HashMap<SingleThreadWeakRef<CSSStyleDeclaration>, WeakRef<InjectedBundleCSSStyleDeclarationHandle>>;
 
-static DOMStyleDeclarationHandleCache& LEGACY_NODELETE domStyleDeclarationHandleCache()
+NODELETE static DOMStyleDeclarationHandleCache& domStyleDeclarationHandleCache()
 {
     static NeverDestroyed<DOMStyleDeclarationHandleCache> cache;
     return cache;
@@ -57,11 +57,10 @@ RefPtr<InjectedBundleCSSStyleDeclarationHandle> InjectedBundleCSSStyleDeclaratio
         return nullptr;
 
     RefPtr<InjectedBundleCSSStyleDeclarationHandle> newHandle;
-    auto result = domStyleDeclarationHandleCache().ensure(*styleDeclaration, [&] {
+    return Ref { domStyleDeclarationHandleCache().ensure(*styleDeclaration, [&] {
         newHandle = adoptRef(*new InjectedBundleCSSStyleDeclarationHandle(*styleDeclaration));
         return WeakRef { *newHandle };
-    });
-    return newHandle ? newHandle.releaseNonNull() : Ref { result.iterator->value.get() };
+    }).iterator->value.get() };
 }
 
 InjectedBundleCSSStyleDeclarationHandle::InjectedBundleCSSStyleDeclarationHandle(CSSStyleDeclaration& styleDeclaration)

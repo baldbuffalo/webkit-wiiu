@@ -28,13 +28,21 @@
 
 #include "APIHTTPCookieStore.h"
 #include "InspectorCookieStoreHelpers.h"
+#include "WebFrameProxy.h"
+#include "WebInspectorBackendMessages.h"
 #include "WebPageProxy.h"
+#include "WebProcessProxy.h"
 #include "WebsiteDataStore.h"
 #include <JavaScriptCore/InspectorProtocolObjects.h>
 #include <WebCore/Cookie.h>
+#include <WebCore/RegistrableDomain.h>
 #include <WebCore/SecurityOriginData.h>
 #include <wtf/Borrow.h>
+#include <wtf/Box.h>
+#include <wtf/CallbackAggregator.h>
+#include <wtf/HashSet.h>
 #include <wtf/JSONValues.h>
+#include <wtf/ListHashSet.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
 #include <wtf/text/WTFString.h>
@@ -148,34 +156,83 @@ Inspector::Protocol::ErrorStringOr<Ref<PartitionKey>> InspectorStorageAgent::mak
     // All-optional builder: create() returns a Builder, release() yields the Ref.
     auto partitionKey = PartitionKey::create().release();
 
-    URL pageURL { protect(m_inspectedPage)->currentURL() };
+    URL pageURL { protect(m_inspectedPage)->currentURL().impl() };
     if (pageURL.isValid())
         partitionKey->setSourceOrigin(WebCore::SecurityOriginData::fromURL(pageURL).toString());
 
     return partitionKey;
 }
 
-// Not scoped to the inspected page's origins: under Site Isolation cookies span processes a single
-// web process can't reach, so per-origin grouping is the frontend's job. See the commit message.
-void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<GetCookiesCallback>&& callback)
+// Returns, for each frame, the cookies its document would send to its own URL and to each of its cached same-site
+// subresources' URLs, the lookup Page.getCookies does without Site Isolation. Under Site Isolation a single web process can't reach
+// every frame, so ask each process that hosts frames of the page for its own frames' cookies, the same fan-out
+// ProxyingPageAgent::getResourceTree uses.
+void InspectorStorageAgent::fetchCookiesAccessibleToInspectedPage(CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler)
 {
+    Ref page = m_inspectedPage;
+    RefPtr mainFrame = page->mainFrame();
+    if (!mainFrame) {
+        completionHandler({ });
+        return;
+    }
+
+    struct ProcessFrames {
+        RefPtr<WebProcessProxy> process;
+        Vector<WebCore::FrameIdentifier> frameIDs;
+        HashSet<WebCore::RegistrableDomain> sites;
+    };
+    HashMap<WebCore::ProcessIdentifier, ProcessFrames> framesByProcess;
+    for (RefPtr frame = mainFrame; frame; frame = frame->traverseNext().frame) {
+        // Only frames with a page identifier in their hosting process can be queried.
+        if (!frame->webPageIDInCurrentProcess())
+            continue;
+        Ref process = frame->process();
+        auto& entry = framesByProcess.ensure(process->coreProcessIdentifier(), [&] {
+            return ProcessFrames { process.ptr(), { }, { } };
+        }).iterator->value;
+        entry.frameIDs.append(frame->frameID());
+        if (WebCore::RegistrableDomain site { frame->url() }; !site.isEmpty())
+            entry.sites.add(WTF::move(site));
+    }
+
+    auto cookies = Box<ListHashSet<WebCore::Cookie>>::create();
+    Ref aggregator = CallbackAggregator::create([cookies, cookieStore = Ref { protect(page->websiteDataStore())->cookieStore() }, completionHandler = WTF::move(completionHandler)] mutable {
+        // Like API::HTTPCookieStore::cookies, hide cookies outside the app-bound domains.
+        cookieStore->filterAppBoundCookies(copyToVector(*cookies), WTF::move(completionHandler));
+    });
+
+    for (auto& entry : borrow(framesByProcess).values()) {
+        Ref process = *entry.process;
+        process->sendWithAsyncReply(Messages::WebInspectorBackend::GetFrameCookies { WTF::move(entry.frameIDs) }, [cookies, aggregator, sites = WTF::move(entry.sites)](Vector<WebCore::Cookie>&& frameCookies) {
+            for (auto& cookie : borrow(frameCookies)) {
+                // The reply comes from a WebContent process, which isn't trusted. A process only looks up URLs on its own
+                // frames' sites, so drop malformed cookies and cookies for any other site: deleteCookies acts on this list.
+                if (cookie.isNull())
+                    continue;
+                StringView domain = cookie.domain;
+                if (domain.startsWith('.'))
+                    domain = domain.substring(1);
+                if (!sites.contains(WebCore::RegistrableDomain::uncheckedCreateFromHost(domain.toString())))
+                    continue;
+                cookies->add(WTF::move(cookie));
+            }
+        }, page->webPageIDInProcess(process));
+    }
+}
+
+void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<GetCookiesCallback>&& callbackMoveIn)
+{
+    Ref callback = WTF::move(callbackMoveIn);
     auto partitionKey = makePartitionKey(partition);
     if (!partitionKey) {
         callback->sendFailure(partitionKey.error());
         return;
     }
 
-    auto cookieStore = cookieStoreForPartition(partition);
-    if (!cookieStore) {
-        callback->sendFailure(cookieStore.error());
-        return;
-    }
-
-    Ref<API::HTTPCookieStore> store = cookieStore.value();
-    store->cookies([callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& cookiesList) mutable {
-        Vector<WebCore::Cookie> matchingCookies;
-        matchingCookies.reserveInitialCapacity(cookiesList.size());
-        for (const auto& cookie : borrow(cookiesList)) {
+    fetchCookiesAccessibleToInspectedPage([callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& cookiesListMoveIn) mutable {
+        const auto cookiesList = WTF::move(cookiesListMoveIn);
+        Vector<WebCore::Cookie> matchingCookies(ReserveCapacityTag { }, cookiesList.size());
+        for (const auto& cookie : cookiesList) {
             if (filter.matches(cookie))
                 matchingCookies.append(cookie);
         }
@@ -183,8 +240,10 @@ void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSO
     });
 }
 
-void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookie, RefPtr<JSON::Object>&& partition, Ref<SetCookieCallback>&& callback)
+void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookieMoveIn, RefPtr<JSON::Object>&& partition, Ref<SetCookieCallback>&& callbackMoveIn)
 {
+    const Ref cookie = WTF::move(cookieMoveIn);
+    Ref callback = WTF::move(callbackMoveIn);
     auto partitionKey = makePartitionKey(partition);
     if (!partitionKey) {
         callback->sendFailure(partitionKey.error());
@@ -254,8 +313,9 @@ static void deleteCookiesSequentially(Ref<API::HTTPCookieStore> store, Vector<We
     });
 }
 
-void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<DeleteCookiesCallback>&& callback)
+void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<DeleteCookiesCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Require an explicit filter: an empty request would clear the entire store (matches BidiStorageAgent).
     if (!filter) {
         callback->sendFailure("A filter is required to delete cookies"_s);
@@ -274,11 +334,12 @@ void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<
         return;
     }
 
+    // Only cookies the page's frames can access are candidates, so a delete never reaches a cookie the inspector didn't list.
     Ref<API::HTTPCookieStore> store = cookieStore.value();
-    store->cookies([store, callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& fetchedCookies) mutable {
-        Vector<WebCore::Cookie> toDelete;
-        toDelete.reserveInitialCapacity(fetchedCookies.size());
-        for (auto& cookie : borrow(fetchedCookies)) {
+    fetchCookiesAccessibleToInspectedPage([store, callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& fetchedCookiesMoveIn) mutable {
+        const auto fetchedCookies = WTF::move(fetchedCookiesMoveIn);
+        Vector<WebCore::Cookie> toDelete(ReserveCapacityTag { }, fetchedCookies.size());
+        for (auto& cookie : fetchedCookies) {
             if (filter.matches(cookie))
                 toDelete.append(cookie);
         }

@@ -147,10 +147,8 @@ ConsoleMessage::ConsoleMessage(MessageSource source, MessageType type, MessageLe
             builder.append(message.value);
             break;
         case JSONLogValue::Type::JSON:
-            if (builder.length()) {
-                m_jsonLogValues.append({ JSONLogValue::Type::String, builder.toString() });
-                builder.clear();
-            }
+            if (builder.length())
+                m_jsonLogValues.append({ JSONLogValue::Type::String, builder.releaseStringImpl() });
 
             m_jsonLogValues.append(message);
             break;
@@ -158,10 +156,10 @@ ConsoleMessage::ConsoleMessage(MessageSource source, MessageType type, MessageLe
     }
 
     if (builder.length())
-        m_jsonLogValues.append({ JSONLogValue::Type::String, builder.toString() });
+        m_jsonLogValues.append({ JSONLogValue::Type::String, builder.releaseStringImpl() });
 
     if (m_jsonLogValues.size())
-        m_message = m_jsonLogValues[0].value;
+        m_message = m_jsonLogValues[0].value.get();
 }
 
 ConsoleMessage::~ConsoleMessage() = default;
@@ -185,7 +183,7 @@ void ConsoleMessage::autogenerateMetadata(JSC::JSGlobalObject* globalObject)
     }
 }
 
-static Protocol::Console::ChannelSource LEGACY_NODELETE messageSourceValue(MessageSource source)
+NODELETE static Protocol::Console::ChannelSource messageSourceValue(MessageSource source)
 {
     switch (source) {
     case MessageSource::XML: return Protocol::Console::ChannelSource::XML;
@@ -209,7 +207,7 @@ static Protocol::Console::ChannelSource LEGACY_NODELETE messageSourceValue(Messa
     return Protocol::Console::ChannelSource::Other;
 }
 
-static Protocol::Console::ConsoleMessage::Type LEGACY_NODELETE messageTypeValue(MessageType type)
+NODELETE static Protocol::Console::ConsoleMessage::Type messageTypeValue(MessageType type)
 {
     switch (type) {
     case MessageType::Log: return Protocol::Console::ConsoleMessage::Type::Log;
@@ -230,7 +228,7 @@ static Protocol::Console::ConsoleMessage::Type LEGACY_NODELETE messageTypeValue(
     return Protocol::Console::ConsoleMessage::Type::Log;
 }
 
-static Protocol::Console::ConsoleMessage::Level LEGACY_NODELETE messageLevelValue(MessageLevel level)
+NODELETE static Protocol::Console::ConsoleMessage::Level messageLevelValue(MessageLevel level)
 {
     switch (level) {
     case MessageLevel::Log: return Protocol::Console::ConsoleMessage::Level::Log;
@@ -300,15 +298,15 @@ void ConsoleMessage::addToFrontend(ConsoleFrontendDispatcher& consoleFrontendDis
             if (m_jsonLogValues.size()) {
                 JSC::JSLockHolder lock(globalObject()->vm()); // Necessary for safe jsString() instantiation.
                 for (auto& message : m_jsonLogValues) {
-                    if (message.value.isEmpty())
+                    if (isEmpty(message.value))
                         continue;
                     RefPtr<Protocol::Runtime::RemoteObject> inspectorValue;
                     switch (message.type) {
                     case JSONLogValue::Type::JSON:
-                        inspectorValue = injectedScript.wrapJSONString(message.value, "console"_s, generatePreview);
+                        inspectorValue = injectedScript.wrapJSONString(message.value.get(), "console"_s, generatePreview);
                         break;
                     case JSONLogValue::Type::String:
-                        inspectorValue = injectedScript.wrapObject(JSC::JSValue(JSC::jsString(globalObject()->vm(), message.value)), "console"_s, generatePreview);
+                        inspectorValue = injectedScript.wrapObject(JSC::JSValue(JSC::jsString(globalObject()->vm(), String { message.value.get() })), "console"_s, generatePreview);
                         break;
                     }
                     if (!inspectorValue)
@@ -346,7 +344,7 @@ void ConsoleMessage::updateRepeatCountInConsole(ConsoleFrontendDispatcher& conso
     consoleFrontendDispatcher.messageRepeatCountUpdated(m_repeatCount, timestamp.secondsSinceEpoch().value());
 }
 
-static bool LEGACY_NODELETE isGroupMessage(MessageType type)
+NODELETE static bool isGroupMessage(MessageType type)
 {
     return type == MessageType::StartGroup
         || type == MessageType::StartGroupCollapsed

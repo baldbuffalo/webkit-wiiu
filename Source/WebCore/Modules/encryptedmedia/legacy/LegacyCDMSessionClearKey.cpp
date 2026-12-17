@@ -30,11 +30,12 @@
 #include "WebKitMediaKeyError.h"
 #include <JavaScriptCore/GenericTypedArrayViewInlines.h>
 #include <JavaScriptCore/TypedArrayAdaptors.h>
-#include <pal/text/TextEncoding.h>
+#include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UUID.h>
 #include <wtf/text/Base64.h>
+#include <wtf/unicode/UTF8Conversion.h>
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
 
@@ -63,9 +64,8 @@ RefPtr<Uint8Array> CDMSessionClearKey::generateKeyRequest(const String& mimeType
     }
     m_initData = initData;
 
-    bool sawError = false;
-    String keyID = PAL::UTF8Encoding().decode(initData->span(), true, sawError);
-    if (sawError) {
+    auto initDataCharacters = byteCast<char8_t>(initData->span());
+    if (WTF::Unicode::checkUTF8WithoutUTF16Length(initDataCharacters).size() != initDataCharacters.size()) {
         errorCode = WebKitMediaKeyError::MEDIA_KEYERR_CLIENT;
         return nullptr;
     }
@@ -175,7 +175,7 @@ RefPtr<JSC::ArrayBuffer> CDMSessionClearKey::cachedKeyForKeyID(const String& key
         return nullptr;
 
     auto keyData = m_cachedKeys.get(keyId);
-    auto keyDataArray = JSC::Uint8Array::create(keyData.span());
+    auto keyDataArray = JSC::Uint8Array::create(borrow(keyData)->span());
     return keyDataArray->unsharedBuffer();
 }
 

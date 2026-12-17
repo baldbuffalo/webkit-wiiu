@@ -171,7 +171,7 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
 #if ENABLE(WEB_RTC)
         pageConfiguration.webRTCProvider = makeUniqueRef<RemoteWorkerLibWebRTCProvider>();
 #endif
-        pageConfiguration.storageProvider = makeUniqueRef<WebStorageProvider>(WebProcess::singleton().mediaKeysStorageDirectory(), WebProcess::singleton().mediaKeysStorageSalt());
+        pageConfiguration.storageProvider = makeUniqueRef<WebStorageProvider>(m_webPageProxyID, WebProcess::singleton().mediaKeysStorageDirectory(), WebProcess::singleton().mediaKeysStorageSalt());
 
         RefPtr serviceWorkerPage = m_serviceWorkerPageIdentifier ? Page::serviceWorkerPage(*m_serviceWorkerPageIdentifier) : nullptr;
         if (serviceWorkerPage)
@@ -201,7 +201,11 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
         else if (WebProcess::singleton().isLockdownModeEnabled())
             WebPage::adjustSettingsForLockdownMode(page->settings(), nullptr);
 
-        page->setupForRemoteWorker(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, advancedPrivacyProtections, contextData.globalPrivacyControlEnabled);
+#if HAVE(SANDBOX_STATE_FLAGS)
+        WebPage::setHasLaunchedWebContentProcess();
+#endif
+
+        page->setupForRemoteWorker(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, contextData.ipAddressSpace, advancedPrivacyProtections, contextData.globalPrivacyControlEnabled);
 
         if (RefPtr serviceWorkerPageMainFrame = serviceWorkerPage ? serviceWorkerPage->localMainFrame() : nullptr) {
             RefPtr serviceWorkerPageDocumentLoader = serviceWorkerPageMainFrame->loader().documentLoader();
@@ -537,7 +541,7 @@ void WebSWContextManagerConnection::postMessageToServiceWorkerClient(const Scrip
     Vector<URL> blobURLs;
     if (auto& serializedScriptValue = message.message) {
         blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
-            return URL { blobURL };
+            return URL { blobURL.impl() };
         });
     }
 

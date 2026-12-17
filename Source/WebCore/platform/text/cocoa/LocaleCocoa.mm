@@ -38,6 +38,7 @@
 #import <wtf/DateMath.h>
 #import <wtf/HashMap.h>
 #import <wtf/Language.h>
+#import <wtf/Lock.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -79,7 +80,7 @@ LocaleCocoa::LocaleCocoa(const AtomString& locale)
     // NSLocale returns a lower case NSLocaleLanguageCode so we don't have care about case.
     NSString* language = [m_locale objectForKey:NSLocaleLanguageCode];
     if ([availableLanguages indexOfObject:language] == NSNotFound)
-        m_locale = adoptNS([[NSLocale alloc] initWithLocaleIdentifier:defaultLanguage().createNSString().get()]);
+        m_locale = adoptNS([[NSLocale alloc] initWithLocaleIdentifier:createNSString(defaultLanguage()).get()]);
     [m_gregorianCalendar setLocale:m_locale];
 }
 
@@ -276,16 +277,33 @@ struct LocaleCache {
 };
 
 
-static LocaleCache& LEGACY_NODELETE localeCache()
+NODELETE static LocaleCache& localeCache()
 {
     static MainThreadNeverDestroyed<LocaleCache> localeCache;
     return localeCache.get();
+}
+
+static Lock nonMainThreadLocaleCacheLock;
+NODELETE static HashMap<String, RetainPtr<CFStringRef>>& nonMainThreadLocaleCache() WTF_REQUIRES_LOCK(nonMainThreadLocaleCacheLock)
+{
+    static NeverDestroyed<HashMap<String, RetainPtr<CFStringRef>>> cache;
+    return cache.get();
 }
 
 RetainPtr<CFStringRef> LocaleCocoa::canonicalLanguageIdentifierFromString(const AtomString& string)
 {
     if (string.isEmpty())
         return CFSTR("");
+
+    if (!isMainThread()) {
+        Locker locker { nonMainThreadLocaleCacheLock };
+        auto& cache = nonMainThreadLocaleCache();
+        if (auto value = cache.getOptional(string.string()))
+            return *value;
+        auto result = bridge_cast([NSLocale canonicalLanguageIdentifierFromString:string.createNSString().get()]);
+        cache.add(string.string().isolatedCopy(), result);
+        return result;
+    }
 
     auto& cache = localeCache();
     if (cache.m_key == string)
@@ -304,6 +322,9 @@ void LocaleCocoa::releaseMemory()
     cache.m_key = { };
     cache.m_value = { };
     cache.m_map.clear();
+
+    Locker locker { nonMainThreadLocaleCacheLock };
+    nonMainThreadLocaleCache().clear();
 }
 
 void LocaleCocoa::initializeLocaleData()

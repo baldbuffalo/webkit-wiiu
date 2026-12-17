@@ -92,6 +92,7 @@
 namespace API {
 class Data;
 class DownloadClient;
+class FrameInfo;
 class HTTPCookieStore;
 }
 
@@ -147,9 +148,9 @@ using LocalNetworkAccessPromptIdentifier = ObjectIdentifier<LocalNetworkAccessPr
 class WebsiteDataStore : public API::ObjectImpl<API::Object::Type::WebsiteDataStore>, public CanMakeWeakPtr<WebsiteDataStore> {
 public:
     static WebsiteDataStore& defaultDataStore();
-    static bool LEGACY_NODELETE defaultDataStoreExists();
+    NODELETE static bool defaultDataStoreExists();
     static void deleteDefaultDataStoreForTesting();
-    static RefPtr<WebsiteDataStore> LEGACY_NODELETE existingDataStoreForIdentifier(const WTF::UUID&);
+    NODELETE static RefPtr<WebsiteDataStore> existingDataStoreForIdentifier(const WTF::UUID&);
     
     static Ref<WebsiteDataStore> createNonPersistent();
     static Ref<WebsiteDataStore> create(Ref<WebsiteDataStoreConfiguration>&&, PAL::SessionID);
@@ -162,17 +163,17 @@ public:
 
     static void forEachWebsiteDataStore(NOESCAPE const Function<void(WebsiteDataStore&)>&);
     
-    NetworkProcessProxy& networkProcess();
-    NetworkProcessProxy* networkProcessIfExists() { return m_networkProcess.get(); }
+    NetworkProcessProxy& networkProcess() LIFETIME_BOUND;
+    NetworkProcessProxy* networkProcessIfExists() LIFETIME_BOUND { return m_networkProcess.get(); }
     void setNetworkProcess(NetworkProcessProxy&);
     
-    static WebsiteDataStore* LEGACY_NODELETE existingDataStoreForSessionID(PAL::SessionID);
+    NODELETE static WebsiteDataStore* existingDataStoreForSessionID(PAL::SessionID);
 
     bool isPersistent() const { return !m_sessionID.isEphemeral(); }
     PAL::SessionID sessionID() const { return m_sessionID; }
 
     enum class ProcessAccessType : uint8_t { None, OnlyIfLaunched, Launch };
-    static ProcessAccessType LEGACY_NODELETE computeWebProcessAccessTypeForDataRemoval(OptionSet<WebsiteDataType> dataTypes, bool /* isNonPersistentStore */);
+    NODELETE static ProcessAccessType computeWebProcessAccessTypeForDataRemoval(OptionSet<WebsiteDataType> dataTypes, bool /* isNonPersistentStore */);
     
     void registerProcess(WebProcessProxy&);
     void unregisterProcess(WebProcessProxy&);
@@ -186,12 +187,12 @@ public:
     void sendNetworkProcessWillSuspendImminentlyForTesting();
     void sendNetworkProcessDidResume();
     void networkProcessDidTerminate(NetworkProcessProxy&);
-    static void LEGACY_NODELETE makeNextNetworkProcessLaunchFailForTesting();
-    static bool LEGACY_NODELETE shouldMakeNextNetworkProcessLaunchFailForTesting();
+    NODELETE static void makeNextNetworkProcessLaunchFailForTesting();
+    NODELETE static bool shouldMakeNextNetworkProcessLaunchFailForTesting();
 
     bool trackingPreventionEnabled() const;
     void setTrackingPreventionEnabled(bool);
-    bool LEGACY_NODELETE resourceLoadStatisticsDebugMode() const;
+    NODELETE bool resourceLoadStatisticsDebugMode() const;
     void setResourceLoadStatisticsDebugMode(bool);
     void setResourceLoadStatisticsDebugMode(bool, CompletionHandler<void()>&&);
     void isResourceLoadStatisticsEphemeral(CompletionHandler<void(bool)>&&);
@@ -215,7 +216,8 @@ public:
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     bool computeIsOptInCookiePartitioningEnabled() const;
 #endif
-    void propagateSettingUpdates();
+    void propagateSettingUpdates(WebPageProxy* = nullptr);
+    void lockScriptWrittenStorageRemovalEnabledIfNeeded(WebPageProxy&);
 
 #if PLATFORM(IOS_FAMILY)
     String resolvedCookieStorageDirectory();
@@ -226,7 +228,12 @@ public:
 
     void clearResourceLoadStatisticsInWebProcesses(CompletionHandler<void()>&&);
     void setUserAgentStringQuirkForTesting(const String& domain, const String& userAgentString, CompletionHandler<void()>&&);
+    void setLinkDecorationFilteringDataForTesting(Vector<String>&& queryParameters, CompletionHandler<void()>&&);
+    void setDocumentURLMutationDataForTesting(const String& json, CompletionHandler<void()>&&);
     void setPrivateTokenIPCForTesting(bool enabled);
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    void setScriptSourceProfilingAlwaysProfileForTesting(bool, CompletionHandler<void()>&&);
+#endif
     void requestLocalNetworkAccessPermission(WebPageProxyIdentifier, WebCore::ClientOrigin&&, WebCore::IPAddressSpace, CompletionHandler<void(WebCore::PermissionState)>&&);
     void queryLocalNetworkAccessPermission(std::optional<WebPageProxyIdentifier>, const WebCore::ClientOrigin&, WebCore::IPAddressSpace, CompletionHandler<void(std::optional<WebCore::PermissionState>)>&&);
     void removeLocalNetworkAccessPermissions(const WebCore::SecurityOriginData& topOrigin);
@@ -244,13 +251,16 @@ public:
     void clearCrossOriginPreflightResultCacheForTesting();
     bool hasServiceWorkerBackgroundActivityForTesting() const;
     void runningOrTerminatingServiceWorkerCountForTesting(CompletionHandler<void(unsigned)>&&);
+    void loadersAwaitingWebProcessTransferCountForTesting(CompletionHandler<void(uint64_t)>&&);
+    void webProcessConnectionCountForTesting(CompletionHandler<void(uint64_t)>&&);
 
     void fetchDataForRegistrableDomains(OptionSet<WebsiteDataType>, OptionSet<WebsiteDataFetchOption>, Vector<WebCore::RegistrableDomain>&&, CompletionHandler<void(Vector<WebsiteDataRecord>&&, HashSet<WebCore::RegistrableDomain>&&)>&&);
     void clearPrevalentResource(const URL&, CompletionHandler<void()>&&);
     void clearUserInteraction(const URL&, CompletionHandler<void()>&&);
     void dumpResourceLoadStatistics(CompletionHandler<void(const String&)>&&);
     void logTestingEvent(const String&);
-    IsolatedSiteStore& isolatedSiteStore();
+    IsolatedSiteStore& isolatedSiteStore() LIFETIME_BOUND;
+    void didDetectPossibleLogin(const WebCore::Site&, LoginDetectionMethod);
     std::optional<OptionSet<IsolatedSiteStore::Signal>> isolatedSiteSignalsForTesting(const URL&);
     void setHighValueFraudTargetDomainsForTesting(Vector<String>&&);
     void setMaximumIsolatedSiteCountForTesting(size_t);
@@ -309,34 +319,36 @@ public:
     void setThirdPartyCookieBlockingMode(WebCore::ThirdPartyCookieBlockingMode, CompletionHandler<void()>&&);
     void setResourceLoadStatisticsShouldEnbleSameSiteStrictEnforcementForTesting(bool enabled, CompletionHandler<void()>&&);
     void setResourceLoadStatisticsFirstPartyWebsiteDataRemovalModeForTesting(bool enabled, CompletionHandler<void()>&&);
+    void setScriptWrittenStorageRemovalEnabledForTesting(bool enabled, CompletionHandler<void()>&&);
     void setExemptAllowlistedCookiesFromITP(bool);
     void setResourceLoadStatisticsToSameSiteStrictCookiesForTesting(const URL&, CompletionHandler<void()>&&);
     void setResourceLoadStatisticsFirstPartyHostCNAMEDomainForTesting(const URL& firstPartyURL, const URL& cnameURL, CompletionHandler<void()>&&);
     void setResourceLoadStatisticsThirdPartyCNAMEDomainForTesting(const URL&, CompletionHandler<void()>&&);
+    void setResolvedCNAMEChainForTesting(const String& host, const Vector<String>& chain, CompletionHandler<void()>&&);
     WebCore::ThirdPartyCookieBlockingMode thirdPartyCookieBlockingMode() const;
     void closeDatabases(CompletionHandler<void()>&&);
     void syncLocalStorage(CompletionHandler<void()>&&);
     void storeServiceWorkerRegistrations(CompletionHandler<void()>&&);
     void setCacheMaxAgeCapForPrevalentResources(Seconds, CompletionHandler<void()>&&);
     void resetCacheMaxAgeCapForPrevalentResources(CompletionHandler<void()>&&);
-    const WebsiteDataStoreConfiguration::Directories& resolvedDirectories() const;
+    const WebsiteDataStoreConfiguration::Directories& resolvedDirectories() const LIFETIME_BOUND;
     FileSystem::Salt mediaKeysStorageSalt() const;
 #if ENABLE(SCREEN_TIME)
     void removeScreenTimeData(const HashSet<URL>& websitesToRemove);
     void removeScreenTimeDataWithInterval(WallTime);
 #endif
 
-    static void LEGACY_NODELETE setCachedProcessSuspensionDelayForTesting(Seconds);
+    NODELETE static void setCachedProcessSuspensionDelayForTesting(Seconds);
 
 #if !PLATFORM(COCOA)
     void allowSpecificHTTPSCertificateForHost(const WebCore::CertificateInfo&, const String& host);
 #endif
     void allowTLSCertificateChainForLocalPCMTesting(const WebCore::CertificateInfo&);
 
-    DeviceIdHashSaltStorage& ensureDeviceIdHashSaltStorage();
+    DeviceIdHashSaltStorage& ensureDeviceIdHashSaltStorage() LIFETIME_BOUND;
 
 #if ENABLE(ENCRYPTED_MEDIA)
-    DeviceIdHashSaltStorage& ensureMediaKeysHashSaltStorage();
+    DeviceIdHashSaltStorage& ensureMediaKeysHashSaltStorage() LIFETIME_BOUND;
 #endif
 
     WebsiteDataStoreParameters parameters();
@@ -362,25 +374,27 @@ public:
     void setHTTPCookieAcceptPolicy(WebCore::HTTPCookieAcceptPolicy);
 #endif
 
-    static void LEGACY_NODELETE allowWebsiteDataRecordsForAllOrigins();
+    NODELETE static void allowWebsiteDataRecordsForAllOrigins();
 
 #if HAVE(SEC_KEY_PROXY)
     void addSecKeyProxyStore(Ref<SecKeyProxyStore>&&);
 #endif
 
 #if ENABLE(WEB_AUTHN)
-    AuthenticatorManager& authenticatorManager() { return m_authenticatorManager.get(); }
+    AuthenticatorManager& authenticatorManager() LIFETIME_BOUND { return m_authenticatorManager.get(); }
     void setMockWebAuthenticationConfiguration(WebCore::MockWebAuthenticationConfiguration&&);
-    VirtualAuthenticatorManager& virtualAuthenticatorManager();
+#if PLATFORM(COCOA)
+    VirtualAuthenticatorManager& virtualAuthenticatorManager() LIFETIME_BOUND;
+#endif
 #endif
 
-    const WebsiteDataStoreConfiguration& configuration() const { return m_configuration.get(); }
+    const WebsiteDataStoreConfiguration& configuration() const LIFETIME_BOUND { return m_configuration.get(); }
 
-    WebsiteDataStoreClient& client() { return m_client.get(); }
+    WebsiteDataStoreClient& client() LIFETIME_BOUND { return m_client.get(); }
     void setClient(UniqueRef<WebsiteDataStoreClient>&& client) { m_client = WTF::move(client); }
 
-    API::HTTPCookieStore& cookieStore();
-    WebCore::LocalWebLockRegistry& webLockRegistry() { return m_webLockRegistry.get(); }
+    API::HTTPCookieStore& cookieStore() LIFETIME_BOUND_EXCEPT_FOR_SWIFT;
+    WebCore::LocalWebLockRegistry& webLockRegistry() LIFETIME_BOUND { return m_webLockRegistry.get(); }
 
     void renameOriginInWebsiteData(WebCore::SecurityOriginData&&, WebCore::SecurityOriginData&&, OptionSet<WebsiteDataType>, CompletionHandler<void()>&&);
     void originDirectoryForTesting(WebCore::ClientOrigin&&, OptionSet<WebsiteDataType>, CompletionHandler<void(const String&)>&&);
@@ -389,11 +403,11 @@ public:
     bool networkProcessHasEntitlementForTesting(const String&);
 
 #if ENABLE(DEVICE_ORIENTATION)
-    WebDeviceOrientationAndMotionAccessController& deviceOrientationAndMotionAccessController() { return m_deviceOrientationAndMotionAccessController; }
+    WebDeviceOrientationAndMotionAccessController& deviceOrientationAndMotionAccessController() LIFETIME_BOUND { return m_deviceOrientationAndMotionAccessController; }
 #endif
 
 #if HAVE(APP_SSO)
-    SOAuthorizationCoordinator& soAuthorizationCoordinator(const WebPageProxy&);
+    SOAuthorizationCoordinator& soAuthorizationCoordinator(const WebPageProxy&) LIFETIME_BOUND;
 #endif
 
 #if PLATFORM(COCOA)
@@ -440,7 +454,7 @@ public:
     }
     static std::optional<double> defaultOriginQuotaRatio();
     static std::optional<double> defaultTotalQuotaRatio();
-    static UnifiedOriginStorageLevel LEGACY_NODELETE defaultUnifiedOriginStorageLevel();
+    NODELETE static UnifiedOriginStorageLevel defaultUnifiedOriginStorageLevel();
 
 #if USE(GLIB)
     static const String& defaultBaseCacheDirectory();
@@ -500,9 +514,9 @@ public:
     HashSet<Ref<WebProcessPool>> processPools(size_t limit = std::numeric_limits<size_t>::max()) const;
 
     void setServiceWorkerOverridePreferences(WebPreferences* preferences) { m_serviceWorkerOverridePreferences = preferences; }
-    WebPreferences* serviceWorkerOverridePreferences() const { return m_serviceWorkerOverridePreferences.get(); }
+    WebPreferences* serviceWorkerOverridePreferences() const LIFETIME_BOUND { return m_serviceWorkerOverridePreferences.get(); }
 
-    Ref<DownloadProxy> createDownloadProxy(Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, WebPageProxy* originatingPage, const std::optional<FrameInfoData>&);
+    Ref<DownloadProxy> createDownloadProxy(Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, WebPageProxy* originatingPage, RefPtr<API::FrameInfo>&&);
     void download(const DownloadProxy&, const String& suggestedFilename);
     void resumeDownload(const DownloadProxy&, const API::Data&, const String& path, CallDownloadDidStart);
 
@@ -545,6 +559,8 @@ public:
     void setStorageAccessPermissionForTesting(bool, WebPageProxyIdentifier, const String& topFrameDomain, const String& subFrameDomain, CompletionHandler<void()>&&);
     void clearStorageAccessForTesting(CompletionHandler<void()>&&);
     void isStorageSuspendedForTesting(CompletionHandler<void(bool)>&&);
+    void canPrefetchDNSForTesting(CompletionHandler<void(bool)>&&);
+    void prefetchedDNSHostnameCountForTesting(CompletionHandler<void(uint64_t)>&&);
 
 #if HAVE(WEBCONTENTRESTRICTIONS)
     void installMockParentalControlsURLFilterForTesting(Vector<URL>&& blockedURLs, std::span<const uint8_t> replacementData, CompletionHandler<void()>&&);
@@ -567,7 +583,7 @@ private:
     void fetchDataAndApply(OptionSet<WebsiteDataType>, OptionSet<WebsiteDataFetchOption>, Ref<WorkQueue>&&, Function<void(Vector<WebsiteDataRecord>)>&& apply);
 
     void platformInitialize();
-    void LEGACY_NODELETE platformDestroy();
+    NODELETE void platformDestroy();
     void platformSetNetworkParameters(WebsiteDataStoreParameters&);
     void removeRecentSearches(WallTime, CompletionHandler<void()>&&);
 
@@ -601,7 +617,7 @@ private:
 #endif
 
 #if ENABLE(MANAGED_DOMAINS)
-    static const HashSet<WebCore::RegistrableDomain>* LEGACY_NODELETE managedDomainsIfInitialized();
+    NODELETE static const HashSet<WebCore::RegistrableDomain>* managedDomainsIfInitialized();
     static void forwardManagedDomainsToITPIfInitialized(CompletionHandler<void()>&&);
     void setManagedDomainsForITP(const HashSet<WebCore::RegistrableDomain>&, CompletionHandler<void()>&&);
 #endif
@@ -619,7 +635,7 @@ private:
     HashSet<WebCore::RegistrableDomain> platformAdditionalDomainsWithUserInteraction() const;
 
 #if PLATFORM(COCOA)
-    EnhancedSecuritySitesHolder& enhancedSecuritySitesHolder();
+    EnhancedSecuritySitesHolder& enhancedSecuritySitesHolder() LIFETIME_BOUND;
 #endif
 
     void removeEnhancedSecuritySites(const Vector<WebCore::SecurityOriginData>&, CompletionHandler<void()>&&);
@@ -722,6 +738,9 @@ private:
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     std::optional<bool> m_cachedIsOptInCookiePartitioningEnabled;
 #endif
+    // Locked when the first page is added so script-written storage removal and the client-side cookie cap stay
+    // consistent for the lifetime of this data store, including across network process relaunches.
+    std::optional<bool> m_lockedScriptWrittenStorageRemovalEnabled;
 
 #if PLATFORM(COCOA)
     const RefPtr<EnhancedSecuritySitesHolder> m_enhancedSecuritySites;

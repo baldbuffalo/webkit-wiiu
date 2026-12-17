@@ -25,69 +25,22 @@
 
 #include <wtf/dtoa.h>
 #include <wtf/text/IntegerToStringConversion.h>
-#include <wtf/text/StringBuilder.h>
-#include <wtf/unicode/CharacterNames.h>
+#include <wtf/text/StringCommon.h>
+#include <wtf/text/StringImplFunctions.h>
 
 namespace WTF {
 
 const StaticAtomString nullAtomData { nullptr };
 const StaticAtomString emptyAtomData { &StringImpl::s_emptyAtomString };
 
-template<AtomString::CaseConvertType type>
-ALWAYS_INLINE AtomString AtomString::convertASCIICase() const
-{
-    StringImpl* impl = this->impl();
-    if (!impl) [[unlikely]]
-        return nullAtom();
-
-    // Convert short strings without allocating a new StringImpl, since
-    // there's a good chance these strings are already in the atom
-    // string table and so no memory allocation will be required.
-    unsigned length;
-    const unsigned localBufferSize = 100;
-    if (impl->is8Bit() && (length = impl->length()) <= localBufferSize) {
-        auto characters = impl->span8();
-        unsigned failingIndex;
-        for (unsigned i = 0; i < length; ++i) {
-            if constexpr (type == CaseConvertType::Lower) {
-                if (isASCIIUpper(characters[i])) [[unlikely]] {
-                    failingIndex = i;
-                    goto SlowPath;
-                }
-            } else {
-                if (isASCIILower(characters[i])) [[likely]] {
-                    failingIndex = i;
-                    goto SlowPath;
-                }
-            }
-        }
-        return *this;
-SlowPath:
-        std::array<Latin1Character, localBufferSize> localBuffer;
-        std::span<Latin1Character> localSpan { localBuffer };
-        StringImpl::copyCharacters(localSpan, characters.first(failingIndex));
-        for (unsigned i = failingIndex; i < length; ++i)
-            localBuffer[i] = type == CaseConvertType::Lower ? toASCIILower(characters[i]) : toASCIIUpper(characters[i]);
-        return std::span<const Latin1Character> { localBuffer }.first(length);
-    }
-
-    Ref<StringImpl> convertedString = type == CaseConvertType::Lower ? impl->convertToASCIILowercase() : impl->convertToASCIIUppercase();
-    if (convertedString.ptr() == impl) [[likely]]
-        return *this;
-
-    AtomString result;
-    result.m_string = AtomStringImpl::add(convertedString.ptr());
-    return result;
-}
-
 AtomString AtomString::convertToASCIILowercase() const
 {
-    return convertASCIICase<CaseConvertType::Lower>();
+    return WTF::convertToASCIILowercase(impl());
 }
 
 AtomString AtomString::convertToASCIIUppercase() const
 {
-    return convertASCIICase<CaseConvertType::Upper>();
+    return WTF::convertToASCIIUppercase(impl());
 }
 
 AtomString AtomString::number(int number)
@@ -124,12 +77,6 @@ AtomString AtomString::number(double number)
     return AtomString { byteCast<Latin1Character>(span) };
 }
 
-AtomString AtomString::fromUTF8Internal(std::span<const char> characters)
-{
-    ASSERT(!characters.empty());
-    return AtomStringImpl::add(byteCast<char8_t>(characters));
-}
-
 #ifndef NDEBUG
 
 void AtomString::show() const
@@ -139,35 +86,29 @@ void AtomString::show() const
 
 #endif
 
-static inline StringBuilder replaceUnpairedSurrogatesWithReplacementCharacterInternal(StringView view)
+static String toWellFormedString(std::span<const char16_t> characters)
 {
-    // Slow path: https://infra.spec.whatwg.org/#javascript-string-convert
-    // Replaces unpaired surrogates with the replacement character.
-    StringBuilder result;
-    result.reserveCapacity(view.length());
-    for (auto codePoint : view.codePoints()) {
-        if (U_IS_SURROGATE(codePoint))
-            result.append(replacementCharacter);
-        else
-            result.append(codePoint);
-    }
+    std::span<char16_t> buffer;
+    auto result = String::createUninitialized(characters.size(), buffer);
+    toWellFormedUTF16(characters, buffer);
     return result;
 }
 
-AtomString replaceUnpairedSurrogatesWithReplacementCharacter(AtomString&& string)
+// https://infra.spec.whatwg.org/#javascript-string-convert
+String replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(String&& string)
 {
-    // Fast path for the case where there are no unpaired surrogates.
-    if (!hasUnpairedSurrogate(string)) [[likely]]
+    auto characters = string.span16();
+    if (isWellFormedUTF16(characters)) [[likely]]
         return WTF::move(string);
-    return replaceUnpairedSurrogatesWithReplacementCharacterInternal(string).toAtomString();
+    return toWellFormedString(characters);
 }
 
-String replaceUnpairedSurrogatesWithReplacementCharacter(String&& string)
+AtomString replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(AtomString&& string)
 {
-    // Fast path for the case where there are no unpaired surrogates.
-    if (!hasUnpairedSurrogate(string)) [[likely]]
+    auto characters = string.span16();
+    if (isWellFormedUTF16(characters)) [[likely]]
         return WTF::move(string);
-    return replaceUnpairedSurrogatesWithReplacementCharacterInternal(string).toString();
+    return AtomString { toWellFormedString(characters) };
 }
 
 } // namespace WTF

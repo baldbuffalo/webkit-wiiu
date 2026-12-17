@@ -28,6 +28,7 @@
 #include "InternalSettings.h"
 
 #include "CaptionUserPreferences.h"
+#include "ColorAppearance.h"
 #include "DeprecatedGlobalSettings.h"
 #include "DocumentView.h"
 #include "FontCache.h"
@@ -39,6 +40,7 @@
 #include "PlatformMediaSessionManager.h"
 #include "RenderTheme.h"
 #include "Supplementable.h"
+#include <wtf/Borrow.h>
 #include <wtf/Language.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -75,31 +77,31 @@ InternalSettings::Backup::Backup(Settings& settings)
 
 void InternalSettings::Backup::restoreTo(Settings& settings)
 {
-    for (const auto& standardFont : m_standardFontFamilies)
+    for (const auto& standardFont : borrow(m_standardFontFamilies))
         settings.setStandardFontFamily(standardFont.value, static_cast<UScriptCode>(standardFont.key));
     m_standardFontFamilies.clear();
 
-    for (const auto& fixedFont : m_fixedFontFamilies)
+    for (const auto& fixedFont : borrow(m_fixedFontFamilies))
         settings.setFixedFontFamily(fixedFont.value, static_cast<UScriptCode>(fixedFont.key));
     m_fixedFontFamilies.clear();
 
-    for (const auto& serifFont : m_serifFontFamilies)
+    for (const auto& serifFont : borrow(m_serifFontFamilies))
         settings.setSerifFontFamily(serifFont.value, static_cast<UScriptCode>(serifFont.key));
     m_serifFontFamilies.clear();
 
-    for (const auto& sansSerifFont : m_sansSerifFontFamilies)
+    for (const auto& sansSerifFont : borrow(m_sansSerifFontFamilies))
         settings.setSansSerifFontFamily(sansSerifFont.value, static_cast<UScriptCode>(sansSerifFont.key));
     m_sansSerifFontFamilies.clear();
 
-    for (const auto& cursiveFont : m_cursiveFontFamilies)
+    for (const auto& cursiveFont : borrow(m_cursiveFontFamilies))
         settings.setCursiveFontFamily(cursiveFont.value, static_cast<UScriptCode>(cursiveFont.key));
     m_cursiveFontFamilies.clear();
 
-    for (const auto& fantasyFont : m_fantasyFontFamilies)
+    for (const auto& fantasyFont : borrow(m_fantasyFontFamilies))
         settings.setFantasyFontFamily(fantasyFont.value, static_cast<UScriptCode>(fantasyFont.key));
     m_fantasyFontFamilies.clear();
 
-    for (const auto& pictographFont : m_pictographFontFamilies)
+    for (const auto& pictographFont : borrow(m_pictographFontFamilies))
         settings.setPictographFontFamily(pictographFont.value, static_cast<UScriptCode>(pictographFont.key));
     m_pictographFontFamilies.clear();
 
@@ -141,7 +143,7 @@ public:
 #if ASSERT_ENABLED
     bool isRefCountedWrapper() const override { return true; }
 #endif
-    InternalSettings* LEGACY_NODELETE internalSettings() const { return m_internalSettings.get(); }
+    NODELETE InternalSettings* internalSettings() const { return m_internalSettings.get(); }
 
 private:
     bool isInternalSettingsWrapper() const final { return true; }
@@ -185,7 +187,7 @@ void InternalSettings::resetToConsistentState()
     if (RefPtr localMainFrame = page->localMainFrame())
         localMainFrame->setPageAndTextZoomFactors(1, 1);
     page->setCanStartMedia(true);
-    page->setUseColorAppearance(false, false);
+    page->setUseColorAppearance(UseDarkAppearance::No, UseElevatedUserInterfaceLevel::No);
 
     Ref settings = this->settings();
     m_backup.restoreTo(settings);
@@ -509,7 +511,7 @@ ExceptionOr<void> InternalSettings::setUseDarkAppearance(bool useDarkAppearance)
     if (!m_page)
         return Exception { ExceptionCode::InvalidAccessError };
     RefPtr page = m_page;
-    page->setUseColorAppearance(useDarkAppearance, page->useElevatedUserInterfaceLevel());
+    page->setUseColorAppearance(useDarkAppearance ? UseDarkAppearance::Yes : UseDarkAppearance::No, page->useElevatedUserInterfaceLevel() ? UseElevatedUserInterfaceLevel::Yes : UseElevatedUserInterfaceLevel::No);
     return { };
 }
 
@@ -518,7 +520,7 @@ ExceptionOr<void> InternalSettings::setUseElevatedUserInterfaceLevel(bool useEle
     if (!m_page)
         return Exception { ExceptionCode::InvalidAccessError };
     RefPtr page = m_page;
-    page->setUseColorAppearance(page->useDarkAppearance(), useElevatedUserInterfaceLevel);
+    page->setUseColorAppearance(page->useDarkAppearance() ? UseDarkAppearance::Yes : UseDarkAppearance::No, useElevatedUserInterfaceLevel ? UseElevatedUserInterfaceLevel::Yes : UseElevatedUserInterfaceLevel::No);
     return { };
 }
 
@@ -559,7 +561,7 @@ ExceptionOr<void> InternalSettings::setShouldMockBoldSystemFontForAccessibility(
 {
     if (!m_page)
         return Exception { ExceptionCode::InvalidAccessError };
-    FontCache::invalidateAllFontCaches();
+    Page::invalidateAllFontCaches();
 #if PLATFORM(COCOA)
     setOverrideEnhanceTextLegibility(should);
 #else

@@ -37,6 +37,11 @@ injectedScript._inspectObject = function(object) {
     if (arguments.length === 0)
         return;
 
+    // Under Site Isolation, route a node owned by another frame through that frame's target
+    // before minting an object ID on this target.
+    if (InjectedScriptHost.subtype(object) === "node" && CommandLineAPIHost.inspectNode(object))
+        return;
+
     let objectId = RemoteObject.create(object);
     let hints = {};
 
@@ -53,7 +58,12 @@ injectedScript._inspectObject = function(object) {
         break;
     }
 
-    CommandLineAPIHost.inspect(objectId, hints);
+    if (!CommandLineAPIHost.inspect(objectId, hints)) {
+        for (let remoteObject = objectId; remoteObject; remoteObject = remoteObject.classPrototype) {
+            if (remoteObject.objectId)
+                injectedScript.releaseObject(remoteObject.objectId);
+        }
+    }
 };
 
 CommandLineAPI.getters["0"] = function() {

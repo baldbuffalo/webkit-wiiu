@@ -30,11 +30,13 @@
 #include "BrowsingContextGroup.h"
 #include "LoadedWebArchive.h"
 #include "Logging.h"
+#include "SecurityFlags.h"
 #include "SessionState.h"
 #include "WebBackForwardCache.h"
 #include "WebBackForwardListCounts.h"
 #include "WebBackForwardListFrameItem.h"
 #include "WebBackForwardListSwiftUtilities.h"
+#include "WebFrameMessages.h"
 #include "WebFrameProxy.h"
 #include "WebInspectorUtilities.h"
 #include "WebPageProxy.h"
@@ -64,6 +66,115 @@ static inline void setBackForwardItemIdentifiers(FrameState& frameState, BackFor
     frameState.frameItemID = BackForwardFrameItemIdentifier::generate();
     for (auto& child : borrow(frameState.children))
         setBackForwardItemIdentifiers(child, itemID);
+}
+
+static void collectFrameItemIDs(const FrameState& frameState, HashSet<BackForwardFrameItemIdentifier>& frameItemIDs)
+{
+    if (auto& frameItemID = frameState.frameItemID)
+        frameItemIDs.add(*frameItemID);
+    for (auto& child : borrow(frameState.children))
+        collectFrameItemIDs(child, frameItemIDs);
+}
+
+NODELETE static FrameState* findFrameStateByFrameID(FrameState& frameState, FrameIdentifier frameID)
+{
+    if (frameState.frameID == frameID)
+        return &frameState;
+    for (auto& child : borrow(frameState.children)) {
+        if (auto* found = findFrameStateByFrameID(child, frameID))
+            return found;
+    }
+    return nullptr;
+}
+
+static size_t insertionIndexForChildFrameState(const FrameState& parentState, WebFrameProxy& frame)
+{
+    RefPtr parentFrame = frame.parentFrame();
+    if (!parentFrame)
+        return parentState.children.size();
+
+    auto& siblingFrames = parentFrame->childFrames();
+    auto iterator = siblingFrames.find(&frame);
+    if (iterator == siblingFrames.end())
+        return parentState.children.size();
+
+    HashSet<FrameIdentifier> laterSiblingFrameIDs;
+    for (++iterator; iterator != siblingFrames.end(); ++iterator)
+        laterSiblingFrameIDs.add((*iterator)->frameID());
+    if (laterSiblingFrameIDs.isEmpty())
+        return parentState.children.size();
+
+    for (size_t i = 0; i < parentState.children.size(); ++i) {
+        if (auto childFrameID = parentState.children[i]->frameID; childFrameID && laterSiblingFrameIDs.contains(*childFrameID))
+            return i;
+    }
+    return parentState.children.size();
+}
+
+static bool mergeFrameStateIntoTree(FrameState& targetSubtree, Ref<FrameState>&& updatedState, WebProcessProxy& process, WebPageProxy& page, HashSet<BackForwardFrameItemIdentifier>& usedFrameItemIDs, bool isRoot)
+{
+    auto updatedChildren = std::exchange(updatedState->children, { });
+    RefPtr<FrameState> mergedTarget;
+
+    if (auto updatedFrameID = updatedState->frameID; updatedFrameID
+        && updatedState->frameItemID
+        && updatedState->frameItemID->processIdentifier() == process.coreProcessIdentifier()) {
+        if (RefPtr frame = WebFrameProxy::webFrame(*updatedFrameID); frame
+            && frame->page() == &page
+            && &frame->process() == &process
+            && (frame->isMainFrame() || frame->isConnected())) {
+            auto newFrameItemID = *updatedState->frameItemID;
+            if (RefPtr target = findFrameStateByFrameID(targetSubtree, *updatedFrameID)) {
+                if (target->frameItemID == newFrameItemID || usedFrameItemIDs.add(newFrameItemID).isNewEntry) {
+                    target->frameItemID = newFrameItemID;
+                    target->replacePayloadFrom(WTF::move(updatedState));
+                    mergedTarget = target;
+                }
+            } else if (!isRoot) {
+                if (RefPtr parentFrame = frame->parentFrame()) {
+                    if (RefPtr parentTarget = findFrameStateByFrameID(targetSubtree, parentFrame->frameID())) {
+                        if (usedFrameItemIDs.add(newFrameItemID).isNewEntry) {
+                            updatedState->itemID = targetSubtree.itemID;
+                            auto insertionIndex = insertionIndexForChildFrameState(*parentTarget, *frame);
+                            mergedTarget = updatedState.ptr();
+                            parentTarget->children.insert(insertionIndex, WTF::move(updatedState));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isRoot && !mergedTarget)
+        return false;
+
+    Ref nextSearchRoot = mergedTarget ? *mergedTarget : targetSubtree;
+    for (auto& updatedChild : borrow(updatedChildren))
+        mergeFrameStateIntoTree(nextSearchRoot, WTF::move(updatedChild), process, page, usedFrameItemIDs, false);
+    return true;
+}
+
+static void pruneRemovedChildFrameStates(FrameState& frameState, WebPageProxy& page)
+{
+    auto children = std::exchange(frameState.children, { });
+    frameState.children.reserveInitialCapacity(children.size());
+    for (auto& child : borrow(children)) {
+        if (auto childFrameID = child->frameID) {
+            RefPtr frame = WebFrameProxy::webFrame(*childFrameID);
+            if (!frame || frame->page() != &page || !frame->isConnected())
+                continue;
+        }
+        pruneRemovedChildFrameStates(child, page);
+        frameState.children.append(WTF::move(child));
+    }
+}
+
+static bool mergeFrameStateForSameDocumentNavigationImpl(FrameState& targetTree, Ref<FrameState>&& updatedState, WebProcessProxy& process, WebPageProxy& page)
+{
+    pruneRemovedChildFrameStates(targetTree, page);
+    HashSet<BackForwardFrameItemIdentifier> usedFrameItemIDs;
+    collectFrameItemIDs(targetTree, usedFrameItemIDs);
+    return mergeFrameStateIntoTree(targetTree, WTF::move(updatedState), process, page, usedFrameItemIDs, true);
 }
 
 #if !ENABLE(BACK_FORWARD_LIST_SWIFT)
@@ -97,8 +208,15 @@ RefPtr<WebBackForwardListItem> WebBackForwardList::itemForID(BackForwardItemIden
     if (!m_page)
         return nullptr;
 
-    ASSERT(!WebBackForwardListItem::itemForID(identifier) || WebBackForwardListItem::itemForID(identifier)->pageID() == m_page->identifier());
-    return WebBackForwardListItem::itemForID(identifier);
+    auto* item = WebBackForwardListItem::itemForID(identifier);
+    if (!item)
+        return nullptr;
+
+    // The disable switch falls back to resolving against the process-global map without regard for which page owns the item.
+    if (SecurityFlags::radar183491061() && item->pageID() != m_page->identifier())
+        return nullptr;
+
+    return item;
 }
 
 void WebBackForwardList::pageClosed()
@@ -198,17 +316,18 @@ void WebBackForwardList::addItem(Ref<WebBackForwardListItem>&& newItem)
     page->didChangeBackForwardList(newItemPtr, WTF::move(removedItems));
 }
 
-void WebBackForwardList::addChildItem(FrameIdentifier parentFrameID, Ref<FrameState>&& frameState)
+std::optional<BackForwardItemIdentifier> WebBackForwardList::addChildItem(FrameIdentifier parentFrameID, Ref<FrameState>&& frameState)
 {
     RefPtr currentItem = this->currentItem();
     if (!currentItem)
-        return;
+        return std::nullopt;
 
     RefPtr parentItem = currentItem->mainFrameItem().childItemForFrameID(parentFrameID);
     if (!parentItem)
-        return;
+        return std::nullopt;
 
     parentItem->setChild(WTF::move(frameState));
+    return currentItem->identifier();
 }
 
 void WebBackForwardList::goToItem(WebBackForwardListItem& item)
@@ -532,8 +651,7 @@ void WebBackForwardList::clear()
             didRemoveItem(m_entries[i]);
     }
 
-    Vector<Ref<WebBackForwardListItem>> removedItems;
-    removedItems.reserveInitialCapacity(size - 1);
+    Vector<Ref<WebBackForwardListItem>> removedItems(ReserveCapacityTag { }, size - 1);
     for (size_t i = 0; i < size; ++i) {
         if (m_currentIndex && i != *m_currentIndex)
             removedItems.append(WTF::move(m_entries[i]));
@@ -731,33 +849,40 @@ RefPtr<WebBackForwardListItem> WebBackForwardList::goForwardItemSkippingItemsWit
     return itemStartingAtIndexSkippingItemsAddedByJSWithoutUserGesture(NavigationDirection::Forward, *m_currentIndex).first;
 }
 
-static inline void LEGACY_NODELETE setBackForwardItemIdentifier(FrameState& frameState, BackForwardItemIdentifier itemID)
+NODELETE static inline void setBackForwardItemIdentifier(FrameState& frameState, BackForwardItemIdentifier itemID)
 {
     frameState.itemID = itemID;
     for (auto& child : frameState.children)
         setBackForwardItemIdentifier(child, itemID);
 }
 
-Ref<FrameState> WebBackForwardList::completeFrameStateForNavigation(Ref<FrameState>&& navigatedFrameState)
+RefPtr<FrameState> WebBackForwardList::completeFrameStateForNavigation(WebProcessProxy& process, WebPageProxy& page, Ref<FrameState>&& navigatedFrameState)
 {
     RefPtr currentItem = this->currentItem();
     if (!currentItem)
         return navigatedFrameState;
 
     auto navigatedFrameID = navigatedFrameState->frameID;
-    if (!navigatedFrameID)
+    if (!navigatedFrameID || !navigatedFrameState->itemID)
         return navigatedFrameState;
 
     Ref mainFrameItem = currentItem->mainFrameItem();
-    if (mainFrameItem->frameID() == navigatedFrameID)
+    RefPtr existingFrameItem = mainFrameItem->childItemForFrameID(*navigatedFrameID);
+    if (!existingFrameItem)
         return navigatedFrameState;
 
-    if (!mainFrameItem->childItemForFrameID(*navigatedFrameID))
+    bool isSameDocumentNavigation = navigatedFrameState->documentSequenceNumber
+        && existingFrameItem->frameState().documentSequenceNumber == navigatedFrameState->documentSequenceNumber;
+    if (!isSameDocumentNavigation && mainFrameItem->frameID() == navigatedFrameID)
         return navigatedFrameState;
 
     Ref frameState = currentItem->copyMainFrameStateWithChildren();
     setBackForwardItemIdentifier(frameState, *navigatedFrameState->itemID);
-    frameState->replaceChildFrameState(WTF::move(navigatedFrameState));
+    if (isSameDocumentNavigation) {
+        if (!mergeFrameStateForSameDocumentNavigationImpl(frameState, WTF::move(navigatedFrameState), process, page))
+            return nullptr;
+    } else
+        frameState->replaceChildFrameState(WTF::move(navigatedFrameState));
     return frameState;
 }
 
@@ -768,7 +893,7 @@ Ref<FrameState> WebBackForwardList::completeFrameStateForNavigation(Ref<FrameSta
 void WebBackForwardList::backForwardAddItem(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState)
 {
     if (RefPtr webPageProxy = m_page.get())
-        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), webPageProxy->didLoadWebArchive() ? LoadedWebArchive::Yes : LoadedWebArchive::No, protect(webPageProxy->browsingContextGroup()));
+        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), protect(webPageProxy->browsingContextGroup()));
 }
 
 static constexpr unsigned maxFrameStateDepthForMessageCheck = WebCore::Page::maxFrameDepth;
@@ -777,8 +902,8 @@ static bool messageCheckItemURLs(Ref<FrameState>& frameState, Ref<WebProcessProx
 {
     MESSAGE_CHECK_WITH_RETURN_VALUE(process, depth < maxFrameStateDepthForMessageCheck, false);
 
-    URL itemURL { frameState->urlString };
-    URL itemOriginalURL { frameState->originalURLString };
+    URL itemURL { frameState->urlString.impl() };
+    URL itemOriginalURL { frameState->originalURLString.impl() };
 #if PLATFORM(COCOA)
     if (linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::PushStateFilePathRestriction)
 #if PLATFORM(MAC)
@@ -799,7 +924,7 @@ static bool messageCheckItemURLs(Ref<FrameState>& frameState, Ref<WebProcessProx
     return true;
 }
 
-void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, LoadedWebArchive loadedWebArchive, BrowsingContextGroup& browsingContextGroup)
+void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, BrowsingContextGroup& browsingContextGroup)
 {
     Ref process = WebProcessProxy::fromConnection(connection);
 
@@ -809,12 +934,20 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
     if (!messageCheckItemURLs(navigatedFrameState, process))
         return;
 
-    if (RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID)) {
+    WebBackForwardListFrameItem::setHostingSite(navigatedFrameState, process, browsingContextGroup);
+
+    RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID);
+    if (targetFrame) {
         MESSAGE_CHECK(process, targetFrame->page() == m_page.get());
         if (targetFrame->isPendingInitialHistoryItem()) {
             targetFrame->setIsPendingInitialHistoryItem(false);
-            if (RefPtr parent = targetFrame->parentFrame())
-                addChildItem(parent->frameID(), WTF::move(navigatedFrameState));
+            if (RefPtr parent = targetFrame->parentFrame()) {
+                // The child now has the identifier of the item it was added to. Updates from the frame's process have to
+                // carry it to find the child.
+                auto frameItemID = navigatedFrameState->frameItemID;
+                if (auto itemID = addChildItem(parent->frameID(), WTF::move(navigatedFrameState)); itemID && frameItemID)
+                    process->send(Messages::WebFrame::DidAddHistoryItemToBackForwardItem(*frameItemID, *itemID), targetFrame->frameID());
+            }
             return;
         }
     } else
@@ -822,11 +955,17 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
 
     if (RefPtr webPageProxy = m_page.get()) {
         auto navigatedFrameID = navigatedFrameState->frameID;
-        Ref item = WebBackForwardListItem::create(completeFrameStateForNavigation(WTF::move(navigatedFrameState)), webPageProxy->identifier(), navigatedFrameID, &browsingContextGroup);
+        RefPtr frameState = completeFrameStateForNavigation(process, *webPageProxy, WTF::move(navigatedFrameState));
+        if (!frameState)
+            return;
+        Ref item = WebBackForwardListItem::create(frameState.releaseNonNull(), webPageProxy->identifier(), navigatedFrameID, &browsingContextGroup);
         item->setResourceDirectoryURL(webPageProxy->currentResourceDirectoryURL());
-        item->setEnhancedSecurity(process->enhancedSecurity());
-        if (loadedWebArchive == LoadedWebArchive::Yes)
-            item->setDataStoreForWebArchive(protect(process->websiteDataStore()));
+        auto enhancedSecurity = process->enhancedSecurity();
+        if (!targetFrame->isMainFrame() && webPageProxy->preferences().siteIsolationSharedProcessEnhancedSecurityEnabled()) {
+            if (RefPtr mainFrame = webPageProxy->mainFrame())
+                enhancedSecurity = mainFrame->process().enhancedSecurity();
+        }
+        item->setEnhancedSecurity(enhancedSecurity);
         addItem(WTF::move(item));
     }
 }
@@ -840,6 +979,9 @@ void WebBackForwardList::backForwardSetChildItem(IPC::Connection& connection, Ba
     RefPtr item = currentItem();
     if (!item)
         return;
+
+    if (RefPtr page = m_page)
+        WebBackForwardListFrameItem::setHostingSite(frameState, process, protect(page->browsingContextGroup()));
 
     if (RefPtr frameItem = WebBackForwardListFrameItem::itemForID(item->identifier(), frameItemID))
         frameItem->setChild(WTF::move(frameState));
@@ -873,6 +1015,7 @@ void WebBackForwardList::backForwardUpdateItem(IPC::Connection& connection, Ref<
         MESSAGE_CHECK(process, webPageProxy->identifier() == item->pageID() && frameState->itemID == item->identifier());
 
         auto oldFrameID = frameItem->frameID();
+        WebBackForwardListFrameItem::setHostingSite(frameState, process, protect(webPageProxy->browsingContextGroup()));
         frameItem->updateFrameStatePayload(WTF::move(frameState));
         auto newFrameID = frameItem->frameID();
 
@@ -902,9 +1045,11 @@ void WebBackForwardList::backForwardGoToItem(IPC::Connection& connection, BackFo
 {
     // On process swap, we tell the previous process to ignore the load, which causes it to restore its current back forward item to its previous
     // value. Since the load is really going on in a new provisional process, we want to ignore such requests from the committed process.
-    // Any real new load in the committed process would have cleared m_provisionalPage.
+    // The first message naming the target of a main frame traversal the UI process dispatched to the sender is that
+    // traversal's answer, not such a restore, so accept it even with a provisional page.
     if (RefPtr webPageProxy = m_page.get()) {
-        if (webPageProxy->hasProvisionalPage())
+        bool answersDispatchedTraversal = webPageProxy->takeCursorMoveForDispatchedTraversal(connection, itemID);
+        if (webPageProxy->hasProvisionalPage() && !answersDispatchedTraversal)
             return;
     }
 
@@ -955,7 +1100,7 @@ static RefPtr<WebFrameProxy> frameOnPage(FrameIdentifier frameID, WebPageProxy& 
     return frame;
 }
 
-void WebBackForwardList::backForwardAllItems(FrameIdentifier frameID, CompletionHandler<void(Vector<Ref<FrameState>>&&)>&& completionHandler)
+void WebBackForwardList::backForwardAllItems(IPC::Connection& connection, FrameIdentifier frameID, CompletionHandler<void(Vector<Ref<FrameState>>&&)>&& completionHandler)
 {
     RefPtr page = m_page.get();
     if (!page || !frameOnPage(frameID, *page))
@@ -965,8 +1110,9 @@ void WebBackForwardList::backForwardAllItems(FrameIdentifier frameID, Completion
         return item->mainFrameItem().childItemForFrameID(frameID);
     });
 
-    completionHandler(WTF::map(WTF::move(frameItems), [](const auto& frameItem) {
-        return frameItem->copyFrameStateWithChildren();
+    Ref process = WebProcessProxy::fromConnection(connection);
+    completionHandler(WTF::map(WTF::move(frameItems), [&](const auto& frameItem) {
+        return frameItem->copyFrameStateWithChildrenForProcess(*page, process);
     }));
 }
 
@@ -986,14 +1132,15 @@ void WebBackForwardList::backForwardItemAtIndexForWebContent(IPC::Connection& co
     if (!item)
         return completionHandler(nullptr);
 
+    Ref process = WebProcessProxy::fromConnection(connection);
     if (RefPtr frameItem = item->mainFrameItem().childItemForFrameID(frameID))
-        return completionHandler(frameItem->copyFrameStateWithChildren());
+        return completionHandler(frameItem->copyFrameStateWithChildrenForProcess(*page, process));
 
     // Entries can lack the main frame's current ID (after session restore or a process swap).
     if (!frame->isMainFrame())
         return completionHandler(nullptr);
 
-    completionHandler(item->copyMainFrameStateWithChildren());
+    completionHandler(protect(item->mainFrameItem())->copyFrameStateWithChildrenForProcess(*page, process));
 }
 
 void WebBackForwardList::backForwardListCounts(CompletionHandler<void(WebBackForwardListCounts&&)>&& completionHandler)
@@ -1148,17 +1295,6 @@ WebCore::BackForwardFrameItemIdentifier generateBackForwardFrameItemIdentifier()
     return WebCore::BackForwardFrameItemIdentifier::generate();
 }
 
-// rdar://168139823 is the task of doing a productionized version of WebKit Swift logging
-void doLog(const WTF::String& msg)
-{
-    LOG_WITH_STREAM(BackForward, stream << msg);
-}
-
-void doLoadingReleaseLog(const WTF::String& msg)
-{
-    RELEASE_LOG(Loading, "%s", msg.utf8());
-}
-
 // Workarounds for rdar://171011011
 void appendToBackForwardStateItems(Vector<WebKit::BackForwardListItemState>& items, const WebKit::WebBackForwardListItem& entry)
 {
@@ -1172,6 +1308,11 @@ void setFrameStateBackForwardItemIdentifier(WebKit::FrameState& frameState, cons
         setFrameStateBackForwardItemIdentifier(child, itemID);
 }
 
+bool mergeFrameStateForSameDocumentNavigation(WebKit::FrameState& targetTree, WebKit::FrameState& updatedState, WebKit::WebProcessProxy& process, WebKit::WebPageProxy& page)
+{
+    return WebKit::mergeFrameStateForSameDocumentNavigationImpl(targetTree, Ref { updatedState }, process, page);
+}
+
 Ref<WebKit::WebBackForwardListItem> createItemFromState(const WebKit::BackForwardListItemState& itemState, WebKit::WebPageProxyIdentifier pageIdentifier)
 {
     Ref stateCopy = protect(itemState.frameState)->copy();
@@ -1181,8 +1322,7 @@ Ref<WebKit::WebBackForwardListItem> createItemFromState(const WebKit::BackForwar
 
 Vector<Ref<WebKit::WebBackForwardListItem>> createItemsFromState(const WebKit::BackForwardListState& state, WebKit::WebPageProxyIdentifier pageIdentifier)
 {
-    Vector<Ref<WebKit::WebBackForwardListItem>> items;
-    items.reserveInitialCapacity(state.items.size());
+    Vector<Ref<WebKit::WebBackForwardListItem>> items(ReserveCapacityTag { }, state.items.size());
     for (auto& itemState : borrow(state.items))
         items.append(createItemFromState(itemState, pageIdentifier));
     return items;
@@ -1206,6 +1346,12 @@ WebKit::FrameState* frameStateChildAtIndex(const WebKit::FrameState& frameState,
 unsigned maxFrameStateDepthForMessageCheck()
 {
     return WebCore::Page::maxFrameDepth;
+}
+
+void sendDidAddHistoryItemToBackForwardItem(WebKit::WebProcessProxy& process, WebCore::FrameIdentifier frameID, const WebKit::FrameState& frameState, const WebCore::BackForwardItemIdentifier& itemID)
+{
+    if (auto& frameItemID = frameState.frameItemID)
+        process.send(Messages::WebFrame::DidAddHistoryItemToBackForwardItem(*frameItemID, itemID), frameID);
 }
 
 #endif // ENABLE(BACK_FORWARD_LIST_SWIFT)

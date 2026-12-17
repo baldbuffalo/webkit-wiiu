@@ -26,20 +26,20 @@
 #include "config.h"
 #include "RemoteQuerySetProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteQuerySetMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteQuerySetProxy);
 
-RemoteQuerySetProxy::RemoteQuerySetProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteQuerySetProxy::RemoteQuerySetProxy(RemoteDeviceProxy& parent, WebGPUQuerySetIdentifier identifier, uint32_t count, std::optional<::WebGPU::QueryType> type)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
+    , m_count(count)
+    , m_type(type)
 {
 }
 
@@ -69,4 +69,4 @@ bool RemoteQuerySetProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -38,6 +38,12 @@
 
 namespace WTR {
 
+struct GeolocationPermissionOptions {
+    bool approximate { false };
+};
+
+GeolocationPermissionOptions* toGeolocationPermissionOptions(JSContextRef, JSValueRef);
+
 class TestRunner : public JSWrappable {
 public:
     static Ref<TestRunner> create();
@@ -78,6 +84,15 @@ public:
     bool haveSecureCodingDataDetectors() const
     {
 #if HAVE(WK_SECURE_CODING_DATA_DETECTORS)
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    bool haveTextScaleFactor() const
+    {
+#if HAVE(TEXT_SCALE_FACTOR)
         return true;
 #else
         return false;
@@ -211,7 +226,6 @@ public:
     void setWhatToDump(WhatToDump);
 
     bool shouldDumpAllFrameScrollPositions() const;
-    bool shouldDumpBackForwardListsForAllWindows() const;
     bool shouldDumpEditingCallbacks() const { return m_dumpEditingCallbacks; }
     bool shouldDumpMainFrameScrollPosition() const { return whatToDump() == WhatToDump::RenderTree; }
     bool shouldDumpTitleChanges() const { return m_dumpTitleChanges; }
@@ -297,12 +311,14 @@ public:
     void setBackgroundFetchPermission(bool);
     void setVirtualWalletBehavior(JSStringRef action, JSStringRef protocol, JSStringRef responseJSON);
     RefPtr<OpaqueJSString> lastAddedBackgroundFetchIdentifier() const;
+
+    double textScaleFactorForContentSizeCategory(JSStringRef contentSizeCategory);
     RefPtr<OpaqueJSString> lastRemovedBackgroundFetchIdentifier() const;
     RefPtr<OpaqueJSString> lastUpdatedBackgroundFetchIdentifier() const;
     RefPtr<OpaqueJSString> backgroundFetchState(JSStringRef);
 
     // Geolocation.
-    void setGeolocationPermission(bool);
+    void setGeolocationPermission(bool, GeolocationPermissionOptions*);
     void setMockGeolocationPosition(double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel);
     void setMockGeolocationPositionUnavailableError(JSStringRef message);
     bool isGeolocationProviderActive();
@@ -381,6 +397,7 @@ public:
     void setStatisticsTopFrameUniqueRedirectTo(JSStringRef hostName, JSStringRef hostNameRedirectedTo);
     void setStatisticsTopFrameUniqueRedirectFrom(JSStringRef hostName, JSStringRef hostNameRedirectedFrom);
     void setStatisticsCrossSiteLoadWithLinkDecoration(JSStringRef fromHost, JSStringRef toHost, bool wasFiltered);
+    void setStatisticsLinkDecorationFilteringData(JSStringRef queryParameter);
     void setStatisticsTimeToLiveUserInteraction(double seconds);
     void setStatisticsTimeAdvanceForTesting(double);
     void setStatisticsIsRunningTest(bool);
@@ -437,6 +454,8 @@ public:
     bool didLoadAppInitiatedRequest();
     bool didLoadNonAppInitiatedRequest();
 
+    bool isDisplayCaptureCapabilityActive();
+
     size_t userScriptInjectedCount() const;
     void injectUserScript(JSStringRef);
 
@@ -482,6 +501,7 @@ public:
     }
 
     void setHasMouseDeviceForTesting(bool);
+    void setHasFakePaymentUIForTesting(bool);
     void exitImmersive();
 
 private:

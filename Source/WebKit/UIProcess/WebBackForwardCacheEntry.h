@@ -27,8 +27,8 @@
 
 #include <WebCore/BackForwardFrameItemIdentifier.h>
 #include <WebCore/BackForwardItemIdentifier.h>
-#include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
+#include <WebCore/SecurityOriginData.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/HashSet.h>
@@ -37,10 +37,16 @@
 #include <wtf/RunLoop.h>
 #include <wtf/SwiftBridging.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
+
+namespace API {
+class WebsitePolicies;
+}
 
 namespace WebKit {
 
+class FrameProcess;
 class SuspendedPageProxy;
 class WebBackForwardCache;
 class WebFrameProxy;
@@ -52,13 +58,14 @@ public:
     static Ref<WebBackForwardCacheEntry> create(WebBackForwardCache&, WebCore::BackForwardItemIdentifier, WebCore::BackForwardFrameItemIdentifier, WebCore::ProcessIdentifier, RefPtr<SuspendedPageProxy>&&);
     ~WebBackForwardCacheEntry();
 
-    WebBackForwardCache* LEGACY_NODELETE backForwardCache() const;
+    NODELETE WebBackForwardCache* backForwardCache() const;
 
-    SuspendedPageProxy* suspendedPage() const { return m_suspendedPage.get(); }
+    SuspendedPageProxy* suspendedPage() const LIFETIME_BOUND { return m_suspendedPage.get(); }
     void setSuspendedPage(Ref<SuspendedPageProxy>&&);
     void clearSuspendedPage();
     Ref<SuspendedPageProxy> takeSuspendedPage();
     WebCore::ProcessIdentifier processIdentifier() const { return m_processIdentifier; }
+    std::optional<WebCore::BackForwardFrameItemIdentifier> backForwardFrameItemID() const { return m_backForwardFrameItemID; }
     RefPtr<WebProcessProxy> process() const;
 
     // Subframes of the cached main frame that were detached from
@@ -67,6 +74,18 @@ public:
     // state while this entry is alive.
     bool hasCachedChildren() const { return !m_cachedChildren.isEmpty(); }
     void setCachedChildren(Vector<Ref<WebFrameProxy>>&&);
+
+    const std::optional<std::pair<URL, WebCore::SecurityOriginData>>& mainFrameURLAndOrigin() const LIFETIME_BOUND { return m_mainFrameURLAndOrigin; }
+    void setMainFrameURLAndOrigin(URL&& url, WebCore::SecurityOriginData&& origin) { m_mainFrameURLAndOrigin = { { WTF::move(url), WTF::move(origin) } }; }
+
+    bool isCachedInPlace() const { return !!m_mainFrameProcess; }
+    void setMainFrameProcess(FrameProcess&);
+
+    API::WebsitePolicies* websitePolicies() const LIFETIME_BOUND { return m_websitePolicies.get(); }
+    void setWebsitePolicies(RefPtr<API::WebsitePolicies>&&);
+
+    bool contentExtensionsDisabledByReload() const { return m_contentExtensionsDisabledByReload; }
+    void setContentExtensionsDisabledByReload(bool disabled) { m_contentExtensionsDisabledByReload = disabled; }
 
     std::pair<Vector<Ref<WebFrameProxy>>, Vector<Ref<WebProcessProxy>>> takeForRestoration();
 
@@ -86,8 +105,12 @@ private:
     Markable<WebCore::BackForwardItemIdentifier> m_backForwardItemID;
     Markable<WebCore::BackForwardFrameItemIdentifier> m_backForwardFrameItemID;
     RefPtr<SuspendedPageProxy> m_suspendedPage;
+    RefPtr<FrameProcess> m_mainFrameProcess;
     Vector<Ref<WebFrameProxy>> m_cachedChildren;
+    std::optional<std::pair<URL, WebCore::SecurityOriginData>> m_mainFrameURLAndOrigin;
     RunLoop::Timer m_expirationTimer;
+    RefPtr<API::WebsitePolicies> m_websitePolicies;
+    bool m_contentExtensionsDisabledByReload { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refWebBackForwardCacheEntry, derefWebBackForwardCacheEntry);
 
 } // namespace WebKit

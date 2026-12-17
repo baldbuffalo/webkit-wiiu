@@ -27,11 +27,13 @@
 #include "WebPreferences.h"
 
 #include "APIPageConfiguration.h"
+#include "GlobalPreferenceOverridesController.h"
 #include "WebPageGroup.h"
 #include "WebPageProxy.h"
 #include "WebPreferencesKeys.h"
 #include "WebProcessPool.h"
 #include "WebsiteDataStore.h"
+#include <WebCore/CrossOriginEmbedderPolicy.h>
 #include <WebCore/DeprecatedGlobalSettings.h>
 #include <WebCore/LibWebRTCProvider.h>
 #include <WebCore/StorageBlockingPolicy.h>
@@ -45,11 +47,11 @@
 
 namespace WebKit {
 
-static bool forceSiteIsolationAlwaysOnForTesting;
+static std::optional<bool> defaultSiteIsolationEnabledOverride;
 
-bool WebPreferences::forcedSiteIsolationAlwaysOnForTesting()
+std::optional<bool> WebPreferences::defaultSiteIsolationEnabledOverrideForTesting()
 {
-    return WebKit::forceSiteIsolationAlwaysOnForTesting;
+    return defaultSiteIsolationEnabledOverride;
 }
 
 Ref<WebPreferences> WebPreferences::create(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix)
@@ -66,37 +68,72 @@ Ref<WebPreferences> WebPreferences::createWithLegacyDefaults(const String& ident
     return preferences;
 }
 
+WeakHashSet<WebPreferences>& WebPreferences::allPreferences()
+{
+    assertIsMainRunLoop();
+    static NeverDestroyed<WeakHashSet<WebPreferences>> preferences;
+    return preferences;
+}
+
 WebPreferences::WebPreferences(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix)
     : m_identifier(identifier)
     , m_keyPrefix(keyPrefix)
     , m_globalDebugKeyPrefix(globalDebugKeyPrefix)
 {
-    platformInitializeStore();
+    allPreferences().add(*this);
 
-    if (WebKit::forceSiteIsolationAlwaysOnForTesting)
-        setSiteIsolationEnabled(true);
+    // Set this before platformInitializeStore() so debug defaults can override it. The copy constructor
+    // does not set it, so that a copy keeps the value the client set on the original.
+    m_store.setBoolValueForKey(WebPreferencesKey::siteIsolationEnabledKey(), defaultSiteIsolationEnabled());
+
+    platformInitializeStore();
+    applyGlobalOverrides();
+
+    if (defaultSiteIsolationEnabledOverride)
+        setSiteIsolationEnabled(*defaultSiteIsolationEnabledOverride);
 }
 
 WebPreferences::WebPreferences(const WebPreferences& other)
-    : m_identifier()
+    : CanMakeWeakPtr<WebPreferences>()
+    , m_identifier()
     , m_keyPrefix(other.m_keyPrefix)
     , m_globalDebugKeyPrefix(other.m_globalDebugKeyPrefix)
     , m_store(other.m_store)
 {
-    platformInitializeStore();
+    allPreferences().add(*this);
 
-    if (WebKit::forceSiteIsolationAlwaysOnForTesting)
-        setSiteIsolationEnabled(true);
+    platformInitializeStore();
+    applyGlobalOverrides();
 }
 
 WebPreferences::~WebPreferences()
 {
-    ASSERT(m_pages.isEmptyIgnoringNullReferences());
+    ASSERT(m_pages.computeIsEmpty());
+
+    allPreferences().remove(*this);
 }
 
-void WebPreferences::forceSiteIsolationAlwaysOnForTesting()
+void WebPreferences::applyGlobalOverrides()
 {
-    WebKit::forceSiteIsolationAlwaysOnForTesting = true;
+    m_store.setOverriddenValues(WebPreferencesStore::ValueMap { GlobalPreferenceOverridesController::singleton().overrides() });
+}
+
+void WebPreferences::applyGlobalOverridesAndUpdate()
+{
+    applyGlobalOverrides();
+    update();
+}
+
+void WebPreferences::globalOverridesDidChange()
+{
+    // Updating can run client code that releases a WebPreferences, so hold references.
+    for (auto& preferences : copyToVectorOf<Ref<WebPreferences>>(allPreferences()))
+        preferences->applyGlobalOverridesAndUpdate();
+}
+
+void WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(bool enabled)
+{
+    defaultSiteIsolationEnabledOverride = enabled;
 }
 
 bool WebPreferences::shouldUseUIProcessForBackForwardItemLoading() const
@@ -104,6 +141,11 @@ bool WebPreferences::shouldUseUIProcessForBackForwardItemLoading() const
     // Site Isolation spreads a page's frames across Web processes, so no single Web process can
     // coordinate a back/forward traversal by itself; the UI process must always drive it.
     return useUIProcessForBackForwardItemLoading() || siteIsolationEnabled();
+}
+
+WebCore::CredentiallessSupport WebPreferences::credentiallessSupport() const
+{
+    return WebCore::credentiallessSupport(crossOriginEmbedderPolicyCredentiallessEnabled());
 }
 
 const Vector<RefPtr<API::Object>>& WebPreferences::experimentalFeatures()
@@ -132,6 +174,13 @@ const Vector<RefPtr<API::Object>>& WebPreferences::internalDebugFeatures()
         return result;
     }());
     return internalDebugFeatures;
+}
+
+void WebPreferences::resetAllInternalDebugFeatures()
+{
+    UpdateBatch batch(*this);
+    resetAllInternalDebugFeaturesGenerated();
+    setSiteIsolationEnabled(defaultSiteIsolationEnabledOverride.value_or(defaultSiteIsolationEnabled()));
 }
 
 Ref<WebPreferences> WebPreferences::copy() const

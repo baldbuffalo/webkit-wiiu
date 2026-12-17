@@ -65,7 +65,7 @@ WI.RenderingFrameTimelineRecord = class RenderingFrameTimelineRecord extends WI.
                 return WI.RenderingFrameTimelineRecord.TaskType.Paint;
             return WI.RenderingFrameTimelineRecord.TaskType.Layout;
         default:
-            console.error("Unsupported timeline record type: " + record.type);
+            console.assert(false, record);
             return null;
         }
     }
@@ -154,12 +154,14 @@ WI.RenderingFrameTimelineRecord = class RenderingFrameTimelineRecord extends WI.
 
     _calculateDurationRemainder()
     {
-        return Object.keys(WI.RenderingFrameTimelineRecord.TaskType).reduce((previousValue, key) => {
+        // Children can overlap in time (a Paint during a Composite, or under site isolation, a frame and a same-process
+        // subframe that it calls into), so the other task types can add up to more than the duration of this frame.
+        return Math.max(0, Object.keys(WI.RenderingFrameTimelineRecord.TaskType).reduce((previousValue, key) => {
             let taskType = WI.RenderingFrameTimelineRecord.TaskType[key];
             if (taskType === WI.RenderingFrameTimelineRecord.TaskType.Other)
                 return previousValue;
             return previousValue - this.durationForTask(taskType);
-        }, this.duration);
+        }, this.duration));
     }
 };
 

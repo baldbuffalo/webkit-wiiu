@@ -27,9 +27,11 @@
 #include "AnimationTimelinesController.h"
 
 #include "AnimationEventBase.h"
+#include "AnimationTriggersController.h"
 #include "CSSAnimation.h"
 #include "CSSTransition.h"
 #include "ContainerNodeInlines.h"
+#include "CustomEffect.h"
 #include "DocumentEventLoop.h"
 #include "DocumentPage.h"
 #include "DocumentTimeline.h"
@@ -138,6 +140,7 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
     Vector<Ref<AnimationTimeline>> timelinesToUpdate;
     Vector<Ref<WebAnimation>> animationsToRemove;
     Vector<Ref<CSSTransition>> completedTransitions;
+    Vector<Ref<CustomEffect>> customEffects;
     for (auto& timeline : protectedTimelines) {
         auto shouldUpdateAnimationsAndSendEvents = timeline->documentWillUpdateAnimationsAndSendEvents();
         if (shouldUpdateAnimationsAndSendEvents == AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::No)
@@ -148,7 +151,15 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
         // https://drafts.csswg.org/scroll-animations-1/#event-loop
         if (RefPtr scrollTimeline = dynamicDowncast<ScrollTimeline>(timeline))
             m_updatedScrollTimelines.append(*scrollTimeline);
+    }
 
+    // Progress-based timelines have now been updated so we can update animation triggers
+    // which may depend on those.
+    if (CheckedPtr animationTriggersController = document->animationTriggersController())
+        animationTriggersController->updateTriggers();
+
+    // Finally, we can update animations.
+    for (auto& timeline : timelinesToUpdate) {
         for (auto& animation : copyToVector(timeline->relevantAnimations())) {
             if (animation->isSkippedContentAnimation())
                 continue;
@@ -178,6 +189,9 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
             // This will notify the animation that timing has changed and will call automatically
             // schedule invalidation if required for this animation.
             animation->tick(shouldDispatchProgressEvents);
+
+            if (RefPtr customEffect = dynamicDowncast<CustomEffect>(animation->effect()))
+                customEffects.append(customEffect.releaseNonNull());
 
             if (!animation->isRelevant() && !animation->needsTick() && !isPendingTimelineAttachment(animation))
                 animationsToRemove.append(animation);
@@ -215,6 +229,11 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
             documentTimeline->removeReplacedAnimations();
     }
 
+    // Unnumbered. Trigger all callbacks for custom effects associated to an animation
+    // updated as timelines were updated in step 1.
+    for (Ref customEffect : customEffects)
+        customEffect->triggerCallback();
+
     // 3. Perform a microtask checkpoint.
     protect(document->eventLoop())->performMicrotaskCheckpoint(document->vm());
 
@@ -227,11 +246,11 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
         auto events = documentTimeline->prepareForPendingAnimationEventsDispatch();
 
         // 6. Perform a stable sort of the animation events in events to dispatch as follows.
-        std::ranges::stable_sort(events, compareAnimationEventsByCompositeOrder);
+        std::ranges::stable_sort(events, compareAnimationEventsByCompositeOrder, &PendingAnimationEvent::event);
 
         // 7. Dispatch each of the events in events to dispatch at their corresponding target using the order established in the previous step.
-        for (auto& event : events)
-            protect(event->target())->dispatchEvent(event);
+        for (auto& pendingEvent : events)
+            protect(pendingEvent.event->target())->dispatchEvent(pendingEvent.event);
     }
 
     // This will cancel any scheduled invalidation if we end up removing all animations.
@@ -371,7 +390,7 @@ void AnimationTimelinesController::cacheCurrentTime(ReducedResolutionSeconds new
     // start time.
     if (!m_pendingAnimationsProcessingTaskCancellationGroup.hasPendingTask()) {
         CancellableTask task(m_pendingAnimationsProcessingTaskCancellationGroup, std::bind(&AnimationTimelinesController::processPendingAnimations, this));
-        protect(protect(document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, WTF::move(task));
+        protect(document())->queueTask(TaskSource::InternalAsyncTask, WTF::move(task));
     }
 
     if (!m_isSuspended) {

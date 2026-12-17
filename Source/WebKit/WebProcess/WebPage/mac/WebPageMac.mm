@@ -65,6 +65,7 @@
 #import <WebCore/BackForwardController.h>
 #import <WebCore/BoundaryPointInlines.h>
 #import <WebCore/ColorMac.h>
+#import <WebCore/ContainerNodeInlines.h>
 #import <WebCore/DataDetection.h>
 #import <WebCore/DictionaryLookup.h>
 #import <WebCore/DocumentPage.h>
@@ -76,6 +77,7 @@
 #import <WebCore/EventHandler.h>
 #import <WebCore/FocusController.h>
 #import <WebCore/FrameDestructionObserverInlines.h>
+#import <WebCore/FrameInspectorController.h>
 #import <WebCore/FrameLoader.h>
 #import <WebCore/FrameLoaderTypes.h>
 #import <WebCore/GraphicsContext.h>
@@ -92,9 +94,11 @@
 #import <WebCore/LocalFrameInlines.h>
 #import <WebCore/LocalFrameView.h>
 #import <WebCore/MIMETypeRegistry.h>
+#import <WebCore/NSScrollerImpDetails.h>
 #import <WebCore/NodeHTMLConverter.h>
 #import <WebCore/NodeRenderStyle.h>
 #import <WebCore/Page.h>
+#import <WebCore/PageInspectorController.h>
 #import <WebCore/PageOverlayController.h>
 #import <WebCore/PlatformKeyboardEvent.h>
 #import <WebCore/PlatformRenderTheme.h>
@@ -104,6 +108,7 @@
 #import <WebCore/RemoteFrameView.h>
 #import <WebCore/RemoteUserInputEventData.h>
 #import <WebCore/RenderElement.h>
+#import <WebCore/RenderImage.h>
 #import <WebCore/RenderObject.h>
 #import <WebCore/RenderView.h>
 #import <WebCore/ScrollView.h>
@@ -116,6 +121,7 @@
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
 #import <pal/spi/mac/NSApplicationSPI.h>
+#import <pal/spi/mac/NSScrollerImpSPI.h>
 #import <wtf/Borrow.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/SetForScope.h>
@@ -164,6 +170,13 @@ void WebPage::platformInitializeAccessibility(ShouldInitializeNSAccessibility sh
     _LSSetApplicationLaunchServicesServerConnectionStatus(kLSServerConnectionStatusDoNotConnectToServerMask | kLSServerConnectionStatusReleaseNotificationsMask, nullptr);
 
     WebProcess::singleton().revokeLaunchServicesSandboxExtension();
+}
+
+void WebPage::updateScrollerPairsForScrollbarStyleOverride()
+{
+    // Page::setScrollbarStyleOverride() doesn't update the scroller pairs of the scroll bars that this process draws.
+    // Each pair takes the style of its own area, so other pages' scroll bars don't change.
+    [NSScrollerImpPair _updateAllScrollerImpPairsForNewRecommendedScrollerStyle:ScrollerStyle::recommendedScrollerStyle()];
 }
 
 RetainPtr<WKAccessibilityWebPageObject> WebPage::createMockAccessibilityElementWithPresenter(pid_t pid)
@@ -227,6 +240,8 @@ void WebPage::platformDetach()
 void WebPage::getPlatformEditorState(LocalFrame& frame, EditorState& result) const
 {
     getPlatformEditorStateCommon(frame, result);
+    if (result.hasPostLayoutAndVisualData() && !frame.selection().selection().isNone())
+        clipAndMapSelectionClipRectsForSubframe(frame, result);
 
     result.canEnableAutomaticSpellingCorrection = result.isContentEditable && protect(frame.editor())->canEnableAutomaticSpellingCorrection();
     RefPtr document = frame.document();
@@ -296,19 +311,21 @@ static String commandNameForSelectorName(const String& selectorName)
     return selectorName.left(selectorNameLength - 1);
 }
 
-static LocalFrame* LEGACY_NODELETE frameForEvent(KeyboardEvent* event)
+NODELETE static LocalFrame* frameForEvent(KeyboardEvent* event)
 {
     ASSERT(event->target());
     ASSERT(downcast<Node>(event->target())->document().frame());
     return downcast<Node>(event->target())->document().frame();
 }
 
-bool WebPage::executeKeypressCommandsInternal(const Vector<WebCore::KeypressCommand>& commands, KeyboardEvent* event)
+bool WebPage::executeKeypressCommandsInternal(const Vector<WebCore::KeypressCommand>& passedCommands, KeyboardEvent* event)
 {
     RefPtr frame = event ? frameForEvent(event) : m_page->focusController().focusedOrMainFrame();
     if (!frame)
         return false;
     ASSERT(frame->page() == corePage());
+
+    auto commands = passedCommands;
 
     Ref editor = frame->editor();
     bool eventWasHandled = false;
@@ -630,9 +647,9 @@ static std::optional<RemoteUserInputEventData> remoteUserInputEventDataForHitInR
     return RemoteUserInputEventData { remoteFrame->frameID(), remoteFrameView->convertFromRootView(flooredIntPoint(event.position())) };
 }
 
-void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> frameID, Ref<WebKit::WebMouseEvent>&& eventRef, CompletionHandler<void(Variant<bool, RemoteUserInputEventData>&&)>&& completionHandler)
+void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> frameID, Ref<WebKit::WebMouseEvent>&& eventRefMoveIn, CompletionHandler<void(Variant<bool, RemoteUserInputEventData>&&)>&& completionHandler)
 {
-    const auto& event = eventRef.get();
+    const Ref event = WTF::move(eventRefMoveIn);
     RefPtr frame = frameForFirstMouseHitTest(*protect(m_page), frameID);
     if (!frame)
         return completionHandler({ });
@@ -640,7 +657,7 @@ void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> fram
     bool result = false;
 #if ENABLE(DRAG_SUPPORT)
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowChildFrameContent };
-    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event.position())), hitType);
+    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event->position())), hitType);
     if (auto remoteUserInputEventData = remoteUserInputEventDataForHitInRemoteFrame(hitResult, event))
         return completionHandler(WTF::move(*remoteUserInputEventData));
     if (hitResult.isSelected())
@@ -649,9 +666,9 @@ void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> fram
     completionHandler(result);
 }
 
-void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, int eventNumber, Ref<WebKit::WebMouseEvent>&& eventRef)
+void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, int eventNumber, Ref<WebKit::WebMouseEvent>&& eventRefMoveIn)
 {
-    const auto& event = eventRef.get();
+    const Ref event = WTF::move(eventRefMoveIn);
     if (WebProcess::singleton().parentProcessConnection()->inSendSync()) {
         // In case we're already inside a sendSync message, it's possible that the page is in a
         // transitionary state, so any hit-testing could cause crashes  so we just return early in that case.
@@ -664,7 +681,7 @@ void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, i
         return;
 
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowChildFrameContent };
-    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event.position())), hitType);
+    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event->position())), hitType);
     frame->eventHandler().setActivationEventNumber(eventNumber);
     if (auto remoteUserInputEventData = remoteUserInputEventDataForHitInRemoteFrame(hitResult, event)) {
         send(Messages::WebPageProxy::HandleAcceptsFirstMouse(WTF::move(*remoteUserInputEventData)));
@@ -764,31 +781,39 @@ void WebPage::handleSelectionServiceClick(WebCore::FrameIdentifier frameID, Fram
     send(Messages::WebPageProxy::ShowContextMenuFromFrame(webFrame->info(), ContextMenuContextData(point, WTF::move(selectionString), phoneNumbers, selection.selection().isContentEditable()), UserData()));
 }
 
-void WebPage::handleImageServiceClick(WebCore::FrameIdentifier frameID, const IntPoint& point, Image& image, HTMLImageElement& element)
+bool WebPage::handleImageServiceClick(WebCore::FrameIdentifier frameID, const IntPoint& point, HTMLImageElement& element)
 {
     RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
     if (!webFrame)
-        return;
+        return false;
 
-    auto elementAbsoluteBox = protect(element.renderBox())->absoluteContentQuad().enclosingBoundingBox();
+    CheckedPtr renderImage = dynamicDowncast<RenderImage>(element.renderer());
+    if (!renderImage)
+        return false;
+    RefPtr cachedImage = renderImage->cachedImage();
+    if (!cachedImage || cachedImage->errorOccurred())
+        return false;
+
+    auto elementAbsoluteBox = renderImage->absoluteContentQuad().enclosingBoundingBox();
     auto elementBoxInMainFrameView = protect(protect(webFrame->coreFrame())->virtualView())->contentsToMainFrameView(elementAbsoluteBox);
 
     send(Messages::WebPageProxy::ShowContextMenuFromFrame(webFrame->info(), ContextMenuContextData {
         point,
-        image,
+        renderImage->createShareableBitmapForImageServices(),
         element.isContentEditable(),
         elementBoxInMainFrameView,
         HTMLAttachmentElement::getAttachmentIdentifier(element),
         contextForElement(element),
-        image.mimeType()
+        cachedImage->mimeType(),
     }, { }));
+    return true;
 }
 
-void WebPage::handlePDFServiceClick(WebCore::FrameIdentifier frameID, const IntPoint& point, HTMLAttachmentElement& element)
+bool WebPage::handlePDFServiceClick(WebCore::FrameIdentifier frameID, const IntPoint& point, HTMLAttachmentElement& element)
 {
     RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
     if (!webFrame)
-        return;
+        return false;
 
     auto elementAbsoluteBox = protect(element.renderBox())->absoluteContentQuad().enclosingBoundingBox();
     auto elementBoxInMainFrameView = protect(protect(webFrame->coreFrame())->virtualView())->contentsToMainFrameView(elementAbsoluteBox);
@@ -800,6 +825,7 @@ void WebPage::handlePDFServiceClick(WebCore::FrameIdentifier frameID, const IntP
         element.uniqueIdentifier(),
         "application/pdf"_s
     }, { }));
+    return true;
 }
 
 #endif
@@ -1066,9 +1092,11 @@ void WebPage::didBeginMagnificationGesture()
 void WebPage::didEndMagnificationGesture()
 {
 #if ENABLE(MAC_GESTURE_EVENTS)
-    // Under site isolation the main frame can be remote in this process, so reset every local root.
-    for (WeakRef frame : protect(corePage())->rootFrames())
-        frame->eventHandler().didEndMagnificationGesture();
+    // Gestures over a subframe are tracked by that subframe's EventHandler, so reset every local frame,
+    // not just the main frame or local roots.
+    protect(corePage())->forEachLocalFrame([](auto& frame) {
+        frame.eventHandler().didEndMagnificationGesture();
+    });
 #endif
 #if ENABLE(PDF_PLUGIN)
     if (RefPtr pluginView = mainFramePlugIn())
@@ -1174,8 +1202,7 @@ void WebPage::openPDFWithPreview(PDFPluginIdentifier identifier, CompletionHandl
 
 void WebPage::createPDFHUD(PDFPluginBase& plugin, WebCore::FrameIdentifier frameID, const IntRect& boundingBox)
 {
-    auto addResult = m_pdfPlugInsWithHUD.add(plugin.identifier(), plugin);
-    if (!addResult.isNewEntry)
+    if (!m_pdfPlugInsWithHUD.add(plugin.identifier(), plugin).isNewEntry)
         return;
 
     send(Messages::WebPageProxy::CreatePDFHUD(plugin.identifier(), frameID, boundingBox));
@@ -1225,6 +1252,82 @@ void WebPage::updatePDFHUDLocationsAfterRemoteFrameGeometryChange()
 
 #endif // ENABLE(PDF_PLUGIN)
 
+void WebPage::frameInspectorHighlightNeedsUpdate(LocalFrame& frame)
+{
+    m_frameInspectorHighlightsNeedingUpdate.add(frame.frameID());
+    protect(corePage())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+}
+
+void WebPage::frameInspectorHighlightsNeedUpdate()
+{
+    if (m_frameInspectorHighlights.isEmpty())
+        return;
+
+    for (auto frameID : m_frameInspectorHighlights.keys())
+        m_frameInspectorHighlightsNeedingUpdate.add(frameID);
+    protect(corePage())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+}
+
+// A node without a renderer, such as <head> or one with display: none, is highlighted with no quads, which draws nothing.
+static bool hasContentToDraw(const InspectorOverlay::Highlight& highlight)
+{
+    return !highlight.quads.isEmpty() || !highlight.gridHighlightOverlays.isEmpty() || !highlight.flexHighlightOverlays.isEmpty()
+        || std::ranges::any_of(highlight.nodeInfos, [](auto& nodeInfo) {
+            return !nodeInfo.quads.isEmpty() || nodeInfo.gridHighlightOverlay || nodeInfo.flexHighlightOverlay;
+        });
+}
+
+void WebPage::hideFrameInspectorHighlight(FrameIdentifier frameID)
+{
+    m_frameInspectorHighlightsNeedingUpdate.remove(frameID);
+    if (auto highlight { m_frameInspectorHighlights.take(frameID) }; highlight && hasContentToDraw(*highlight))
+        send(Messages::WebPageProxy::HideFrameInspectorHighlight(frameID));
+}
+
+void WebPage::setInspectorRulerBarsSuppressed(bool suppressed)
+{
+    if (RefPtr page = corePage())
+        protect(page->inspectorController())->setRulerBarsSuppressed(suppressed);
+}
+
+// After layout, so the highlight matches what this rendering update commits. Layout, scrolls and style changes
+// ask for an update whether or not they move the highlight, so only a highlight that changed is sent.
+void WebPage::sendFrameInspectorHighlights()
+{
+    for (auto frameID : std::exchange(m_frameInspectorHighlightsNeedingUpdate, { })) {
+        RefPtr webFrame { WebProcess::singleton().webFrame(frameID) };
+        RefPtr frame { webFrame ? webFrame->coreLocalFrame() : nullptr };
+        if (!frame)
+            continue;
+
+        InspectorOverlay::Highlight highlight;
+        frame->inspectorController().getHighlight(highlight, InspectorOverlay::CoordinateSystem::MainFrameView);
+
+        // NaN never compares equal, so a highlight with NaN geometry would be resent, and rejected by the
+        // UI process, on every update. Treat it as nothing to draw.
+        if (!(highlight == highlight))
+            highlight = { };
+
+        // Kept while it draws nothing, so the frame is still updated and shows it once its node renders.
+        bool wasShown { false };
+        auto result { m_frameInspectorHighlights.ensure(frameID, [&] {
+            return makeUniqueRef<InspectorOverlay::Highlight>(highlight);
+        }) };
+        if (!result.isNewEntry) {
+            auto& shownHighlight { result.iterator->value.get() };
+            if (shownHighlight == highlight)
+                continue;
+            wasShown = hasContentToDraw(shownHighlight);
+            shownHighlight = highlight;
+        }
+
+        if (hasContentToDraw(highlight))
+            send(Messages::WebPageProxy::ShowFrameInspectorHighlight(frameID, highlight));
+        else if (wasShown)
+            send(Messages::WebPageProxy::HideFrameInspectorHighlight(frameID));
+    }
+}
+
 void WebPage::dispatchTrackedPointerEvent(std::optional<FrameIdentifier> frameID, WebEventPhase phase, FloatPoint locationInRootView, OptionSet<WebEventModifier> modifiers, CompletionHandler<void(bool, std::optional<RemoteUserInputEventData>)>&& completionHandler)
 {
     RefPtr localRootFrame = this->localRootFrame(frameID);
@@ -1268,7 +1371,7 @@ void WebPage::dispatchTrackedPointerEvent(std::optional<FrameIdentifier> frameID
 
     SetForScope userIsInteractingChange { m_userIsInteracting, true };
 
-    PlatformMouseEvent platformEvent { position, globalPosition, MouseButton::Left, type, 1, platform(modifiers), MonotonicTime::now(), isPressed ? ForceAtClick : 0, SyntheticClickType::NoTap, MouseEventInputSource::Automation, mousePointerID, movementDelta };
+    PlatformMouseEvent platformEvent { position, globalPosition, MouseButton::Left, type, 1, platform(modifiers), MonotonicTime::now(), isPressed ? ForceAtClick : 0, SyntheticClickType::NoTap, MouseEventInputSource::Touch, mousePointerID, movementDelta };
     // Pointer events report `buttons`, and a mouse pointer's `pressure`, from this.
     platformEvent.setButtons(isPressed ? 1 : 0);
 

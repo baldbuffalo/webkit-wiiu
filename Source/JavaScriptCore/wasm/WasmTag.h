@@ -30,7 +30,7 @@
 #include "WasmTypeDefinition.h"
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 class Tag final : public ThreadSafeRefCounted<Tag> {
     WTF_MAKE_TZONE_ALLOCATED(Tag);
@@ -54,7 +54,7 @@ public:
     // pointer comparison for identity check.
     bool operator==(const Tag& other) const { return this == &other; }
 
-    const RTT& type() const { return m_rtt; }
+    const RTT& type() const LIFETIME_BOUND { return m_rtt; }
     const RTT& rtt() const { return m_rtt; }
 
     static Tag& jsExceptionTag();
@@ -69,6 +69,6 @@ private:
     const Ref<const RTT> m_rtt;
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

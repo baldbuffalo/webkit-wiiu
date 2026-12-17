@@ -23,7 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
+WI.MemoryTimelineView = class MemoryTimelineView extends WI.ProcessSampleTimelineView
 {
     constructor(timeline, extraArguments)
     {
@@ -88,6 +88,8 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
         this._didInitializeCategories = false;
         this._categoryViews = [];
         this._usageLegendSizeElementMap = new Map;
+        this._usageLegendRowElementMap = new Map;
+        this._nonzeroCategoryTypes = new Set;
 
         this._maxSize = 0;
         this._maxComparisonMaximumSizeElement = null;
@@ -125,7 +127,12 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
     {
         super.attached();
 
-        this._timelineRuler.needsLayout(WI.View.LayoutReason.Resize);
+        // The ruler's first layout can happen before the view is in the DOM, so it can
+        // cache a zero width. Lay it out again, synchronously, so it measures its real
+        // width now; a scheduled layout would be given this view's `Dirty` reason while
+        // records are streaming in, and `sizeDidChange` would never be called, leaving
+        // the graphs empty.
+        this._timelineRuler.updateLayout(WI.View.LayoutReason.Resize);
     }
 
     closed()
@@ -140,6 +147,13 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
         super.reset();
 
         this._maxSize = 0;
+
+        // Re-hide categories shown by the previous recording.
+        this._nonzeroCategoryTypes.clear();
+        for (let rowElement of this._usageLegendRowElementMap.values())
+            rowElement.classList.add("hidden");
+        for (let categoryView of this._categoryViews)
+            categoryView.element.classList.add("hidden");
 
         this.clear();
     }
@@ -183,6 +197,8 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
         if (this.layoutReason === WI.View.LayoutReason.Resize)
             return;
 
+        this.updateProcessPathComponents();
+
         // Always update timeline ruler.
         this._timelineRuler.zeroTime = this.zeroTime;
         this._timelineRuler.startTime = this.startTime;
@@ -198,17 +214,21 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
 
         let discontinuities = this._recording.discontinuitiesInTimeRange(graphStartTime, visibleEndTime);
 
-        let visibleRecords = this.representedObject.recordsInTimeRange(graphStartTime, visibleEndTime, {
+        let visibleRecords = this.recordsForSelectedProcessInTimeRange(graphStartTime, visibleEndTime, {
             includeRecordBeforeStart: !discontinuities.length || discontinuities[0].startTime > graphStartTime,
             includeRecordAfterEnd: true,
         });
-        if (!visibleRecords.length || (visibleRecords.length === 1 && visibleRecords[0].endTime < graphStartTime)) {
+
+        // The records before the start and after the end are only used to draw the line graphs to the edges.
+        let isRecordInVisibleRange = (record) => record.endTime >= graphStartTime && record.startTime <= visibleEndTime;
+        let visibleRecordsInRange = visibleRecords.filter(isRecordInVisibleRange);
+        if (!visibleRecordsInRange.length) {
             this.clear();
             return;
         }
 
-        // Update total usage chart with the last record's data.
-        let lastRecord = visibleRecords.lastValue;
+        // Update total usage chart with the last visible record's data.
+        let lastRecord = visibleRecordsInRange.lastValue;
         let values = [];
         for (let {size} of lastRecord.categories)
             values.push(size);
@@ -217,25 +237,36 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
         this._updateUsageLegend(lastRecord);
 
         // Update maximum comparison chart.
-        this._maxComparisonCircleChart.values = [lastRecord.totalSize, this._maxSize - lastRecord.totalSize];
+        let maxSize = this.selectedProcessKey ? this.representedObject.maximumTotalSizeForProcess(this.selectedProcessKey) : this._maxSize;
+        this._maxComparisonCircleChart.values = [lastRecord.totalSize, maxSize - lastRecord.totalSize];
         this._maxComparisonCircleChart.updateLayout();
-        this._updateMaxComparisonLegend(lastRecord.totalSize);
+        this._updateMaxComparisonLegend(lastRecord.totalSize, maxSize);
 
         let categoryDataMap = {};
         for (let categoryView of this._categoryViews)
             categoryDataMap[categoryView.category] = {dataPoints: [], max: -Infinity, min: Infinity};
 
+        // A picked process has no memory before its first sample. Draw that time as a gap.
+        let firstRecord = visibleRecords[0];
+        if (this.selectedProcessKey && firstRecord.startTime > graphStartTime && firstRecord === this.representedObject.processRecords.get(this.selectedProcessKey)[0]) {
+            discontinuities = discontinuities.filter((discontinuity) => discontinuity.endTime > firstRecord.startTime);
+            discontinuities.unshift({startTime: graphStartTime, endTime: firstRecord.startTime});
+        }
+
         for (let record of visibleRecords) {
             let time = record.startTime;
             let startDiscontinuity = null;
             let endDiscontinuity = null;
-            if (discontinuities.length && discontinuities[0].endTime <= time) {
+            // Unlike a combined record, a sample of a process does not start at the end of the gap before it.
+            if (discontinuities.length && discontinuities[0].endTime <= record.endTime) {
                 startDiscontinuity = discontinuities.shift();
                 endDiscontinuity = startDiscontinuity;
-                while (discontinuities.length && discontinuities[0].endTime <= time)
+                while (discontinuities.length && discontinuities[0].endTime <= record.endTime)
                     endDiscontinuity = discontinuities.shift();
+                time = Math.max(time, endDiscontinuity.endTime);
             }
 
+            let recordInVisibleRange = isRecordInVisibleRange(record);
             for (let category of record.categories) {
                 let categoryData = categoryDataMap[category.type];
 
@@ -251,8 +282,10 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
                 }
 
                 categoryData.dataPoints.push({time, size: category.size});
-                categoryData.max = Math.max(categoryData.max, category.size);
-                categoryData.min = Math.min(categoryData.min, category.size);
+                if (recordInVisibleRange) {
+                    categoryData.max = Math.max(categoryData.max, category.size);
+                    categoryData.min = Math.min(categoryData.min, category.size);
+                }
             }
         }
 
@@ -260,6 +293,9 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
         // only be extended to the start of the discontinuity.
         if (discontinuities.length)
             visibleEndTime = discontinuities[0].startTime;
+
+        if (this.selectedProcessKey)
+            visibleEndTime = Math.min(visibleEndTime, this.representedObject.processRecords.get(this.selectedProcessKey).lastValue.endTime);
 
         function layoutCategoryView(categoryView, {dataPoints, min, max}) {
             if (min === Infinity)
@@ -369,15 +405,15 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
             totalElement.textContent = "";
     }
 
-    _updateMaxComparisonLegend(currentSize)
+    _updateMaxComparisonLegend(currentSize, maxSize)
     {
-        if (this._cachedLegendMaxSize === this._maxSize && this._cachedLegendCurrentSize === currentSize)
+        if (this._cachedLegendMaxSize === maxSize && this._cachedLegendCurrentSize === currentSize)
             return;
 
-        this._cachedLegendMaxSize = this._maxSize;
+        this._cachedLegendMaxSize = maxSize;
         this._cachedLegendCurrentSize = currentSize;
 
-        this._maxComparisonMaximumSizeElement.textContent = Number.isFinite(this._maxSize) ? Number.bytesToString(this._maxSize) : emDash;
+        this._maxComparisonMaximumSizeElement.textContent = Number.isFinite(maxSize) ? Number.bytesToString(maxSize) : emDash;
         this._maxComparisonCurrentSizeElement.textContent = Number.isFinite(currentSize) ? Number.bytesToString(currentSize) : emDash;
 
         let centerElement = this._maxComparisonCircleChart.centerElement;
@@ -389,7 +425,7 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
 
         // The chart will only show a perfect circle if the current and max are really the same value.
         // So do a little massaging to ensure 0.9995 doesn't get rounded up to 1.
-        let percent = currentSize / this._maxSize;
+        let percent = currentSize / maxSize;
         totalElement.textContent = Number.percentageString(percent === 1 ? percent : (percent - 0.0005));
     }
 
@@ -429,6 +465,8 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
 
             // Per-category graph.
             let categoryView = new WI.MemoryCategoryView(type, WI.MemoryTimelineView.displayNameForCategory(type));
+            // Hidden until the category first has a nonzero size.
+            categoryView.element.classList.add("hidden");
             this._categoryViews.push(categoryView);
             this.addSubview(categoryView);
             if (!lastCategoryViewElement)
@@ -439,14 +477,17 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
 
             // Usage legend rows.
             let sizeElement = appendLegendRow.call(this, this._usageLegendElement, type, WI.MemoryTimelineView.displayNameForCategory(type));
+            let rowElement = sizeElement.closest(".row");
+            rowElement.classList.add("hidden");
             this._usageLegendSizeElementMap.set(type, sizeElement);
+            this._usageLegendRowElementMap.set(type, rowElement);
         }
 
         this._usageCircleChart.segments = segments;
 
         // Max comparison legend rows.
         this._maxComparisonCircleChart.segments = ["current", "remainder"];
-        this._maxComparisonMaximumSizeElement = appendLegendRow.call(this, this._maxComparisonLegendElement, "remainder", WI.UIString("Maximum"), WI.UIString("Maximum maximum memory size in this recording"));
+        this._maxComparisonMaximumSizeElement = appendLegendRow.call(this, this._maxComparisonLegendElement, "remainder", WI.UIString("Maximum"), WI.UIString("Maximum memory size in this recording"));
         this._maxComparisonCurrentSizeElement = appendLegendRow.call(this, this._maxComparisonLegendElement, "current", WI.UIString("Current"), WI.UIString("Total memory size at the end of the selected time range"));
     }
 
@@ -465,6 +506,15 @@ WI.MemoryTimelineView = class MemoryTimelineView extends WI.TimelineView
     {
         if (!this._didInitializeCategories)
             this._initializeCategoryViews(memoryTimelineRecord);
+
+        for (let {type, size} of memoryTimelineRecord.categories) {
+            if (!size || this._nonzeroCategoryTypes.has(type))
+                continue;
+
+            this._nonzeroCategoryTypes.add(type);
+            this._usageLegendRowElementMap.get(type).classList.remove("hidden");
+            this._categoryViews.find((categoryView) => categoryView.category === type).element.classList.remove("hidden");
+        }
 
         this._maxSize = Math.max(this._maxSize, memoryTimelineRecord.totalSize);
     }

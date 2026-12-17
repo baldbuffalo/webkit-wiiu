@@ -72,7 +72,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC { namespace Wasm { namespace BBQJITImpl {
+namespace JSC::Wasm::BBQJITImpl {
 
 Location Location::fromArgumentLocation(ArgumentLocation argLocation, TypeKind)
 {
@@ -94,7 +94,7 @@ bool Location::isRegister() const
     return isGPR() || isFPR();
 }
 
-uint32_t LEGACY_NODELETE BBQJIT::sizeOfType(TypeKind type)
+NODELETE uint32_t BBQJIT::sizeOfType(TypeKind type)
 {
     switch (type) {
     case TypeKind::I32:
@@ -639,23 +639,24 @@ void BBQJIT::emitAtomicOpGeneric(ExtAtomicOpType op, Address address, GPRReg old
         RELEASE_ASSERT_NOT_REACHED();
     }
 #elif CPU(ARM64)
+    GPRReg statusGPR = m_jit.scratchRegister();
     switch (accessWidth) {
     case Width8:
-        m_jit.storeCondRel8(scratchGPR, address, scratchGPR);
+        m_jit.storeCondRel8(scratchGPR, address, statusGPR);
         break;
     case Width16:
-        m_jit.storeCondRel16(scratchGPR, address, scratchGPR);
+        m_jit.storeCondRel16(scratchGPR, address, statusGPR);
         break;
     case Width32:
-        m_jit.storeCondRel32(scratchGPR, address, scratchGPR);
+        m_jit.storeCondRel32(scratchGPR, address, statusGPR);
         break;
     case Width64:
-        m_jit.storeCondRel64(scratchGPR, address, scratchGPR);
+        m_jit.storeCondRel64(scratchGPR, address, statusGPR);
         break;
     case Width128:
         RELEASE_ASSERT_NOT_REACHED();
     }
-    m_jit.branchTest32(ResultCondition::NonZero, scratchGPR).linkTo(reloopLabel, &m_jit);
+    m_jit.branchTest32(ResultCondition::NonZero, statusGPR).linkTo(reloopLabel, &m_jit);
 #endif
 }
 
@@ -1550,8 +1551,8 @@ void BBQJIT::emitAllocateGCArrayUninitialized(GPRReg resultGPR, TypeSignatureInd
         m_jit.jump(loop);
         done.link(m_jit);
 
-        if (Wasm::isRefType(elementType.unpacked()))
-            emitMutatorFence();
+        // Fence all initializing stores, including the cell header, before the array becomes visible to the GC.
+        emitMutatorFence();
 
 #if ASSERT_ENABLED
         if (Wasm::isRefType(elementType.unpacked())) {
@@ -1597,9 +1598,8 @@ void BBQJIT::emitAllocateGCArrayUninitialized(GPRReg resultGPR, TypeSignatureInd
             consume(args[i]);
         }
 
-        if (Wasm::isRefType(elementType.unpacked()))
-            emitMutatorFence();
-
+        // Fence all initializing stores, including the cell header, before the array becomes visible to the GC.
+        emitMutatorFence();
     }
 
     result = topValue(TypeKind::Ref);
@@ -1644,8 +1644,8 @@ void BBQJIT::emitAllocateGCArrayUninitialized(GPRReg resultGPR, TypeSignatureInd
         m_jit.jump(loop);
         done.link(m_jit);
 
-        if (Wasm::isRefType(elementType.unpacked()))
-            emitMutatorFence();
+        // Fence all initializing stores, including the cell header, before the array becomes visible to the GC.
+        emitMutatorFence();
     }
 
     consume(size);
@@ -2005,18 +2005,17 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
                 };
             } else {
                 emitMove(fillBits, Location::fromGPR(valueGPR));
-                // A one-byte element goes to the memory fill, which takes its pattern as an i32.
-                TypeKind valueType = elementType.elementSize() == 1 ? TypeKind::I32 : TypeKind::I64;
+                TypeKind valueType = elementType.elementSize() <= sizeof(uint32_t) ? TypeKind::I32 : TypeKind::I64;
                 arguments = { payload, Value::pinned(valueType, Location::fromGPR(valueGPR)), count };
             }
         }
 
         if (fillsVector)
-            emitCCall(&operationWasmArrayFill16B, arguments);
+            emitCCall(&B3::operationMemoryFill128, arguments);
         else if (isRefType(elementType.unpacked())) {
             // A reference has to be stored whole or the concurrent collector could read a torn JSValue,
             // which a wider store does not promise.
-            emitCCall(&operationWasmArrayFillRefs, arguments);
+            emitCCall(&B3::operationGCSafeMemoryFill64, arguments);
 
             // emitWriteBarrier() allocates its own scratches, so stage the cell somewhere they cannot take.
             emitMove(arrayref, Location::fromGPR(wasmScratchGPR));
@@ -2024,16 +2023,16 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
         } else {
             switch (elementType.elementSize()) {
             case 1:
-                emitCCall(&B3::operationMemoryFill, arguments);
+                emitCCall(&B3::operationMemoryFill8, arguments);
                 break;
             case 2:
-                emitCCall(&operationWasmArrayFill2B, arguments);
+                emitCCall(&B3::operationMemoryFill16, arguments);
                 break;
             case 4:
-                emitCCall(&operationWasmArrayFill4B, arguments);
+                emitCCall(&B3::operationMemoryFill32, arguments);
                 break;
             case 8:
-                emitCCall(&operationWasmArrayFill8B, arguments);
+                emitCCall(&B3::operationMemoryFill64, arguments);
                 break;
             default:
                 RELEASE_ASSERT_NOT_REACHED();
@@ -2118,19 +2117,22 @@ void BBQJIT::emitAllocateGCStructUninitialized(GPRReg resultGPR, TypeSignatureIn
         emitAllocateGCStructUninitialized(resultGPR, typeIndex, wasmScratchGPR, scratchGPR);
 
         JIT_COMMENT(m_jit, "Struct allocation done, do initialization");
-        bool needsMutatorFence = structType.hasRefFieldTypes();
+
+        bool needsWriteBarrier = false;
         for (StructFieldCount i = 0; i < structType.fieldCount(); ++i) {
             if (Wasm::isRefType(structType.field(i).type))
-                needsMutatorFence |= emitStructSet(resultGPR, structType, i, Value::fromRef(TypeKind::RefNull, JSValue::encode(jsNull())));
+                needsWriteBarrier |= emitStructSet(resultGPR, structType, i, Value::fromRef(TypeKind::RefNull, JSValue::encode(jsNull())));
             else if (structType.field(i).type.unpacked().isV128()) {
                 materializeVectorConstant(v128_t { }, Location::fromFPR(wasmScratchFPR));
-                needsMutatorFence |= emitStructSet(resultGPR, structType, i, Value::pinned(TypeKind::V128, Location::fromFPR(wasmScratchFPR)));
+                needsWriteBarrier |= emitStructSet(resultGPR, structType, i, Value::pinned(TypeKind::V128, Location::fromFPR(wasmScratchFPR)));
             } else
-                needsMutatorFence |= emitStructSet(resultGPR, structType, i, Value::fromI64(0));
+                needsWriteBarrier |= emitStructSet(resultGPR, structType, i, Value::fromI64(0));
         }
-
-        if (needsMutatorFence)
-            emitMutatorFence();
+        // No write barrier is needed since the struct is not yet visible to the GC. The fields are
+        // all constants, so emitStructSet doesn't ask for one anyway.
+        ASSERT_UNUSED(needsWriteBarrier, !needsWriteBarrier);
+        // Fence all initializing stores, including the cell header, before the struct becomes visible to the GC.
+        emitMutatorFence();
     }
 
     result = topValue(TypeKind::Ref);
@@ -2164,13 +2166,15 @@ void BBQJIT::emitAllocateGCStructUninitialized(GPRReg resultGPR, TypeSignatureIn
         emitAllocateGCStructUninitialized(resultGPR, typeIndex, wasmScratchGPR, scratchGPR);
 
         JIT_COMMENT(m_jit, "Struct allocation done, do initialization");
-        bool needsMutatorFence = structType.hasRefFieldTypes();
+
+        bool needsWriteBarrier = false;
         for (uint32_t i = 0; i < args.size(); ++i)
-            needsMutatorFence |= emitStructSet(resultGPR, structType, i, args[i]);
+            needsWriteBarrier |= emitStructSet(resultGPR, structType, i, args[i]);
 
-        if (needsMutatorFence)
-            emitMutatorFence();
-
+        // No write barrier is needed since the struct is not yet visible to the GC.
+        UNUSED_VARIABLE(needsWriteBarrier);
+        // Fence all initializing stores, including the cell header, before the struct becomes visible to the GC.
+        emitMutatorFence();
     }
 
     result = topValue(TypeKind::Ref);
@@ -3580,7 +3584,7 @@ void BBQJIT::emitCatchTableImpl(ControlData& entryData, ControlType::TryTableTar
     return { };
 }
 
-int LEGACY_NODELETE BBQJIT::alignedFrameSize(int frameSize) const
+NODELETE int BBQJIT::alignedFrameSize(int frameSize) const
 {
     return WTF::roundUpToMultipleOf<stackAlignmentBytes()>(frameSize);
 }
@@ -3610,7 +3614,7 @@ void BBQJIT::restoreWebAssemblyGlobalStateAfterWasmCall()
 
 // SIMD
 
-void LEGACY_NODELETE BBQJIT::notifyFunctionUsesSIMD()
+NODELETE void BBQJIT::notifyFunctionUsesSIMD()
 {
     ASSERT(m_info.usesSIMD(m_functionIndex));
     m_usesSIMD = true;
@@ -3718,6 +3722,31 @@ void LEGACY_NODELETE BBQJIT::notifyFunctionUsesSIMD()
 
 [[nodiscard]] PartialResult BBQJIT::addSIMDShuffle(v128_t imm, ExpressionType a, ExpressionType b, ExpressionType& result)
 {
+    // A shuffle reading from only one of its inputs needs neither the other input nor the
+    // adjacent register pair of the two-table TBL.
+    if (auto oneSide = SIMDShuffle::isOnlyOneSideMask(imm)) {
+        auto [side, pattern] = *oneSide;
+        // The parser rejects shuffle indices >= 32, so some lane always reads an input.
+        ASSERT(side != SIMDShuffleSide::AllOutOfBounds);
+        ExpressionType source = side == SIMDShuffleSide::Right ? b : a;
+        Location sourceLocation = loadIfNecessary(source);
+        consume(a);
+        consume(b);
+
+        result = topValue(TypeKind::V128);
+        Location resultLocation = allocate(result);
+        LOG_INSTRUCTION("VectorShuffle", a, b, source, sourceLocation, RESULT(result));
+
+        if (auto dup = SIMDShuffle::isDupElement(pattern)) {
+            auto [lane, index] = *dup;
+            m_jit.vectorDupElement(lane, TrustedImm32(index), sourceLocation.asFPR(), resultLocation.asFPR());
+        } else {
+            materializeVectorConstant(pattern, Location::fromFPR(wasmScratchFPR));
+            m_jit.vectorSwizzle(sourceLocation.asFPR(), wasmScratchFPR, resultLocation.asFPR());
+        }
+        return { };
+    }
+
 #if CPU(X86_64)
     ScratchScope<0, 1> scratches(*this);
 #elif CPU(ARM64)
@@ -4389,6 +4418,8 @@ void BBQJIT::materializeVectorConstant(v128_t value, Location result)
             ScratchScope<0, 1> scratches(*this, valueLocation, resultLocation);
             if (info.signMode == SIMDSignMode::Signed)
                 m_jit.vectorTruncSat(info, valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
+            else if (op == JSC::SIMDLaneOperation::RelaxedTruncSat)
+                m_jit.vectorRelaxedTruncUnsignedFloat32(valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
             else
                 m_jit.vectorTruncSatUnsignedFloat32(valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
             break;
@@ -5231,7 +5262,7 @@ void BBQJIT::emitMove(StorageType type, Value src, Address dst)
     return { };
 }
 
-} } } // namespace JSC::Wasm::BBQJITImpl
+} // namespace JSC::Wasm::BBQJITImpl
 
 #endif // ENABLE(WEBASSEMBLY_BBQJIT)
 

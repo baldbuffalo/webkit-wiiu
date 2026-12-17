@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
 
 #include "HidConnection.h"
 #include <WebCore/FidoHidMessage.h>
@@ -63,7 +63,7 @@ private:
     void assembleRequest(Vector<uint8_t>&&);
     void parseRequest();
     void feedReports();
-    bool LEGACY_NODELETE stagesMatch() const;
+    NODELETE bool stagesMatch() const;
     void shouldContinueFeedReports();
     void continueFeedReports();
     void validateExpectedCommand(const Vector<uint8_t>& actualCommand);
@@ -76,6 +76,7 @@ private:
     uint32_t m_currentChannel { fido::kHidBroadcastChannel };
     bool m_requireResidentKey { false };
     bool m_requireUserVerification  { false };
+    bool m_requestedUnsupportedAlgorithm { false };
     Vector<uint8_t> m_nonce;
     Vector<Vector<uint8_t>> m_expectedCommands;
     size_t m_currentExpectedCommandIndex { 0 };
@@ -83,4 +84,4 @@ private:
 
 } // namespace WebKit
 
-#endif // ENABLE(WEB_AUTHN)
+#endif // ENABLE(WEB_AUTHN) && PLATFORM(COCOA)

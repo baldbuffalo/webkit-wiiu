@@ -62,7 +62,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Worker);
 
 static Lock allWorkersLock;
-static HashSet<ScriptExecutionContextIdentifier>& LEGACY_NODELETE allWorkerContexts() WTF_REQUIRES_LOCK(allWorkersLock)
+NODELETE static HashSet<ScriptExecutionContextIdentifier>& allWorkerContexts() WTF_REQUIRES_LOCK(allWorkersLock)
 {
     static NeverDestroyed<HashSet<ScriptExecutionContextIdentifier>> map;
     return map;
@@ -131,6 +131,10 @@ ExceptionOr<Ref<Worker>> Worker::create(ScriptExecutionContext& context, JSC::Ru
     worker->m_scriptLoader = scriptLoader.copyRef();
     auto contentSecurityPolicyEnforcement = shouldBypassMainWorldContentSecurityPolicy ? ContentSecurityPolicyEnforcement::DoNotEnforce : ContentSecurityPolicyEnforcement::EnforceWorkerSrcDirective;
 
+    // Keep a blob URL alive until the worker has finished loading, since the worker takes its origin from it.
+    if (scriptURL.protocolIsBlob())
+        worker->m_blobURLExtension = { scriptURL, context.topOrigin().data() };
+
     ResourceRequest request { WTF::move(scriptURL) };
     request.setInitiatorIdentifier(worker->m_identifier);
 
@@ -152,7 +156,7 @@ Worker::~Worker()
 ExceptionOr<void> Worker::postMessage(JSC::JSGlobalObject& globalObject, JSC::JSValue messageValue, StructuredSerializeOptions&& options)
 {
     Vector<Ref<MessagePort>> ports;
-    auto message = SerializedScriptValue::create(globalObject, messageValue, WTF::move(options.transfer), ports, SerializationForStorage::No);
+    auto message = SerializedScriptValue::create(globalObject, messageValue, WTF::move(options.transfer), ports, SerializationForStorage::No, SerializationContext::Default, SerializationStringSharing::Yes);
     if (message.hasException())
         return message.releaseException();
 
@@ -219,6 +223,7 @@ void Worker::notifyFinished(std::optional<ScriptExecutionContextIdentifier> main
 {
     auto clearLoader = makeScopeExit([this] {
         m_scriptLoader = nullptr;
+        m_blobURLExtension.clear();
     });
 
     RefPtr context = scriptExecutionContext();
@@ -246,9 +251,10 @@ void Worker::notifyFinished(std::optional<ScriptExecutionContextIdentifier> main
         m_clientIdentifier,
         scriptLoader->advancedPrivacyProtections(),
         context->userAgent(scriptLoader->responseURL()),
+        context->navigatorPlatform(),
         scriptLoader->globalPrivacyControlEnabled()
     };
-    m_contextProxy.startWorkerGlobalScope(scriptLoader->responseURL(), *sessionID, m_options.name, WTF::move(initializationData), scriptLoader->script(), contentSecurityPolicyResponseHeaders, m_shouldBypassMainWorldContentSecurityPolicy, scriptLoader->crossOriginEmbedderPolicy(), m_workerCreationTime, referrerPolicy, m_options.type, m_options.credentials, m_runtimeFlags);
+    m_contextProxy.startWorkerGlobalScope(scriptLoader->responseURL(), *sessionID, m_options.name, WTF::move(initializationData), scriptLoader->script(), contentSecurityPolicyResponseHeaders, m_shouldBypassMainWorldContentSecurityPolicy, scriptLoader->crossOriginEmbedderPolicy(), scriptLoader->ipAddressSpace(), m_workerCreationTime, referrerPolicy, m_options.type, m_options.credentials, m_runtimeFlags);
 
     if (InspectorInstrumentation::hasFrontends()) [[unlikely]] {
         ScriptExecutionContext::ensureOnContextThread(*mainContextIdentifier, [identifier = scriptLoader->identifier(), script = scriptLoader->script().isolatedCopy()] (auto& mainContext) {

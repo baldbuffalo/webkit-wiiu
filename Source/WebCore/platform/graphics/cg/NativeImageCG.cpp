@@ -29,6 +29,7 @@
 #if USE(CG)
 
 #include "CGSubimageCacheWithTimer.h"
+#include "CVUtilities.h"
 #include "GeometryUtilities.h"
 #include "GraphicsContextCG.h"
 #include "ImageBuffer.h"
@@ -46,7 +47,7 @@
 
 #include "CoreVideoSoftLink.h"
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/ImageInversionClassifier.h>
 #endif
 
@@ -148,28 +149,40 @@ static void releaseProviderInfo(void* info)
 static const CGImageProviderCallbacksVersion1 blockSetOnlyCallbacks = { 1, copyImageBlockSet, releaseProviderInfo };
 static const CGImageProviderCallbacksVersion2 surfaceCallbacks = { 2, copyImageBlockSet, copyIOSurface, releaseProviderInfo };
 
-RefPtr<NativeImage> NativeImage::create(RetainPtr<CVPixelBufferRef> pixelBuffer, CGImageAlphaInfo alphaInfo, RetainPtr<CGColorSpaceRef> colorSpace)
+static RetainPtr<CGImageRef> createPlatformImageFromPixelBuffer(RetainPtr<CVPixelBufferRef>&& pixelBuffer, CGImageAlphaInfo alphaInfo, RetainPtr<CGColorSpaceRef>&& colorSpace, Headroom contentHeadroom)
 {
     if (!pixelBuffer)
         return nullptr;
-    if (CVPixelBufferGetPixelFormatType(pixelBuffer.get()) != kCVPixelFormatType_32BGRA)
+    CGImageComponentType componentType;
+    CGBitmapInfo byteOrder;
+    switch (CVPixelBufferGetPixelFormatType(pixelBuffer.get())) {
+    case kCVPixelFormatType_32BGRA:
+        componentType = kCGImageComponent8BitInteger;
+        byteOrder = kCGBitmapByteOrder32Little;
+        break;
+    case kCVPixelFormatType_64RGBAHalf:
+        componentType = kCGImageComponent16BitFloat;
+        byteOrder = static_cast<CGBitmapInfo>(kCGBitmapByteOrder16Little) | static_cast<CGBitmapInfo>(kCGBitmapFloatComponents);
+        break;
+    default:
         return nullptr;
+    }
     IntSize size { static_cast<int>(CVPixelBufferGetWidth(pixelBuffer.get())), static_cast<int>(CVPixelBufferGetHeight(pixelBuffer.get())) };
     if (size.isEmpty() || !colorSpace)
         return nullptr;
 
-    // Currently CA uses the IOSurface if there is one, but is not able to draw with unpremultiplied correctly.
     RetainPtr surface = CVPixelBufferGetIOSurface(pixelBuffer.get());
-    bool contentsArePremultiplied = alphaInfo != kCGImageAlphaFirst && alphaInfo != kCGImageAlphaLast;
-    const void* callbacks = surface && contentsArePremultiplied ? static_cast<const void*>(&surfaceCallbacks) : static_cast<const void*>(&blockSetOnlyCallbacks);
+    if (surface)
+        setAlphaInfoForCVPixelBuffer(pixelBuffer.get(), alphaInfo);
+    const void* callbacks = surface ? static_cast<const void*>(&surfaceCallbacks) : static_cast<const void*>(&blockSetOnlyCallbacks);
 
-    auto bitmapInfo = static_cast<int32_t>(static_cast<CGBitmapInfo>(alphaInfo) | static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little));
+    auto bitmapInfo = static_cast<int32_t>(static_cast<CGBitmapInfo>(alphaInfo) | byteOrder);
     RetainPtr bitmapInfoNumber = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &bitmapInfo));
     CFTypeRef keys[] = { kCGImageProviderBitmapInfo };
     CFTypeRef values[] = { bitmapInfoNumber.get() };
     RetainPtr auxiliaryInfo = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, keys, values, std::size(keys), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
 
-    RetainPtr provider = adoptCF(CGImageProviderCreate(CGSizeMake(size.width(), size.height()), kCGImageComponent8BitInteger, colorSpace.get(), pixelBuffer.get(), callbacks, auxiliaryInfo.get()));
+    RetainPtr provider = adoptCF(CGImageProviderCreate(CGSizeMake(size.width(), size.height()), componentType, colorSpace.get(), pixelBuffer.get(), callbacks, auxiliaryInfo.get()));
     if (!provider)
         return nullptr;
     // On success, the provider owns the pixel buffer, and releases it via releaseProviderInfo.
@@ -178,9 +191,19 @@ RefPtr<NativeImage> NativeImage::create(RetainPtr<CVPixelBufferRef> pixelBuffer,
     RetainPtr<CGImageRef> image = adoptCF(CGImageCreateWithImageProvider(provider.get(), nullptr, false, kCGRenderingIntentDefault));
     if (!image)
         return nullptr;
+#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+    if (Headroom::None < contentHeadroom) {
+        image = adoptCF(CGImageCreateCopyWithContentHeadroom(contentHeadroom, image.get()));
+        if (!image)
+            return nullptr;
+    }
+#else
+    UNUSED_PARAM(contentHeadroom);
+#endif
+    // The properties are set last, as the copy with the content headroom does not keep them.
     // CoreAnimation draws the surface directly when the image describes it, instead of
     // reading the contents back and uploading them to a texture of its own.
-    if (surface && contentsArePremultiplied)
+    if (surface)
         CGImageSetProperty(image.get(), kCGImagePropertyIOSurface, surface.get());
     // For historical reasons, CoreAnimation will adjust certain video color spaces when
     // displaying the video. If the image is drawn to an accelerated image buffer, e.g. for a
@@ -188,21 +211,37 @@ RefPtr<NativeImage> NativeImage::create(RetainPtr<CVPixelBufferRef> pixelBuffer,
     // the source video. Setting this property, even for an image that is not IOSurface
     // backed, avoids this non-adjustment of the image color space. rdar://88804270
     CGImageSetProperty(image.get(), CFSTR("CA_IOSURFACE_IMAGE"), kCFBooleanTrue);
-    return NativeImage::create(WTF::move(image));
+    return image;
 }
 
-static CGImageAlphaInfo LEGACY_NODELETE alphaInfoForAlphaLast(bool isPremultiplied)
+RefPtr<NativeImage> NativeImage::create(RetainPtr<CVPixelBufferRef> pixelBuffer, CGImageAlphaInfo alphaInfo, RetainPtr<CGColorSpaceRef> colorSpace, Headroom contentHeadroom)
+{
+    return create(createPlatformImageFromPixelBuffer(WTF::move(pixelBuffer), alphaInfo, WTF::move(colorSpace), contentHeadroom));
+}
+
+RefPtr<NativeImage> NativeImage::createTransient(RetainPtr<CVPixelBufferRef> pixelBuffer, CGImageAlphaInfo alphaInfo, RetainPtr<CGColorSpaceRef> colorSpace, Headroom contentHeadroom)
+{
+    RetainPtr image = createPlatformImageFromPixelBuffer(WTF::move(pixelBuffer), alphaInfo, WTF::move(colorSpace), contentHeadroom);
+    if (!image)
+        return nullptr;
+    // The image is created here, so setting its caching flags affects no one else.
+    CGImageSetCachingFlags(image.get(), kCGImageCachingTransient);
+    return create(WTF::move(image));
+}
+
+NODELETE static CGImageAlphaInfo alphaInfoForAlphaLast(bool isPremultiplied)
 {
     return isPremultiplied ? kCGImageAlphaPremultipliedLast : kCGImageAlphaLast;
 }
 
-static CGImageAlphaInfo LEGACY_NODELETE alphaInfoForAlphaFirst(bool isPremultiplied)
+NODELETE static CGImageAlphaInfo alphaInfoForAlphaFirst(bool isPremultiplied)
 {
     return isPremultiplied ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaFirst;
 }
 
-RefPtr<NativeImage> NativeImage::create(Ref<PixelBuffer>&& pixelBuffer)
+RefPtr<NativeImage> NativeImage::create(Ref<PixelBuffer>&& pixelBufferMoveIn)
 {
+    Ref pixelBuffer = WTF::move(pixelBufferMoveIn);
     if (pixelBuffer->size().isEmpty())
         return nullptr;
     auto format = pixelBuffer->format();
@@ -289,22 +328,49 @@ size_t NativeImage::sizeInBytes() const
     return sizeInBytes;
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-ImagePaintTimeTransformation NativeImage::paintTimeTransformation() const
+#if ENABLE(ADAPTIVE_DARK_MODE)
+ImagePaintTimeTransformation NativeImage::paintTimeTransformation(std::optional<FloatRect> sourceRect) const
 {
+    static constexpr unsigned maximumSubimagePaintTimeTransformations = 64;
+
+    std::optional<IntRect> subimageRect;
     RetainPtr<CGImageRef> image;
     {
         Locker locker { m_lock };
-        if (m_paintTimeTransformation)
-            return *m_paintTimeTransformation;
+        if (sourceRect) {
+            IntRect imageRect { { }, IntSize(CGImageGetWidth(m_platformImage.get()), CGImageGetHeight(m_platformImage.get())) };
+            auto rect = intersection(enclosingIntRect(*sourceRect), imageRect);
+            if (rect.isEmpty())
+                return ImagePaintTimeTransformation::Unchanged;
+            if (rect != imageRect)
+                subimageRect = rect;
+        }
+
+        if (!subimageRect) {
+            if (m_paintTimeTransformation)
+                return *m_paintTimeTransformation;
+        } else {
+            auto iterator = m_subimagePaintTimeTransformations.find(*subimageRect);
+            if (iterator != m_subimagePaintTimeTransformations.end())
+                return iterator->value;
+        }
+
         image = m_platformImage;
     }
 
     // Classify without holding the lock; a racing duplicate classification yields the same result.
-    auto paintTimeTransformation = ImageInversionClassifier::classify(image.get());
+    auto paintTimeTransformation = [&] -> ImagePaintTimeTransformation {
+        if (!subimageRect)
+            return ImageInversionClassifier::classify(image.get());
+        RetainPtr subimage = adoptCF(CGImageCreateWithImageInRect(image.get(), *subimageRect));
+        return subimage ? ImageInversionClassifier::classify(subimage.get()) : ImagePaintTimeTransformation::Unchanged;
+    }();
 
     Locker locker { m_lock };
-    m_paintTimeTransformation = paintTimeTransformation;
+    if (!subimageRect)
+        m_paintTimeTransformation = paintTimeTransformation;
+    else if (m_subimagePaintTimeTransformations.size() < maximumSubimagePaintTimeTransformations)
+        m_subimagePaintTimeTransformations.add(*subimageRect, paintTimeTransformation);
     return paintTimeTransformation;
 }
 #endif

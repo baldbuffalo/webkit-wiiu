@@ -26,8 +26,15 @@
 #include "config.h"
 #include "UserContentURLPattern.h"
 
+#include "Document.h"
+#include "FrameDestructionObserverInlines.h"
+#include "LocalFrame.h"
+#include "LocalFrameInlines.h"
 #include "PublicSuffixStore.h"
 #include "RegistrableDomain.h"
+#include "SecurityOrigin.h"
+#include "UserContentTypes.h"
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
@@ -94,7 +101,7 @@ UserContentURLPattern::UserContentURLPattern(StringView scheme, StringView host,
 std::optional<RegistrableDomain> UserContentURLPattern::siteMatchedByPatterns(const Vector<UserContentURLPattern>& patterns)
 {
     std::optional<RegistrableDomain> site;
-    for (auto& pattern : patterns) {
+    for (auto& pattern : borrow(patterns)) {
         if (!pattern.isValid())
             continue;
 
@@ -118,13 +125,50 @@ bool UserContentURLPattern::operator==(const UserContentURLPattern& other) const
         && m_scheme == other.m_scheme && m_host == other.m_host && m_path == other.m_path);
 }
 
+URL UserContentURLPattern::urlForMatching(const Document& document, UserContentMatchParentFrame matchParentFrame)
+{
+    auto url = document.url();
+
+    bool shouldMatchParentFrame = false;
+    switch (matchParentFrame) {
+    case UserContentMatchParentFrame::ForOpaqueOrigins:
+        shouldMatchParentFrame = url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData();
+        break;
+    case UserContentMatchParentFrame::ForAboutBlank:
+        shouldMatchParentFrame = url.isAboutBlank();
+        break;
+    case UserContentMatchParentFrame::Never:
+        break;
+    }
+
+    if (!shouldMatchParentFrame)
+        return url;
+
+    RefPtr frame = document.frame();
+    RefPtr parentFrame = frame ? frame->tree().parent() : nullptr;
+    if (!parentFrame)
+        return url;
+
+    if (RefPtr localParentFrame = dynamicDowncast<LocalFrame>(*parentFrame)) {
+        if (RefPtr parentDocument = localParentFrame->document())
+            return parentDocument->url();
+        return url;
+    }
+
+    // The parent's document is in another process, so match against its origin, the only part of its URL known here.
+    RefPtr parentOrigin = parentFrame->frameDocumentSecurityOrigin();
+    if (!parentOrigin || parentOrigin->isOpaque())
+        return url;
+    return parentOrigin->toURL();
+}
+
 bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>& allowlist, const Vector<String>& blocklist)
 {
     // In order for a URL to be a match it has to be present in the allowlist and not present in the blocklist.
     // If there is no allowlist at all, then all URLs are assumed to be in the allowlist.
     bool matchesAllowlist = allowlist.isEmpty();
     if (!matchesAllowlist) {
-        for (auto& entry : allowlist) {
+        for (auto& entry : borrow(allowlist)) {
             UserContentURLPattern contentPattern(entry);
             if (contentPattern.matches(url)) {
                 matchesAllowlist = true;
@@ -135,7 +179,7 @@ bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>
 
     bool matchesBlocklist = false;
     if (!blocklist.isEmpty()) {
-        for (auto& entry : blocklist) {
+        for (auto& entry : borrow(blocklist)) {
             UserContentURLPattern contentPattern(entry);
             if (contentPattern.matches(url)) {
                 matchesBlocklist = true;
@@ -282,10 +326,10 @@ struct MatchTester {
     {
     }
 
-    bool LEGACY_NODELETE testStringFinished() const { return m_testIndex >= m_test.length(); }
-    bool LEGACY_NODELETE patternStringFinished() const { return m_patternIndex >= m_pattern.length(); }
+    NODELETE bool testStringFinished() const { return m_testIndex >= m_test.length(); }
+    NODELETE bool patternStringFinished() const { return m_patternIndex >= m_pattern.length(); }
 
-    void LEGACY_NODELETE eatWildcard()
+    NODELETE void eatWildcard()
     {
         while (!patternStringFinished()) {
             if (m_pattern[m_patternIndex] != '*')
@@ -294,7 +338,7 @@ struct MatchTester {
         }
     }
 
-    void LEGACY_NODELETE eatSameChars()
+    NODELETE void eatSameChars()
     {
         while (!patternStringFinished() && !testStringFinished()) {
             if (m_pattern[m_patternIndex] == '*')
@@ -306,7 +350,7 @@ struct MatchTester {
         }
     }
 
-    bool LEGACY_NODELETE test()
+    NODELETE bool test()
     {
         // Eat all the matching chars.
         eatSameChars();

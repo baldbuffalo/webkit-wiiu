@@ -44,11 +44,11 @@ public:
         String validationURL;
     };
 
-    static Ref<MerchantValidationEvent> LEGACY_NODELETE create(const AtomString& type, const String& methodName, URL&& validationURL);
+    NODELETE static Ref<MerchantValidationEvent> create(const AtomString& type, const String& methodName, URL&& validationURL);
     static ExceptionOr<Ref<MerchantValidationEvent>> create(Document&, const AtomString& type, Init&&);
 
     const String& methodName() const LIFETIME_BOUND { return m_methodName; }
-    const String& validationURL() const LIFETIME_BOUND { return m_validationURL.string(); }
+    StringImpl* validationURL() const LIFETIME_BOUND { return m_validationURL.string(); }
     ExceptionOr<void> complete(Ref<DOMPromise>&&);
 
 private:

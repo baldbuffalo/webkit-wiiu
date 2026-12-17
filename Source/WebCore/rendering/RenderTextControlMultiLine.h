@@ -27,25 +27,36 @@
 
 namespace WebCore {
 
+class RenderTreeUpdater;
+
+namespace Paint {
+class FormControlHitTester;
+}
+
 class RenderTextControlMultiLine final : public RenderTextControl {
     WTF_MAKE_TZONE_ALLOCATED(RenderTextControlMultiLine);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTextControlMultiLine);
+    friend class Paint::FormControlHitTester;
+    friend class RenderTreeUpdater;
 public:
-    RenderTextControlMultiLine(HTMLTextAreaElement&, Style::ComputedStyle&&);
+    RenderTextControlMultiLine(HTMLTextAreaElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTextControlMultiLine();
 
-    HTMLTextAreaElement& LEGACY_NODELETE textAreaElement() const;
+    NODELETE HTMLTextAreaElement& textAreaElement() const;
 
 private:
-    void element() const = delete;
+    void setColsAndRows(unsigned cols, unsigned rows);
 
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
+    void element() const = delete;
 
     float getAverageCharWidth() override;
     LayoutUnit preferredContentLogicalWidth(float charWidth) const override;
     LayoutUnit computeControlLogicalHeight(LayoutUnit lineHeight, LayoutUnit nonContentHeight) const override;
 
     void layoutExcludedChildren(RelayoutChildren) override;
+
+    unsigned m_cols { 0 };
+    unsigned m_rows { 0 };
 };
 
 inline RenderTextControlMultiLine* HTMLTextAreaElement::renderer() const

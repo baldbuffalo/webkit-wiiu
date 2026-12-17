@@ -92,6 +92,7 @@
 #include "PreciseJumpTargetsInlines.h"
 #include "PrivateFieldPutKind.h"
 #include "PropertyInlineCache.h"
+#include "ProxyConstructor.h"
 #include "PutByIdFlags.h"
 #include "PutByStatus.h"
 #include "RegExpConstructor.h"
@@ -114,7 +115,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace DFGByteCodeParserInternal {
 #ifdef NDEBUG
@@ -478,6 +479,13 @@ private:
     void makeBlockTargetable(BasicBlock*, BytecodeIndex);
     void addJumpTo(BasicBlock*);
     void addJumpTo(unsigned bytecodeIndex);
+    struct FusedBranch {
+        unsigned taken;
+        unsigned notTaken;
+        unsigned fallThrough;
+    };
+    std::optional<FusedBranch> findFusedBranch(VirtualRegister condition, BytecodeIndex branchIndex, unsigned limit);
+    void addFusedBranch(const FusedBranch&, Node* condition);
     // Handle calls. This resolves issues surrounding inlining and intrinsics.
     enum Terminality { Terminal, NonTerminal };
     Terminality handleCall(
@@ -488,6 +496,7 @@ private:
     Terminality handleCall(const JSInstruction* pc, NodeType op, CallMode, BytecodeIndex osrExitIndex, Node* newTarget);
     template<typename CallOp>
     Terminality handleVarargsCall(const JSInstruction* pc, NodeType op, CallMode);
+    Terminality handleCallVarargsWithSpread(const JSInstruction* pc);
     void emitFunctionChecks(CallVariant, Node* callTarget, VirtualRegister thisArgumnt);
     void emitArgumentPhantoms(int registerOffset, int argumentCountIncludingThis);
     Node* getArgumentCount();
@@ -495,7 +504,9 @@ private:
     bool handleRecursiveTailCall(Node* callTargetNode, CallVariant, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& emitFunctionCheckIfNeeded);
     std::tuple<unsigned, InlineAttribute> inliningCost(CallVariant, int argumentCountIncludingThis, InlineCallFrame::Kind); // Return UINT_MAX if it's not an inlining candidate. By convention, intrinsics have a cost of 1.
     // Handle inlining. Return true if it succeeded, false if we need to plant a call.
-    bool handleVarargsInlining(Node* callTargetNode, Operand result, const CallLinkStatus&, int registerOffset, VirtualRegister thisArgument, VirtualRegister argumentsArgument, unsigned argumentsOffset, NodeType callOp, InlineCallFrame::Kind);
+    // The functor loads the arguments into the inlined frame; it is only invoked if we actually inline.
+    template<typename EmitLoadArgumentsFunctor>
+    bool handleVarargsInlining(Node* callTargetNode, Operand result, const CallLinkStatus&, int registerOffset, VirtualRegister thisArgument, unsigned argumentsOffset, NodeType callOp, InlineCallFrame::Kind, const EmitLoadArgumentsFunctor&);
     unsigned getInliningBalance(const CallLinkStatus&, CodeSpecializationKind);
     enum class CallOptimizationResult { OptimizedToJump, Inlined, InlinedTerminal, DidNothing };
     CallOptimizationResult handleCallVariant(Node* callTargetNode, Operand result, CallVariant, int registerOffset, VirtualRegister thisArgument, int argumentCountIncludingThis, BytecodeIndex osrExitIndex, NodeType callOp, InlineCallFrame::Kind, SpeculatedType prediction, Node* newTarget, unsigned& inliningBalance, BasicBlock* continuationBlock, bool needsToCheckCallee);
@@ -541,6 +552,7 @@ private:
     void handleNewFunc(NodeType, Bytecode);
     template <typename Bytecode>
     void handleNewFuncExp(NodeType, Bytecode);
+    JSFunction* tryGetCachedGeneratorBody(NodeType, FunctionExecutable*, Node* scope);
     template <typename Bytecode>
     void handleCreateInternalFieldObject(const ClassInfo*, NodeType createOp, NodeType newOp, Bytecode);
 
@@ -584,7 +596,8 @@ private:
     void handleCheckTraps();
 
     void handleIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
-    void handleIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex);
+    void handleIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex, std::optional<FusedBranch>);
+    bool isIteratorSavedAcrossSuspensions();
     void handleAsyncIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
     void handleAsyncIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex);
 
@@ -621,8 +634,8 @@ private:
     void linkBlock(BasicBlock*, Vector<BasicBlock*>& possibleTargets);
     void linkBlocks(Vector<BasicBlock*>& unlinkedBlocks, Vector<BasicBlock*>& possibleTargets);
     
-    BytecodeIndex LEGACY_NODELETE nextOpcodeIndex() const { return BytecodeIndex(m_currentIndex.offset() + m_currentInstruction->size()); }
-    BytecodeIndex LEGACY_NODELETE nextCheckpoint() const { return m_currentIndex.withCheckpoint(m_currentIndex.checkpoint() + 1); }
+    NODELETE BytecodeIndex nextOpcodeIndex() const { return BytecodeIndex(m_currentIndex.offset() + m_currentInstruction->size()); }
+    NODELETE BytecodeIndex nextCheckpoint() const { return m_currentIndex.withCheckpoint(m_currentIndex.checkpoint() + 1); }
 
     BytecodeIndex progressToNextCheckpoint()
     {
@@ -820,7 +833,8 @@ private:
         variableAccessData->mergeStructureCheckHoistingFailed(
             m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadCache));
         variableAccessData->mergeCheckArrayHoistingFailed(
-            m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType));
+            m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType)
+            || m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), UnexpectedResizableArrayBufferView));
         Node* node = addToGraph(SetLocal, OpInfo(variableAccessData), value);
         m_currentBlock->variablesAtTail.operand(operand) = node;
         return node;
@@ -880,13 +894,14 @@ private:
         variableAccessData->mergeStructureCheckHoistingFailed(
             m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadCache));
         variableAccessData->mergeCheckArrayHoistingFailed(
-            m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType));
+            m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType)
+            || m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), UnexpectedResizableArrayBufferView));
         Node* node = addToGraph(SetLocal, OpInfo(variableAccessData), value);
         m_currentBlock->variablesAtTail.argument(argument) = node;
         return node;
     }
     
-    ArgumentPosition* LEGACY_NODELETE findArgumentPositionForArgument(int argument)
+    NODELETE ArgumentPosition* findArgumentPositionForArgument(int argument)
     {
         InlineStackEntry* stack = m_inlineStackTop;
         while (stack->m_inlineCallFrame)
@@ -894,7 +909,7 @@ private:
         return stack->m_argumentPositions[argument];
     }
     
-    ArgumentPosition* LEGACY_NODELETE findArgumentPositionForLocal(VirtualRegister operand)
+    NODELETE ArgumentPosition* findArgumentPositionForLocal(VirtualRegister operand)
     {
         for (InlineStackEntry* stack = m_inlineStackTop; ; stack = stack->m_caller) {
             InlineCallFrame* inlineCallFrame = stack->m_inlineCallFrame;
@@ -910,7 +925,7 @@ private:
         return nullptr;
     }
     
-    ArgumentPosition* LEGACY_NODELETE findArgumentPosition(Operand operand)
+    NODELETE ArgumentPosition* findArgumentPosition(Operand operand)
     {
         if (operand.isTmp())
             return nullptr;
@@ -1087,12 +1102,12 @@ private:
         return jsConstant(m_graph.freeze(constantValue));
     }
 
-    InlineCallFrame* LEGACY_NODELETE inlineCallFrame()
+    NODELETE InlineCallFrame* inlineCallFrame()
     {
         return m_inlineStackTop->m_inlineCallFrame;
     }
 
-    bool LEGACY_NODELETE allInlineFramesAreTailCalls()
+    NODELETE bool allInlineFramesAreTailCalls()
     {
         return !inlineCallFrame() || !inlineCallFrame()->getCallerSkippingTailCalls();
     }
@@ -1127,10 +1142,6 @@ private:
         m_hasAnyForceOSRExits |= (node->op() == ForceOSRExit);
 
         m_currentBlock->append(node);
-        if (node->isTuple()) {
-            node->setTupleOffset(m_graph.m_tupleData.size());
-            m_graph.m_tupleData.grow(m_graph.m_tupleData.size() + node->tupleSize());
-        }
         if (clobbersExitState(m_graph, node))
             m_exitOK = false;
         return node;
@@ -1241,6 +1252,57 @@ private:
         return call;
     }
     
+    void addCheckIsConstant(JSValue value, Node* node)
+    {
+        if (node->isConstant() && node->asJSValue() == value)
+            return;
+        addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(value)), node);
+    }
+
+    void addCheckIsConstant(JSValue value, Edge edge)
+    {
+        if (edge.node()->isConstant() && edge.node()->asJSValue() == value && (edge.useKind() == UntypedUse || (edge.useKind() == CellUse && value && value.isCell())))
+            return;
+        addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(value)), edge);
+    }
+
+    void addCheckIsConstantStrong(JSValue value, Node* node)
+    {
+        if (node->isConstant() && node->asJSValue() == value) {
+            node->constant()->strengthenTo(StrongValue);
+            return;
+        }
+        addToGraph(CheckIsConstant, OpInfo(m_graph.freezeStrong(value)), node);
+    }
+
+    void addCheckIdent(UniquedStringImpl* uid, Node* node)
+    {
+        if (auto* string = node->dynamicCastConstant<JSString*>()) {
+            auto* impl = string->tryGetValueImpl();
+            if (impl && impl->isAtom() && impl == uid)
+                return;
+        } else if (auto* symbol = node->dynamicCastConstant<Symbol*>()) {
+            if (&symbol->uid() == uid)
+                return;
+        }
+        addToGraph(CheckIdent, OpInfo(uid), node);
+    }
+
+    void addCheckIdentifier(CacheableIdentifier identifier, Node* property)
+    {
+        if (identifier.isCell()) {
+            if (identifier.isSymbolCell()) {
+                addCheckIsConstantStrong(identifier.cell(), property);
+                return;
+            }
+            if (property->isConstant() && property->asJSValue() == identifier.cell())
+                property->constant()->strengthenTo(StrongValue);
+            else
+                m_graph.freezeStrong(identifier.cell());
+        }
+        addCheckIdent(identifier.uid(), property);
+    }
+
     Node* cellConstantWithStructureCheck(JSCell* object, Structure* structure)
     {
         // FIXME: This should route to emitPropertyCheck, not the other way around. But currently,
@@ -1251,6 +1313,23 @@ private:
         return objectNode;
     }
     
+    SpeculatedType fuzzPrediction(CodeBlock* codeBlock, const CodeOrigin& codeOrigin, SpeculatedType prediction)
+    {
+        auto* fuzzerAgent = m_vm->fuzzerAgent();
+        if (fuzzerAgent) [[unlikely]]
+            return fuzzerAgent->getPrediction(codeBlock, codeOrigin, prediction) & SpecBytecodeTop;
+        return prediction;
+    }
+
+    // ResolvedClosureVar is not used normally. It is very special internal ResolveType, mainly used for generators and private fields.
+    // In these variables and in the slots op_restore_generator_locals reads, it can happen that we use JSEmpty (which becomes a TDZ error in normal ClosureVar).
+    // And this JSEmpty is still legit. The problem is that ValueProfile never tells about JSEmpty since it sees no value is stored when JSEmpty
+    // is stored. We workaround this very special internal use case by explicitly setting SpecEmpty when ValueProfile tells this is SpecNone.
+    static SpeculatedType resolvedClosureVarPrediction(SpeculatedType prediction)
+    {
+        return prediction == SpecNone ? SpecEmpty : prediction;
+    }
+
     SpeculatedType getPredictionWithoutOSRExit(BytecodeIndex bytecodeIndex)
     {
         auto getValueProfilePredictionFromForCodeBlockAndBytecodeOffset = [&] (InlineStackEntry* inlineStackEntry, const CodeOrigin& codeOrigin)
@@ -1263,13 +1342,9 @@ private:
             if (opcodeID == op_call_ignore_result)
                 return SpecFullTop;
 
-            JSValue* specFailValue = inlineStackEntry->m_specFailValueProfileBuckets.get(bytecodeIndex);
+            JSValue* specFailValue = inlineStackEntry->m_specFailValueProfileBuckets.get(codeOrigin.bytecodeIndex());
             SpeculatedType prediction = codeBlock->valueProfilePredictionForBytecodeIndex(codeOrigin.bytecodeIndex(), specFailValue);
-            auto* fuzzerAgent = m_vm->fuzzerAgent();
-            if (fuzzerAgent) [[unlikely]]
-                return fuzzerAgent->getPrediction(codeBlock, codeOrigin, prediction) & SpecBytecodeTop;
-
-            return prediction;
+            return fuzzPrediction(codeBlock, codeOrigin, prediction);
         };
 
         SpeculatedType prediction = getValueProfilePredictionFromForCodeBlockAndBytecodeOffset(m_inlineStackTop, CodeOrigin(bytecodeIndex, inlineCallFrame()));
@@ -1297,9 +1372,20 @@ private:
             if (!inlineCallFrame())
                 return SpecFullTop;
 
-            CodeOrigin* codeOrigin = inlineCallFrame()->getCallerSkippingTailCalls();
+            InlineCallFrame::Kind callerCallKind;
+            CodeOrigin* codeOrigin = inlineCallFrame()->getCallerSkippingTailCalls(&callerCallKind);
             if (!codeOrigin)
                 return SpecFullTop;
+
+            switch (callerCallKind) {
+            case InlineCallFrame::SetterCall:
+            case InlineCallFrame::ProxyObjectStoreCall:
+            case InlineCallFrame::ProxyObjectInCall:
+            case InlineCallFrame::ArraySortComparatorCall:
+                return SpecFullTop;
+            default:
+                break;
+            }
 
             InlineStackEntry* stack = m_inlineStackTop;
             while (stack->m_inlineCallFrame != codeOrigin->inlineCallFrame())
@@ -1494,19 +1580,14 @@ private:
         if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, NegativeZero))
             node->mergeFlags(NodeMayNegZeroInDFG);
         
-        // The main slow case counter for op_div in the old JIT counts only when
-        // the operands are not numbers. We don't care about that since we already
-        // have speculations in place that take care of that separately. We only
-        // care about when the outcome of the division is not an integer, which
-        // is what the special fast case counter tells us.
-        
-        if (!m_inlineStackTop->m_profiledBlock->couldTakeSpecialArithFastCase(m_currentIndex))
-            return node;
-        
-        // FIXME: It might be possible to make this more granular.
-        node->mergeFlags(NodeMayOverflowInt32InBaseline | NodeMayNegZeroInBaseline);
-
         BinaryArithProfile* arithProfile = m_inlineStackTop->m_profiledBlock->binaryArithProfileForBytecodeIndex(m_currentIndex);
+        if (!arithProfile)
+            return node;
+
+        if (arithProfile->didObserveInt32Overflow() || arithProfile->didObserveDouble()) {
+            // FIXME: It might be possible to make this more granular.
+            node->mergeFlags(NodeMayOverflowInt32InBaseline | NodeMayNegZeroInBaseline);
+        }
 
         if (arithProfile->didObserveHeapBigInt())
             node->mergeFlags(NodeMayHaveHeapBigIntResult);
@@ -1514,7 +1595,7 @@ private:
         return node;
     }
     
-    void LEGACY_NODELETE noticeArgumentsUse()
+    NODELETE void noticeArgumentsUse()
     {
         // All of the arguments in this function need to be formatted as JSValues because we will
         // load from them in a random-access fashion and we don't want to have to switch on
@@ -1550,7 +1631,7 @@ private:
     FrozenValue* const m_constantOne;
     Vector<Node*, 16> m_constants;
 
-    UncheckedKeyHashMap<InlineCallFrame*, Vector<ArgumentPosition*>, WTF::DefaultHash<InlineCallFrame*>, WTF::NullableHashTraits<InlineCallFrame*>> m_inlineCallFrameToArgumentPositions;
+    HashMap<InlineCallFrame*, Vector<ArgumentPosition*>> m_inlineCallFrameToArgumentPositions;
 
     InliningPlan m_inliningPlan;
 
@@ -1576,7 +1657,7 @@ private:
         CodeBlock* const m_profiledBlock;
         InlineCallFrame* m_inlineCallFrame;
         
-        ScriptExecutable* LEGACY_NODELETE executable() { return m_codeBlock->ownerExecutable(); }
+        NODELETE ScriptExecutable* executable() { return m_codeBlock->ownerExecutable(); }
         
         QueryableExitProfile m_exitProfile;
         
@@ -1609,7 +1690,7 @@ private:
         // code block had gathered.
         LazyOperandValueProfileParser m_lazyOperands;
 
-        UncheckedKeyHashMap<BytecodeIndex, JSValue*> m_specFailValueProfileBuckets;
+        HashMap<BytecodeIndex, JSValue*> m_specFailValueProfileBuckets;
         
         // The plan node this frame was inlined for, so that call sites inside it can be found
         // by descending the plan in step with the parse. Null when planning is off, or when the
@@ -1620,7 +1701,10 @@ private:
         
         // Pointers to the argument position trackers for this slice of code.
         Vector<ArgumentPosition*> m_argumentPositions;
-        
+
+        // Indexed by bytecode offset. Computed on first use.
+        std::optional<BitVector> m_iteratorOpensSavedAcrossSuspensions;
+
         InlineStackEntry* const m_caller;
         
         InlineStackEntry(
@@ -1636,7 +1720,7 @@ private:
         
         ~InlineStackEntry();
         
-        Operand LEGACY_NODELETE remapOperand(Operand operand) const
+        NODELETE Operand remapOperand(Operand operand) const
         {
             if (!m_inlineCallFrame)
                 return operand;
@@ -1732,6 +1816,31 @@ void ByteCodeParser::addJumpTo(unsigned bytecodeIndex)
     m_inlineStackTop->m_unlinkedBlocks.append(m_currentBlock);
 }
 
+auto ByteCodeParser::findFusedBranch(VirtualRegister condition, BytecodeIndex branchIndex, unsigned limit) -> std::optional<FusedBranch>
+{
+    if (branchIndex.offset() >= limit)
+        return std::nullopt;
+    CodeBlock* codeBlock = m_inlineStackTop->m_codeBlock;
+    auto next = codeBlock->instructions().at(branchIndex);
+    unsigned fallThrough = branchIndex.offset() + next->size();
+    if (next->is<OpJtrue>() && next->as<OpJtrue>().m_condition == condition)
+        return FusedBranch { branchIndex.offset() + jumpTargetForInstruction<OpJtrue>(codeBlock, next), fallThrough, fallThrough };
+    if (next->is<OpJfalse>() && next->as<OpJfalse>().m_condition == condition)
+        return FusedBranch { fallThrough, branchIndex.offset() + jumpTargetForInstruction<OpJfalse>(codeBlock, next), fallThrough };
+    return std::nullopt;
+}
+
+void ByteCodeParser::addFusedBranch(const FusedBranch& fusedBranch, Node* condition)
+{
+    // The fused jump is never visited by the parse loop, so count it here.
+    if (m_graph.compilation()) [[unlikely]] {
+        addToGraph(CountExecution, OpInfo(m_graph.compilation()->executionCounterFor(
+            Profiler::OriginStack(*m_vm->m_perBytecodeProfiler, m_codeBlock, currentCodeOrigin()))));
+    }
+    addToGraph(Branch, OpInfo(branchData(fusedBranch.taken, fusedBranch.notTaken)), condition);
+    m_inlineStackTop->m_unlinkedBlocks.append(m_currentBlock);
+}
+
 template<typename CallOp>
 ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, NodeType op, CallMode callMode, BytecodeIndex osrExitIndex, Node* newTarget)
 {
@@ -1742,12 +1851,38 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     CallLinkStatus callLinkStatus = CallLinkStatus::computeFor(
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
+    refineStatically(callLinkStatus, callTarget);
 
     InlineCallFrame::Kind kind = InlineCallFrame::kindFor(callMode);
     ASSERT(osrExitIndex);
 
-    return handleCall(destinationFor(bytecode, m_currentIndex.checkpoint(), JITType::DFGJIT), op, kind, osrExitIndex, callTarget,
-        argumentCountIncludingThisFor(bytecode, m_currentIndex.checkpoint()), registerOffset, callLinkStatus, getPrediction(), newTarget);
+    // A linked call to JS functions with an empty result profile has only ever thrown: exit only if it returns
+    // so throwing calls do not exit-loop, while host callees stay behind a pre-call exit before intrinsics run.
+    SpeculatedType prediction = getPredictionWithoutOSRExit();
+    bool forceOSRExitAfterCall = false;
+    if (prediction == SpecNone) {
+        bool onlyCallsJSFunctions = callLinkStatus.size();
+        for (unsigned i = 0; i < callLinkStatus.size(); ++i) {
+            if (!dynamicDowncast<FunctionExecutable>(callLinkStatus[i].executable()))
+                onlyCallsJSFunctions = false;
+        }
+        if (onlyCallsJSFunctions)
+            forceOSRExitAfterCall = true;
+        else
+            addToGraph(ForceOSRExit);
+    }
+
+    Terminality terminality = handleCall(destinationFor(bytecode, m_currentIndex.checkpoint(), JITType::DFGJIT), op, kind, osrExitIndex, callTarget,
+        argumentCountIncludingThisFor(bytecode, m_currentIndex.checkpoint()), registerOffset, callLinkStatus, prediction, newTarget);
+    if (forceOSRExitAfterCall && terminality == NonTerminal && !m_currentBlock->terminal()) {
+        BytecodeIndex savedIndex = m_currentIndex;
+        m_currentIndex = osrExitIndex;
+        m_exitOK = true;
+        processSetLocalQueue();
+        addToGraph(ForceOSRExit);
+        m_currentIndex = savedIndex;
+    }
+    return terminality;
 }
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
@@ -1802,8 +1937,10 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(
         }
     }
     
-    if (kind == InlineCallFrame::SetterCall && ecmaMode.isStrict())
-        addToGraph(CheckNotJSCast, OpInfo(NullSetterFunction::info()), callTarget);
+    if (kind == InlineCallFrame::SetterCall && ecmaMode.isStrict()) {
+        if (!callTarget->isCellConstant() || callTarget->asCell()->inherits<NullSetterFunction>())
+            addToGraph(CheckNotJSCast, OpInfo(NullSetterFunction::info()), callTarget);
+    }
     Node* callNode = addCall(result, op, OpInfo(), callTarget, argumentCountIncludingThis, registerOffset, prediction);
     ASSERT(callNode->op() != TailCallVarargs && callNode->op() != TailCallForwardVarargs);
     return callNode->op() == TailCall ? Terminal : NonTerminal;
@@ -1831,9 +1968,15 @@ ByteCodeParser::Terminality ByteCodeParser::handleVarargsCall(const JSInstructio
         addToGraph(FilterCallLinkStatus, OpInfo(m_graph.m_plan.recordedStatuses().addCallLinkStatus(currentCodeOrigin(), callLinkStatus)), callTarget);
 
         if (handleVarargsInlining(callTarget, bytecode.m_dst,
-            callLinkStatus, firstFreeReg, bytecode.m_thisValue, bytecode.m_arguments,
+            callLinkStatus, firstFreeReg, bytecode.m_thisValue,
             firstVarArgOffset, op,
-            InlineCallFrame::varargsKindFor(callMode))) {
+            InlineCallFrame::varargsKindFor(callMode),
+            [&](LoadVarargsData* data, Operand argCountTmp) {
+                Node* arguments = get(bytecode.m_arguments);
+                setDirect(argCountTmp, addToGraph(VarargsLength, OpInfo(data), arguments));
+                progressToNextCheckpoint();
+                addToGraph(LoadVarargs, OpInfo(data), getLocalOrTmp(argCountTmp), arguments);
+            })) {
             if (m_graph.compilation()) [[unlikely]]
                 m_graph.compilation()->noticeInlinedCall();
             return NonTerminal;
@@ -1862,6 +2005,63 @@ ByteCodeParser::Terminality ByteCodeParser::handleVarargsCall(const JSInstructio
     return NonTerminal;
 }
 
+ByteCodeParser::Terminality ByteCodeParser::handleCallVarargsWithSpread(const JSInstruction* pc)
+{
+    auto bytecode = pc->as<OpCallVarargsWithSpread>();
+
+    SpeculatedType prediction = getPrediction();
+    Node* callTarget = get(bytecode.m_callee);
+    Node* thisArg = get(bytecode.m_thisValue);
+
+    CallLinkStatus callLinkStatus = CallLinkStatus::computeFor(
+        m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
+        m_inlineStackTop->m_baselineMap, m_icContextStack);
+    refineStatically(callLinkStatus, callTarget);
+
+    const BitVector& bitVector = m_inlineStackTop->m_profiledBlock->unlinkedCodeBlock()->bitVector(bytecode.m_bitVector);
+    int startOperand = bytecode.m_argv.offset();
+    int numOperands = bytecode.m_argc;
+    // The interleaved arguments occupy a descending range of registers starting at m_argv.
+    auto addOperandsAsVarArgChildren = [&] {
+        for (int operandIdx = startOperand; operandIdx > startOperand - numOperands; --operandIdx)
+            addVarArgChild(get(VirtualRegister(operandIdx)));
+    };
+
+    if (callLinkStatus.canOptimize()) {
+        addToGraph(FilterCallLinkStatus, OpInfo(m_graph.m_plan.recordedStatuses().addCallLinkStatus(currentCodeOrigin(), callLinkStatus)), callTarget);
+
+        auto emitLoadArguments = [&](LoadVarargsData* data, Operand argCountTmp) {
+            data->bitVector = m_graph.m_bitVectors.add(bitVector);
+            addOperandsAsVarArgChildren();
+            setDirect(argCountTmp, addToGraph(Node::VarArg, VarargsLengthWithSpread, OpInfo(data)));
+            progressToNextCheckpoint();
+
+            addVarArgChild(getLocalOrTmp(argCountTmp));
+            addOperandsAsVarArgChildren();
+            addToGraph(Node::VarArg, LoadVarargsWithSpread, OpInfo(data));
+        };
+
+        if (handleVarargsInlining(callTarget, bytecode.m_dst, callLinkStatus, bytecode.m_firstFree.offset(), bytecode.m_thisValue, 0 /* argumentsOffset */, CallVarargs, InlineCallFrame::varargsKindFor(CallMode::Regular), emitLoadArguments)) {
+            if (m_graph.compilation()) [[unlikely]]
+                m_graph.compilation()->noticeInlinedCall();
+            return NonTerminal;
+        }
+    }
+
+    addVarArgChild(Edge(callTarget));
+    addVarArgChild(Edge(thisArg));
+    addOperandsAsVarArgChildren();
+
+    CallVarargsData* data = m_graph.m_callVarargsData.add();
+    data->firstVarArgOffset = 0;
+    data->bitVector = m_graph.m_bitVectors.add(bitVector);
+
+    Node* call = addToGraph(Node::VarArg, CallVarargsWithSpread, OpInfo(data), OpInfo(prediction));
+    if (bytecode.m_dst.isValid())
+        set(bytecode.m_dst, call);
+    return NonTerminal;
+}
+
 void ByteCodeParser::emitFunctionChecks(CallVariant callee, Node* callTarget, VirtualRegister thisArgumentReg)
 {
     Node* thisArgument;
@@ -1870,18 +2070,21 @@ void ByteCodeParser::emitFunctionChecks(CallVariant callee, Node* callTarget, Vi
     else
         thisArgument = nullptr;
 
-    JSCell* calleeCell;
-    Node* callTargetForCheck;
     if (callee.isClosureCall()) {
-        calleeCell = callee.executable();
-        callTargetForCheck = addToGraph(GetExecutable, callTarget);
+        JSCell* calleeCell = callee.executable();
+        ASSERT(calleeCell);
+        bool matchesKnownExecutable = false;
+        if (callTarget->isFunctionAllocation())
+            matchesKnownExecutable = callTarget->castOperand<FunctionExecutable*>() == calleeCell;
+        else if (auto* function = callTarget->dynamicCastConstant<JSFunction*>())
+            matchesKnownExecutable = function->executable() == calleeCell;
+        if (!matchesKnownExecutable)
+            addCheckIsConstant(calleeCell, addToGraph(GetExecutable, callTarget));
     } else {
-        calleeCell = callee.nonExecutableCallee();
-        callTargetForCheck = callTarget;
+        JSCell* calleeCell = callee.nonExecutableCallee();
+        ASSERT(calleeCell);
+        addCheckIsConstant(calleeCell, callTarget);
     }
-    
-    ASSERT(calleeCell);
-    addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(calleeCell)), callTargetForCheck);
     if (thisArgument)
         addToGraph(Phantom, thisArgument);
 }
@@ -2431,10 +2634,11 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
     return CallOptimizationResult::Inlined;
 }
 
+template<typename EmitLoadArgumentsFunctor>
 bool ByteCodeParser::handleVarargsInlining(Node* callTargetNode, Operand result,
     const CallLinkStatus& callLinkStatus, int firstFreeReg, VirtualRegister thisArgument,
-    VirtualRegister argumentsArgument, unsigned argumentsOffset,
-    NodeType callOp, InlineCallFrame::Kind kind)
+    unsigned argumentsOffset,
+    NodeType callOp, InlineCallFrame::Kind kind, const EmitLoadArgumentsFunctor& emitLoadArguments)
 {
     VERBOSE_LOG("Handling inlining (Varargs)...\nStack: ", currentCodeOrigin(), "\n");
 
@@ -2518,12 +2722,8 @@ bool ByteCodeParser::handleVarargsInlining(Node* callTargetNode, Operand result,
                 argumentCount = addToGraph(JSConstant, OpInfo(m_graph.freeze(jsNumber(inlineCallFrame()->argumentCountIncludingThis))));
             addToGraph(ForwardVarargs, OpInfo(data), argumentCount);
         } else {
-            Node* arguments = get(argumentsArgument);
             auto argCountTmp = m_inlineStackTop->remapOperand(Operand::tmp(OpCallVarargs::argCountIncludingThis));
-            setDirect(argCountTmp, addToGraph(VarargsLength, OpInfo(data), arguments));
-            progressToNextCheckpoint();
-
-            addToGraph(LoadVarargs, OpInfo(data), getLocalOrTmp(argCountTmp), arguments);
+            emitLoadArguments(data, argCountTmp);
         }
         
         // LoadVarargs may OSR exit. Hence, we need to keep alive callTargetNode, thisArgument
@@ -2952,8 +3152,12 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
     UNUSED_PARAM(specializationKind);
 
     if (!isOpcodeShape<OpCallShape>(m_currentInstruction)) {
-        VERBOSE_LOG("    Failing because instruction is not OpCallShape.\n");
-        return CallOptimizationResult::DidNothing;
+        // BoundFunctionCallIntrinsic does not consult m_currentInstruction and forwards kind to the target.
+        // Thus, it is fine not having OpCallShape.
+        if (!(intrinsic == BoundFunctionCallIntrinsic && (kind == InlineCallFrame::GetterCall || kind == InlineCallFrame::SetterCall))) {
+            VERBOSE_LOG("    Failing because instruction is not OpCallShape.\n");
+            return CallOptimizationResult::DidNothing;
+        }
     }
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.
@@ -3004,6 +3208,16 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, Overflow))
                 node->mergeFlags(NodeMayOverflowInt32InDFG);
             setResult(node);
+            return CallOptimizationResult::Inlined;
+        }
+
+        case SignIntrinsic: {
+            insertChecks();
+            if (argumentCountIncludingThis == 1) {
+                setResult(addToGraph(JSConstant, OpInfo(m_constantNaN)));
+                return CallOptimizationResult::Inlined;
+            }
+            setResult(addToGraph(ArithSign, get(virtualRegisterForArgumentIncludingThis(1, registerOffset))));
             return CallOptimizationResult::Inlined;
         }
 
@@ -3094,7 +3308,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case TypedArrayKeysIntrinsic:
         case TypedArrayValuesIntrinsic: {
             if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType)
-                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
+                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnexpectedResizableArrayBufferView))
                 return CallOptimizationResult::DidNothing;
 
             ArrayMode mode = getArrayMode(Array::Read);
@@ -3139,7 +3354,6 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType)
                 || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
-                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, Uncountable)
                 || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, OutOfBounds)
                 || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnexpectedResizableArrayBufferView))
                 return CallOptimizationResult::DidNothing;
@@ -3557,9 +3771,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             insertChecks();
 
-            FrozenValue* arrayConstructor = m_graph.freeze(globalObject->arrayConstructor());
             Node* thisValue = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
-            addToGraph(CheckIsConstant, OpInfo(arrayConstructor), Edge(thisValue, CellUse));
+            addCheckIsConstant(globalObject->arrayConstructor(), Edge(thisValue, CellUse));
 
             for (int i = 1; i < argumentCountIncludingThis; ++i)
                 addVarArgChild(get(virtualRegisterForArgumentIncludingThis(i, registerOffset)));
@@ -3972,14 +4185,34 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             return CallOptimizationResult::Inlined;
         }
         case FromCharCodeIntrinsic: {
-            if (argumentCountIncludingThis != 2)
+            if (argumentCountIncludingThis < 2 || argumentCountIncludingThis > 5)
+                return CallOptimizationResult::DidNothing;
+
+            if (argumentCountIncludingThis == 2) {
+                insertChecks();
+                VirtualRegister indexOperand = virtualRegisterForArgumentIncludingThis(1, registerOffset);
+                setResult(addToGraph(StringFromCharCode, get(indexOperand)));
+                return CallOptimizationResult::Inlined;
+            }
+
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
-            VirtualRegister indexOperand = virtualRegisterForArgumentIncludingThis(1, registerOffset);
-            Node* charCode = addToGraph(StringFromCharCode, get(indexOperand));
+            Node* operands[AdjacencyList::Size] = { };
+            unsigned indexInOperands = 0;
+            for (int i = 1; i < argumentCountIncludingThis; ++i) {
+                if (indexInOperands == AdjacencyList::Size) {
+                    operands[0] = addToGraph(MakeRope, operands[0], operands[1], operands[2]);
+                    operands[1] = nullptr;
+                    operands[2] = nullptr;
+                    indexInOperands = 1;
+                }
+                Node* code = get(virtualRegisterForArgumentIncludingThis(i, registerOffset));
+                operands[indexInOperands++] = addToGraph(StringFromCharCode, Edge(code, Int32Use));
+            }
 
-            setResult(charCode);
+            setResult(addToGraph(MakeRope, operands[0], operands[1], operands[2]));
 
             return CallOptimizationResult::Inlined;
         }
@@ -4091,7 +4324,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             };
 
             // Check that RegExp.exec is still the primordial RegExp.prototype.exec
-            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), m_vm->propertyNames->exec.impl()))
+            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), Identifiers::execAtom().impl()))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
@@ -4145,7 +4378,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             };
 
             // Check that RegExp.exec is still the primordial RegExp.prototype.exec
-            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), m_vm->propertyNames->exec.impl()))
+            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), Identifiers::execAtom().impl()))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
@@ -4199,7 +4432,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             };
 
             // Check that RegExp.exec is still the primordial RegExp.prototype.exec
-            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), m_vm->propertyNames->exec.impl()))
+            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), Identifiers::execAtom().impl()))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
@@ -4257,7 +4490,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             };
 
             // Check that RegExp.exec is still the primordial RegExp.prototype.exec
-            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), m_vm->propertyNames->exec.impl()))
+            if (!isRegExpPropertySame(globalObject->regExpProtoExecFunction(), Identifiers::execAtom().impl()))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
@@ -4330,7 +4563,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             // we exit from DFG / FTL. Plus, we keep ordering of these two ToObject because clobberizing rule says clobberTop. So,
             // we can say exitOK for each ToObject.
             unsigned errorStringIndex = UINT32_MAX;
-            Node* target = addToGraph(ToObject, OpInfo(errorStringIndex), OpInfo(SpecNone), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
+            Node* target = addToGraph(ToObject, OpInfo(errorStringIndex), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
             emitExitOK();
             addToGraph(ObjectAssign, Edge(target, KnownCellUse), Edge(get(virtualRegisterForArgumentIncludingThis(2, registerOffset))));
             setResult(target);
@@ -4798,8 +5031,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             Node* done = addToGraph(CompareStrictEq, Edge(nextPosition, Int32Use), Edge(doneIndex, Int32Use));
 
             Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
-            handlePutByOffset(resultObject, m_graph.identifiers().ensure(m_vm->propertyNames->value.impl()), iteratorResultObjectValuePropertyOffset, value);
-            handlePutByOffset(resultObject, m_graph.identifiers().ensure(m_vm->propertyNames->done.impl()), iteratorResultObjectDonePropertyOffset, done);
+            handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, value);
+            handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, done);
 
             // Advance the iterator only after all nodes that can OSR exit, so that an exit cannot
             // observe the updated index and run next() again with the advanced position.
@@ -5051,8 +5284,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                     addToGraph(Phantom, get(virtualRegisterForArgumentIncludingThis(i, registerOffset)));
 
                 Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
-                handlePutByOffset(resultObject, m_graph.identifiers().ensure(m_vm->propertyNames->value.impl()), iteratorResultObjectValuePropertyOffset, finalValue);
-                handlePutByOffset(resultObject, m_graph.identifiers().ensure(m_vm->propertyNames->done.impl()), iteratorResultObjectDonePropertyOffset, finalDone);
+                handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, finalValue);
+                handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, finalDone);
 
                 Node* iteratorInBlock = get(iteratorOperand);
                 addToGraph(PutInternalField, OpInfo(storageFieldIndex), iteratorInBlock, committedStorage);
@@ -5680,10 +5913,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
-            auto* frozenFunction = m_graph.freeze(function);
-            addToGraph(CheckIsConstant, OpInfo(frozenFunction), Edge(callee, CellUse));
+            addCheckIsConstant(function, Edge(callee, CellUse));
             RELEASE_ASSERT(!didSetResult);
-            addCall(resultOperand, callOp, OpInfo(), jsConstant(frozenFunction), argumentCountIncludingThis, registerOffset, prediction);
+            addCall(resultOperand, callOp, OpInfo(), weakJSConstant(function), argumentCountIncludingThis, registerOffset, prediction);
             didSetResult = true;
             return CallOptimizationResult::Inlined;
         }
@@ -5698,8 +5930,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
 
             insertChecks(true);
-            auto* frozenFunction = m_graph.freeze(function);
-            addToGraph(CheckIsConstant, OpInfo(frozenFunction), Edge(callee, CellUse));
+            addCheckIsConstant(function, Edge(callee, CellUse));
 
             // Make a call. We don't try to get fancy with using the smallest operand number because
             // the stack layout phase should compress the stack anyway.
@@ -6009,7 +6240,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return currentProperty == primordialProperty;
             };
 
-            if (!isPromisePropertySame(globalObject->promiseProtoThenFunction(), m_vm->propertyNames->then.impl()))
+            if (!isPromisePropertySame(globalObject->promiseProtoThenFunction(), Identifiers::thenAtom().impl()))
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
@@ -6187,6 +6418,13 @@ bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType predic
         return true;
     }
 
+    case TypedArrayBufferIntrinsic: {
+        insertChecks();
+        addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), thisNode);
+        set(result, addToGraph(GetTypedArrayBuffer, Edge(thisNode, KnownCellUse)));
+        return true;
+    }
+
     case UnderscoreProtoIntrinsic: {
         insertChecks();
 
@@ -6291,7 +6529,7 @@ bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType predic
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static void LEGACY_NODELETE blessCallDOMGetter(Node* node)
+NODELETE static void blessCallDOMGetter(Node* node)
 {
     DOMJIT::CallDOMGetterSnippet* snippet = node->callDOMGetterData()->snippet;
     if (snippet && !snippet->effect.mustGenerate())
@@ -6351,7 +6589,7 @@ bool ByteCodeParser::handleModuleNamespaceLoad(VirtualRegister result, Speculate
 {
     if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue))
         return false;
-    addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(getById.moduleNamespaceObject())), Edge(base, CellUse));
+    addCheckIsConstant(getById.moduleNamespaceObject(), Edge(base, CellUse));
 
     addToGraph(FilterGetByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addGetByStatus(currentCodeOrigin(), getById)), base);
 
@@ -6598,6 +6836,7 @@ static bool constantFunctionSupportsCalleeFromAnyRealm(const ClassInfo* classInf
         || classInfo == SetConstructor::info()
         || classInfo == WeakMapConstructor::info()
         || classInfo == WeakSetConstructor::info()
+        || classInfo == ProxyConstructor::info()
         || classInfo == JSArrayBufferConstructor::info()
         || classInfo == JSSharedArrayBufferConstructor::info();
 }
@@ -6859,6 +7098,17 @@ bool ByteCodeParser::handleConstantFunction(
         }
     }
 
+    if (function->classInfo() == ProxyConstructor::info() && kind == CodeSpecializationKind::CodeForConstruct) {
+        auto* structure = function->realm()->proxyObjectStructureConcurrently();
+        if (structure && argumentCountIncludingThis >= 3 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)) {
+            insertChecks();
+            Node* target = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
+            Node* handler = get(virtualRegisterForArgumentIncludingThis(2, registerOffset));
+            set(result, addToGraph(NewProxyObject, OpInfo(m_graph.registerStructure(structure)), target, handler));
+            return true;
+        }
+    }
+
     if ((function->classInfo() == JSArrayBufferConstructor::info() || function->classInfo() == JSSharedArrayBufferConstructor::info()) && kind == CodeSpecializationKind::CodeForConstruct) {
         Node* newTargetNode = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
         // We cannot handle the case where new.target != callee (i.e. a construct from a super call) because we
@@ -6997,7 +7247,7 @@ bool ByteCodeParser::check(const ObjectPropertyCondition& condition)
     return true;
 }
 
-bool LEGACY_NODELETE ByteCodeParser::needsDynamicLookup(ResolveType type, OpcodeID opcode)
+NODELETE bool ByteCodeParser::needsDynamicLookup(ResolveType type, OpcodeID opcode)
 {
     ASSERT(opcode == op_resolve_scope || opcode == op_get_from_scope || opcode == op_put_to_scope);
 
@@ -7400,7 +7650,7 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
-        if (getByStatus.isMegamorphic() && canUseMegamorphicGetById(*m_vm, identifier.uid())) {
+        if (getByStatus.isMegamorphic() && canUseMegamorphicGetById(identifier.uid())) {
             set(destination, addToGraph(GetByIdMegamorphic, OpInfo(data), OpInfo(prediction), base));
             return;
         }
@@ -7527,8 +7777,9 @@ void ByteCodeParser::handleGetById(
 
     if (variant.intrinsic() != NoIntrinsic) {
         auto const addChecks = [&] {
-            Node* getter = getGetter();
-            addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(variant.intrinsicFunction())), getter);
+            if (JSValue getterValue = m_graph.tryGetConstantGetter(loadedValue); getterValue && getterValue == variant.intrinsicFunction())
+                return;
+            addCheckIsConstant(variant.intrinsicFunction(), getGetter());
         };
 
         if (handleIntrinsicGetter(destination, prediction, variant, base, unwrapped, addChecks)) {
@@ -7805,7 +8056,7 @@ void ByteCodeParser::handleInById(VirtualRegister destination, Node* base, Cache
             return;
     }
 
-    if (status.isMegamorphic() && canUseMegamorphicInById(*m_vm, identifier.uid())) {
+    if (status.isMegamorphic() && canUseMegamorphicInById(identifier.uid())) {
         set(destination, addToGraph(InByIdMegamorphic, OpInfo(identifier), base));
         return;
     }
@@ -7835,7 +8086,7 @@ void ByteCodeParser::emitPutById(
     if (isDirect)
         addToGraph(PutByIdDirect, OpInfo(identifier), OpInfo(ecmaMode), base, value);
     else
-        addToGraph((putByStatus.isMegamorphic() && canUseMegamorphicPutById(*m_vm, identifier.uid())) ? PutByIdMegamorphic : putByStatus.makesCalls() ? PutByIdFlush : PutById, OpInfo(identifier), OpInfo(ecmaMode), base, value);
+        addToGraph((putByStatus.isMegamorphic() && canUseMegamorphicPutById(identifier.uid())) ? PutByIdMegamorphic : putByStatus.makesCalls() ? PutByIdFlush : PutById, OpInfo(identifier), OpInfo(ecmaMode), base, value);
 }
 
 void ByteCodeParser::handlePutById(
@@ -8180,13 +8431,13 @@ void ByteCodeParser::handlePutPrivateNameById(
     } }
 }
 
-void LEGACY_NODELETE ByteCodeParser::prepareToParseBlock()
+NODELETE void ByteCodeParser::prepareToParseBlock()
 {
     clearCaches();
     ASSERT(m_setLocalQueue.isEmpty());
 }
 
-void LEGACY_NODELETE ByteCodeParser::clearCaches()
+NODELETE void ByteCodeParser::clearCaches()
 {
     m_constants.shrink(0);
 }
@@ -8211,7 +8462,7 @@ void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsig
     handleGetById(bytecode.m_dst, prediction, base, identifier, identifierNumber, getByStatus, type, nextOpcodeIndex());
 }
 
-static uint64_t LEGACY_NODELETE makeDynamicVarOpInfo(unsigned identifierNumber, unsigned getPutInfo)
+NODELETE static uint64_t makeDynamicVarOpInfo(unsigned identifierNumber, unsigned getPutInfo)
 {
     static_assert(sizeof(identifierNumber) == 4,
         "We cannot fit identifierNumber into the high bits of m_opInfo");
@@ -8277,7 +8528,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             variable->mergeStructureCheckHoistingFailed(
                 m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadCache));
             variable->mergeCheckArrayHoistingFailed(
-                m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType));
+                m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType)
+                || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnexpectedResizableArrayBufferView));
             
             Node* setArgument = addToGraph(SetArgumentDefinitely, OpInfo(variable));
             entrypointArguments[argument] = setArgument;
@@ -8395,8 +8647,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                     ASSERT(cachedFunction->inherits<JSFunction>());
 
-                    FrozenValue* frozen = m_graph.freeze(cachedFunction);
-                    addToGraph(CheckIsConstant, OpInfo(frozen), callee);
+                    addCheckIsConstant(cachedFunction, callee);
 
                     function = static_cast<JSFunction*>(cachedFunction);
                 }
@@ -8421,7 +8672,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                             if (structure->hasPolyProto()) {
                                 StorageAccessData* data = m_graph.m_storageAccessData.add();
                                 data->offset = knownPolyProtoOffset;
-                                data->identifierNumber = m_graph.identifiers().ensure(m_graph.m_vm.propertyNames->builtinNames().polyProtoName().impl());
+                                data->identifierNumber = m_graph.identifiers().ensure(Identifiers::polyProtoPrivateName().impl());
                                 ASSERT(isInlineOffset(knownPolyProtoOffset));
                                 addToGraph(PutByOffset, OpInfo(data), Edge(object, KnownStorageUse), Edge(object), Edge(weakJSConstant(prototype)));
                             }
@@ -8450,19 +8701,18 @@ void ByteCodeParser::parseBlock(unsigned limit)
             {
                 // Attempt to convert to NewPromise first in easy case.
                 JSPromiseConstructor* promiseConstructor = callee->dynamicCastConstant<JSPromiseConstructor*>();
-                if (promiseConstructor == globalObject->promiseConstructor()) {
+                if (!callee->isConstant()) {
                     JSCell* cachedFunction = bytecode.metadata(codeBlock).m_cachedCallee.unvalidatedGet();
                     if (cachedFunction
                         && cachedFunction != JSCell::seenMultipleCalleeObjects()
                         && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)
                         && cachedFunction == globalObject->promiseConstructor()) {
-                        FrozenValue* frozen = m_graph.freeze(cachedFunction);
-                        addToGraph(CheckIsConstant, OpInfo(frozen), callee);
+                        addCheckIsConstant(cachedFunction, callee);
 
                         promiseConstructor = uncheckedDowncast<JSPromiseConstructor>(cachedFunction);
                     }
                 }
-                if (promiseConstructor) {
+                if (promiseConstructor == globalObject->promiseConstructor()) {
                     addToGraph(Phantom, callee);
                     Node* promise = addToGraph(NewPromise, OpInfo(m_graph.registerStructure(globalObject->promiseStructure())));
                     set(VirtualRegister(bytecode.m_dst), promise);
@@ -8480,8 +8730,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                         && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                         ASSERT(cachedFunction->inherits<JSFunction>());
 
-                        FrozenValue* frozen = m_graph.freeze(cachedFunction);
-                        addToGraph(CheckIsConstant, OpInfo(frozen), callee);
+                        addCheckIsConstant(cachedFunction, callee);
 
                         function = static_cast<JSFunction*>(cachedFunction);
                     }
@@ -8540,17 +8789,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             NEXT_OPCODE(op_new_promise);
         }
 
-        case op_new_generator: {
-            auto bytecode = currentInstruction->as<OpNewGenerator>();
-            JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
-            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->generatorStructure()))));
-            NEXT_OPCODE(op_new_generator);
-        }
-
         case op_new_async_function_generator: {
             auto bytecode = currentInstruction->as<OpNewAsyncFunctionGenerator>();
             JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
-            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->asyncFunctionGeneratorStructure()))));
+            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->asyncFunctionGeneratorStructure())), OpInfo(bytecode.m_numberOfFrameSlots)));
             NEXT_OPCODE(op_new_async_function_generator);
         }
 
@@ -8884,7 +9126,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_check_tdz: {
             auto bytecode = currentInstruction->as<OpCheckTdz>();
-            addToGraph(CheckNotEmpty, get(bytecode.m_targetVirtualRegister));
+            Node* target = get(bytecode.m_targetVirtualRegister);
+            if (!target->isConstant() || !target->asJSValue())
+                addToGraph(CheckNotEmpty, target);
             NEXT_OPCODE(op_check_tdz);
         }
 
@@ -8901,24 +9145,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             // If a jtrue / jfalse on the result follows, each arm branches by itself instead of
             // joining at a boolean Phi, so an arm whose result is or folds to a constant keeps it.
-            const JSInstruction* fusedBranch = nullptr;
-            unsigned fusedTaken = 0;
-            unsigned fusedNotTaken = 0;
-            unsigned fusedFallThrough = 0;
-            BytecodeIndex branchIndex = nextOpcodeIndex();
-            if (branchIndex.offset() < limit) {
-                auto next = instructions.at(branchIndex);
-                fusedFallThrough = branchIndex.offset() + next->size();
-                if (next->is<OpJtrue>() && next->as<OpJtrue>().m_condition == bytecode.m_dst) {
-                    fusedBranch = next.ptr();
-                    fusedTaken = branchIndex.offset() + jumpTargetForInstruction<OpJtrue>(codeBlock, next);
-                    fusedNotTaken = fusedFallThrough;
-                } else if (next->is<OpJfalse>() && next->as<OpJfalse>().m_condition == bytecode.m_dst) {
-                    fusedBranch = next.ptr();
-                    fusedTaken = fusedFallThrough;
-                    fusedNotTaken = branchIndex.offset() + jumpTargetForInstruction<OpJfalse>(codeBlock, next);
-                }
-            }
+            auto fusedBranch = findFusedBranch(bytecode.m_dst, nextOpcodeIndex(), limit);
 
             BytecodeIndex startIndex = m_currentIndex;
             BytecodeIndex itermediateIndex = m_currentIndex;
@@ -8939,13 +9166,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     addToGraph(Jump, OpInfo(continuation));
                     return;
                 }
-                // The fused jump is never visited by the parse loop, so count it here.
-                if (m_graph.compilation()) [[unlikely]] {
-                    addToGraph(CountExecution, OpInfo(m_graph.compilation()->executionCounterFor(
-                        Profiler::OriginStack(*m_vm->m_perBytecodeProfiler, m_codeBlock, currentCodeOrigin()))));
-                }
-                addToGraph(Branch, OpInfo(branchData(fusedTaken, fusedNotTaken)), get(bytecode.m_dst));
-                m_inlineStackTop->m_unlinkedBlocks.append(m_currentBlock);
+                addFusedBranch(*fusedBranch, get(bytecode.m_dst));
             };
 
             // 1. Get hasInstance
@@ -8979,7 +9200,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     currentCodeOrigin());
 
                 SpeculatedType prediction = getPrediction();
-                auto* hasInstanceImpl = m_vm->propertyNames->hasInstanceSymbol.impl();
+                auto* hasInstanceImpl = Identifiers::hasInstanceSymbol().impl();
                 unsigned identifierNumber = m_graph.identifiers().ensure(hasInstanceImpl);
 
                 handleGetById(bytecode.m_hasInstanceOrPrototype, prediction, get(bytecode.m_constructor), CacheableIdentifier::createFromImmortalIdentifier(hasInstanceImpl), identifierNumber, getByStatus, AccessType::GetById, nextCheckpoint());
@@ -9043,7 +9264,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     currentCodeOrigin());
 
                 SpeculatedType prediction = getPrediction();
-                auto* prototypeImpl = m_vm->propertyNames->prototype.impl();
+                auto* prototypeImpl = Identifiers::prototypeAtom().impl();
                 unsigned identifierNumber = m_graph.identifiers().ensure(prototypeImpl);
 
                 handleGetById(bytecode.m_hasInstanceOrPrototype, prediction, get(bytecode.m_constructor), CacheableIdentifier::createFromImmortalIdentifier(prototypeImpl), identifierNumber, getByStatus, AccessType::GetById, nextCheckpoint());
@@ -9063,7 +9284,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // recompilation.
                     JSObject* commonPrototype = status.commonPrototype();
                     if (commonPrototype && Options::useAccessInlining()) {
-                        addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(commonPrototype)), prototype);
+                        addCheckIsConstant(commonPrototype, prototype);
 
                         bool allOK = true;
                         MatchStructureData* data = m_graph.m_matchStructureData.add();
@@ -9098,7 +9319,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             }
 
             if (fusedBranch) {
-                m_currentIndex = BytecodeIndex(fusedFallThrough);
+                m_currentIndex = BytecodeIndex(fusedBranch->fallThrough);
                 m_exitOK = false;
                 return;
             }
@@ -9371,16 +9592,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 // https://bugs.webkit.org/show_bug.cgi?id=204216
                 identifier = getByStatus.singleIdentifier();
                 if (identifier) {
-                    UniquedStringImpl* uid = identifier.uid();
                     identifierNumber = m_graph.identifiers().ensure(identifier.uid());
-                    if (identifier.isCell()) {
-                        FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                        if (identifier.isSymbolCell())
-                            addToGraph(CheckIsConstant, OpInfo(frozen), property);
-                        else
-                            addToGraph(CheckIdent, OpInfo(uid), property);
-                    } else
-                        addToGraph(CheckIdent, OpInfo(uid), property);
+                    addCheckIdentifier(identifier, property);
                     handleGetById(bytecode.m_dst, prediction, base, identifier, identifierNumber, getByStatus, AccessType::GetById, nextOpcodeIndex());
                     NEXT_OPCODE(op_get_by_val);
                 }
@@ -9465,8 +9678,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (CacheableIdentifier identifier = checkStatus.singleIdentifier()) {
                     m_graph.identifiers().ensure(identifier.uid());
                     ASSERT(identifier.isSymbol());
-                    FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                    addToGraph(CheckIsConstant, OpInfo(frozen), brand);
+                    addCheckIsConstantStrong(identifier.cell(), brand);
 
                     if (checkStatus.isSimple() && checkStatus.variants().size() && Options::useAccessInlining()) {
                         ASSERT(checkStatus.variants().size() == 1); // If we have single identifier, we should have only 1 variant.
@@ -9503,8 +9715,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
                 if (CacheableIdentifier identifier = setStatus.singleIdentifier()) {
                     ASSERT(identifier.isSymbol());
-                    FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                    addToGraph(CheckIsConstant, OpInfo(frozen), brand);
+                    addCheckIsConstantStrong(identifier.cell(), brand);
 
 
                     // FIXME: We should include a MultiSetPrivateBrand to handle polymorphic cases
@@ -9546,16 +9757,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                 if (CacheableIdentifier identifier = status.singleIdentifier()) {
-                    UniquedStringImpl* uid = identifier.uid();
-                    unsigned identifierNumber = m_graph.identifiers().ensure(uid);
-                    if (identifier.isCell()) {
-                        FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                        if (identifier.isSymbolCell())
-                            addToGraph(CheckIsConstant, OpInfo(frozen), property);
-                        else
-                            addToGraph(CheckIdent, OpInfo(uid), property);
-                    } else
-                        addToGraph(CheckIdent, OpInfo(uid), property);
+                    unsigned identifierNumber = m_graph.identifiers().ensure(identifier.uid());
+                    addCheckIdentifier(identifier, property);
 
                     handlePutPrivateNameById(base, identifier, identifierNumber, value, status, bytecode.m_putKind);
                     compiledAsPutPrivateNameById = true;
@@ -9566,15 +9769,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     if (auto* symbol = property->dynamicCastConstant<Symbol*>()) {
                         uid = &symbol->uid();
                         propertyCell = symbol;
-                        FrozenValue* frozen = m_graph.freezeStrong(symbol);
-                        addToGraph(CheckIsConstant, OpInfo(frozen), property);
+                        property->constant()->strengthenTo(StrongValue);
                     } else if (auto* string = property->dynamicCastConstant<JSString*>()) {
                         auto* impl = string->tryGetValueImpl();
                         if (impl && impl->isAtom() && !parseIndex(*const_cast<StringImpl*>(impl))) {
                             uid = std::bit_cast<UniquedStringImpl*>(impl);
                             propertyCell = string;
-                            m_graph.freezeStrong(string);
-                            addToGraph(CheckIdent, OpInfo(uid), property);
+                            property->constant()->strengthenTo(StrongValue);
                         }
                     }
 
@@ -9646,7 +9847,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             NEXT_OPCODE(op_get_by_id);
         }
         case op_get_length: {
-            unsigned identifierNumber = m_graph.identifiers().ensure(m_vm->propertyNames->length.impl());
+            unsigned identifierNumber = m_graph.identifiers().ensure(Identifiers::lengthAtom().impl());
             UniquedStringImpl* uid = m_graph.identifiers()[identifierNumber];
             auto identifier = CacheableIdentifier::createFromImmortalIdentifier(uid);
             parseGetById<OpGetLength>(currentInstruction, identifierNumber, identifier);
@@ -9664,7 +9865,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             GetByStatus getByStatus = GetByStatus::computeFor(m_inlineStackTop->m_profiledBlock, m_inlineStackTop->m_baselineMap, m_icContextStack, currentCodeOrigin());
 
             auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromIdentifierOwnedByCodeBlock(m_inlineStackTop->m_profiledBlock, uid), CacheType::GetByIdSelf });
-            set(bytecode.m_dst, addToGraph(getByStatus.isMegamorphic() && canUseMegamorphicGetById(*m_vm, uid) ? GetByIdWithThisMegamorphic : GetByIdWithThis, OpInfo(data), OpInfo(prediction), base, thisValue));
+            set(bytecode.m_dst, addToGraph(getByStatus.isMegamorphic() && canUseMegamorphicGetById(uid) ? GetByIdWithThisMegamorphic : GetByIdWithThis, OpInfo(data), OpInfo(prediction), base, thisValue));
 
             NEXT_OPCODE(op_get_by_id_with_this);
         }
@@ -9748,8 +9949,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (identifier) {
                     identifierNumber = m_graph.identifiers().ensure(identifier.uid());
                     ASSERT(identifier.isSymbolCell());
-                    FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                    addToGraph(CheckIsConstant, OpInfo(frozen), property);
+                    addCheckIsConstantStrong(identifier.cell(), property);
                     compileSingleIdentifier = true;
                 }
             }
@@ -9795,16 +9995,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     currentCodeOrigin());
 
                 if (CacheableIdentifier identifier = deleteByStatus.singleIdentifier()) {
-                    UniquedStringImpl* uid = identifier.uid();
                     unsigned identifierNumber = m_graph.identifiers().ensure(identifier.uid());
-                    if (identifier.isCell()) {
-                        FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                        if (identifier.isSymbolCell())
-                            addToGraph(CheckIsConstant, OpInfo(frozen), property);
-                        else
-                            addToGraph(CheckIdent, OpInfo(uid), property);
-                    } else
-                        addToGraph(CheckIdent, OpInfo(uid), property);
+                    addCheckIdentifier(identifier, property);
 
                     handleDeleteById(bytecode.m_dst, base, identifier, identifierNumber, deleteByStatus, bytecode.m_ecmaMode);
                     shouldCompileAsDeleteById = true;
@@ -10208,7 +10400,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             Vector<SpeculatedType> argumentPredictions(m_numArguments);
             Vector<SpeculatedType> localPredictions;
-            UncheckedKeyHashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> seenArguments;
+            HashSet<unsigned> seenArguments;
 
             {
                 buffer->forEach([&](ValueProfileAndVirtualRegister& profile) {
@@ -10279,7 +10471,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     variable->mergeStructureCheckHoistingFailed(
                         m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadCache));
                     variable->mergeCheckArrayHoistingFailed(
-                        m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadIndexingType));
+                        m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadIndexingType)
+                        || m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, UnexpectedResizableArrayBufferView));
 
                     Node* setArgument = addToGraph(SetArgumentDefinitely, OpInfo(variable));
                     setArgument->origin.forExit = CodeOrigin(exitBytecodeIndex, setArgument->origin.forExit.inlineCallFrame());
@@ -10323,17 +10516,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
         case op_super_construct: {
             auto bytecode = currentInstruction->as<OpSuperConstruct>();
             Node* callee = get(VirtualRegister(-bytecode.m_argv + CallFrameSlot::thisArgument));
-            JSCell* function = callee->dynamicCastConstant<JSFunction*>();
-            if (!function) {
+            if (!callee->dynamicCastConstant<JSFunction*>()) {
                 JSCell* cachedFunction = bytecode.metadata(codeBlock).m_cachedCallee.unvalidatedGet();
-                if (cachedFunction && cachedFunction != JSCell::seenMultipleCalleeObjects() && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
-                    FrozenValue* frozen = m_graph.freeze(cachedFunction);
-                    addToGraph(CheckIsConstant, OpInfo(frozen), callee);
-                    function = cachedFunction;
-                }
+                if (cachedFunction && cachedFunction != JSCell::seenMultipleCalleeObjects() && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue))
+                    addCheckIsConstant(cachedFunction, callee);
             }
 
-            handleCall<OpSuperConstruct>(currentInstruction, Construct, CallMode::Construct, nextOpcodeIndex(), weakJSConstant(function));
+            handleCall<OpSuperConstruct>(currentInstruction, Construct, CallMode::Construct, nextOpcodeIndex(), nullptr);
             ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleCall, which may have inlined the callee, trashed m_currentInstruction");
             NEXT_OPCODE(op_super_construct);
         }
@@ -10342,6 +10531,12 @@ void ByteCodeParser::parseBlock(unsigned limit)
             handleVarargsCall<OpCallVarargs>(currentInstruction, CallVarargs, CallMode::Regular);
             ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleVarargsCall, which may have inlined the callee, trashed m_currentInstruction");
             NEXT_OPCODE(op_call_varargs);
+        }
+
+        case op_call_varargs_with_spread: {
+            handleCallVarargsWithSpread(currentInstruction);
+            ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleCallVarargsWithSpread, which may have inlined the callee, trashed m_currentInstruction");
+            NEXT_OPCODE(op_call_varargs_with_spread);
         }
 
         case op_tail_call_varargs: {
@@ -10366,14 +10561,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
         case op_super_construct_varargs: {
             auto bytecode = currentInstruction->as<OpSuperConstructVarargs>();
             Node* callee = get(bytecode.m_thisValue);
-            JSCell* function = callee->dynamicCastConstant<JSFunction*>();
-            if (!function) {
+            if (!callee->dynamicCastConstant<JSFunction*>()) {
                 JSCell* cachedFunction = bytecode.metadata(codeBlock).m_cachedCallee.unvalidatedGet();
-                if (cachedFunction && cachedFunction != JSCell::seenMultipleCalleeObjects() && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
-                    FrozenValue* frozen = m_graph.freeze(cachedFunction);
-                    addToGraph(CheckIsConstant, OpInfo(frozen), callee);
-                    function = cachedFunction;
-                }
+                if (cachedFunction && cachedFunction != JSCell::seenMultipleCalleeObjects() && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue))
+                    addCheckIsConstant(cachedFunction, callee);
             }
             handleVarargsCall<OpSuperConstructVarargs>(currentInstruction, ConstructVarargs, CallMode::Construct);
             ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleVarargsCall, which may have inlined the callee, trashed m_currentInstruction");
@@ -10398,7 +10589,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
         }
 
         case op_iterator_next: {
-            handleIteratorNext(currentInstruction, nextOpcodeIndex());
+            auto fusedBranch = findFusedBranch(currentInstruction->as<OpIteratorNext>().m_done, nextOpcodeIndex(), limit);
+            handleIteratorNext(currentInstruction, nextOpcodeIndex(), fusedBranch);
+            if (fusedBranch) {
+                m_currentIndex = BytecodeIndex(fusedBranch->fallThrough);
+                m_exitOK = false;
+                return;
+            }
             NEXT_OPCODE(op_iterator_next);
         }
 
@@ -10458,10 +10655,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_jneq_ptr: {
             auto bytecode = currentInstruction->as<OpJneqPtr>();
-            FrozenValue* frozenPointer = m_graph.freezeStrong(m_inlineStackTop->m_codeBlock->getConstant(bytecode.m_specialPointer));
+            JSValue constant = m_inlineStackTop->m_codeBlock->getConstant(bytecode.m_specialPointer);
             unsigned relativeOffset = jumpTarget(bytecode.m_targetLabel);
             Node* child = get(bytecode.m_value);
             if (bytecode.metadata(codeBlock).m_hasJumped) {
+                FrozenValue* frozenPointer = m_graph.freezeStrong(constant);
                 Node* condition = addToGraph(CompareEqPtr, OpInfo(frozenPointer), child);
                 addToGraph(Branch, OpInfo(branchData(m_currentIndex.offset() + currentInstruction->size(), m_currentIndex.offset() + relativeOffset)), condition);
                 LAST_OPCODE(op_jneq_ptr);
@@ -10480,7 +10678,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // The addPhantomLocalDirect part of flushForTerminal happens to be exactly what we want so let's just call that.
             flushForTerminalImpl(CodeOrigin(BytecodeIndex(m_currentIndex.offset() + relativeOffset), inlineCallFrame()), addFlushDirect, addPhantomLocalDirect);
 
-            addToGraph(CheckIsConstant, OpInfo(frozenPointer), child);
+            addCheckIsConstantStrong(constant, child);
             NEXT_OPCODE(op_jneq_ptr);
         }
 
@@ -10755,15 +10953,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 }
 
                 SpeculatedType prediction = SpecNone;
-                if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
-                    // ResolvedClosureVar is not used normally. It is very special internal ResolveType, mainly used for generators and private fields.
-                    // In these variables, it can happen that we use JSEmpty as a result of op_get_from_scope (which becomes a TDZ error in normal ClosureVar).
-                    // And this JSEmpty is still legit. The problem is that ValueProfile never tells about JSEmpty since it sees no value is stored when JSEmpty
-                    // is stored. We workaround this very special internal use case by explicitly setting SpecEmpty when ValueProfile tells this is SpecNone.
-                    prediction = getPredictionWithoutOSRExit();
-                    if (prediction == SpecNone)
-                        prediction = SpecEmpty;
-                } else
+                if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar)
+                    prediction = resolvedClosureVarPrediction(getPredictionWithoutOSRExit());
+                else
                     prediction = getPrediction();
                 set(bytecode.m_dst, addToGraph(GetClosureVar, OpInfo(operand), OpInfo(prediction), scopeNode));
                 break;
@@ -10939,6 +11131,37 @@ void ByteCodeParser::parseBlock(unsigned limit)
             Node* lexicalEnvironment = addToGraph(CreateActivation, OpInfo(symbolTable), OpInfo(initialValue), scope);
             set(bytecode.m_dst, lexicalEnvironment);
             NEXT_OPCODE(op_create_lexical_environment);
+        }
+
+        case op_save_generator_locals: {
+            auto bytecode = currentInstruction->as<OpSaveGeneratorLocals>();
+            Node* frameNode = get(bytecode.m_frame);
+            NodeType putOp = codeBlock->codeType() == ModuleCode ? PutClosureVar : PutInternalField;
+            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
+                addToGraph(putOp, OpInfo(slot), frameNode, get(local));
+                emitExitOK();
+            });
+            forEachClearedGeneratorSlot(codeBlock, bytecode, [&](unsigned slot) {
+                addToGraph(putOp, OpInfo(slot), frameNode, jsConstant(jsUndefined()));
+                emitExitOK();
+            });
+            addToGraph(Phantom, frameNode);
+            NEXT_OPCODE(op_save_generator_locals);
+        }
+
+        case op_restore_generator_locals: {
+            auto bytecode = currentInstruction->as<OpRestoreGeneratorLocals>();
+            Node* frameNode = get(bytecode.m_frame);
+            addToGraph(Phantom, frameNode);
+            NodeType getOp = codeBlock->codeType() == ModuleCode ? GetClosureVar : GetInternalField;
+            unsigned valueProfile = bytecode.m_valueProfile;
+            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
+                SpeculatedType prediction = m_inlineStackTop->m_profiledBlock->valueProfileForOffset(valueProfile++).computeUpdatedPrediction();
+                prediction = resolvedClosureVarPrediction(fuzzPrediction(m_inlineStackTop->m_profiledBlock, currentCodeOrigin(), prediction));
+                set(local, addToGraph(getOp, OpInfo(slot), OpInfo(prediction), frameNode), ImmediateSetWithFlush);
+                emitExitOK();
+            });
+            NEXT_OPCODE(op_restore_generator_locals);
         }
 
         case op_push_with_scope: {
@@ -11130,16 +11353,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                 if (CacheableIdentifier identifier = status.singleIdentifier()) {
-                    UniquedStringImpl* uid = identifier.uid();
-                    m_graph.identifiers().ensure(uid);
-                    if (identifier.isCell()) {
-                        FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                        if (identifier.isSymbolCell())
-                            addToGraph(CheckIsConstant, OpInfo(frozen), property);
-                        else
-                            addToGraph(CheckIdent, OpInfo(uid), property);
-                    } else
-                        addToGraph(CheckIdent, OpInfo(uid), property);
+                    m_graph.identifiers().ensure(identifier.uid());
+                    addCheckIdentifier(identifier, property);
 
                     handleInById(bytecode.m_dst, base, identifier, status, nextOpcodeIndex());
                     compiledAsInById = true;
@@ -11176,7 +11391,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             Node* property = get(bytecode.m_property);
             bool compiledAsMatchStructure = false;
 
-            if (!m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIdent)
+            if (!m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadCache)
+                && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIdent)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
 
@@ -11187,8 +11403,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (CacheableIdentifier identifier = status.singleIdentifier()) {
                     m_graph.identifiers().ensure(identifier.uid());
                     ASSERT(identifier.isSymbolCell());
-                    FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                    addToGraph(CheckIsConstant, OpInfo(frozen), property);
+                    addCheckIsConstantStrong(identifier.cell(), property);
                     compiledAsMatchStructure = handleInByAsMatchStructure(bytecode.m_dst, base, status);
                 }
             }
@@ -11215,8 +11430,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (CacheableIdentifier identifier = status.singleIdentifier()) {
                     m_graph.identifiers().ensure(identifier.uid());
                     ASSERT(identifier.isSymbolCell());
-                    FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                    addToGraph(CheckIsConstant, OpInfo(frozen), brand);
+                    addCheckIsConstantStrong(identifier.cell(), brand);
                     compiledAsMatchStructure = handleInByAsMatchStructure(bytecode.m_dst, base, status);
                 }
             }
@@ -11320,7 +11534,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             }
 
             // FIXME: Checking for a BadConstantValue causes us to always use the Generic variant if we switched from IndexedMode -> IndexedMode + OwnStructureMode even though that might be fine.
-            if (!seenModes.containsAny({ JSPropertyNameEnumerator::GenericMode, JSPropertyNameEnumerator::HasSeenOwnStructureModeStructureMismatch })
+            if (seenModes.contains(JSPropertyNameEnumerator::IndexedMode)
+                && !seenModes.containsAny({ JSPropertyNameEnumerator::GenericMode, JSPropertyNameEnumerator::HasSeenOwnStructureModeStructureMismatch })
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                 Node* modeTest = addToGraph(SameValue, mode, jsConstant(jsNumber(static_cast<uint8_t>(JSPropertyNameEnumerator::GenericMode))));
                 addToGraph(CheckIsConstant, OpInfo(m_graph.freezeStrong(jsBoolean(false))), modeTest);
@@ -11454,7 +11669,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 }
             }
 
-            if (!seenModes.containsAny({ JSPropertyNameEnumerator::GenericMode, JSPropertyNameEnumerator::HasSeenOwnStructureModeStructureMismatch })
+            if (seenModes.contains(JSPropertyNameEnumerator::IndexedMode)
+                && !seenModes.containsAny({ JSPropertyNameEnumerator::GenericMode, JSPropertyNameEnumerator::HasSeenOwnStructureModeStructureMismatch })
                 && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
                 Node* modeTest = addToGraph(SameValue, mode, jsConstant(jsNumber(static_cast<uint8_t>(JSPropertyNameEnumerator::GenericMode))));
                 addToGraph(CheckIsConstant, OpInfo(m_graph.freezeStrong(jsBoolean(false))), modeTest);
@@ -11812,16 +12028,8 @@ void ByteCodeParser::handlePutByVal(Bytecode bytecode, BytecodeIndex osrExitInde
         && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType)
         && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
         if (CacheableIdentifier identifier = status.singleIdentifier()) {
-            UniquedStringImpl* uid = identifier.uid();
-            unsigned identifierNumber = m_graph.identifiers().ensure(uid);
-            if (identifier.isCell()) {
-                FrozenValue* frozen = m_graph.freezeStrong(identifier.cell());
-                if (identifier.isSymbolCell())
-                    addToGraph(CheckIsConstant, OpInfo(frozen), property);
-                else
-                    addToGraph(CheckIdent, OpInfo(uid), property);
-            } else
-                addToGraph(CheckIdent, OpInfo(uid), property);
+            unsigned identifierNumber = m_graph.identifiers().ensure(identifier.uid());
+            addCheckIdentifier(identifier, property);
 
             handlePutById(base, identifier, identifierNumber, value, status, isDirect, osrExitIndex, bytecode.m_ecmaMode);
             return;
@@ -11834,15 +12042,13 @@ void ByteCodeParser::handlePutByVal(Bytecode bytecode, BytecodeIndex osrExitInde
             if (auto* symbol = property->dynamicCastConstant<Symbol*>()) {
                 uid = &symbol->uid();
                 propertyCell = symbol;
-                FrozenValue* frozen = m_graph.freezeStrong(symbol);
-                addToGraph(CheckIsConstant, OpInfo(frozen), property);
+                property->constant()->strengthenTo(StrongValue);
             } else if (auto* string = property->dynamicCastConstant<JSString*>()) {
                 auto* impl = string->tryGetValueImpl();
                 if (impl && impl->isAtom() && !parseIndex(*const_cast<StringImpl*>(impl))) {
                     uid = std::bit_cast<UniquedStringImpl*>(impl);
                     propertyCell = string;
-                    m_graph.freezeStrong(string);
-                    addToGraph(CheckIdent, OpInfo(uid), property);
+                    property->constant()->strengthenTo(StrongValue);
                 }
             }
 
@@ -11907,13 +12113,28 @@ void ByteCodeParser::handleNewFunc(NodeType op, Bytecode bytecode)
     addToGraph(Phantom, scope);
 }
 
+JSFunction* ByteCodeParser::tryGetCachedGeneratorBody(NodeType op, FunctionExecutable* executable, Node* scope)
+{
+    if (op != NewFunction || !isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()))
+        return nullptr;
+    JSFunction* wrapper = get(VirtualRegister(CallFrameSlot::callee))->dynamicCastConstant<JSFunction*>();
+    if (!wrapper)
+        return nullptr;
+    JSScope* scopeConstant = scope->dynamicCastConstant<JSScope*>();
+    if (!scopeConstant)
+        return nullptr;
+    return wrapper->cachedGeneratorBody(executable, scopeConstant);
+}
+
 template <typename Bytecode>
 void ByteCodeParser::handleNewFuncExp(NodeType op, Bytecode bytecode)
 {
     FunctionExecutable* expr = m_inlineStackTop->m_profiledBlock->functionExpr(bytecode.m_functionDecl);
-    FrozenValue* frozen = m_graph.freezeStrong(expr);
     Node* scope = get(bytecode.m_scope);
-    set(bytecode.m_dst, addToGraph(op, OpInfo(frozen), scope));
+    if (JSFunction* body = tryGetCachedGeneratorBody(op, expr, scope))
+        set(bytecode.m_dst, weakJSConstant(body));
+    else
+        set(bytecode.m_dst, addToGraph(op, OpInfo(m_graph.freezeStrong(expr)), scope));
     // Ideally we wouldn't have to do this Phantom. But:
     //
     // For the constant case: we must do it because otherwise we would have no way of knowing
@@ -11939,8 +12160,7 @@ void ByteCodeParser::handleCreateInternalFieldObject(const ClassInfo* classInfo,
             && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
             ASSERT(cachedFunction->inherits<JSFunction>());
 
-            FrozenValue* frozen = m_graph.freeze(cachedFunction);
-            addToGraph(CheckIsConstant, OpInfo(frozen), callee);
+            addCheckIsConstant(cachedFunction, callee);
 
             function = static_cast<JSFunction*>(cachedFunction);
         }
@@ -11958,7 +12178,7 @@ void ByteCodeParser::handleCreateInternalFieldObject(const ClassInfo* classInfo,
                     m_graph.freeze(globalObject);
                     m_graph.watchpoints().addLazily(globalObject->structureCacheClearedWatchpointSet());
 
-                    set(VirtualRegister(bytecode.m_dst), addToGraph(newOp, OpInfo(m_graph.registerStructure(structure))));
+                    set(VirtualRegister(bytecode.m_dst), addToGraph(newOp, OpInfo(m_graph.registerStructure(structure)), OpInfo(bytecode.m_numberOfFrameSlots)));
                     // The callee is still live up to this point.
                     addToGraph(Phantom, callee);
                     return;
@@ -11967,7 +12187,40 @@ void ByteCodeParser::handleCreateInternalFieldObject(const ClassInfo* classInfo,
         }
     }
 
-    set(VirtualRegister(bytecode.m_dst), addToGraph(createOp, callee));
+    set(VirtualRegister(bytecode.m_dst), addToGraph(createOp, OpInfo(bytecode.m_numberOfFrameSlots), callee));
+}
+
+// Answers whether the iterator of the current iterator_open is saved to the generator frame, following
+// bytecode order rather than control flow.
+// Heuristic only, if this is wrong it's only a performance problem not correctness.
+bool ByteCodeParser::isIteratorSavedAcrossSuspensions()
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_codeBlock;
+    if (!isGeneratorOrAsyncFunctionBodyParseMode(codeBlock->unlinkedCodeBlock()->parseMode()))
+        return false;
+
+    auto& saved = m_inlineStackTop->m_iteratorOpensSavedAcrossSuspensions;
+    if (!saved) {
+        saved.emplace();
+        // A later loop may reuse a register for its own iterator, so a save belongs to the latest iterator_open of that register.
+        HashMap<VirtualRegister, unsigned> latestIteratorOpen;
+        auto& instructions = codeBlock->instructions();
+        for (auto offset = 0u; offset < instructions.size(); offset = instructions.at(offset).next().offset()) {
+            auto instruction = instructions.at(offset);
+            if (instruction->is<OpIteratorOpen>())
+                latestIteratorOpen.set(instruction->as<OpIteratorOpen>().m_iterator, offset);
+            else if (instruction->is<OpAsyncIteratorOpen>())
+                latestIteratorOpen.remove(instruction->as<OpAsyncIteratorOpen>().m_iterator);
+            else if (instruction->is<OpSaveGeneratorLocals>()) {
+                forEachLiveGeneratorLocal(codeBlock, instruction->as<OpSaveGeneratorLocals>(), [&](VirtualRegister local, unsigned) {
+                    auto iterator = latestIteratorOpen.find(local);
+                    if (iterator != latestIteratorOpen.end())
+                        saved->set(iterator->value);
+                });
+            }
+        }
+    }
+    return saved->get(m_currentIndex.offset());
 }
 
 void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction, BytecodeIndex osrExitIndex)
@@ -12022,20 +12275,20 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         // First set up the watchpoint conditions we need for correctness.
         m_graph.watchpoints().addLazily(globalObject->arrayIteratorProtocolWatchpointSet());
 
-        ASSERT_WITH_MESSAGE(globalObject->arrayProtoValuesFunctionConcurrently(), "The only way we could have seen FastArray is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
-        FrozenValue* frozenSymbolIteratorFunction = m_graph.freeze(globalObject->arrayProtoValuesFunctionConcurrently());
+        JSFunction* symbolIteratorFunction = globalObject->arrayProtoValuesFunctionConcurrently();
+        ASSERT_WITH_MESSAGE(symbolIteratorFunction, "The only way we could have seen FastArray is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
-            addToGraph(CheckIsConstant, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(symbolIteratorFunction, get(bytecode.m_symbolIterator));
             addToGraph(Check, Edge(get(bytecode.m_iterable), ArrayUse));
         } else {
             BasicBlock* fastArrayBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(symbolIteratorFunction)), get(bytecode.m_symbolIterator));
             Node* isArray = addToGraph(IsCellWithType, OpInfo(JSTypeRange { ArrayType, ArrayType }), get(bytecode.m_iterable));
 
             BranchData* branchData = m_graph.m_branchData.add();
@@ -12071,19 +12324,18 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
     auto emitFastArrayIteratorOpen = [&](IterationKind kind, JSSentinel* sentinelCell) {
         m_graph.watchpoints().addLazily(globalObject->arrayIteratorProtocolWatchpointSet());
 
-        ASSERT(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenSymbolIteratorFunction = m_graph.freeze(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenKind = m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)));
+        JSFunction* symbolIteratorFunction = globalObject->iteratorProtoSymbolIteratorFunctionConcurrently();
+        ASSERT(symbolIteratorFunction);
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
             Node* iterable = get(bytecode.m_iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(symbolIteratorFunction, get(bytecode.m_symbolIterator));
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->arrayIteratorStructure())), iterable);
             Node* kindNode = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::Kind)), OpInfo(SpecInt32Only), iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenKind), kindNode);
+            addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)))), kindNode);
             // The sentinel cell is a contract that iteratedObject is a plain JSArray; verify it before
             // stamping the sentinel so iteratorNextTryFast can safely cast.
             Node* iteratedObject = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::IteratedObject)), OpInfo(SpecObject), iterable);
@@ -12094,7 +12346,7 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             BasicBlock* iteratedObjectCheckBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(symbolIteratorFunction)), get(bytecode.m_symbolIterator));
             // Unlike FastMap / FastSet, FastArrayValues / Keys / Entries reuses the
             // input iterator (m_iterator = m_iterable) instead of constructing a fresh one. The
             // iterator therefore carries the iterable's realm, so we need our realm's
@@ -12185,25 +12437,24 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
     auto emitFastMapIteratorReuseOpen = [&](IterationKind kind, JSSentinel* sentinelCell) {
         m_graph.watchpoints().addLazily(globalObject->mapIteratorProtocolWatchpointSet());
 
-        ASSERT(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenSymbolIteratorFunction = m_graph.freeze(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenKind = m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)));
+        JSFunction* symbolIteratorFunction = globalObject->iteratorProtoSymbolIteratorFunctionConcurrently();
+        ASSERT(symbolIteratorFunction);
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
             Node* iterable = get(bytecode.m_iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(symbolIteratorFunction, get(bytecode.m_symbolIterator));
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->mapIteratorStructure())), iterable);
             Node* kindNode = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSMapIterator::Field::Kind)), OpInfo(SpecInt32Only), iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenKind), kindNode);
+            addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)))), kindNode);
         } else {
             BasicBlock* fastBlock = allocateUntargetableBlock();
             BasicBlock* kindCheckBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(symbolIteratorFunction)), get(bytecode.m_symbolIterator));
             MatchStructureData* matchData = m_graph.m_matchStructureData.add();
             MatchStructureVariant matchVariant;
             matchVariant.structure = m_graph.registerStructure(globalObject->mapIteratorStructure());
@@ -12258,25 +12509,24 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
     auto emitFastSetIteratorReuseOpen = [&](IterationKind kind, JSSentinel* sentinelCell) {
         m_graph.watchpoints().addLazily(globalObject->setIteratorProtocolWatchpointSet());
 
-        ASSERT(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenSymbolIteratorFunction = m_graph.freeze(globalObject->iteratorProtoSymbolIteratorFunctionConcurrently());
-        FrozenValue* frozenKind = m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)));
+        JSFunction* symbolIteratorFunction = globalObject->iteratorProtoSymbolIteratorFunctionConcurrently();
+        ASSERT(symbolIteratorFunction);
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
             Node* iterable = get(bytecode.m_iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(symbolIteratorFunction, get(bytecode.m_symbolIterator));
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->setIteratorStructure())), iterable);
             Node* kindNode = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSSetIterator::Field::Kind)), OpInfo(SpecInt32Only), iterable);
-            addToGraph(CheckIsConstant, OpInfo(frozenKind), kindNode);
+            addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsNumber(static_cast<uint32_t>(kind)))), kindNode);
         } else {
             BasicBlock* fastBlock = allocateUntargetableBlock();
             BasicBlock* kindCheckBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(symbolIteratorFunction)), get(bytecode.m_symbolIterator));
             MatchStructureData* matchData = m_graph.m_matchStructureData.add();
             MatchStructureVariant matchVariant;
             matchVariant.structure = m_graph.registerStructure(globalObject->setIteratorStructure());
@@ -12328,24 +12578,60 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         generatedCase = true;
     };
 
+    // Only share the exhausted iterator when it is saved across suspensions; otherwise the merge
+    // prevents ObjectAllocationSinking from eliminating the fresh iterator.
+    auto emitStorageWithExhaustedIteratorShortcut = [&](JSCell* exhaustedIterator, UseKind useKind, JSSentinel* sentinelCell) -> std::pair<Node*, Node*> {
+        Node* iterated = get(bytecode.m_iterable);
+        Node* storage = addToGraph(MapStorage, Edge(iterated, useKind));
+        if (!bytecode.m_isImmediatelyStepped || m_graph.hasDebuggerEnabled() || !exhaustedIterator || !isIteratorSavedAcrossSuspensions())
+            return { iterated, storage };
+
+        BasicBlock* noStorageBlock = allocateUntargetableBlock();
+        BasicBlock* hasStorageBlock = allocateUntargetableBlock();
+        BranchData* branchData = m_graph.m_branchData.add();
+        branchData->taken = BranchTarget(noStorageBlock);
+        branchData->notTaken = BranchTarget(hasStorageBlock);
+        emitExitOK();
+        addToGraph(Branch, OpInfo(branchData), addToGraph(IsEmpty, storage));
+        flushForTerminal();
+
+        m_currentBlock = noStorageBlock;
+        clearCaches();
+        keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
+        set(bytecode.m_iterator, weakJSConstant(exhaustedIterator));
+        set(bytecode.m_next, jsConstant(sentinelCell));
+        m_currentIndex = osrExitIndex;
+        m_exitOK = true;
+        processSetLocalQueue();
+        addToGraph(Jump, OpInfo(continuation));
+        m_currentIndex = startIndex;
+
+        m_currentBlock = hasStorageBlock;
+        clearCaches();
+        keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
+        emitExitOK();
+        iterated = get(bytecode.m_iterable);
+        return { iterated, addToGraph(MapStorage, Edge(iterated, useKind)) };
+    };
+
     if (seenModes & IterationMode::FastMap) {
         auto& mapIteratorProtocolWatchpointSet = globalObject->mapIteratorProtocolWatchpointSet();
         m_graph.watchpoints().addLazily(mapIteratorProtocolWatchpointSet);
 
-        ASSERT_WITH_MESSAGE(globalObject->mapProtoEntriesFunctionConcurrently(), "The only way we could have seen FastMap is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
-        FrozenValue* frozenMapEntriesFunction = m_graph.freeze(globalObject->mapProtoEntriesFunctionConcurrently());
+        JSFunction* mapEntriesFunction = globalObject->mapProtoEntriesFunctionConcurrently();
+        ASSERT_WITH_MESSAGE(mapEntriesFunction, "The only way we could have seen FastMap is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
-            addToGraph(CheckIsConstant, OpInfo(frozenMapEntriesFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(mapEntriesFunction, get(bytecode.m_symbolIterator));
             addToGraph(Check, Edge(get(bytecode.m_iterable), MapObjectUse));
         } else {
             BasicBlock* fastMapBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenMapEntriesFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(mapEntriesFunction)), get(bytecode.m_symbolIterator));
             Node* isMap = addToGraph(IsCellWithType, OpInfo(JSTypeRange { JSMapType, JSMapType }), get(bytecode.m_iterable));
 
             BranchData* branchData = m_graph.m_branchData.add();
@@ -12364,10 +12650,9 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
+        auto [iterated, storage] = emitStorageWithExhaustedIteratorShortcut(globalObject->exhaustedMapIteratorConcurrently(), MapObjectUse, m_vm->fastMapEntriesSentinel());
         Node* kindNode = jsConstant(jsNumber(static_cast<uint32_t>(IterationKind::Entries)));
         Node* next = jsConstant(m_vm->fastMapEntriesSentinel());
-        Node* iterated = get(bytecode.m_iterable);
-        Node* storage = addToGraph(MapStorage, Edge(iterated, MapObjectUse));
         Node* iterator = addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->mapIteratorStructure())));
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSMapIterator::Field::IteratedObject)), iterator, iterated);
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSMapIterator::Field::Storage)), iterator, storage);
@@ -12404,20 +12689,20 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         auto& setIteratorProtocolWatchpointSet = globalObject->setIteratorProtocolWatchpointSet();
         m_graph.watchpoints().addLazily(setIteratorProtocolWatchpointSet);
 
-        ASSERT_WITH_MESSAGE(globalObject->setProtoValuesFunctionConcurrently(), "The only way we could have seen FastSet is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
-        FrozenValue* frozenSetValuesFunction = m_graph.freeze(globalObject->setProtoValuesFunctionConcurrently());
+        JSFunction* setValuesFunction = globalObject->setProtoValuesFunctionConcurrently();
+        ASSERT_WITH_MESSAGE(setValuesFunction, "The only way we could have seen FastSet is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
         numberOfRemainingModes--;
 
         connectFailedBlock();
 
         if (!numberOfRemainingModes) {
-            addToGraph(CheckIsConstant, OpInfo(frozenSetValuesFunction), get(bytecode.m_symbolIterator));
+            addCheckIsConstant(setValuesFunction, get(bytecode.m_symbolIterator));
             addToGraph(Check, Edge(get(bytecode.m_iterable), SetObjectUse));
         } else {
             BasicBlock* fastSetBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSetValuesFunction), get(bytecode.m_symbolIterator));
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(setValuesFunction)), get(bytecode.m_symbolIterator));
             Node* isSet = addToGraph(IsCellWithType, OpInfo(JSTypeRange { JSSetType, JSSetType }), get(bytecode.m_iterable));
 
             BranchData* branchData = m_graph.m_branchData.add();
@@ -12436,10 +12721,9 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
+        auto [iterated, storage] = emitStorageWithExhaustedIteratorShortcut(globalObject->exhaustedSetIteratorConcurrently(), SetObjectUse, m_vm->fastSetValuesSentinel());
         Node* kindNode = jsConstant(jsNumber(static_cast<uint32_t>(IterationKind::Values)));
         Node* next = jsConstant(m_vm->fastSetValuesSentinel());
-        Node* iterated = get(bytecode.m_iterable);
-        Node* storage = addToGraph(MapStorage, Edge(iterated, SetObjectUse));
         Node* iterator = addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->setIteratorStructure())));
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSSetIterator::Field::IteratedObject)), iterator, iterated);
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSSetIterator::Field::Storage)), iterator, storage);
@@ -12471,8 +12755,8 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         auto& stringIteratorProtocolWatchpointSet = globalObject->stringIteratorProtocolWatchpointSet();
         m_graph.watchpoints().addLazily(stringIteratorProtocolWatchpointSet);
 
-        ASSERT_WITH_MESSAGE(globalObject->stringProtoSymbolIteratorFunctionConcurrently(), "The only way we could have seen FastString is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
-        FrozenValue* frozenStringSymbolIteratorFunction = m_graph.freeze(globalObject->stringProtoSymbolIteratorFunctionConcurrently());
+        JSFunction* stringSymbolIteratorFunction = globalObject->stringProtoSymbolIteratorFunctionConcurrently();
+        ASSERT_WITH_MESSAGE(stringSymbolIteratorFunction, "The only way we could have seen FastString is if we saw this function in the LLInt/Baseline so the iterator function should be allocated.");
         numberOfRemainingModes--;
 
         connectFailedBlock();
@@ -12480,13 +12764,13 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         Node* symbolIterator = get(bytecode.m_symbolIterator);
 
         if (!numberOfRemainingModes) {
-            addToGraph(CheckIsConstant, OpInfo(frozenStringSymbolIteratorFunction), symbolIterator);
+            addCheckIsConstant(stringSymbolIteratorFunction, symbolIterator);
             addToGraph(Check, Edge(get(bytecode.m_iterable), StringUse));
         } else {
             BasicBlock* fastStringBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
-            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenStringSymbolIteratorFunction), symbolIterator);
+            Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(stringSymbolIteratorFunction)), symbolIterator);
             Node* isString = addToGraph(IsCellWithType, OpInfo(JSTypeRange { StringType, StringType }), get(bytecode.m_iterable));
 
             BranchData* branchData = m_graph.m_branchData.add();
@@ -12551,7 +12835,7 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             SpeculatedType prediction = getPrediction();
 
             Node* base = get(bytecode.m_iterator);
-            auto* nextImpl = m_vm->propertyNames->next.impl();
+            auto* nextImpl = Identifiers::nextAtom().impl();
             unsigned identifierNumber = m_graph.identifiers().ensure(nextImpl);
 
             GetByStatus getByStatus = GetByStatus::computeFor(
@@ -12593,7 +12877,7 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
     clearCaches();
 }
 
-void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction, BytecodeIndex osrExitIndex)
+void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction, BytecodeIndex osrExitIndex, std::optional<FusedBranch> fusedBranch)
 {
     CodeBlock* codeBlock = m_inlineStackTop->m_codeBlock;
     auto bytecode = currentInstruction->as<OpIteratorNext>();
@@ -12634,14 +12918,27 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
         }
     };
 
-    BasicBlock* continuation = allocateUntargetableBlock();
+    BasicBlock* continuation = fusedBranch ? nullptr : allocateUntargetableBlock();
 
     BytecodeIndex startIndex = m_currentIndex;
+
+    auto branchOnDone = [&] {
+        if (fusedBranch)
+            addFusedBranch(*fusedBranch, get(bytecode.m_done));
+        else
+            addToGraph(Jump, OpInfo(continuation));
+    };
 
     auto speculatedGet = [&](VirtualRegister operand, SpeculatedType type, UseKind useKind) {
         Node* node = addToGraph(IdentityWithProfile, OpInfo(type), get(operand));
         addToGraph(Check, Edge(node, useKind));
         return node;
+    };
+
+    // The fast paths predict the iterated value from the getValue checkpoint's value profile.
+    auto addIteratedValue = [&](auto&&... args) {
+        SetForScope semanticOrigin(m_currentSemanticOrigin, CodeOrigin(BytecodeIndex(m_currentIndex.offset(), OpIteratorNext::getValue), inlineCallFrame()));
+        return addToGraph(std::forward<decltype(args)>(args)...);
     };
 
     auto emitFastArrayIteratorNext = [&](IterationKind kind, JSSentinel* sentinelCell) {
@@ -12740,7 +13037,9 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 addVarArgChild(iteratedObjectInLoad);
                 addVarArgChild(index);
                 addVarArgChild(nullptr); // Leave room for property storage.
-                Node* element = addToGraph(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
+                Node* element = kind == IterationKind::Values
+                    ? addIteratedValue(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction))
+                    : addToGraph(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
                 if (kind == IterationKind::Entries) {
                     emitExitOK();
                     addVarArgChild(index);
@@ -12760,7 +13059,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         // Roll back the checkpoint.
@@ -12783,7 +13082,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         m_currentIndex = startIndex;
@@ -12891,10 +13190,10 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             Node* value = nullptr;
             switch (kind) {
             case IterationKind::Keys:
-                value = addToGraph(MapIteratorKey, OpInfo(BucketOwnerType::Map), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
+                value = addIteratedValue(MapIteratorKey, OpInfo(BucketOwnerType::Map), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
                 break;
             case IterationKind::Values:
-                value = addToGraph(MapIteratorValue, OpInfo(BucketOwnerType::Map), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
+                value = addIteratedValue(MapIteratorValue, OpInfo(BucketOwnerType::Map), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
                 break;
             case IterationKind::Entries: {
                 Node* key = addToGraph(MapIteratorKey, OpInfo(BucketOwnerType::Map), OpInfo(SpecBytecodeTop), Edge(keyStorage), Edge(keyEntry));
@@ -12921,7 +13220,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         // Roll back the checkpoint.
@@ -12948,7 +13247,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         m_currentIndex = startIndex;
@@ -13049,7 +13348,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 unsigned vectorHint = 2;
                 value = addToGraph(Node::VarArg, NewArray, OpInfo(ArrayWithContiguous), OpInfo(vectorHint));
             } else
-                value = addToGraph(MapIteratorKey, OpInfo(BucketOwnerType::Set), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
+                value = addIteratedValue(MapIteratorKey, OpInfo(BucketOwnerType::Set), OpInfo(prediction), Edge(keyStorage), Edge(keyEntry));
             Node* falseNode = jsConstant(jsBoolean(false));
 
             // Commit the advanced state after the loads, so a key OSR exit cannot leave
@@ -13065,7 +13364,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         // Roll back the checkpoint.
@@ -13092,7 +13391,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         m_currentIndex = startIndex;
@@ -13165,7 +13464,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
         }
 
         m_currentIndex = startIndex;
@@ -13187,6 +13486,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
 
         BasicBlock* notObjectBlock = allocateUntargetableBlock();
         BasicBlock* isObjectBlock = allocateUntargetableBlock();
+        BasicBlock* doneBlock = allocateUntargetableBlock();
         BasicBlock* notDoneBlock = allocateUntargetableBlock();
 
         Operand nextResult = Operand::tmp(OpIteratorNext::nextResult);
@@ -13219,7 +13519,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             SpeculatedType prediction = getPrediction();
 
             Node* base = get(nextResult);
-            auto* doneImpl = m_vm->propertyNames->done.impl();
+            auto* doneImpl = Identifiers::doneAtom().impl();
             unsigned identifierNumber = m_graph.identifiers().ensure(doneImpl);
 
             GetByStatus getByStatus = GetByStatus::computeFor(
@@ -13233,7 +13533,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             progressToNextCheckpoint();
 
             BranchData* branchData = m_graph.m_branchData.add();
-            branchData->taken = BranchTarget(continuation);
+            branchData->taken = BranchTarget(doneBlock);
             branchData->notTaken = BranchTarget(notDoneBlock);
             addToGraph(Branch, OpInfo(branchData), get(bytecode.m_done));
         }
@@ -13244,7 +13544,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
 
             Node* base = get(nextResult);
-            auto* valueImpl = m_vm->propertyNames->value.impl();
+            auto* valueImpl = Identifiers::valueAtom().impl();
             unsigned identifierNumber = m_graph.identifiers().ensure(valueImpl);
 
             GetByStatus getByStatus = GetByStatus::computeFor(
@@ -13259,7 +13559,13 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             m_exitOK = true;
             processSetLocalQueue();
 
-            addToGraph(Jump, OpInfo(continuation));
+            branchOnDone();
+        }
+
+        {
+            m_currentBlock = doneBlock;
+            clearCaches();
+            branchOnDone();
         }
 
         m_currentIndex = startIndex;
@@ -13281,9 +13587,12 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
         m_exitOK = true;
         processSetLocalQueue();
 
-        addToGraph(Jump, OpInfo(continuation));
+        branchOnDone();
         m_currentIndex = startIndex;
     }
+
+    if (fusedBranch)
+        return;
 
     m_currentBlock = continuation;
     clearCaches();
@@ -13339,7 +13648,7 @@ void ByteCodeParser::handleAsyncIteratorOpen(const JSInstruction* currentInstruc
     // driver sentinel if it is still the primordial %AsyncGeneratorPrototype%.next. Shared by the fast
     // and generic paths (m_iterator must already be set on entry).
     auto emitGetNext = [&](bool reclassify) {
-        auto* nextImpl = m_vm->propertyNames->next.impl();
+        auto* nextImpl = Identifiers::nextAtom().impl();
         unsigned identifierNumber = m_graph.identifiers().ensure(nextImpl);
         GetByStatus getByStatus = GetByStatus::computeFor(
             m_inlineStackTop->m_profiledBlock, m_inlineStackTop->m_baselineMap, m_icContextStack, currentCodeOrigin());
@@ -13421,7 +13730,7 @@ void ByteCodeParser::handleAsyncIteratorOpen(const JSInstruction* currentInstruc
     // primordial method, skip the symbolCall and set iterator = iterable.
     if (seenModes & IterationMode::FastAsyncGenerator) {
         m_graph.watchpoints().addLazily(globalObject->promiseSpeciesWatchpointSet());
-        FrozenValue* primordialIter = m_graph.freeze(globalObject->linkTimeConstant(LinkTimeConstant::asyncIteratorPrototypeSymbolAsyncIterator));
+        JSCell* primordialIter = globalObject->linkTimeConstant(LinkTimeConstant::asyncIteratorPrototypeSymbolAsyncIterator);
         numberOfRemainingModes--;
 
         connectFailedBlock();
@@ -13430,10 +13739,10 @@ void ByteCodeParser::handleAsyncIteratorOpen(const JSInstruction* currentInstruc
 
         if (!numberOfRemainingModes) {
             addToGraph(CheckJSCast, OpInfo(JSAsyncGenerator::info()), get(bytecode.m_iterable));
-            addToGraph(CheckIsConstant, OpInfo(primordialIter), symbolAsyncIterator);
+            addCheckIsConstant(primordialIter, symbolAsyncIterator);
         } else {
             Node* isAsyncGenerator = addToGraph(IsCellWithType, OpInfo(JSTypeRange { JSAsyncGeneratorType, JSAsyncGeneratorType }), get(bytecode.m_iterable));
-            Node* isprimordialIter = addToGraph(CompareEqPtr, OpInfo(primordialIter), symbolAsyncIterator);
+            Node* isprimordialIter = addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(primordialIter)), symbolAsyncIterator);
             Node* eligible = addToGraph(ArithBitAnd, isAsyncGenerator, isprimordialIter);
             emitExitOK();
 
@@ -14010,7 +14319,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         Node* i = get(tmpI);
         Node* pivot = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), i);
         emitExitOK();
-        set(tmpPivot, pivot, ImmediateNakedSet);
+        set(tmpPivot, pivot, ImmediateNakedSet)->variableAccessData()->mergeShouldNeverUnbox(true);
         emitExitOK();
         Node* jInit = addToGraph(ArithSub, OpInfo(Arith::Unchecked), OpInfo(SpecInt32Only), Edge(i, Int32Use), Edge(jsConstant(jsNumber(1)), Int32Use));
         set(tmpJ, jInit, ImmediateNakedSet);
@@ -14095,6 +14404,8 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         emitExitOK();
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* numericCmp = addToGraph(ToNumber, OpInfo(0), OpInfo(), get(tmpCmpResult));
+        if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, Overflow))
+            numericCmp->mergeFlags(NodeMayHaveDoubleResult);
         emitExitOK();
         Node* cmpIsNeg = addToGraph(CompareLess, Edge(numericCmp), Edge(jsConstant(jsNumber(0))));
         BranchData* branchData = m_graph.m_branchData.add();
@@ -14382,7 +14693,7 @@ bool parse(Graph& graph)
     return ByteCodeParser(graph).parse();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

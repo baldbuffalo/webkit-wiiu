@@ -28,6 +28,8 @@
 #include "RenderSVGText.h"
 
 #include "AXObjectCache.h"
+#include "BlockHitTester.h"
+#include "BlockPainter.h"
 #include "FloatQuad.h"
 #include "Font.h"
 #include "FontCascadeInlines.h"
@@ -54,7 +56,6 @@
 #include "RenderSVGInlineText.h"
 #include "RenderSVGModelObject.h"
 #include "RenderSVGRoot.h"
-#include "RenderSVGTextPath.h"
 #include "SVGContainerLayout.h"
 #include "SVGElementTypeHelpers.h"
 #include "SVGLengthList.h"
@@ -62,8 +63,8 @@
 #include "SVGResourcesCache.h"
 #include "SVGTextBoxPainter.h"
 #include "SVGTextElement.h"
+#include "SVGTextFragment.h"
 #include "SVGTextLayoutAlgorithm.h"
-#include "SVGTextLayoutEngine.h"
 #include "SVGURIReference.h"
 #include "SVGVisitedRendererTracking.h"
 #include "Settings.h"
@@ -71,7 +72,6 @@
 #include "StyleTransformResolver.h"
 #include "TransformState.h"
 #include "VisiblePosition.h"
-#include <tuple>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -80,16 +80,13 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGText);
 
-RenderSVGText::RenderSVGText(SVGTextElement& element, Style::ComputedStyle&& style)
+RenderSVGText::RenderSVGText(SVGTextElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGBlock(Type::SVGText, element, WTF::move(style))
 {
     ASSERT(isRenderSVGText());
 }
 
-RenderSVGText::~RenderSVGText()
-{
-    ASSERT(m_layoutAttributes.isEmpty());
-}
+RenderSVGText::~RenderSVGText() = default;
 
 SVGTextElement& RenderSVGText::textElement() const
 {
@@ -116,227 +113,29 @@ const RenderSVGText* RenderSVGText::locateRenderSVGTextAncestor(const RenderObje
     return lineageOfType<RenderSVGText>(start).first();
 }
 
-static inline void collectLayoutAttributes(RenderObject* text, Vector<SVGTextLayoutAttributes*>& attributes)
-{
-    for (RenderObject* descendant = text; descendant; descendant = descendant->nextInPreOrder(text)) {
-        if (auto* svgInline = dynamicDowncast<RenderSVGInlineText>(*descendant))
-            attributes.append(svgInline->layoutAttributes());
-    }
-}
-
-static inline std::tuple<SVGTextLayoutAttributes*, SVGTextLayoutAttributes*> LEGACY_NODELETE findPreviousAndNextAttributes(RenderElement& root, RenderSVGInlineText& locateElement)
-{
-    SVGTextLayoutAttributes* previous = nullptr;
-    bool foundLocateElement = false;
-
-    for (CheckedPtr current = root.firstChild(); current;) {
-        if (auto* childSVGInline = dynamicDowncast<RenderSVGInline>(*current)) {
-            if (auto* child = childSVGInline->firstChild())
-                current = child;
-            else
-                current = current->nextInPreOrderAfterChildren(&root);
-            continue;
-        }
-
-        if (auto* text = dynamicDowncast<RenderSVGInlineText>(*current)) {
-            if (foundLocateElement)
-                return { previous, text->layoutAttributes() };
-
-            if (&locateElement == text)
-                foundLocateElement = true;
-            else
-                previous = text->layoutAttributes();
-        }
-
-        current = current->nextInPreOrderAfterChildren(&root);
-    }
-
-    return { previous, nullptr };
-}
-
-inline bool RenderSVGText::shouldHandleSubtreeMutations() const
-{
-    // SVGTextLayoutAlgorithm rebuilds everything except the text metrics on each layout.
-    // FIXME: Switching back to the old path after a layout leaves m_layoutAttributes empty, and the text disappears.
-    if (usesSVGTextLayoutAlgorithm())
-        return false;
-    if (beingDestroyed() || !m_hasPerformedLayout) {
-        ASSERT(m_layoutAttributes.isEmpty());
-        ASSERT(!m_layoutAttributesBuilder.numberOfTextPositioningElements());
-        return false;
-    }
-    return true;
-}
-
-void RenderSVGText::subtreeChildWasAdded(RenderObject* child)
-{
-    ASSERT(child);
-    if (!shouldHandleSubtreeMutations() || renderTreeBeingDestroyed())
-        return;
-
-    // The positioning elements cache doesn't include the new 'child' yet. Clear the
-    // cache, as the next buildLayoutAttributesForTextRenderer() call rebuilds it.
-    m_layoutAttributesBuilder.clearTextPositioningElements();
-
-    if (!child->isRenderSVGInlineText() && !child->isRenderSVGInline())
-        return;
-
-    // Detect changes in layout attributes and only measure those text parts that have changed!
-    Vector<SVGTextLayoutAttributes*> newLayoutAttributes;
-    collectLayoutAttributes(this, newLayoutAttributes);
-    if (newLayoutAttributes.isEmpty()) {
-        ASSERT(m_layoutAttributes.isEmpty());
-        return;
-    }
-
-    // Compare m_layoutAttributes with newLayoutAttributes to figure out which attribute got added.
-    size_t size = newLayoutAttributes.size();
-    SVGTextLayoutAttributes* attributes = 0;
-    for (size_t i = 0; i < size; ++i) {
-        attributes = newLayoutAttributes[i];
-        if (m_layoutAttributes.find(attributes) == notFound) {
-            // Every time this is invoked, there's only a single new entry in the newLayoutAttributes list, compared to the old in m_layoutAttributes.
-            ASSERT_UNUSED(child, &attributes->context() == child);
-            auto [previous, next] = findPreviousAndNextAttributes(*this, attributes->context());
-
-            if (previous)
-                m_layoutAttributesBuilder.buildLayoutAttributesForTextRenderer(previous->context());
-            m_layoutAttributesBuilder.buildLayoutAttributesForTextRenderer(attributes->context());
-            if (next)
-                m_layoutAttributesBuilder.buildLayoutAttributesForTextRenderer(next->context());
-            break;
-        }
-    }
-
-#ifndef NDEBUG
-    // Verify that m_layoutAttributes only differs by a maximum of one entry.
-    for (size_t i = 0; i < size; ++i)
-        ASSERT(m_layoutAttributes.find(newLayoutAttributes[i]) != notFound || newLayoutAttributes[i] == attributes);
-#endif
-
-    m_layoutAttributes = newLayoutAttributes;
-}
-
-static inline void LEGACY_NODELETE checkLayoutAttributesConsistency(RenderSVGText* text, Vector<SVGTextLayoutAttributes*>& expectedLayoutAttributes)
-{
-#ifndef NDEBUG
-    Vector<SVGTextLayoutAttributes*> newLayoutAttributes;
-    collectLayoutAttributes(text, newLayoutAttributes);
-    ASSERT_UNUSED(expectedLayoutAttributes, newLayoutAttributes == expectedLayoutAttributes);
-#else
-    UNUSED_PARAM(text);
-    UNUSED_PARAM(expectedLayoutAttributes);
-#endif
-}
-
-void RenderSVGText::willBeDestroyed()
-{
-    m_layoutAttributes.clear();
-    m_layoutAttributesBuilder.clearTextPositioningElements();
-
-    RenderSVGBlock::willBeDestroyed();
-}
-
-void RenderSVGText::subtreeChildWillBeRemoved(RenderObject* child, Vector<SVGTextLayoutAttributes*, 2>& affectedAttributes)
-{
-    ASSERT(child);
-    if (!shouldHandleSubtreeMutations())
-        return;
-
-    // The positioning elements cache depends on the size of each text renderer in the
-    // subtree. If this changes, clear the cache. It's going to be rebuilt below.
-    m_layoutAttributesBuilder.clearTextPositioningElements();
-    if (m_layoutAttributes.isEmpty() || !child->isRenderSVGInlineText())
-        return;
-
-    // This logic requires that the 'text' child is still inserted in the tree.
-    auto& text = downcast<RenderSVGInlineText>(*child);
-    if (!renderTreeBeingDestroyed()) {
-        auto [previous, next] = findPreviousAndNextAttributes(*this, text);
-        if (previous)
-            affectedAttributes.append(previous);
-        if (next)
-            affectedAttributes.append(next);
-    }
-
-    bool removed = m_layoutAttributes.removeFirst(text.layoutAttributes());
-    ASSERT_UNUSED(removed, removed);
-}
-
-void RenderSVGText::subtreeChildWasRemoved(const Vector<SVGTextLayoutAttributes*, 2>& affectedAttributes)
-{
-    if (!shouldHandleSubtreeMutations() || renderTreeBeingDestroyed()) {
-        ASSERT(affectedAttributes.isEmpty());
-        return;
-    }
-
-    // This is called immediately after subtreeChildWillBeDestroyed, once the RenderSVGInlineText::willBeDestroyed() method
-    // passes on to the base class, which removes us from the render tree. At this point we can update the layout attributes.
-    unsigned size = affectedAttributes.size();
-    for (unsigned i = 0; i < size; ++i)
-        m_layoutAttributesBuilder.buildLayoutAttributesForTextRenderer(affectedAttributes[i]->context());
-}
-
-void RenderSVGText::subtreeTextDidChange(RenderSVGInlineText* text)
-{
-    ASSERT(text);
-    ASSERT(!beingDestroyed());
-    if (usesSVGTextLayoutAlgorithm()) {
-        setNeedsLayout();
-        return;
-    }
-    if (!m_hasPerformedLayout) {
-        ASSERT(m_layoutAttributes.isEmpty());
-        ASSERT(!m_layoutAttributesBuilder.numberOfTextPositioningElements());
-        return;
-    }
-    // Text transforms can cause text change to be signaled during addChild before m_layoutAttributes has been updated.
-    if (!m_layoutAttributes.contains(text->layoutAttributes())) {
-        ASSERT(!text->everHadLayout());
-        return;
-    }
-
-    // The positioning elements cache depends on the size of each text renderer in the
-    // subtree. If this changes, clear the cache. If this changes, clear the cache and mark it for rebuilding in the next layout.
-    m_layoutAttributesBuilder.clearTextPositioningElements();
-
-    checkLayoutAttributesConsistency(this, m_layoutAttributes);
-    setNeedsPositioningValuesUpdate();
-    setNeedsLayout();
-}
-
 static inline void updateFontInAllDescendants(RenderSVGText& text)
 {
-    for (RenderObject* descendant = &text; descendant; descendant = descendant->nextInPreOrder(&text)) {
+    for (CheckedPtr<RenderObject> descendant = &text; descendant; descendant = descendant->nextInPreOrder(&text)) {
         if (CheckedPtr text = dynamicDowncast<RenderSVGInlineText>(*descendant))
             text->updateScaledFont();
     }
 }
 
-AffineTransform RenderSVGText::computeLocalTransform() const
+void RenderSVGText::updateCachedNominalTransform()
 {
-    ASSERT(document().settings().layerBasedSVGEngineEnabled());
-    TransformationMatrix transform;
-    applyTransform(transform, style(), transformReferenceBoxRect(style()), Style::TransformResolver::allTransformOperations);
-    return transform.toAffineTransform();
-}
-
-void RenderSVGText::updateLocalTransform()
-{
-    m_localTransform = computeLocalTransform();
+    // Layered renderers use the layer transform, and computeNominalTransform() may return an animated value for them.
+    ASSERT(!hasLayer());
+    m_cachedNominalTransform = computeNominalTransform();
 }
 
 void RenderSVGText::layout()
 {
     auto isLayerBasedSVGEngineEnabled = [&]() {
-        return document().settings().layerBasedSVGEngineEnabled();
+        return pageSettings().layerBasedSVGEngineEnabled;
     };
 
     StackStats::LayoutCheckPoint layoutCheckPoint;
     ASSERT(needsLayout());
-
-    if (shouldHandleSubtreeMutations() && !renderTreeBeingDestroyed())
-        checkLayoutAttributesConsistency(this, m_layoutAttributes);
 
     auto checkForRepaintOverride = !isLayerBasedSVGEngineEnabled() ? std::make_optional(SVGRenderSupport::checkForSVGRepaintDuringLayout(*this)) : std::nullopt;
     LayoutRepainter repainter(*this, checkForRepaintOverride);
@@ -351,6 +150,9 @@ void RenderSVGText::layout()
         updateCachedBoundariesInParents = true;
     }
 
+    if (isLayerBasedSVGEngineEnabled())
+        updateTransform();
+
     auto isLayoutSizeChanged = [&] {
         if (auto* legacyRootObject = lineageOfType<LegacyRenderSVGRoot>(*this).first())
             return legacyRootObject->isLayoutSizeChanged();
@@ -359,51 +161,15 @@ void RenderSVGText::layout()
         return false;
     };
 
-    if (usesSVGTextLayoutAlgorithm()) {
-        if (!m_hasPerformedLayout || m_needsTextMetricsUpdate || isLayoutSizeChanged() || m_needsTransformUpdate) {
-            // Text renderers remeasure if the on-screen font changed.
-            updateFontInAllDescendants(*this);
-            updateCachedBoundariesInParents = true;
-        }
-        if (m_needsPositioningValuesUpdate)
-            updateCachedBoundariesInParents = true;
-        m_needsTextMetricsUpdate = false;
-        m_needsPositioningValuesUpdate = false;
-    } else if (!m_hasPerformedLayout) {
-        // When laying out initially, collect all layout attributes, build the character data map,
-        // and propogate resulting SVGLayoutAttributes to all RenderSVGInlineText children in the subtree.
-        ASSERT(m_layoutAttributes.isEmpty());
-        collectLayoutAttributes(this, m_layoutAttributes);
+    if (!m_hasPerformedLayout || m_needsTextMetricsUpdate || isLayoutSizeChanged() || m_needsTransformUpdate) {
+        // Text renderers remeasure if the on-screen font changed.
         updateFontInAllDescendants(*this);
-        m_layoutAttributesBuilder.buildLayoutAttributesForSubtree(*this);
-
-        m_needsTextMetricsUpdate = false;
-        m_needsPositioningValuesUpdate = false;
         updateCachedBoundariesInParents = true;
-    } else if (m_needsPositioningValuesUpdate) {
-        // When the x/y/dx/dy/rotate lists change, recompute the layout attributes, and eventually
-        // update the on-screen font objects as well in all descendants.
-        if (m_needsTextMetricsUpdate)
-            updateFontInAllDescendants(*this);
-        m_layoutAttributesBuilder.buildLayoutAttributesForSubtree(*this);
-        m_needsTextMetricsUpdate = false;
-        m_needsPositioningValuesUpdate = false;
-        updateCachedBoundariesInParents = true;
-    } else {
-        if (m_needsTextMetricsUpdate || isLayoutSizeChanged() || m_needsTransformUpdate) {
-            // If the root layout size changed (eg. window size changes) or the transform to the root
-            // context has changed then recompute the on-screen font size.
-            updateFontInAllDescendants(*this);
-
-            ASSERT(!m_needsPositioningValuesUpdate);
-            m_needsTextMetricsUpdate = false;
-            updateCachedBoundariesInParents = true;
-        }
-        m_layoutAttributesBuilder.rebuildMetricsForSubtree(*this);
     }
-
-    if (!usesSVGTextLayoutAlgorithm())
-        checkLayoutAttributesConsistency(this, m_layoutAttributes);
+    if (m_needsPositioningValuesUpdate)
+        updateCachedBoundariesInParents = true;
+    m_needsTextMetricsUpdate = false;
+    m_needsPositioningValuesUpdate = false;
 
     // Reduced version of RenderBlock::layoutBlock(), which only takes care of SVG text.
     // All if branches that could cause early exit in RenderBlocks layoutBlock() method are turned into assertions.
@@ -429,7 +195,7 @@ void RenderSVGText::layout()
 
     ASSERT(childrenInline());
 
-    rebuildFloatingObjectSetFromIntrudingFloats();
+    rebuildPlacedFloatsFromIntrudingFloats();
     if (!layoutInlineChildrenWithoutLineLayout()) {
         LayoutUnit repaintLogicalTop;
         LayoutUnit repaintLogicalBottom;
@@ -439,12 +205,8 @@ void RenderSVGText::layout()
     computePerCharacterLayoutInformation();
 
     if (isLayerBasedSVGEngineEnabled()) {
-        updateLayerTransform();
-        // Non-layered text caches its transform in m_localTransform (read via localTransform()
-        // by getCTM()/getScreenCTM(), hit-testing and the transform-recursion paint path),
-        // mirroring RenderSVGModelObject::updateLocalTransform(). Layered text uses its RenderLayer.
-        if (!hasLayer())
-            updateLocalTransform();
+        if (previousReferenceBoxRect != transformReferenceBoxRect())
+            updateTransform();
         updateCachedBoundariesInParents = false; // No longer needed for LBSE.
         layoutChanged = false; // No longer needed for LBSE.
     } else {
@@ -463,7 +225,7 @@ void RenderSVGText::layout()
 
     // If our bounds changed, notify the parents.
     if (updateCachedBoundariesInParents) {
-        if (CheckedPtr parent = this->parent())
+        if (auto* parent = this->parent())
             parent->invalidateCachedBoundaries();
     }
 
@@ -480,15 +242,15 @@ bool RenderSVGText::layoutInlineChildrenWithoutLineLayout()
 
     computeAndSetLineLayoutPath();
 
-    auto& inlineLayout = ensureInlineLayout();
-    if (!inlineLayout.layoutSVGText())
+    CheckedRef inlineLayout = ensureInlineLayout();
+    if (!inlineLayout->layoutSVGText())
         return false;
 
-    CheckedPtr cache = protect(document())->existingAXObjectCache();
+    CheckedPtr cache = document().existingAXObjectCache();
     for (auto walker = InlineWalker(*this); !walker.atEnd(); walker.advance()) {
-        auto& renderer = *walker.current();
-        ASSERT(renderer.isInlineBox() || is<RenderText>(renderer));
-        renderer.clearNeedsLayout();
+        CheckedRef renderer = *walker.current();
+        ASSERT(renderer->isInlineBox() || is<RenderText>(renderer));
+        renderer->clearNeedsLayout();
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
         if (cache)
             cache->onTextRunsChanged(renderer);
@@ -497,8 +259,8 @@ bool RenderSVGText::layoutInlineChildrenWithoutLineLayout()
 
     // Only content without a contentful line keeps this height. updatePositionAndOverflow() sets the geometry otherwise.
     auto contentLogicalHeight = [&] -> LayoutUnit {
-        if (inlineLayout.hasContentfulInlineLine())
-            return inlineLayout.contentLogicalHeight();
+        if (inlineLayout->hasContentfulInlineLine())
+            return inlineLayout->contentLogicalHeight();
         if (hasLineIfEmpty())
             return lineHeight();
         return { };
@@ -506,70 +268,11 @@ bool RenderSVGText::layoutInlineChildrenWithoutLineLayout()
     setLogicalHeight(borderAndPaddingLogicalHeight() + contentLogicalHeight());
 
     // Makes LayoutRepainter issue a full repaint.
-    setNeedsLayout(MarkingBehavior::MarkOnlyThis);
+    setNeedsLayout(MarkingBehavior::OnlyThis);
 
     if (cache)
         cache->onLaidOutInlineContent(*this);
     return true;
-}
-
-// Lays out the text boxes of the inline box at inlineBoxIndex in display order. A null
-// characterLayout skips them. Returns the index past the inline box content.
-static size_t layoutCharactersInDisplayBoxes(const InlineDisplay::Boxes& boxes, size_t inlineBoxIndex, SVGTextLayoutEngine* characterLayout)
-{
-    CheckedRef inlineBox = boxes[inlineBoxIndex].layoutBox();
-    auto isWithinInlineBox = [&](const InlineDisplay::Box& box) {
-        for (CheckedPtr ancestor = &box.layoutBox().parent();; ancestor = &ancestor->parent()) {
-            if (ancestor == inlineBox.ptr())
-                return true;
-            if (!ancestor->isInlineBox())
-                return false;
-        }
-    };
-    auto previousLeafRenderer = [&](size_t index) -> const RenderObject* {
-        while (index--) {
-            if (!boxes[index].isInlineBox())
-                return boxes[index].layoutBox().rendererForIntegration();
-        }
-        return nullptr;
-    };
-
-    auto index = inlineBoxIndex + 1;
-    while (index < boxes.size() && isWithinInlineBox(boxes[index])) {
-        auto& box = boxes[index];
-        CheckedRef renderer = *box.layoutBox().rendererForIntegration();
-
-        if (box.isText()) {
-            if (CheckedPtr text = dynamicDowncast<RenderSVGInlineText>(renderer.get()); text && characterLayout)
-                characterLayout->layoutInlineTextBox({ *text, static_cast<unsigned>(box.text().start()), static_cast<unsigned>(box.text().length()), index, previousLeafRenderer(index) });
-            ++index;
-            continue;
-        }
-
-        // Skip generated content.
-        if (!characterLayout || !box.isNonRootInlineBox() || !renderer->node()) {
-            index = layoutCharactersInDisplayBoxes(boxes, index, nullptr);
-            continue;
-        }
-
-        CheckedPtr textPath = dynamicDowncast<RenderSVGTextPath>(renderer.get());
-        if (textPath) {
-            // Build text chunks for all <textPath> children, using the line layout algorithm.
-            // This is needeed as text-anchor is just an additional startOffset for text paths.
-            SVGTextLayoutEngine lineLayout(characterLayout->layoutAttributes());
-            layoutCharactersInDisplayBoxes(boxes, index, &lineLayout);
-
-            characterLayout->beginTextPathLayout(*textPath, lineLayout);
-        }
-
-        auto nextIndex = layoutCharactersInDisplayBoxes(boxes, index, characterLayout);
-
-        if (textPath)
-            characterLayout->endTextPathLayout();
-
-        index = nextIndex;
-    }
-    return index;
 }
 
 void RenderSVGText::computePerCharacterLayoutInformation()
@@ -578,56 +281,45 @@ void RenderSVGText::computePerCharacterLayoutInformation()
     if (!hasSVGContent)
         return;
 
-    if (!usesSVGTextLayoutAlgorithm() && m_layoutAttributes.isEmpty())
-        return;
-
     CheckedRef lineLayout = *inlineLayout();
     auto [boxes, fragmentsForBoxes] = lineLayout->resetSVGTextFragments();
     ASSERT(!boxes.isEmpty() && boxes[0].isRootInlineBox());
 
-    if (usesSVGTextLayoutAlgorithm()) {
-        SVGTextLayoutAlgorithm { *layoutBox(), boxes, fragmentsForBoxes }.layout();
-        updatePositionAndOverflow(lineLayout->applySVGTextFragments());
-        return;
-    }
-
-    SVGTextLayoutEngine characterLayout(m_layoutAttributes, fragmentsForBoxes);
-    auto endIndex = layoutCharactersInDisplayBoxes(boxes, 0, &characterLayout);
-    ASSERT_UNUSED(endIndex, endIndex == boxes.size());
-
-    characterLayout.finishLayout();
-
+    SVGTextLayoutAlgorithm { protect(layoutBox()), boxes, fragmentsForBoxes }.layout();
     updatePositionAndOverflow(lineLayout->applySVGTextFragments());
-}
-
-bool RenderSVGText::usesSVGTextLayoutAlgorithm() const
-{
-    return document().settings().svg2TextLayoutAlgorithmEnabled();
 }
 
 bool RenderSVGText::nodeAtFloatPoint(const HitTestRequest& request, HitTestResult& result, const FloatPoint& pointInParent, HitTestAction hitTestAction)
 {
-    ASSERT(!document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(!pageSettings().layerBasedSVGEngineEnabled);
+
+    if (hitTestAction != HitTestAction::Foreground)
+        return false;
+
+    static NeverDestroyed<SVGVisitedRendererTracking::VisitedSet> s_visitedSet;
+
+    SVGVisitedRendererTracking recursionTracking(s_visitedSet);
+    if (recursionTracking.isVisiting(*this))
+        return false;
+
+    SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
+
+    FloatPoint localPoint = valueOrDefault(localToParentTransform().inverse()).mapPoint(pointInParent);
+    if (!SVGRenderSupport::pointInClippingArea(*this, localPoint))
+        return false;
+
+    HitTestLocation hitTestLocation { localPoint, FloatQuad { FloatRect { localPoint, FloatSize { 1, 1 } } }, HitTestLocation::RectBased::No };
+
+    // Descend unconditionally: hitTestInlineChildren enforces per-tspan fill/stroke/visibility,
+    // so <text fill=none>/visibility=hidden must not gate out differently-styled descendants.
+    if (Paint::BlockHitTester::hitTest(*this, request, result, hitTestLocation, LayoutPoint(), hitTestAction))
+        return true;
 
     PointerEventsHitRules hitRules(PointerEventsHitRules::HitTestingTargetType::SVGText, request, usedPointerEvents());
-    if (request.isVisibleForStyle(usedStyle()) || !hitRules.requireVisible) {
-        if ((hitRules.canHitStroke && (!style().stroke().isNone() || !hitRules.requireStroke))
-            || (hitRules.canHitFill && (!style().fill().isNone() || !hitRules.requireFill))) {
-            static NeverDestroyed<SVGVisitedRendererTracking::VisitedSet> s_visitedSet;
-
-            SVGVisitedRendererTracking recursionTracking(s_visitedSet);
-            if (recursionTracking.isVisiting(*this))
-                return false;
-
-            SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
-
-            FloatPoint localPoint = valueOrDefault(localToParentTransform().inverse()).mapPoint(pointInParent);
-            if (!SVGRenderSupport::pointInClippingArea(*this, localPoint))
-                return false;
-
-            HitTestLocation hitTestLocation(LayoutPoint(flooredIntPoint(localPoint)));
-            return RenderBlock::nodeAtPoint(request, result, hitTestLocation, LayoutPoint(), hitTestAction);
-        }
+    if (hitRules.canHitBoundingBox && objectBoundingBox().contains(localPoint)) {
+        updateHitTestResult(result, LayoutPoint { localPoint });
+        if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, hitTestLocation) == HitTestProgress::Stop)
+            return true;
     }
 
     return false;
@@ -635,8 +327,8 @@ bool RenderSVGText::nodeAtFloatPoint(const HitTestRequest& request, HitTestResul
 
 bool RenderSVGText::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
 {
-    if (!document().settings().layerBasedSVGEngineEnabled())
-        return RenderSVGBlock::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction);
+    if (!pageSettings().layerBasedSVGEngineEnabled)
+        return Paint::BlockHitTester::hitTest(*this, request, result, locationInContainer, accumulatedOffset, hitTestAction);
 
     auto adjustedLocation = accumulatedOffset + location();
 
@@ -644,38 +336,37 @@ bool RenderSVGText::nodeAtPoint(const HitTestRequest& request, HitTestResult& re
     if (hitTestAction != HitTestAction::Foreground)
         return false;
 
+    static NeverDestroyed<SVGVisitedRendererTracking::VisitedSet> s_visitedSet;
+
+    SVGVisitedRendererTracking recursionTracking(s_visitedSet);
+    if (recursionTracking.isVisiting(*this))
+        return false;
+
+    SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
+
+    // The inline text fragments are positioned in this element's SVG coordinate system, so
+    // the query point and the offset that places the line boxes must both be expressed there.
+    // coordinateSystemOriginTranslation maps the caller's space into it, and is non-zero for
+    // a text layer whose origin differs from the SVG coordinate system. Shift both the
+    // location and the offset by it.
+    auto coordinateSystemOriginTranslation = nominalSVGLayoutLocation() - adjustedLocation;
+    HitTestLocation localLocation(locationInContainer, coordinateSystemOriginTranslation);
+
+    // Use the unrounded point so hits on fractional-size glyphs are not lost to flooring.
+    auto localPoint = localLocation.transformedPoint();
+    if (!pointInSVGClippingArea(localPoint))
+        return false;
+
+    // Descend unconditionally: hitTestInlineChildren enforces per-tspan fill/stroke/visibility,
+    // so <text fill=none>/visibility=hidden must not gate out differently-styled descendants.
+    if (Paint::BlockHitTester::hitTest(*this, request, result, localLocation, accumulatedOffset + coordinateSystemOriginTranslation, hitTestAction))
+        return true;
+
     PointerEventsHitRules hitRules(PointerEventsHitRules::HitTestingTargetType::SVGText, request, usedPointerEvents());
-    if (request.isVisibleForStyle(usedStyle()) || !hitRules.requireVisible) {
-        if ((hitRules.canHitStroke && (!style().stroke().isNone() || !hitRules.requireStroke))
-        || (hitRules.canHitFill && (!style().fill().isNone() || !hitRules.requireFill))) {
-            static NeverDestroyed<SVGVisitedRendererTracking::VisitedSet> s_visitedSet;
-
-            SVGVisitedRendererTracking recursionTracking(s_visitedSet);
-            if (recursionTracking.isVisiting(*this))
-                return false;
-
-            SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
-
-            // The inline text fragments are positioned in this element's SVG coordinate system, so
-            // the query point and the offset that places the line boxes must both be expressed there.
-            // coordinateSystemOriginTranslation maps the caller's space into it, and is non-zero for
-            // a text layer whose origin differs from the SVG coordinate system. Shift both the
-            // location and the offset by it.
-            auto coordinateSystemOriginTranslation = nominalSVGLayoutLocation() - adjustedLocation;
-            HitTestLocation localLocation(locationInContainer, coordinateSystemOriginTranslation);
-
-            if (!pointInSVGClippingArea(localLocation.point()))
-                return false;
-
-            if (RenderBlock::nodeAtPoint(request, result, localLocation, accumulatedOffset + coordinateSystemOriginTranslation, hitTestAction))
-                return true;
-
-            if (hitRules.canHitBoundingBox && objectBoundingBox().contains(localLocation.point())) {
-                updateHitTestResult(result, locationInContainer.point() - toLayoutSize(adjustedLocation));
-                if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, objectBoundingBox()) == HitTestProgress::Stop)
-                    return true;
-            }
-        }
+    if (hitRules.canHitBoundingBox && objectBoundingBox().contains(localPoint)) {
+        updateHitTestResult(result, locationInContainer.point() - toLayoutSize(adjustedLocation));
+        if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, objectBoundingBox()) == HitTestProgress::Stop)
+            return true;
     }
 
     return false;
@@ -691,12 +382,12 @@ bool RenderSVGText::hitTestInlineChildren(const HitTestRequest& request, HitTest
 
             PointerEventsHitRules hitRules(PointerEventsHitRules::HitTestingTargetType::SVGText, request, usedPointerEvents());
 
-            auto& renderer = textBox.renderer();
-            if (!request.isVisibleForStyle(renderer.usedStyle()) && hitRules.requireVisible)
+            CheckedRef renderer = textBox.renderer();
+            if (!request.isVisibleForStyle(renderer->usedStyle()) && hitRules.requireVisible)
                 continue;
 
-            bool hitsStroke = hitRules.canHitStroke && (!renderer.style().stroke().isNone() || !hitRules.requireStroke);
-            bool hitsFill = hitRules.canHitFill && (!renderer.style().fill().isNone() || !hitRules.requireFill);
+            bool hitsStroke = hitRules.canHitStroke && (!renderer->style().stroke().isNone() || !hitRules.requireStroke);
+            bool hitsFill = hitRules.canHitFill && (!renderer->style().fill().isNone() || !hitRules.requireFill);
             if (!hitsStroke && !hitsFill)
                 continue;
 
@@ -704,10 +395,10 @@ bool RenderSVGText::hitTestInlineChildren(const HitTestRequest& request, HitTest
             if (!locationInContainer.intersects(rect))
                 continue;
 
-            float scalingFactor = renderer.scalingFactor();
+            float scalingFactor = renderer->scalingFactor();
             ASSERT(scalingFactor);
 
-            float baseline = renderer.scaledFont().metricsOfPrimaryFont().ascent() / scalingFactor;
+            float baseline = renderer->scaledFont().metricsOfPrimaryFont().ascent() / scalingFactor;
 
             AffineTransform fragmentTransform;
             for (auto& fragment : textBox.textFragments()) {
@@ -716,11 +407,11 @@ bool RenderSVGText::hitTestInlineChildren(const HitTestRequest& request, HitTest
                 if (!fragmentTransform.isIdentity())
                     fragmentQuad = fragmentTransform.mapQuad(fragmentQuad);
 
-                if (!fragmentQuad.containsPoint(locationInContainer.point()))
+                if (!fragmentQuad.containsPoint(locationInContainer.transformedPoint()))
                     continue;
 
-                renderer.updateHitTestResult(result, locationInContainer.point() - toLayoutSize(accumulatedOffset));
-                if (result.addNodeToListBasedTestResult(protect(renderer.nodeForHitTest()).get(), request, locationInContainer, rect) == HitTestProgress::Stop)
+                renderer->updateHitTestResult(result, locationInContainer.point() - toLayoutSize(accumulatedOffset));
+                if (result.addNodeToListBasedTestResult(protect(renderer->nodeForHitTest()).get(), request, locationInContainer, rect) == HitTestProgress::Stop)
                     return true;
             }
         }
@@ -738,7 +429,7 @@ bool RenderSVGText::hitTestInlineChildren(const HitTestRequest& request, HitTest
 
 void RenderSVGText::applyTransform(TransformationMatrix& transform, const Style::ComputedStyle& style, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption> options) const
 {
-    ASSERT(document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(pageSettings().layerBasedSVGEngineEnabled);
     applySVGTransform(transform, protect(textElement()), style, boundingBox, std::nullopt, std::nullopt, options);
 }
 
@@ -751,7 +442,7 @@ PositionWithAffinity RenderSVGText::positionForPoint(const LayoutPoint& pointInC
         if (!textBox)
             continue;
         lastBox = *textBox;
-        auto rect = textBox->visualRectIgnoringBlockDirection();
+        auto rect = textBox->blockStartRelativePhysicalRect();
         if (pointInContents.y() < rect.y())
             continue;
         if (pointInContents.y() > rect.maxY())
@@ -767,13 +458,13 @@ PositionWithAffinity RenderSVGText::positionForPoint(const LayoutPoint& pointInC
     if (!closestBox)
         return createPositionWithAffinity(0, Affinity::Downstream);
 
-    return const_cast<RenderObject&>(closestBox->renderer()).positionForPoint({ pointInContents.x(), LayoutUnit(closestBox->visualRectIgnoringBlockDirection().y()) }, source, fragment);
+    return protect(const_cast<RenderObject&>(closestBox->renderer()))->positionForPoint({ pointInContents.x(), LayoutUnit(closestBox->blockStartRelativePhysicalRect().y()) }, source, fragment);
 }
 
 bool RenderSVGText::requiresLayer() const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
-        if (document().settings().layerBasedSVGEngineForceLayerCreationEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled) {
+        if (pageSettings().layerBasedSVGEngineForceLayerCreationEnabled)
             return true;
         return requiresLayerForSVGIntrinsicReasons();
     }
@@ -782,7 +473,7 @@ bool RenderSVGText::requiresLayer() const
 
 void RenderSVGText::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         if (paintInfo.phase == PaintPhase::EventRegion) {
             paintSVGEventRegion(paintInfo, paintOffset);
             return;
@@ -807,7 +498,7 @@ void RenderSVGText::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 
         if (paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) {
             paintInfo.context().resetClip();
-            RenderBlock::paint(paintInfo, paintOffset);
+            Paint::BlockPainter::paint(*this, paintInfo, paintOffset);
             return;
         }
 
@@ -816,7 +507,7 @@ void RenderSVGText::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
         auto coordinateSystemOriginTranslation = adjustedPaintOffset - nominalSVGLayoutLocation();
         paintInfo.context().translate(coordinateSystemOriginTranslation.width(), coordinateSystemOriginTranslation.height());
 
-        RenderBlock::paint(paintInfo, paintOffset);
+        Paint::BlockPainter::paint(*this, paintInfo, paintOffset);
         return;
     }
 
@@ -824,7 +515,7 @@ void RenderSVGText::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
         if (usedStyle().visibility() == UsedVisibility::Hidden || m_objectBoundingBox.isEmpty())
             return;
 
-        paintInfo.eventRegionContext()->unite(FloatRoundedRect(strokeBoundingBox()), *this, style(), false);
+        protect(paintInfo.eventRegionContext())->unite(FloatRoundedRect(strokeBoundingBox()), *this, protect(style()), false);
         return;
     }
 
@@ -840,12 +531,12 @@ void RenderSVGText::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
     PaintInfo blockInfo(paintInfo);
     GraphicsContextStateSaver stateSaver(blockInfo.context());
     blockInfo.applyTransform(localToParentTransform());
-    RenderBlock::paint(blockInfo, LayoutPoint());
+    Paint::BlockPainter::paint(*this, blockInfo, LayoutPoint());
 
     // Paint the outlines, if any
     if (paintInfo.phase == PaintPhase::Foreground) {
         blockInfo.phase = PaintPhase::SelfOutline;
-        RenderBlock::paint(blockInfo, LayoutPoint());
+        Paint::BlockPainter::paint(*this, blockInfo, LayoutPoint());
     }
 }
 
@@ -856,7 +547,7 @@ void RenderSVGText::paintInlineChildren(PaintInfo& paintInfo, const LayoutPoint&
     if (paintInfo.phase != PaintPhase::Foreground && paintInfo.phase != PaintPhase::Selection)
         return;
 
-    bool isPrinting = protect(document())->printing();
+    bool isPrinting = documentState().printing;
     bool hasSelection = !isPrinting && selectionState() != RenderObject::HighlightState::None;
     bool shouldPaintSelectionHighlight = !(paintInfo.paintBehavior.contains(PaintBehavior::SkipSelectionHighlight));
 
@@ -868,7 +559,7 @@ void RenderSVGText::paintInlineChildren(PaintInfo& paintInfo, const LayoutPoint&
     if (hasSelection && shouldPaintSelectionHighlight) {
         for (auto& box : boxes) {
             if (auto* textBox = dynamicDowncast<InlineIterator::SVGTextBox>(box)) {
-                SVGTextBoxPainter painter(textBox->inlineContent(), textBox->boxIndex(), paintInfo, paintOffset);
+                SVGTextBoxPainter painter(protect(textBox->inlineContent()), textBox->boxIndex(), paintInfo, paintOffset);
                 painter.paintSelectionBackground();
             }
         }
@@ -881,14 +572,14 @@ void RenderSVGText::paintInlineChildren(PaintInfo& paintInfo, const LayoutPoint&
             contextStack.removeLast();
 
         if (box->isSVGText()) {
-            SVGTextBoxPainter painter(box->inlineContent(), box->boxIndex(), paintInfo, paintOffset);
+            SVGTextBoxPainter painter(protect(box->inlineContent()), box->boxIndex(), paintInfo, paintOffset);
             painter.paint();
         } else {
-            auto* renderer = dynamicDowncast<RenderElement>(box->renderer());
+            CheckedPtr renderer = dynamicDowncast<RenderElement>(box->renderer());
             contextStack.append({ const_cast<RenderElement&>(*renderer), paintInfo, SVGRenderingContext::SaveGraphicsContext });
 
             // FIXME: find out if we can skip children too in LBSE case.
-            if (!document().settings().layerBasedSVGEngineEnabled()) {
+            if (!pageSettings().layerBasedSVGEngineEnabled) {
                 if (!contextStack.last().isRenderingPrepared() || renderer->hasSelfPaintingLayer()) {
                     box.traverseLineRightwardOnLineSkippingChildren();
                     continue;
@@ -924,22 +615,21 @@ float RenderSVGText::strokeInflation(float strokeWidth) const
     // LBSE tracks non scaling strokes in the subtree, to invalidate cached boxes on ancestor transform
     // changes, so without the flag the stroke width applies as is. The legacy engine relayouts the text
     // on those changes and keeps no such flag: it always has to inspect the runs.
-    if (document().settings().layerBasedSVGEngineEnabled() && !mayHaveNonScalingStrokeInSubtree())
+    if (pageSettings().layerBasedSVGEngineEnabled && !mayHaveNonScalingStrokeInSubtree())
         return strokeWidth;
 
     // vector-effect is not inherited, so a run may or may not use a non scaling stroke. SVGTextBoxPainter
     // decides per run, using the style of the run's parent renderer: do the same, and keep the widest inflation.
-    auto zoomAndDeviceScale = style().usedZoom() * protect(document())->deviceScaleFactor();
     std::optional<float> inflation;
-    for (const RenderObject* descendant = this; descendant; descendant = descendant->nextInPreOrder(this)) {
+    for (CheckedPtr<const RenderObject> descendant = this; descendant; descendant = descendant->nextInPreOrder(this)) {
         CheckedPtr inlineText = dynamicDowncast<RenderSVGInlineText>(*descendant);
         if (!inlineText)
             continue;
 
         auto runInflation = strokeWidth;
         if (CheckedPtr runRenderer = inlineText->parent(); runRenderer && runRenderer->style().vectorEffect() == VectorEffect::NonScalingStroke) {
-            if (auto scalingFactor = RenderSVGInlineText::computeScalingFactorForRenderer(*runRenderer); scalingFactor > 0)
-                runInflation = strokeWidth * zoomAndDeviceScale / scalingFactor;
+            if (auto nonScalingStrokeScale = RenderSVGInlineText::computeNonScalingStrokeScaleForRenderer(*runRenderer); nonScalingStrokeScale > 0)
+                runInflation = strokeWidth / nonScalingStrokeScale;
         }
 
         inflation = std::max(inflation.value_or(runInflation), runInflation);
@@ -952,7 +642,7 @@ void RenderSVGText::updateFromStyle()
 {
     RenderSVGBlock::updateFromStyle();
 
-    if (style().vectorEffect() == VectorEffect::NonScalingStroke && document().settings().layerBasedSVGEngineEnabled())
+    if (style().vectorEffect() == VectorEffect::NonScalingStroke && pageSettings().layerBasedSVGEngineEnabled)
         setMayHaveNonScalingStrokeInSubtreeIncludingAncestors();
 }
 
@@ -972,7 +662,7 @@ FloatRect RenderSVGText::decoratedBoundingBox() const
 
 FloatRect RenderSVGText::repaintRectInLocalCoordinates(RepaintRectCalculation repaintRectCalculation) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         auto repaintRect = SVGBoundingBoxComputation::computeRepaintBoundingBox(*this);
 
         if (auto& textShadow = style().textShadow(); !textShadow.isNone())
@@ -992,7 +682,7 @@ FloatRect RenderSVGText::repaintRectInLocalCoordinates(RepaintRectCalculation re
 
 void RenderSVGText::updatePositionAndOverflow(const FloatRect& boundaries)
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         m_objectBoundingBox = boundaries;
         m_cachedVisualOverflowRect = std::nullopt;
 
@@ -1019,32 +709,6 @@ void RenderSVGText::updateVisualOverflow()
         Style::adjustRectForShadow(overflowRect, textShadow, style().usedZoomForLength());
 
     addVisualOverflow(overflowRect);
-}
-
-void RenderSVGText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    auto needsTransformUpdate = [&]() {
-        if (document().settings().layerBasedSVGEngineEnabled())
-            return false;
-        if (diff != Style::DifferenceResult::Layout)
-            return false;
-
-        auto& newStyle = style();
-        if (!oldStyle)
-            return newStyle.affectsTransform();
-
-        return (oldStyle->affectsTransform() != newStyle.affectsTransform()
-            || oldStyle->transform() != newStyle.transform()
-            || oldStyle->translate() != newStyle.translate()
-            || oldStyle->scale() != newStyle.scale()
-            || oldStyle->rotate() != newStyle.rotate()
-            || oldStyle->offsetPath() != newStyle.offsetPath());
-    };
-
-    if (needsTransformUpdate())
-        setNeedsTransformUpdate();
-
-    RenderSVGBlock::styleDidChange(diff, oldStyle);
 }
 
 bool RenderSVGText::isObjectBoundingBoxValid() const

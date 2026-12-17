@@ -33,7 +33,7 @@
 #include <mach/mach.h>
 #include <wtf/RAMSize.h>
 #elif OS(UNIX)
-#if OS(FREEBSD) || OS(LINUX)
+#if OS(LINUX)
 #include <sys/sysinfo.h>
 #endif
 #include <unistd.h>
@@ -42,14 +42,6 @@
 #endif
 
 namespace WTF {
-
-#if PLATFORM(WATCHOS)
-static constexpr size_t availableMemoryGuess = 120 * MB;
-#elif PLATFORM(APPLETV)
-static constexpr size_t availableMemoryGuess = 840 * MB;
-#else
-static constexpr size_t availableMemoryGuess = 1536 * MB;
-#endif
 
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR) && !PLATFORM(MACCATALYST)
 static std::optional<size_t> jetsamLimit()
@@ -83,7 +75,7 @@ static size_t computeAvailableMemory()
     // Round up the memory size to a multiple of 128MB because max_mem may not be exactly 512MB
     // (for example) and we have code that depends on those boundaries.
     return roundUpToMultipleOf<128 * MB>(sizeAccordingToKernel);
-#elif OS(FREEBSD) || OS(LINUX)
+#elif OS(LINUX)
     struct sysinfo info;
     if (!sysinfo(&info))
         return info.totalram * info.mem_unit;

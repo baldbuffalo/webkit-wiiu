@@ -31,19 +31,13 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleExtractor.h"
 
-namespace WebCore {
-namespace Style {
-
-static Visibility LEGACY_NODELETE visibilityIncludingForceHidden(const ComputedStyle& style)
-{
-    return style.isForceHidden() ? Visibility::Hidden : style.visibility();
-}
+namespace WebCore::Style {
 
 class DifferenceFunctions final {
 public:
     // MARK: DifferenceResult::Layout
 
-    static bool LEGACY_NODELETE positionChangeIsMovementOnly(const InsetBox& a, const InsetBox& b, const PreferredSize& width)
+    NODELETE static bool positionChangeIsMovementOnly(const InsetBox& a, const InsetBox& b, const PreferredSize& width)
     {
         // If any unit types are different, then we can't guarantee
         // that this was just a movement.
@@ -88,11 +82,16 @@ public:
                 }
             }
 
+            // A border-shape can paint outside the border box, so changing it requires recomputing visual overflow (which also repaints).
+            if (a.nonInheritedData().rareData.ptr() != b.nonInheritedData().rareData.ptr()
+                && a.nonInheritedData().rareData->borderShape != b.nonInheritedData().rareData->borderShape)
+                return true;
+
             if (a.nonInheritedData().backgroundData.ptr() != b.nonInheritedData().backgroundData.ptr()) {
                 auto aHasOutlineInVisualOverflow = a.hasOutlineInVisualOverflow();
                 auto bHasOutlineInVisualOverflow = b.hasOutlineInVisualOverflow();
                 if (aHasOutlineInVisualOverflow != bHasOutlineInVisualOverflow
-                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && effectiveOutlineSize(a, a.usedZoomForLength(), a.deviceScaleFactor()) != effectiveOutlineSize(b, b.usedZoomForLength(), b.deviceScaleFactor())))
+                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && (effectiveOutlineWidth(a) != effectiveOutlineWidth(b) || effectiveOutlineOffset(a) != effectiveOutlineOffset(b) || a.usedZoomForLength() != b.usedZoomForLength())))
                     return true;
             }
 
@@ -153,8 +152,8 @@ public:
         // All text related properties influence layout.
         if (a.inheritedFlags.textAnchor != b.inheritedFlags.textAnchor
             || a.inheritedFlags.glyphOrientationVertical != b.inheritedFlags.glyphOrientationVertical
-            || a.nonInheritedFlags.alignmentBaseline != b.nonInheritedFlags.alignmentBaseline
-            || a.nonInheritedFlags.dominantBaseline != b.nonInheritedFlags.dominantBaseline)
+            || a.inheritedFlags.dominantBaseline != b.inheritedFlags.dominantBaseline
+            || a.nonInheritedFlags.alignmentBaseline != b.nonInheritedFlags.alignmentBaseline)
             return true;
 
         // Text related properties influence layout.
@@ -220,8 +219,8 @@ public:
             // FIXME: We would like to use SimplifiedLayout here, but we can't quite do that yet.
             // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
             // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
-            // In addition we need to solve the floating object issue when layers come and go. Right now
-            // a full layout is necessary to keep floating object lists sane.
+            // In addition we need to solve the float list issue when layers come and go. Right now
+            // a full layout is necessary to keep float lists sane.
             return true;
         }
 
@@ -276,7 +275,7 @@ public:
             // Don't return; keep looking for another change
         }
 
-        if (a.breakBefore != b.breakBefore || a.breakAfter != b.breakAfter || a.breakInside != b.breakInside)
+        if (a.breakBefore != b.breakBefore || a.breakAfter != b.breakAfter || a.breakInside != b.breakInside || a.pageName != b.pageName)
             return true;
 
         if (a.isolation != b.isolation) {
@@ -360,7 +359,6 @@ public:
             || a.lineFitEdge != b.lineFitEdge
             || a.usedZoom != b.usedZoom
             || a.textZoom != b.textZoom
-            || a.deviceScaleFactor != b.deviceScaleFactor
             || a.textSizeAdjust != b.textSizeAdjust
             || a.wordBreak != b.wordBreak
             || a.overflowWrap != b.overflowWrap
@@ -387,6 +385,8 @@ public:
             || a.lineSnap != b.lineSnap
             || a.lineAlign != b.lineAlign
             || a.hangingPunctuation != b.hangingPunctuation
+            || a.widows != b.widows
+            || a.orphans != b.orphans
             || a.usedContentVisibility != b.usedContentVisibility
     #if ENABLE(WEBKIT_OVERFLOW_SCROLLING_CSS_PROPERTY)
             || a.overflowScrolling != b.overflowScrolling
@@ -453,7 +453,7 @@ public:
                         // FIXME: We would like to use SimplifiedLayout for relative positioning, but we can't quite do that yet.
                         // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
                         // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
-                        if (a.position() != PositionType::Absolute)
+                        if (!isAbsoluteOrSpatialAbsolute(a.position()))
                             return true;
 
                         // Optimize for the case where a positioned layer is moving but not changing size.
@@ -477,6 +477,11 @@ public:
         SUPPRESS_UNCOUNTED_ARG if (&a.inheritedRareData() != &b.inheritedRareData()
             && rareInheritedDataChangeRequiresLayout(a.inheritedRareData(), b.inheritedRareData()))
             return true;
+
+#if ENABLE(SPATIAL_PORTAL)
+        if (b.position() == PositionType::SpatialAbsolute && a.hasSpatialPortalAncestor() != b.hasSpatialPortalAncestor())
+            return true;
+#endif
 
         if (&a.inheritedData() != &b.inheritedData()) {
             if (a.inheritedData().textAutosizingAdjustedLineHeight != b.inheritedData().textAutosizingAdjustedLineHeight
@@ -540,7 +545,7 @@ public:
             || a.nonInheritedFlags().overflowY != b.nonInheritedFlags().overflowY)
             return true;
 
-        if ((visibilityIncludingForceHidden(a) == Visibility::Collapse) != (visibilityIncludingForceHidden(b) == Visibility::Collapse))
+        if ((effectiveVisibility(a) == Visibility::Collapse) != (effectiveVisibility(b) == Visibility::Collapse))
             return true;
 
         bool aHasFirstLineStyle = a.hasPseudoStyle(PseudoElementType::FirstLine);
@@ -548,10 +553,10 @@ public:
             return true;
 
         if (aHasFirstLineStyle) {
-            auto* aFirstLineStyle = a.pseudoElementStyle({ PseudoElementType::FirstLine });
+            CheckedPtr aFirstLineStyle = a.pseudoElementStyle({ PseudoElementType::FirstLine });
             if (!aFirstLineStyle)
                 return true;
-            auto* bFirstLineStyle = b.pseudoElementStyle({ PseudoElementType::FirstLine });
+            CheckedPtr bFirstLineStyle = b.pseudoElementStyle({ PseudoElementType::FirstLine });
             if (!bFirstLineStyle)
                 return true;
             // FIXME: Not all first line style changes actually need layout.
@@ -566,7 +571,7 @@ public:
 
     static bool changeRequiresOutOfFlowMovementLayoutOnly(const Style::ComputedStyle& a, const Style::ComputedStyle& b, OptionSet<DifferenceContextSensitiveProperty>&)
     {
-        if (a.position() != PositionType::Absolute)
+        if (!isAbsoluteOrSpatialAbsolute(a.position()))
             return false;
 
         // Optimize for the case where a out-of-flow box is moving but not changing size.
@@ -653,7 +658,8 @@ public:
         }
     #endif
 
-        bool currentColorDiffers = a.inheritedData().color != b.inheritedData().color;
+        auto currentColorDiffers = a.inheritedData().color != b.inheritedData().color
+            || a.inheritedRareData().overrideColor != b.inheritedRareData().overrideColor;
         if (currentColorDiffers) {
             if (a.filter().hasFilterThatRequiresRepaintForCurrentColorChange() || a.backdropFilter().hasFilterThatRequiresRepaintForCurrentColorChange())
                 return true;
@@ -664,38 +670,33 @@ public:
 
     // MARK: DifferenceResult::Repaint
 
-    static bool LEGACY_NODELETE requiresPainting(const Style::ComputedStyle& style)
+    NODELETE static bool requiresPainting(const Style::ComputedStyle& style)
     {
-        if (visibilityIncludingForceHidden(style) == Visibility::Hidden)
+        if (effectiveVisibility(style) == Visibility::Hidden)
             return false;
         if (style.opacity().isTransparent())
             return false;
         return true;
     }
 
-    static bool backgroundIsEquivalentForPainting(const Style::ComputedStyle& a, const Style::ComputedStyle& b, bool currentColorDiffers)
+    static bool isEquivalentForPainting(const BackgroundData& a, const BackgroundData& b, bool currentColorDiffers)
     {
-        SUPPRESS_UNCOUNTED_LOCAL auto& backgroundA = *a.nonInheritedData().backgroundData;
-        SUPPRESS_UNCOUNTED_LOCAL const auto& backgroundB = *b.nonInheritedData().backgroundData;
-
-        Color usedBackgroundColorA = a.usedBackgroundColor();
-        Color usedBackgroundColorB = b.usedBackgroundColor();
-
         if (&a == &b) {
             ASSERT(currentColorDiffers);
-            return !usedBackgroundColorA.containsCurrentColor();
+            return !a.containsCurrentColor();
         }
 
-        if (backgroundA.background != backgroundB.background || usedBackgroundColorA != usedBackgroundColorB)
+        if (a.background != b.background || a.usedBackgroundColor() != b.usedBackgroundColor())
             return false;
-        if (currentColorDiffers && (backgroundA.backgroundContainsCurrentColor() || usedBackgroundColorA.containsCurrentColor()))
+        if (currentColorDiffers && (a.backgroundContainsCurrentColor() || a.usedBackgroundColor().containsCurrentColor()))
             return false;
 
-        if (!backgroundA.outline.isVisible() && !backgroundB.outline.isVisible())
+        if (!a.outline.isVisible() && !b.outline.isVisible())
             return true;
-        if (currentColorDiffers && backgroundA.outline.outlineColor.containsCurrentColor())
+        if (currentColorDiffers && a.outline.outlineColor.containsCurrentColor())
             return false;
-        return backgroundA.outline == backgroundB.outline;
+
+        return a.outline == b.outline;
     }
 
     static bool isEquivalentForPainting(const BorderData& a, const BorderData& b, bool currentColorDiffers)
@@ -820,6 +821,9 @@ public:
             || a.insideDefaultButton != b.insideDefaultButton
             || a.insideSubmitButton != b.insideSubmitButton
             || a.paintOrder != b.paintOrder
+#if ENABLE(ADAPTIVE_DARK_MODE)
+            || a.appleColorFilterOverride != b.appleColorFilterOverride
+#endif
     #if ENABLE(DARK_MODE_CSS)
             || a.colorScheme != b.colorScheme
     #endif
@@ -860,7 +864,8 @@ public:
 
     static bool changeRequiresRepaint(const Style::ComputedStyle& a, const Style::ComputedStyle& b, OptionSet<DifferenceContextSensitiveProperty>& changedContextSensitiveProperties)
     {
-        bool currentColorDiffers = a.inheritedData().color != b.inheritedData().color;
+        auto currentColorDiffers = a.inheritedData().color != b.inheritedData().color
+            || a.inheritedRareData().overrideColor != b.inheritedRareData().overrideColor;
 
         if (currentColorDiffers || &a.svgData() != &b.svgData()) {
             SUPPRESS_UNCOUNTED_ARG if (svgDataChangeRequiresRepaint(a.svgData(), b.svgData(), currentColorDiffers))
@@ -870,15 +875,16 @@ public:
         if (!requiresPainting(a) && !requiresPainting(b))
             return false;
 
-        if (visibilityIncludingForceHidden(a) != visibilityIncludingForceHidden(b)
+        if (effectiveVisibility(a) != effectiveVisibility(b)
             || a.inheritedFlags().printColorAdjust != b.inheritedFlags().printColorAdjust
-            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink)
+            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink
+            || a.nonInheritedFlags().borderRadiusPercentageBasis != b.nonInheritedFlags().borderRadiusPercentageBasis)
             return true;
 
 
         if (currentColorDiffers || &a.nonInheritedData() != &b.nonInheritedData()) {
             if (currentColorDiffers || a.nonInheritedData().backgroundData.ptr() != b.nonInheritedData().backgroundData.ptr()) {
-                SUPPRESS_UNCOUNTED_ARG if (!backgroundIsEquivalentForPainting(a, b, currentColorDiffers))
+                SUPPRESS_UNCOUNTED_ARG if (!isEquivalentForPainting(*a.nonInheritedData().backgroundData, *b.nonInheritedData().backgroundData, currentColorDiffers))
                     return true;
             }
 
@@ -920,8 +926,8 @@ public:
             return true;
 
         auto differs = [&](const PseudoElementIdentifier& identifier) {
-            auto* aStyle = a.pseudoElementStyle(identifier);
-            auto* bStyle = b.pseudoElementStyle(identifier);
+            CheckedPtr aStyle = a.pseudoElementStyle(identifier);
+            CheckedPtr bStyle = b.pseudoElementStyle(identifier);
             if (!aStyle || !bStyle)
                 return aStyle != bStyle;
             return *aStyle != *bStyle;
@@ -970,7 +976,9 @@ public:
                 || a.inheritedRareData().textEmphasisStyle != b.inheritedRareData().textEmphasisStyle
                 || a.inheritedRareData().strokeColor != b.inheritedRareData().strokeColor
                 || a.inheritedRareData().caretColor != b.inheritedRareData().caretColor
-                || a.inheritedRareData().textUnderlineOffset != b.inheritedRareData().textUnderlineOffset)
+                || a.inheritedRareData().textUnderlineOffset != b.inheritedRareData().textUnderlineOffset
+                || a.inheritedRareData().overrideColor != b.inheritedRareData().overrideColor
+                || a.inheritedRareData().overrideVisitedLinkColor != b.inheritedRareData().overrideVisitedLinkColor)
                 return true;
         }
 
@@ -1144,5 +1152,4 @@ void dumpDifferences(TextStream& ts, const Style::ComputedStyle& a, const Style:
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

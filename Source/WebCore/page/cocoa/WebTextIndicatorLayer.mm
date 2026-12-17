@@ -34,6 +34,7 @@
 #import "WebActionDisablingCALayerDelegate.h"
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 
 #if PLATFORM(MAC)
 #import <pal/spi/mac/NSColorSPI.h>
@@ -75,7 +76,7 @@ static bool indicatorWantsContentCrossfade(const WebCore::TextIndicator& indicat
     return false;
 }
 
-static bool LEGACY_NODELETE indicatorWantsFadeIn(const WebCore::TextIndicator& indicator)
+NODELETE static bool indicatorWantsFadeIn(const WebCore::TextIndicator& indicator)
 {
     switch (indicator.presentationTransition()) {
     case WebCore::TextIndicatorPresentationTransition::FadeIn:
@@ -107,9 +108,9 @@ static bool LEGACY_NODELETE indicatorWantsFadeIn(const WebCore::TextIndicator& i
         contentsImageLogicalSize = contentImage->size();
         contentsImageLogicalSize.scale(1 / _textIndicator->contentImageScaleFactor());
         if (RefPtr contentImageWithHighlight = _textIndicator->contentImageWithHighlight(); contentImageWithHighlight && indicatorWantsContentCrossfade(*protect(_textIndicator)))
-            contentsImage = contentImageWithHighlight->nativeImage();
+            contentsImage = WTF::move(contentImageWithHighlight);
         else
-            contentsImage = contentImage->nativeImage();
+            contentsImage = WTF::move(contentImage);
     }
 
     auto bounceLayers = adoptNS([[NSMutableArray alloc] init]);
@@ -128,7 +129,7 @@ static bool LEGACY_NODELETE indicatorWantsFadeIn(const WebCore::TextIndicator& i
 
     auto paths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(textRectsInBoundingRectCoordinates, cornerRadius);
 
-    for (const auto& path : paths) {
+    for (const auto& path : borrow(paths)) {
         WebCore::FloatRect pathBoundingRect = path.boundingRect();
 
         WebCore::Path translatedPath;
@@ -232,7 +233,7 @@ static RetainPtr<CAKeyframeAnimation> createBounceAnimation(CFTimeInterval durat
 static RetainPtr<CABasicAnimation> createContentCrossfadeAnimation(CFTimeInterval duration, WebCore::TextIndicator& textIndicator)
 {
     RetainPtr crossfadeAnimation = [CABasicAnimation animationWithKeyPath:@"contents"];
-    RefPtr contentsImage = protect(textIndicator.contentImage())->nativeImage();
+    RefPtr contentsImage = textIndicator.contentImage();
     [crossfadeAnimation setToValue:(__bridge id)contentsImage->platformImage().get()];
     [crossfadeAnimation setFillMode:kCAFillModeForwards];
     [crossfadeAnimation setRemovedOnCompletion:NO];

@@ -32,11 +32,15 @@
 #include "B3Procedure.h"
 #include "B3Value.h"
 
-namespace JSC { namespace B3 {
-    
+namespace JSC::B3 {
+
 template<typename ValueType, typename... Arguments>
 ValueType* Procedure::add(Arguments... arguments)
 {
+    if constexpr (std::is_same_v<ValueType, Value>) {
+        if (Value::opcodeFromConstructor(arguments...) == Select)
+            m_usesSelect = true;
+    }
     return static_cast<ValueType*>(addValueImpl(Value::allocate<ValueType>(arguments...)));
 }
 
@@ -50,6 +54,6 @@ inline Type Procedure::extractFromTuple(Type tuple, unsigned index) const
 inline SparseCollection<Air::StackSlot>& Procedure::stackSlots() { return m_code->stackSlots(); }
 inline const SparseCollection<Air::StackSlot>& Procedure::stackSlots() const { return m_code->stackSlots(); }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

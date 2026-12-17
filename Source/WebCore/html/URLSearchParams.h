@@ -49,9 +49,9 @@ public:
 
     void append(const String& name, const String& value);
     void remove(const String& name, const String& value = { });
-    String LEGACY_NODELETE get(const String& name) const;
+    NODELETE String get(const String& name) const;
     Vector<String> getAll(const String& name) const;
-    bool LEGACY_NODELETE has(const String& name, const String& value = { }) const;
+    NODELETE bool has(const String& name, const String& value = { }) const;
     void set(const String& name, const String& value);
     String toString() const;
     void updateFromAssociatedURL();
@@ -60,7 +60,7 @@ public:
     class Iterator {
     public:
         explicit Iterator(URLSearchParams&);
-        std::optional<KeyValuePair<String, String>> LEGACY_NODELETE next();
+        NODELETE std::optional<KeyValuePair<String, String>> next();
 
     private:
         const Ref<URLSearchParams> m_target;
@@ -69,13 +69,13 @@ public:
     Iterator createIterator(ScriptExecutionContext*) { return Iterator { *this }; }
 
 private:
-    const Vector<KeyValuePair<String, String>>& pairs() const LIFETIME_BOUND { return m_pairs; }
+    const Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>>& pairs() const LIFETIME_BOUND { return m_pairs; }
     URLSearchParams(const String&, DOMURL*);
     URLSearchParams(const Vector<KeyValuePair<String, String>>&);
     void updateURL();
 
     WeakPtr<DOMURL> m_associatedURL;
-    using PairType = KeyValuePair<String, String>;
+    using PairType = KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>;
     Vector<PairType> m_pairs;
 };
 

@@ -118,6 +118,16 @@ function isPrimitiveValue(value)
         return false;
     }
 }
+
+// A property lookup on a Proxy, or on an object that inherits from one, can run its traps.
+function isOrInheritsFromProxy(value)
+{
+    for (let o = value; isDefined(o); o = @Object.@getPrototypeOf(o)) {
+        if (InjectedScriptHost.subtype(o) === "proxy")
+            return true;
+    }
+    return false;
+}
     
 function createIterableWithoutPrototypeFromArguments(argumentsObject) {
     let iteratorFunction = argumentsObject.@@iterator;
@@ -405,7 +415,7 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         // We could filter here to avoid sending very large preview objects.
 
         let columnNames = null;
-        if (typeof columns === "string")
+        if (typeof columns === "string" || typeof columns === "number")
             columns = @createArrayWithoutPrototype(columns);
 
         if (InjectedScriptHost.subtype(columns) === "array") {
@@ -673,11 +683,6 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
 
         let descriptors = @createArrayWithoutPrototype();
         this._forEachPropertyDescriptor(object, collectionMode, (descriptor) => {
-            if (start > 0) {
-                --start;
-                return InjectedScript.PropertyFetchAction.Continue;
-            }
-
             if ("get" in descriptor)
                 descriptor.get = RemoteObject.create(descriptor.get, objectGroupName);
             if ("set" in descriptor)
@@ -695,6 +700,8 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         }, @createObjectWithoutPrototype(
             "nativeGettersAsValues", nativeGettersAsValues,
             "includeProto", includeProto,
+            "fetchStart", start,
+            "fetchCount", count,
         ));
         return descriptors;
     }
@@ -719,7 +726,7 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         return descriptors;
     }
 
-    _forEachPropertyDescriptor(object, collectionMode, callback, {nativeGettersAsValues, includeProto})
+    _forEachPropertyDescriptor(object, collectionMode, callback, {nativeGettersAsValues, includeProto, fetchStart, fetchCount})
     {
         let subtype = RemoteObject.subtype(object);
         if (subtype === "proxy" || subtype === "weakref")
@@ -730,7 +737,7 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         let shouldInvokeNativeGetters = nativeGettersAsValues && typeof object !== "function";
         if (shouldInvokeNativeGetters) {
             let constructorDescriptor = @Object.@getOwnPropertyDescriptor(object, "constructor");
-            if (typeof constructorDescriptor?.value === "function") {
+            if (typeof constructorDescriptor?.value === "function" && InjectedScriptHost.subtype(constructorDescriptor.value) !== "proxy") {
                 let prototypeDescriptor = @Object.@getOwnPropertyDescriptor(constructorDescriptor.value, "prototype");
                 if (prototypeDescriptor?.value === object)
                     shouldInvokeNativeGetters = false;
@@ -741,6 +748,19 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
 
         // Handled below when `includeProto`.
         nameProcessed.@add("__proto__");
+
+        // The first `fetchStart` descriptors are skipped instead of being passed to `callback`.
+        let skipCount = fetchStart > 0 ? fetchStart : 0;
+        let skippedOwnIndexesEnd = 0;
+
+        function emit(descriptor)
+        {
+            if (skipCount > 0) {
+                --skipCount;
+                return InjectedScript.PropertyFetchAction.Continue;
+            }
+            return callback(descriptor);
+        }
 
         function createFakeValueDescriptor(name, symbol, descriptor, isOwnProperty, possibleNativeBindingGetter)
         {
@@ -788,16 +808,16 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         {
             // All properties.
             if (collectionMode & InjectedScript.CollectionMode.AllProperties)
-                return callback(descriptor);
+                return emit(descriptor);
 
             // Own properties.
             if (collectionMode & InjectedScript.CollectionMode.OwnProperties && isOwnProperty)
-                return callback(descriptor);
+                return emit(descriptor);
 
             // Native Getter properties.
             if (collectionMode & InjectedScript.CollectionMode.NativeGetterProperties) {
                 if (possibleNativeBindingGetter)
-                    return callback(descriptor);
+                    return emit(descriptor);
             }
         }
 
@@ -805,6 +825,11 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         {
             if (nameProcessed.@has(propertyName))
                 return InjectedScript.PropertyFetchAction.Continue;
+
+            if (skippedOwnIndexesEnd && !isOwnProperty && !isPrivate && typeof propertyName === "string" && isUInt32(propertyName) && (propertyName >>> 0) < skippedOwnIndexesEnd && @Object.@hasOwn(object, propertyName)) {
+                nameProcessed.@add(propertyName);
+                return InjectedScript.PropertyFetchAction.Continue;
+            }
 
             nameProcessed.@add(propertyName);
 
@@ -820,7 +845,7 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
                 return processDescriptor(fakeDescriptor, isOwnProperty);
             }
 
-            let possibleNativeBindingGetter = nativeGettersAsValues && (@String(descriptor.get).@endsWith("[native code]\n}") || (!descriptor.get && @Object.@hasOwn(descriptor, "get") && !descriptor.set && @Object.@hasOwn(descriptor, "set")));
+            let possibleNativeBindingGetter = nativeGettersAsValues && (InjectedScriptHost.isNativeFunction(descriptor.get) || (!descriptor.get && @Object.@hasOwn(descriptor, "get") && !descriptor.set && @Object.@hasOwn(descriptor, "set")));
             if (possibleNativeBindingGetter && shouldInvokeNativeGetters) {
                 // Developers may create such a descriptor, so we should be resilient:
                 // let x = {}; Object.defineProperty(x, "p", {get:undefined}); Object.getOwnPropertyDescriptor(x, "p")
@@ -839,12 +864,37 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
             return processDescriptor(descriptor, isOwnProperty, possibleNativeBindingGetter);
         }
 
+        // Checking each index of a large sparse array is slow. After this many holes, list the indexes that are present.
+        const maximumHoleCount = 100000;
+
+        // Present indexes come from the host in chunks, so a fetch that stops early does not
+        // allocate an entry for every index.
+        const maximumPresentIndexesFetchCount = 1000;
+
+        // Every own index property of an array is passed to `callback`, so the ones before `fetchStart` can be
+        // counted without getting their descriptors.
+        let canSkipIndexes = !!(collectionMode & (InjectedScript.CollectionMode.AllProperties | InjectedScript.CollectionMode.OwnProperties));
+
+        function skipIndex(propertyName)
+        {
+            if (!canSkipIndexes || skipCount <= 0)
+                return false;
+
+            nameProcessed.@add(propertyName);
+            --skipCount;
+            return true;
+        }
+
         let isArrayLike = false;
         try {
             isArrayLike = subtype === "array" && @isFinite(object.length) && object.length > 0;
         } catch { }
 
         for (let o = object; isDefined(o); o = @Object.@getPrototypeOf(o)) {
+            // A Proxy's properties are only known by running its traps.
+            if (InjectedScriptHost.subtype(o) === "proxy")
+                break;
+
             let isOwnProperty = o === object;
             let shouldBreak = false;
 
@@ -885,14 +935,70 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
 
             // FIXME: <https://webkit.org/b/201861> Web Inspector: show autocomplete entries for non-index properties on arrays
             if (isArrayLike && isOwnProperty) {
-                for (let i = 0; i < o.length; ++i) {
-                    if (!(i in o))
+                let length = o.length;
+                let holeCount = 0;
+                let i = 0;
+                for (; i < length; ++i) {
+                    // `in` would count an index inherited from the prototype, which the host walk does
+                    // not return, and would run the `has` trap of a Proxy prototype.
+                    if (!@Object.@hasOwn(o, i)) {
+                        if (++holeCount > maximumHoleCount)
+                            break;
+                        continue;
+                    }
+
+                    let propertyName = toString(i);
+                    if (skipIndex(propertyName))
                         continue;
 
-                    let result = processProperty(o, toString(i), isOwnProperty);
+                    let result = processProperty(o, propertyName, isOwnProperty);
                     shouldBreak = result === InjectedScript.PropertyFetchAction.Stop;
                     if (shouldBreak)
                         break;
+                }
+
+                if (!shouldBreak && i < length) {
+                    // The host walks the array storage so a page of indexes costs neither one probe
+                    // per index nor a name for every present index.
+                    let nextIndex = i;
+                    let chunkSize = (fetchCount >= 1 && fetchCount < maximumPresentIndexesFetchCount) ? fetchCount : maximumPresentIndexesFetchCount;
+                    while (!shouldBreak) {
+                        let fetchResult = InjectedScriptHost.arrayIndexes(o, nextIndex, canSkipIndexes ? skipCount : 0, chunkSize);
+                        if (!fetchResult) {
+                            // The host can only walk a JSArray, so an arguments object lists the rest by name.
+                            let propertyNames = @Object.@getOwnPropertyNames(o);
+                            for (let j = 0; j < propertyNames.length; ++j) {
+                                let propertyName = propertyNames[j];
+                                let index = propertyName >>> 0;
+                                if (!isUInt32(propertyName) || index < nextIndex || index >= length)
+                                    continue;
+
+                                if (skipIndex(propertyName))
+                                    continue;
+
+                                let result = processProperty(o, propertyName, isOwnProperty);
+                                shouldBreak = result === InjectedScript.PropertyFetchAction.Stop;
+                                if (shouldBreak)
+                                    break;
+                            }
+                            break;
+                        }
+
+                        if (canSkipIndexes && fetchResult[0] > 0) {
+                            skipCount -= fetchResult[0];
+                            skippedOwnIndexesEnd = fetchResult[1].length ? fetchResult[1][0] : length;
+                        }
+                        let presentIndexes = fetchResult[1];
+                        for (let j = 0; j < presentIndexes.length; ++j) {
+                            let result = processProperty(o, toString(presentIndexes[j]), isOwnProperty);
+                            shouldBreak = result === InjectedScript.PropertyFetchAction.Stop;
+                            if (shouldBreak)
+                                break;
+                        }
+                        if (shouldBreak || presentIndexes.length < chunkSize)
+                            break;
+                        nextIndex = presentIndexes[presentIndexes.length - 1] + 1;
+                    }
                 }
             } else {
                 let propertyNames = @Object.@getOwnPropertyNames(o);
@@ -924,10 +1030,11 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
 
         if (includeProto) {
             try {
-                if (object.__proto__)
+                let prototype = isOrInheritsFromProxy(object) ? @Object.@getPrototypeOf(object) : object.__proto__;
+                if (prototype)
                     callback(@createObjectWithoutPrototype(
                         "name", "__proto__",
-                        "value", object.__proto__,
+                        "value", prototype,
                         "writable", true,
                         "configurable", true,
                         "isOwn", true,
@@ -1047,7 +1154,7 @@ var injectedScript = new InjectedScript;
 
 let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 {
-    constructor(object, objectGroupName, forceValueType, generatePreview, columnNames, descriptionHint)
+    constructor(object, objectGroupName, forceValueType, generatePreview, columnNames, descriptionHint, tableColumns)
     {
         super();
 
@@ -1103,7 +1210,7 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
                 this.preview = this._generatePreview(InjectedScriptHost.weakRefTargetValue(object));
                 this.preview.lossless = false;
             } else
-                this.preview = this._generatePreview(object, @undefined, columnNames);
+                this.preview = this._generatePreview(object, @undefined, columnNames, tableColumns);
         }
     }
 
@@ -1125,9 +1232,9 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         }
     }
 
-    static createObjectPreviewForValue(value, generatePreview, columnNames)
+    static createObjectPreviewForValue(value, generatePreview, tableColumns)
     {
-        let remoteObject = new RemoteObject(value, @undefined, false, generatePreview, columnNames);
+        let remoteObject = new RemoteObject(value, @undefined, false, generatePreview, @undefined, @undefined, tableColumns);
         if (remoteObject.objectId)
             injectedScript.releaseObject(remoteObject.objectId);
         if (remoteObject.classPrototype && remoteObject.classPrototype.objectId)
@@ -1152,7 +1259,7 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
         // FireBug's array detection.
         try {
-            if (typeof value.splice === "function" && @isFinite(value.length))
+            if (!isOrInheritsFromProxy(value) && typeof value.splice === "function" && @isFinite(value.length))
                 return "array";
         } catch { }
 
@@ -1199,11 +1306,12 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
         // NodeList in JSC is a function, check for array prior to this.
         if (typeof value === "function")
-            return hint ?? value.toString();
+            return describeCommandLineAPIMethod(value) ?? @functionProtoToString.@call(value);
 
         // If Object, try for a better name from the constructor.
-        if (className === "Object") {
-            let constructorName = value?.constructor?.name;
+        if (className === "Object" && !isOrInheritsFromProxy(value)) {
+            let constructor = value?.constructor;
+            let constructorName = !isOrInheritsFromProxy(constructor) && constructor?.name;
             if (constructorName)
                 return constructorName;
         }
@@ -1280,15 +1388,23 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         return preview;
     }
 
-    _generatePreview(object, firstLevelKeys, secondLevelKeys)
+    _generatePreview(object, firstLevelKeys, secondLevelKeys, tableColumns)
     {
         let preview = this._initialPreview();
         let isTableRowsRequest = secondLevelKeys === null || secondLevelKeys;
         let firstLevelKeysCount = firstLevelKeys ? firstLevelKeys.length : 0;
 
+        if (isTableRowsRequest) {
+            tableColumns = @createObjectWithoutPrototype(
+                "names", @createObjectWithoutPrototype(),
+                "count", 0,
+                "limited", !secondLevelKeys?.length,
+            );
+        }
+
         let propertiesThreshold = @createObjectWithoutPrototype(
-            "properties", isTableRowsRequest ? 1000 : max(5, firstLevelKeysCount),
-            "indexes", isTableRowsRequest ? 1000 : max(10, firstLevelKeysCount),
+            "properties", isTableRowsRequest || tableColumns ? 1000 : max(5, firstLevelKeysCount),
+            "indexes", isTableRowsRequest || tableColumns ? 1000 : max(10, firstLevelKeysCount),
         );
 
         try {
@@ -1302,7 +1418,7 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
             let internalPropertyDescriptors = injectedScript._internalPropertyDescriptors(object, true);
             if (internalPropertyDescriptors) {
                 for (let i = 0; i < internalPropertyDescriptors.length; ++i) {
-                    let result = this._appendPropertyPreview(object, preview, internalPropertyDescriptors[i], propertiesThreshold, firstLevelKeys, secondLevelKeys, @createObjectWithoutPrototype("internal", true));
+                    let result = this._appendPropertyPreview(object, preview, internalPropertyDescriptors[i], propertiesThreshold, firstLevelKeys, secondLevelKeys, tableColumns, @createObjectWithoutPrototype("internal", true));
                     if (result === InjectedScript.PropertyFetchAction.Stop)
                         return preview;
                 }
@@ -1313,7 +1429,7 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
             // Properties.
             injectedScript._forEachPropertyDescriptor(object, InjectedScript.CollectionMode.AllProperties, (descriptor) => {
-                return this._appendPropertyPreview(object, preview, descriptor, propertiesThreshold, firstLevelKeys, secondLevelKeys);
+                return this._appendPropertyPreview(object, preview, descriptor, propertiesThreshold, firstLevelKeys, secondLevelKeys, tableColumns);
             }, @createObjectWithoutPrototype(
                 "nativeGettersAsValues", true,
                 "includeProto", true,
@@ -1325,8 +1441,13 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         return preview;
     }
 
-    _appendPropertyPreview(object, preview, descriptor, propertiesThreshold, firstLevelKeys, secondLevelKeys, {internal} = @createObjectWithoutPrototype())
+    _appendPropertyPreview(object, preview, descriptor, propertiesThreshold, firstLevelKeys, secondLevelKeys, tableColumns, {internal} = @createObjectWithoutPrototype())
     {
+        // Matches `maxColumnsToRender` in `ConsoleMessageView`.
+        const maximumTableColumns = 15;
+        let isTableRowsRequest = secondLevelKeys === null || !!secondLevelKeys;
+        let tableRow = !isTableRowsRequest && !!tableColumns;
+
         // Error in descriptor.
         if (descriptor.wasThrown) {
             preview.lossless = false;
@@ -1337,7 +1458,9 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         let name = descriptor.name;
         if (name === "__proto__") {
             // Non basic __proto__ objects may have interesting, non-enumerable, methods to show.
-            if (descriptor.value && descriptor.value.constructor
+            if (isOrInheritsFromProxy(descriptor.value))
+                preview.lossless = false;
+            else if (descriptor.value && descriptor.value.constructor
                 && descriptor.value.constructor !== @Object
                 && descriptor.value.constructor !== @Array
                 && descriptor.value.constructor !== @RegExp)
@@ -1379,6 +1502,30 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
                 property.internal = true;
 
             @arrayPush(preview.properties, property);
+
+            if (tableRow) {
+                if (!(name in tableColumns.names)) {
+                    tableColumns.names[name] = true;
+                    tableColumns.count++;
+                }
+
+                if (tableColumns.limited && tableColumns.count === maximumTableColumns && preview.properties.length === maximumTableColumns) {
+                    preview.lossless = false;
+                    return InjectedScript.PropertyFetchAction.Stop;
+                }
+            }
+
+            return InjectedScript.PropertyFetchAction.Continue;
+        }
+
+        // Without given columns the frontend shows at most 15 columns, so once the table has them all a row
+        // skips any other property.
+        if (tableRow && tableColumns.limited && tableColumns.count === maximumTableColumns && !(name in tableColumns.names)) {
+            preview.lossless = false;
+            if (--propertiesThreshold.properties < 0) {
+                preview.overflow = true;
+                return InjectedScript.PropertyFetchAction.Stop;
+            }
             return InjectedScript.PropertyFetchAction.Continue;
         }
 
@@ -1448,9 +1595,9 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
             property.subtype = subtype;
 
         // Second level.
-        if ((secondLevelKeys === null || secondLevelKeys) || this._isPreviewableObject(value, object)) {
+        if (isTableRowsRequest || this._isPreviewableObject(value, object)) {
             // FIXME: If we want secondLevelKeys filter to continue we would need some refactoring.
-            let subPreview = RemoteObject.createObjectPreviewForValue(value, value !== object, secondLevelKeys);
+            let subPreview = RemoteObject.createObjectPreviewForValue(value, value !== object, isTableRowsRequest ? tableColumns : @undefined);
             property.valuePreview = subPreview;
             if (!subPreview.lossless)
                 preview.lossless = false;
@@ -1509,7 +1656,12 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         let set = new @Set;
         set.@add(object);
 
-        return this._isPreviewableObjectInternal(value, set, 1);
+        // A nested read can throw, for example on a revoked Proxy.
+        try {
+            return this._isPreviewableObjectInternal(value, set, 1);
+        } catch {
+            return false;
+        }
     }
 
     _isPreviewableObjectInternal(object, knownObjects, depth)
@@ -1530,24 +1682,35 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         if (knownObjects.@has(object))
             return false;
 
+        let subtype = RemoteObject.subtype(object);
+
+        // A Proxy is previewed through its target.
+        if (subtype === "proxy")
+            return this._isPreviewableObjectInternal(InjectedScriptHost.proxyTargetValue(object), knownObjects, depth);
+
         ++depth;
         knownObjects.@add(object);
 
         // Arrays are simple if they have 5 or less simple objects.
-        let subtype = RemoteObject.subtype(object);
         if (subtype === "array") {
             let length = object.length;
             if (length > 5)
                 return false;
             for (let i = 0; i < length; ++i) {
-                if (!this._isPreviewableObjectInternal(object[i], knownObjects, depth))
+                let descriptor = @Object.@getOwnPropertyDescriptor(object, i);
+                if (descriptor && !("value" in descriptor))
+                    return false;
+                if (!this._isPreviewableObjectInternal(descriptor?.value, knownObjects, depth))
                     return false;
             }
             return true;
         }
 
-        // Not a basic object.
-        if (object.__proto__ && object.__proto__.__proto__)
+        // Not a basic object. Reading `__proto__` can run a trap, since an own `__proto__` property can be a Proxy.
+        if (isOrInheritsFromProxy(object))
+            return false;
+        let prototype = @Object.@getPrototypeOf(object);
+        if (prototype && @Object.@getPrototypeOf(prototype))
             return false;
 
         // Objects are simple if they have 3 or less simple value properties.
@@ -1723,6 +1886,15 @@ CommandLineAPI.methods["warn"] = function() { return inspectedGlobalObject.conso
 
 for (let name in CommandLineAPI.methods)
     CommandLineAPI.methods[name].toString = function() { return "function " + name + "() { [Command Line API] }"; };
+
+function describeCommandLineAPIMethod(value)
+{
+    for (let name in CommandLineAPI.methods) {
+        if (CommandLineAPI.methods[name] === value)
+            return "function " + name + "() { [Command Line API] }";
+    }
+    return null;
+}
 
 return injectedScript;
 }

@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 #include <WebCore/WebGPUCppAPI.h>
@@ -38,7 +38,7 @@ namespace WebKit::WebGPU {
 class Device;
 
 struct CanvasConfiguration {
-    WebGPUIdentifier device;
+    WebGPUDeviceIdentifier device;
     ::WebGPU::TextureFormat format { ::WebGPU::TextureFormat::R8unorm };
     OptionSet<::WebGPU::TextureUsage> usage { ::WebGPU::TextureUsage::RenderAttachment };
     Vector<::WebGPU::TextureFormat> viewFormats;
@@ -52,4 +52,4 @@ struct CanvasConfiguration {
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

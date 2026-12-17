@@ -34,12 +34,13 @@
 #include "AggregateError.h"
 #include "ArgList.h"
 #include "BuiltinExecutables.h"
+#include "BuiltinNames.h"
 #include "BytecodeIntrinsicRegistry.h"
 #include "CallMode.h"
 #include "CheckpointOSRExitSideState.h"
 #include "CodeBlock.h"
 #include "CodeCache.h"
-#include "CommonIdentifiers.h"
+#include "Collector.h"
 #include "ControlFlowProfiler.h"
 #include "CrossTaskToken.h"
 #include "CustomGetterSetterInlines.h"
@@ -117,6 +118,7 @@
 #include "ProgramExecutableInlines.h"
 #include "PropertyInlineCache.h"
 #include "PropertyTableInlines.h"
+#include "ProxyConstructor.h"
 #include "RandomizingFuzzerAgent.h"
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
@@ -163,7 +165,6 @@
 #include <wtf/StringPrintStream.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/Threading.h>
-#include <wtf/text/AtomStringTable.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
 #if ENABLE(DFG_JIT) || ENABLE(WEBASSEMBLY)
@@ -227,11 +228,7 @@ static bool enableAssembler()
 bool VM::canUseAssembler()
 {
 #if ENABLE(ASSEMBLER)
-    static std::once_flag onceKey;
-    static bool enabled = false;
-    std::call_once(onceKey, [] {
-        enabled = enableAssembler();
-    });
+    static bool enabled = enableAssembler();
     return enabled;
 #else
     return false; // interpreter only
@@ -263,9 +260,6 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , clientHeap(heap)
     , vmType(vmType)
     , deferredWorkTimer(DeferredWorkTimer::create(*this))
-    , m_atomStringTable(vmType == VMType::Default ? Thread::currentSingleton().atomStringTable() : new AtomStringTable)
-    , m_symbolRegistry(makeUniqueRef<SymbolRegistry>())
-    , m_privateSymbolRegistry(makeUniqueRef<SymbolRegistry>(SymbolRegistry::Type::PrivateSymbol))
     , emptyList(new ArgList)
     , machineCodeBytesPerBytecodeWordForBaselineJIT(makeUnique<SimpleStats>())
     , symbolImplToSymbolMap(*this)
@@ -328,16 +322,6 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     // Need to be careful to keep everything consistent here
     JSLockHolder lock(this);
 
-    // A VM interns on the order of two thousand identifiers while starting up: CommonIdentifiers,
-    // BuiltinNames, SmallStrings, and whatever the embedder adds on top. On a fresh thread the table
-    // starts empty and rehashes its way up to that size, so size it once up front instead. Only when
-    // it is still empty, so a thread that already has atoms keeps whatever it has grown to.
-    if (m_atomStringTable->table().isEmpty()) {
-        m_atomStringTable->table().clear();
-        m_atomStringTable->table().reserveInitialCapacity(2048);
-    }
-
-    AtomStringTable* existingEntryAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_atomStringTable);
     structureStructure.setWithoutWriteBarrier(Structure::createStructure(*this));
     structureRareDataStructure.setWithoutWriteBarrier(StructureRareData::createStructure(*this, nullptr, jsNull()));
     stringStructure.setWithoutWriteBarrier(JSString::createStructure(*this, nullptr, jsNull()));
@@ -345,7 +329,6 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     smallStrings.initializeCommonStrings(*this);
     numericStrings.initializeSmallIntCache(*this);
 
-    propertyNames = new CommonIdentifiers(*this);
     propertyNameEnumeratorStructure.setWithoutWriteBarrier(JSPropertyNameEnumerator::createStructure(*this, nullptr, jsNull()));
     getterSetterStructure.setWithoutWriteBarrier(GetterSetter::createStructure(*this, nullptr, jsNull()));
     customGetterSetterStructure.setWithoutWriteBarrier(CustomGetterSetter::createStructure(*this, nullptr, jsNull()));
@@ -450,8 +433,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         }
     }
 
-    Thread::currentSingleton().setCurrentAtomStringTable(existingEntryAtomStringTable);
-    
     Gigacage::addPrimitiveDisableCallback(primitiveGigacageDisabledCallback, this);
 
     heap.notifyIsSafeToCollect();
@@ -595,6 +576,13 @@ void VM::setCrossTaskToken(RefPtr<CrossTaskToken>&& token)
 
 VM::~VM()
 {
+#if ENABLE(WEBASSEMBLY_DEBUGGER)
+    // This must run before the VM leaves VMManager below. After that, a debugger stop doesn't pause this VM,
+    // but heap.shutDown() still destroys its instances.
+    if (Options::enableWasmDebugger()) [[unlikely]]
+        Wasm::DebugServer::singleton().notifyVMDestruction(*this);
+#endif
+
     // Remove from VMManager before marking as no longer in service or cancelling traps,
     // so requestStopAllInternal() never iterates a VM with m_isShuttingDown set.
     VMManager::singleton().notifyVMDestruction(*this);
@@ -632,6 +620,7 @@ VM::~VM()
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull())
         worklist->cancelAllPlansForVM(*this);
+    ASSERT(!m_numberOfReadyJITPlans);
 #endif // ENABLE(JIT)
     
     // Clear this first to ensure that nobody tries to remove themselves from it.
@@ -649,10 +638,6 @@ VM::~VM()
 
     delete emptyList;
 
-    delete propertyNames;
-    if (vmType != VMType::Default)
-        delete m_atomStringTable;
-
     delete clientData;
     m_regExpCache.reset();
 
@@ -663,14 +648,6 @@ VM::~VM()
 
 #if ENABLE(JIT)
     m_sharedJITStubs = nullptr;
-#endif
-
-#if ENABLE(WEBASSEMBLY_DEBUGGER)
-    if (Options::enableWasmDebugger()) [[unlikely]] {
-        auto& debugServer = Wasm::DebugServer::singleton();
-        if (debugServer.isConnected())
-            debugServer.execution().notifyVMDestruction(this);
-    }
 #endif
 }
 
@@ -778,7 +755,7 @@ Exception* VM::ensureTerminationException()
 }
 
 #if ENABLE(JIT)
-static ThunkGenerator LEGACY_NODELETE thunkGeneratorForIntrinsic(Intrinsic intrinsic)
+NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
 {
     switch (intrinsic) {
     case CharCodeAtIntrinsic:
@@ -809,6 +786,8 @@ static ThunkGenerator LEGACY_NODELETE thunkGeneratorForIntrinsic(Intrinsic intri
         return sqrtThunkGenerator;
     case AbsIntrinsic:
         return absThunkGenerator;
+    case SignIntrinsic:
+        return signThunkGenerator;
     case FloorIntrinsic:
         return floorThunkGenerator;
     case CeilIntrinsic:
@@ -831,6 +810,10 @@ static ThunkGenerator LEGACY_NODELETE thunkGeneratorForIntrinsic(Intrinsic intri
 #endif
     case RandomIntrinsic:
         return randomThunkGenerator;
+    case ArrayPushIntrinsic:
+        return arrayPushThunkGenerator;
+    case ArrayPopIntrinsic:
+        return arrayPopThunkGenerator;
     case ObjectIsIntrinsic:
         return objectIsThunkGenerator;
     case BoundFunctionCallIntrinsic:
@@ -876,20 +859,12 @@ static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
     switch (intrinsic) {
 #if ENABLE(WEBASSEMBLY)
     case WasmFunctionIntrinsic: {
-        static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-        static std::once_flag onceKey;
-        std::call_once(onceKey, [&] {
-            result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(js_to_wasm_wrapper_entry), JITType::HostCallThunk, intrinsic)));
-        });
+        static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(js_to_wasm_wrapper_entry), JITType::HostCallThunk, intrinsic)));
         return result.get();
     }
 #endif
     default: {
-        static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-        static std::once_flag onceKey;
-        std::call_once(onceKey, [&] {
-            result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_call_trampoline), JITType::HostCallThunk, NoIntrinsic)));
-        });
+        static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_call_trampoline), JITType::HostCallThunk, NoIntrinsic)));
         return result.get();
     }
     }
@@ -897,11 +872,7 @@ static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 
 static Ref<NativeJITCode> jitCodeForConstructTrampoline()
 {
-    static LazyNeverDestroyed<Ref<NativeJITCode>> result;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        result.construct(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_construct_trampoline), JITType::HostCallThunk, NoIntrinsic)));
-    });
+    static NeverDestroyed<Ref<NativeJITCode>> result(adoptRef(*new NativeJITCode(LLInt::getCodeRef<JSEntryPtrTag>(llint_native_construct_trampoline), JITType::HostCallThunk, NoIntrinsic)));
     return result.get();
 }
 
@@ -1188,13 +1159,24 @@ size_t VM::updateSoftReservedZoneSize(size_t softReservedZoneSize)
 // By touching every page up to the stack limit with a dummy operation,
 // we force the system to move the guard page, and commit memory.
 
-static void preCommitStackMemory(void* stackLimit)
+static void preCommitStackMemory(Thread& thread, void* stackLimit)
 {
+    // Stack pages stay committed, so only touch the pages below the lowest one touched so far.
+    char* lowestPreCommittedAddress = static_cast<char*>(thread.lowestPreCommittedStackAddress());
+
     const int pageSize = 4096;
-    for (volatile char* p = reinterpret_cast<char*>(&stackLimit); p > stackLimit; p -= pageSize) {
+    char* start = reinterpret_cast<char*>(&stackLimit);
+    if (lowestPreCommittedAddress && lowestPreCommittedAddress < start)
+        start = lowestPreCommittedAddress;
+    if (start <= stackLimit)
+        return;
+
+    volatile char* p = start;
+    for (; p > stackLimit; p -= pageSize) {
         char ch = *p;
         *p = ch;
     }
+    thread.setLowestPreCommittedStackAddress(const_cast<char*>(p + pageSize));
 }
 #endif
 
@@ -1202,7 +1184,8 @@ void VM::updateStackLimits()
 {
     void* lastSoftStackLimit = traps().softStackLimit();
 
-    const StackBounds& stack = Thread::currentSingleton().stack();
+    Thread& thread = Thread::currentSingleton();
+    const StackBounds& stack = thread.stack();
     size_t reservedZoneSize = Options::reservedZoneSize();
     // We should have already ensured that Options::reservedZoneSize() >= minimumReserveZoneSize at
     // options initialization time, and the option value should not have been changed thereafter.
@@ -1231,7 +1214,7 @@ void VM::updateStackLimits()
         // In contrast, we do not need to worry about VM::m_stackLimit because that limit is
         // used exclusively by C++ code, and the C++ compiler will automatically commit the
         // needed stack pages.
-        preCommitStackMemory(newSoftStackLimit);
+        preCommitStackMemory(thread, newSoftStackLimit);
 #endif
     }
 }
@@ -1252,7 +1235,6 @@ void VM::gatherScratchBufferRoots(ConservativeRoots& conservativeRoots)
 
 void VM::scanSideState(ConservativeRoots& roots) const
 {
-    ASSERT(heap.worldIsStopped());
     for (const auto& sideState : m_checkpointSideState) {
         static_assert(sizeof(sideState->tmps) / sizeof(JSValue) == maxNumCheckpointTmps);
         roots.add(sideState->tmps, sideState->tmps + maxNumCheckpointTmps);
@@ -1758,6 +1740,14 @@ NativeExecutable* VM::promiseAnySlowRejectFunctionExecutableSlow()
     return executable;
 }
 
+NativeExecutable* VM::proxyRevokeExecutableSlow()
+{
+    ASSERT(!m_proxyRevokeExecutable);
+    auto* executable = getHostFunction(proxyRevoke, ImplementationVisibility::Public, callHostFunctionAsConstructor, 0, emptyString());
+    m_proxyRevokeExecutable.setWithoutWriteBarrier(executable);
+    return executable;
+}
+
 bool VM::hasLanguageChange()
 {
     return m_intlCache->hasLanguageChange();
@@ -2007,6 +1997,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
     visitor.append(m_promiseAllSettledSlowRejectFunctionExecutable);
     visitor.append(m_promiseAnyRejectFunctionExecutable);
     visitor.append(m_promiseAnySlowRejectFunctionExecutable);
+    visitor.append(m_proxyRevokeExecutable);
 }
 DEFINE_VISIT_AGGREGATE(VM);
 
@@ -2142,5 +2133,30 @@ Wasm::DebugState* VM::debugState()
     return m_debugState.get();
 }
 #endif
+
+template<typename Name>
+static PrivateSymbolImpl* lookUpPrivateNameInSets(const BuiltinNames::PrivateNameSet& builtinSet, const BuiltinNames::PrivateNameSet* externalSet, const Name& name)
+{
+    if (auto* symbol = BuiltinNames::lookUpPrivateName(builtinSet, name))
+        return symbol;
+    if (!externalSet)
+        return nullptr;
+    return BuiltinNames::lookUpPrivateName(*externalSet, name);
+}
+
+PrivateSymbolImpl* VM::lookUpPrivateName(const String& string) const
+{
+    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, string);
+}
+
+PrivateSymbolImpl* VM::lookUpPrivateName(std::span<const Latin1Character> characters) const
+{
+    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, characters);
+}
+
+PrivateSymbolImpl* VM::lookUpPrivateName(std::span<const char16_t> characters) const
+{
+    return lookUpPrivateNameInSets(BuiltinNames::singleton().privateNameSet(), m_externalPrivateNameSet, characters);
+}
 
 } // namespace JSC

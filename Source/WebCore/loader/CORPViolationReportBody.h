@@ -36,11 +36,11 @@ namespace WebCore {
 class CORPViolationReportBody : public ReportBody {
     WTF_MAKE_TZONE_ALLOCATED(CORPViolationReportBody);
 public:
-    WEBCORE_EXPORT static Ref<CORPViolationReportBody> LEGACY_NODELETE create(COEPDisposition, const URL& blockedURL, FetchOptions::Destination);
+    NODELETE WEBCORE_EXPORT static Ref<CORPViolationReportBody> create(COEPDisposition, const URL& blockedURL, FetchOptions::Destination);
 
     String disposition() const;
     const String& type() const final;
-    const String& blockedURL() const LIFETIME_BOUND { return m_blockedURL.string(); }
+    StringImpl* blockedURL() const LIFETIME_BOUND { return m_blockedURL.string(); }
     FetchOptions::Destination destination() const { return m_destination; }
 
 private:

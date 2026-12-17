@@ -68,11 +68,7 @@ uint64_t ProfilerSupport::generateTimestamp()
 
 ProfilerSupport& ProfilerSupport::singleton()
 {
-    static LazyNeverDestroyed<ProfilerSupport> profiler;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [] {
-        profiler.construct();
-    });
+    static NeverDestroyed<ProfilerSupport> profiler;
     return profiler.get();
 }
 
@@ -214,7 +210,7 @@ void ProfilerSupport::dumpIonGraphFunction(const String& functionName, ASCIILite
     auto tierSuffix = osr ? makeString("-"_s, tier, "-OSR"_s) : makeString("-"_s, tier);
     auto handle = FileSystem::createDumpFile(makeString("iongraph-"_s, functionName, tierSuffix, "-"_s, WTF::getCurrentProcessID(), "-"_s, generateTimestamp()), ".json"_s, String { Options::ionGraphDirectory() });
     RELEASE_ASSERT(handle);
-    handle.write(WTF::asByteSpan(string.utf8().span()));
+    handle.write(utf8Bytes(string));
     handle.flush();
 }
 

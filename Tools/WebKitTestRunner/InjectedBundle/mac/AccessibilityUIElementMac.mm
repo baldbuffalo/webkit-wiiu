@@ -545,8 +545,13 @@ RefPtr<OpaqueJSString> AccessibilityUIElementMac::customContent() const
 #if HAVE(ACCESSIBILITY_FRAMEWORK)
     auto customContent = adoptNS([[NSMutableArray alloc] init]);
     s_controller->executeOnAXThreadAndWait([this, &customContent] {
-        for (AXCustomContent *content in [m_element accessibilityCustomContent])
-            [customContent addObject:[NSString stringWithFormat:@"%@: %@", content.label, content.value]];
+        for (AXCustomContent *content in [m_element accessibilityCustomContent]) {
+            NSString *language = content.attributedValue.length ? [content.attributedValue attribute:@"AXLanguage" atIndex:0 effectiveRange:nil] : nil;
+            if (language)
+                [customContent addObject:[NSString stringWithFormat:@"%@: %@ (AXLanguage: %@)", content.label, content.value, language]];
+            else
+                [customContent addObject:[NSString stringWithFormat:@"%@: %@", content.label, content.value]];
+        }
     });
 
     return [[customContent.get() componentsJoinedByString:@"\n"] createJSStringRef];
@@ -1864,8 +1869,8 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::horizontalScrollbar() 
         return nullptr;
 
     BEGIN_AX_OBJC_EXCEPTIONS
-    if (id scrollbar = attributeValue(NSAccessibilityHorizontalScrollBarAttribute).unsafeGet())
-        return AccessibilityUIElementMac::create(scrollbar);
+    if (RetainPtr scrollbar = attributeValue(NSAccessibilityHorizontalScrollBarAttribute))
+        return AccessibilityUIElementMac::create(scrollbar.get());
     END_AX_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -1877,8 +1882,8 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::verticalScrollbar() co
         return nullptr;
 
     BEGIN_AX_OBJC_EXCEPTIONS
-    if (id scrollbar = attributeValue(NSAccessibilityVerticalScrollBarAttribute).unsafeGet())
-        return AccessibilityUIElementMac::create(scrollbar);
+    if (RetainPtr scrollbar = attributeValue(NSAccessibilityVerticalScrollBarAttribute))
+        return AccessibilityUIElementMac::create(scrollbar.get());
     END_AX_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -2262,8 +2267,8 @@ RefPtr<OpaqueJSString> AccessibilityUIElementMac::popupValue() const
 RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::focusableAncestor()
 {
     BEGIN_AX_OBJC_EXCEPTIONS
-    if (id ancestor = attributeValue(@"AXFocusableAncestor").unsafeGet())
-        return AccessibilityUIElementMac::create(ancestor);
+    if (RetainPtr ancestor = attributeValue(@"AXFocusableAncestor"))
+        return AccessibilityUIElementMac::create(ancestor.get());
     END_AX_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -2272,8 +2277,8 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::focusableAncestor()
 RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::editableAncestor()
 {
     BEGIN_AX_OBJC_EXCEPTIONS
-    if (id ancestor = attributeValue(@"AXEditableAncestor").unsafeGet())
-        return AccessibilityUIElementMac::create(ancestor);
+    if (RetainPtr ancestor = attributeValue(@"AXEditableAncestor"))
+        return AccessibilityUIElementMac::create(ancestor.get());
     END_AX_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -2282,8 +2287,8 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::editableAncestor()
 RefPtr<AccessibilityUIElement> AccessibilityUIElementMac::highestEditableAncestor()
 {
     BEGIN_AX_OBJC_EXCEPTIONS
-    if (id ancestor = attributeValue(@"AXHighestEditableAncestor").unsafeGet())
-        return AccessibilityUIElementMac::create(ancestor);
+    if (RetainPtr ancestor = attributeValue(@"AXHighestEditableAncestor"))
+        return AccessibilityUIElementMac::create(ancestor.get());
     END_AX_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -2929,6 +2934,16 @@ RefPtr<AccessibilityTextMarker> AccessibilityUIElementMac::textMarkerForIndex(in
 {
     BEGIN_AX_OBJC_EXCEPTIONS
     auto textMarker = attributeValueForParameter(@"AXTextMarkerForIndex", [NSNumber numberWithInteger:textIndex]);
+    return AccessibilityTextMarker::create(textMarker.get());
+    END_AX_OBJC_EXCEPTIONS
+
+    return nullptr;
+}
+
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementMac::textMarkerForRelativeIndex(int textIndex)
+{
+    BEGIN_AX_OBJC_EXCEPTIONS
+    auto textMarker = attributeValueForParameter(@"AXTextMarkerForRelativeIndex", [NSNumber numberWithInteger:textIndex]);
     return AccessibilityTextMarker::create(textMarker.get());
     END_AX_OBJC_EXCEPTIONS
 

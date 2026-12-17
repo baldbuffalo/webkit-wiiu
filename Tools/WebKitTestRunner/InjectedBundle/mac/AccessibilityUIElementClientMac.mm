@@ -28,6 +28,9 @@
 
 #if PLATFORM(MAC)
 
+#import "AccessibilityTextMarker.h"
+#import "AccessibilityTextMarkerRange.h"
+#import "DataFunctions.h"
 #import "DictionaryFunctions.h"
 #import "InjectedBundle.h"
 #import <JavaScriptCore/JSStringRef.h>
@@ -35,6 +38,7 @@
 #import <JavaScriptCore/OpaqueJSString.h>
 #import <WebKit/WKBundle.h>
 #import <WebKit/WKBundlePrivate.h>
+#import <pal/spi/mac/HIServicesSPI.h>
 #import <wtf/RetainPtr.h>
 
 namespace WTR {
@@ -201,6 +205,111 @@ static void axPerformAction(uint64_t elementToken, const char* actionName)
     setValue(dictionary, "actionName", actionName);
 
     axSendRequest("AXPerformAction", dictionary.get());
+}
+
+// Generic attribute requests. Values use the encoding of TestController::axAttributeValueToWK: elements are
+// tokens, and text markers and ranges are their bytes.
+static WKRetainPtr<WKTypeRef> axCopyAttributeValue(uint64_t elementToken, const char* attributeName)
+{
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "elementToken", elementToken);
+    setValue(dictionary, "attributeName", attributeName);
+    return axSendRequest("AXCopyAttributeValue", dictionary.get());
+}
+
+static WKRetainPtr<WKTypeRef> axCopyParameterizedAttributeValue(uint64_t elementToken, const char* attributeName, WKTypeRef parameter)
+{
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "elementToken", elementToken);
+    setValue(dictionary, "attributeName", attributeName);
+    WKDictionarySetItem(dictionary.get(), toWK("parameter").get(), parameter);
+    return axSendRequest("AXCopyParameterizedAttributeValue", dictionary.get());
+}
+
+static WKRetainPtr<WKDictionaryRef> pointToWK(double x, double y)
+{
+    WKRetainPtr point = adoptWK(WKMutableDictionaryCreate());
+    setValue(point, "x", x);
+    setValue(point, "y", y);
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "AXPoint", point);
+    return dictionary;
+}
+
+static WKRetainPtr<WKDictionaryRef> rectToWK(double x, double y, double width, double height)
+{
+    WKRetainPtr rect = adoptWK(WKMutableDictionaryCreate());
+    setValue(rect, "x", x);
+    setValue(rect, "y", y);
+    setValue(rect, "width", width);
+    setValue(rect, "height", height);
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "AXRect", rect);
+    return dictionary;
+}
+
+static WKRetainPtr<WKDataRef> textMarkerBytes(AXTextMarkerRef marker)
+{
+    auto bytes = AXTextMarkerGetByteSpan(marker);
+    return adoptWK(WKDataCreate(bytes.data(), bytes.size()));
+}
+
+static RetainPtr<AXTextMarkerRef> textMarkerFromBytes(WKTypeRef value)
+{
+    WKDataRef data = dataValue(value);
+    if (!data)
+        return nullptr;
+    auto bytes = WKDataGetSpan(data);
+    return adoptCF(AXTextMarkerCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
+}
+
+static AXTextMarkerRef platformTextMarker(AccessibilityTextMarker* marker)
+{
+    return marker ? (__bridge AXTextMarkerRef)marker->platformTextMarker() : nullptr;
+}
+
+static WKRetainPtr<WKDictionaryRef> textMarkerToWK(AXTextMarkerRef marker)
+{
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "AXTextMarker", textMarkerBytes(marker));
+    return dictionary;
+}
+
+static WKRetainPtr<WKDictionaryRef> textMarkerRangeToWK(AccessibilityTextMarkerRange* range)
+{
+    auto rangeRef = range ? (__bridge AXTextMarkerRangeRef)range->platformTextMarkerRange() : nullptr;
+    if (!rangeRef)
+        return nullptr;
+    RetainPtr start = adoptCF(AXTextMarkerRangeCopyStartMarker(rangeRef));
+    RetainPtr end = adoptCF(AXTextMarkerRangeCopyEndMarker(rangeRef));
+    if (!start || !end)
+        return nullptr;
+    WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+    setValue(dictionary, "AXTextMarkerRangeStart", textMarkerBytes(start.get()));
+    setValue(dictionary, "AXTextMarkerRangeEnd", textMarkerBytes(end.get()));
+    return dictionary;
+}
+
+// Like the in-process implementation, a missing marker is a marker object wrapping nil rather than null.
+static Ref<AccessibilityTextMarker> textMarkerFromWK(WKTypeRef value)
+{
+    RetainPtr<AXTextMarkerRef> marker;
+    if (WKDictionaryRef dictionary = dictionaryValue(value))
+        marker = textMarkerFromBytes(WTR::value(dictionary, "AXTextMarker"));
+    return AccessibilityTextMarker::create((__bridge id)marker.get());
+}
+
+static RefPtr<AccessibilityTextMarkerRange> textMarkerRangeFromWK(WKTypeRef value)
+{
+    WKDictionaryRef dictionary = dictionaryValue(value);
+    if (!dictionary)
+        return nullptr;
+    RetainPtr start = textMarkerFromBytes(WTR::value(dictionary, "AXTextMarkerRangeStart"));
+    RetainPtr end = textMarkerFromBytes(WTR::value(dictionary, "AXTextMarkerRangeEnd"));
+    if (!start || !end)
+        return nullptr;
+    RetainPtr range = adoptCF(AXTextMarkerRangeCreate(kCFAllocatorDefault, start.get(), end.get()));
+    return AccessibilityTextMarkerRange::create((__bridge id)range.get());
 }
 
 Ref<AccessibilityUIElementClientMac> AccessibilityUIElementClientMac::create(uint64_t elementToken)
@@ -382,8 +491,7 @@ Vector<RefPtr<AccessibilityUIElement>> AccessibilityUIElementClientMac::getChild
         return { };
 
     unsigned end = std::min(location + length, static_cast<unsigned>(allChildren.size()));
-    Vector<RefPtr<AccessibilityUIElement>> result;
-    result.reserveInitialCapacity(end - location);
+    Vector<RefPtr<AccessibilityUIElement>> result(ReserveCapacityTag { }, end - location);
 
     for (unsigned i = location; i < end; i++)
         result.append(allChildren[i]);
@@ -425,12 +533,81 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementClientMac::childAtIndex(uns
     return children.size() == 1 ? children[0] : nullptr;
 }
 
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementClientMac::startTextMarker()
+{
+    if (!isValid())
+        return nullptr;
+    return textMarkerFromWK(axCopyAttributeValue(m_elementToken, "AXStartTextMarker").get());
+}
+
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementClientMac::endTextMarker()
+{
+    if (!isValid())
+        return nullptr;
+    return textMarkerFromWK(axCopyAttributeValue(m_elementToken, "AXEndTextMarker").get());
+}
+
+// Points and bounds are screen coordinates with a top-left origin, like x() and y().
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementClientMac::textMarkerForPoint(int x, int y)
+{
+    if (!isValid())
+        return nullptr;
+    return textMarkerFromWK(axCopyParameterizedAttributeValue(m_elementToken, "AXTextMarkerForPosition", pointToWK(x, y).get()).get());
+}
+
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementClientMac::startTextMarkerForBounds(int x, int y, int width, int height)
+{
+    if (!isValid())
+        return nullptr;
+    return textMarkerFromWK(axCopyParameterizedAttributeValue(m_elementToken, "AXStartTextMarkerForBounds", rectToWK(x, y, width, height).get()).get());
+}
+
+RefPtr<AccessibilityTextMarker> AccessibilityUIElementClientMac::endTextMarkerForBounds(int x, int y, int width, int height)
+{
+    if (!isValid())
+        return nullptr;
+    return textMarkerFromWK(axCopyParameterizedAttributeValue(m_elementToken, "AXEndTextMarkerForBounds", rectToWK(x, y, width, height).get()).get());
+}
+
+RefPtr<AccessibilityTextMarkerRange> AccessibilityUIElementClientMac::textMarkerRangeForMarkers(AccessibilityTextMarker* startMarker, AccessibilityTextMarker* endMarker)
+{
+    auto start = platformTextMarker(startMarker);
+    auto end = platformTextMarker(endMarker);
+    if (!isValid() || !start || !end)
+        return nullptr;
+
+    WKRetainPtr markers = adoptWK(WKMutableArrayCreate());
+    WKArrayAppendItem(markers.get(), textMarkerToWK(start).get());
+    WKArrayAppendItem(markers.get(), textMarkerToWK(end).get());
+    return textMarkerRangeFromWK(axCopyParameterizedAttributeValue(m_elementToken, "AXTextMarkerRangeForTextMarkers", markers.get()).get());
+}
+
+RefPtr<OpaqueJSString> AccessibilityUIElementClientMac::stringForTextMarkerRange(AccessibilityTextMarkerRange* range)
+{
+    WKRetainPtr rangeValue = textMarkerRangeToWK(range);
+    if (!isValid() || !rangeValue)
+        return nullptr;
+
+    WKRetainPtr value = axCopyParameterizedAttributeValue(m_elementToken, "AXStringForTextMarkerRange", rangeValue.get());
+    if (!value || WKGetTypeID(value.get()) != WKStringGetTypeID())
+        return OpaqueJSString::tryCreate(emptyString());
+    return OpaqueJSString::tryCreate(toWTFString(static_cast<WKStringRef>(value.get())));
+}
+
 void AccessibilityUIElementClientMac::showMenu()
 {
     if (!isValid())
         return;
 
     axPerformAction(m_elementToken, "AXShowMenu");
+}
+
+void AccessibilityUIElementClientMac::press()
+{
+    if (!isValid())
+        return;
+
+    axPerformAction(m_elementToken, "AXPress");
 }
 
 JSValueRef AccessibilityUIElementClientMac::uiElementsForSearchPredicate(JSContextRef context, AccessibilityUIElement* startElement, bool isDirectionNext, JSValueRef searchKey, JSStringRef searchText, bool visibleOnly, bool immediateDescendantsOnly, unsigned resultsLimit)
@@ -469,8 +646,7 @@ JSValueRef AccessibilityUIElementClientMac::uiElementsForSearchPredicate(JSConte
     WKArrayRef resultArray = static_cast<WKArrayRef>(returnData.get());
     size_t count = WKArrayGetSize(resultArray);
 
-    Vector<RefPtr<AccessibilityUIElement>> elements;
-    elements.reserveInitialCapacity(count);
+    Vector<RefPtr<AccessibilityUIElement>> elements(ReserveCapacityTag { }, count);
     for (size_t i = 0; i < count; i++) {
         WKTypeRef item = WKArrayGetItemAtIndex(resultArray, i);
         if (WKGetTypeID(item) == WKUInt64GetTypeID()) {

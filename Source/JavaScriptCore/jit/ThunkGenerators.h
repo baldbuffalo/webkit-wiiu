@@ -86,6 +86,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> globalIsFiniteThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> numberIsFiniteThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> numberIsSafeIntegerThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> absThunkGenerator(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> signThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> ceilThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> expThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> floorThunkGenerator(VM&);
@@ -106,6 +107,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> minThunkGenerator(VM&);
 #endif
 
 MacroAssemblerCodeRef<JITThunkPtrTag> objectIsThunkGenerator(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGenerator(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGenerator(VM&);
 
 } // namespace JSC
 #endif // ENABLE(JIT)

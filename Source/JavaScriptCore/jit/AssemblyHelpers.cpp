@@ -35,8 +35,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "BaselineJITCode.h"
 #include "JITOperations.h"
 #include "JSArrayBufferView.h"
+#include "JSAsyncFunctionGenerator.h"
+#include "JSAsyncGenerator.h"
 #include "JSCJSValueInlines.h"
 #include "JSDataView.h"
+#include "JSGenerator.h"
 #include "LinkBuffer.h"
 #include "MathCommon.h"
 #include "MaxFrameExtentForSlowPathCall.h"
@@ -44,6 +47,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "UnlinkedCodeBlock.h"
+#include "WeakImpl.h"
 
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyInstance.h"
@@ -164,7 +168,7 @@ void AssemblyHelpers::jitAssertIsJSNumber(GPRReg gpr)
     if (!Options::useJITAsserts())
         return;
     JIT_COMMENT(*this, "ASSERT is JS boxed number");
-    Jump checkJSNumber = branchTest64(MacroAssembler::NonZero, gpr, GPRInfo::numberTagRegister);
+    Jump checkJSNumber = branchIfNumber(gpr);
     abortWithReason(AHIsNotJSNumber);
     checkJSNumber.link(this);
 }
@@ -174,8 +178,8 @@ void AssemblyHelpers::jitAssertIsJSDouble(GPRReg gpr)
     if (!Options::useJITAsserts())
         return;
     JIT_COMMENT(*this, "ASSERT is JS boxed double (non-int32 number)");
-    Jump checkJSInt32 = branch64(AboveOrEqual, gpr, GPRInfo::numberTagRegister);
-    Jump checkJSNumber = branchTest64(MacroAssembler::NonZero, gpr, GPRInfo::numberTagRegister);
+    Jump checkJSInt32 = branch64(AboveOrEqual, gpr, TrustedImm64(JSValue::NumberTag));
+    Jump checkJSNumber = branchTest64(MacroAssembler::NonZero, gpr, TrustedImm64(JSValue::NumberTag));
     checkJSInt32.link(this);
     abortWithReason(AHIsNotJSDouble);
     checkJSNumber.link(this);
@@ -186,7 +190,7 @@ void AssemblyHelpers::jitAssertIsCell(GPRReg gpr)
     if (!Options::useJITAsserts())
         return;
     JIT_COMMENT(*this, "ASSERT is JSCell");
-    Jump checkCell = branchTest64(MacroAssembler::Zero, gpr, GPRInfo::notCellMaskRegister);
+    Jump checkCell = branchIfCell(gpr);
     abortWithReason(AHIsNotCell);
     checkCell.link(this);
 }
@@ -200,9 +204,11 @@ void AssemblyHelpers::jitAssertTagsInPlace()
     breakpoint();
     ok.link(this);
 
+#if !CPU(ARM64)
     ok = branch64(Equal, GPRInfo::notCellMaskRegister, TrustedImm64(JSValue::NotCellMask));
     abortWithReason(AHNotCellMaskNotInPlace);
     ok.link(this);
+#endif
 }
 
 void AssemblyHelpers::jitAssertHasValidCallFrame()
@@ -281,6 +287,32 @@ void AssemblyHelpers::jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg scratc
     ok.append(branch32(Equal, scratchGPR, TrustedImm32(static_cast<unsigned>(JITType::FTLJIT))));
     abortWithReason(AHInvalidCodeBlock);
     ok.link(this);
+}
+
+template<typename Generator>
+static void jitAssertGeneratorFrameSlotInBoundsForType(AssemblyHelpers& jit, GPRReg cellGPR, unsigned internalFieldIndex, JSType type)
+{
+    if (internalFieldIndex < Generator::numberOfInternalFields)
+        return;
+    auto otherType = jit.branch8(AssemblyHelpers::NotEqual, AssemblyHelpers::Address(cellGPR, JSCell::typeInfoTypeOffset()), AssemblyHelpers::TrustedImm32(type));
+    if (internalFieldIndex < Generator::firstFrameSlotIndex)
+        jit.abortWithReason(AHGeneratorFrameSlotOutOfBounds);
+    else {
+        auto ok = jit.branch32(AssemblyHelpers::Above, AssemblyHelpers::Address(cellGPR, Generator::offsetOfNumberOfFrameSlots()), AssemblyHelpers::TrustedImm32(internalFieldIndex - Generator::firstFrameSlotIndex));
+        jit.abortWithReason(AHGeneratorFrameSlotOutOfBounds);
+        ok.link(&jit);
+    }
+    otherType.link(&jit);
+}
+
+void AssemblyHelpers::jitAssertGeneratorFrameSlotInBounds(GPRReg cellGPR, unsigned internalFieldIndex)
+{
+    if (!Options::useJITAsserts())
+        return;
+    JIT_COMMENT(*this, "ASSERT internal field ", internalFieldIndex, " of ", cellGPR, " is not past a generator's frame slots");
+    jitAssertGeneratorFrameSlotInBoundsForType<JSGenerator>(*this, cellGPR, internalFieldIndex, JSGeneratorType);
+    jitAssertGeneratorFrameSlotInBoundsForType<JSAsyncGenerator>(*this, cellGPR, internalFieldIndex, JSAsyncGeneratorType);
+    jitAssertGeneratorFrameSlotInBoundsForType<JSAsyncFunctionGenerator>(*this, cellGPR, internalFieldIndex, JSAsyncFunctionGeneratorType);
 }
 
 #endif // ASSERT_ENABLED
@@ -400,53 +432,28 @@ void AssemblyHelpers::emitStoreStructureWithTypeInfo(AssemblyHelpers& jit, Trust
     }
 }
 
-void AssemblyHelpers::loadProperty(GPRReg object, GPRReg offset, GPRReg result)
+void AssemblyHelpers::loadPropertyWithEncodedOffset(GPRReg object, GPRReg encodedOffset, GPRReg result)
 {
-    ASSERT(noOverlap(offset, result));
-    Jump isInline = branch32(LessThan, offset, TrustedImm32(firstOutOfLineOffset));
-
+    ASSERT(noOverlap(object, encodedOffset));
+    ASSERT(noOverlap(encodedOffset, result));
+    move(object, result);
+    Jump isInline = branch64(GreaterThanOrEqual, encodedOffset, TrustedImm32(0));
     loadPtr(Address(object, JSObject::butterflyOffset()), result);
-    neg32(offset);
-    signExtend32ToPtr(offset, offset);
-    Jump ready = jump();
-
     isInline.link(this);
-    addPtr(
-        TrustedImm32(
-            static_cast<int32_t>(JSObject::offsetOfInlineStorage()) -
-            (static_cast<int32_t>(firstOutOfLineOffset) - 2) * static_cast<int32_t>(sizeof(EncodedJSValue))),
-        object, result);
-
-    ready.link(this);
-
-    loadValue(
-        BaseIndex(
-            result, offset, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)),
-        result);
+    loadValue(BaseIndex(result, encodedOffset, TimesEight), result);
 }
 
-void AssemblyHelpers::storeProperty(GPRReg value, GPRReg object, GPRReg offset, GPRReg scratch)
+void AssemblyHelpers::storePropertyWithEncodedOffset(GPRReg value, GPRReg object, GPRReg encodedOffset, GPRReg scratch)
 {
-    // Actually, object can be the same to scratch.
-    ASSERT(noOverlap(offset, scratch));
+    // Actually, object can be the same as scratch.
+    ASSERT(noOverlap(object, encodedOffset));
+    ASSERT(noOverlap(encodedOffset, scratch));
     ASSERT(noOverlap(value, scratch));
-    Jump isInline = branch32(LessThan, offset, TrustedImm32(firstOutOfLineOffset));
-
+    move(object, scratch);
+    Jump isInline = branch64(GreaterThanOrEqual, encodedOffset, TrustedImm32(0));
     loadPtr(Address(object, JSObject::butterflyOffset()), scratch);
-    neg32(offset);
-    signExtend32ToPtr(offset, offset);
-    Jump ready = jump();
-
     isInline.link(this);
-    addPtr(
-        TrustedImm32(
-            static_cast<int32_t>(JSObject::offsetOfInlineStorage()) -
-            (static_cast<int32_t>(firstOutOfLineOffset) - 2) * static_cast<int32_t>(sizeof(EncodedJSValue))),
-        object, scratch);
-
-    ready.link(this);
-
-    storeValue(value, BaseIndex(scratch, offset, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)));
+    storeValue(value, BaseIndex(scratch, encodedOffset, TimesEight));
 }
 
 template<uint32_t primaryMask, ptrdiff_t primaryEntriesOffset, uint32_t secondaryMask, ptrdiff_t secondaryEntriesOffset>
@@ -479,7 +486,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::findMegamorphicCacheEntry(VM& vm, GPR
         // So we either get super lucky and use zero for the hash and somehow collide with the entity
         // we're looking for, or we realize we're comparing against another entity, and go to the
         // slow path anyways.
-        load32(Address(uidGPR, UniquedStringImpl::flagsOffset()), scratch2GPR);
+        load64(Address(uidGPR, UniquedStringImpl::stateOffset()), scratch2GPR);
         addUnsignedRightShift32(scratch3GPR, scratch2GPR, TrustedImm32(StringImpl::s_flagCount), scratch3GPR);
     }
 
@@ -539,23 +546,46 @@ AssemblyHelpers::JumpList AssemblyHelpers::findMegamorphicCacheEntry(VM& vm, GPR
 
 AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicProperty(VM& vm, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl* uid, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
 {
+    return loadMegamorphicProperty(vm, baseGPR, baseGPR, uidGPR, uid, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR);
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicProperty(VM& vm, GPRReg baseGPR, GPRReg lookupBaseGPR, GPRReg uidGPR, UniquedStringImpl* uid, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
+{
+    ASSERT(noOverlap(baseGPR, uidGPR, scratch1GPR, scratch2GPR, scratch3GPR));
+    ASSERT(noOverlap(lookupBaseGPR, uidGPR, scratch2GPR, scratch3GPR));
+
     using Entry = MegamorphicCache::LoadEntry;
     JumpList slowCases = findMegamorphicCacheEntry<
         MegamorphicCache::loadCachePrimaryMask, MegamorphicCache::offsetOfLoadCachePrimaryEntries(),
         MegamorphicCache::loadCacheSecondaryMask, MegamorphicCache::offsetOfLoadCacheSecondaryEntries()>(
-            vm, baseGPR, uidGPR, uid, scratch1GPR, scratch2GPR, scratch3GPR);
+            vm, lookupBaseGPR, uidGPR, uid, scratch1GPR, scratch2GPR, scratch3GPR);
 
     loadPtr(Address(scratch3GPR, Entry::offsetOfHolder()), scratch2GPR);
     auto missed = branchTestPtr(Zero, scratch2GPR);
     moveConditionally64(Equal, scratch2GPR, TrustedImm32(std::bit_cast<uintptr_t>(JSCell::seenMultipleCalleeObjects())), baseGPR, scratch2GPR, scratch1GPR);
-    load16(Address(scratch3GPR, Entry::offsetOfOffset()), scratch2GPR);
-    loadProperty(scratch1GPR, scratch2GPR, resultGPR);
+    load16SignedExtendTo64(Address(scratch3GPR, Entry::offsetOfEncodedOffset()), scratch2GPR);
+    loadPropertyWithEncodedOffset(scratch1GPR, scratch2GPR, resultGPR);
     auto done = jump();
 
     missed.link(this);
     moveTrustedValue(jsUndefined(), resultGPR);
 
     done.link(this);
+
+    return slowCases;
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicPrivateProperty(VM& vm, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl* uid, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
+{
+    using Entry = MegamorphicCache::LoadEntry;
+    JumpList slowCases = findMegamorphicCacheEntry<
+        MegamorphicCache::loadCachePrimaryMask, MegamorphicCache::offsetOfLoadCachePrimaryEntries(),
+        MegamorphicCache::loadCacheSecondaryMask, MegamorphicCache::offsetOfLoadCacheSecondaryEntries()>(
+            vm, baseGPR, uidGPR, uid, scratch1GPR, scratch2GPR, scratch3GPR);
+
+    slowCases.append(branchPtr(NotEqual, Address(scratch3GPR, Entry::offsetOfHolder()), TrustedImmPtr(JSCell::seenMultipleCalleeObjects())));
+    load16SignedExtendTo64(Address(scratch3GPR, Entry::offsetOfEncodedOffset()), scratch2GPR);
+    loadPropertyWithEncodedOffset(baseGPR, scratch2GPR, resultGPR);
 
     return slowCases;
 }
@@ -570,8 +600,8 @@ AssemblyHelpers::JumpList AssemblyHelpers::loadMegamorphicGetterSetter(VM& vm, G
 
     loadPtr(Address(scratch3GPR, Entry::offsetOfHolder()), scratch1GPR);
     moveConditionally64(Equal, scratch1GPR, TrustedImm32(std::bit_cast<uintptr_t>(JSCell::seenMultipleCalleeObjects())), baseGPR, scratch1GPR, scratch1GPR);
-    load16(Address(scratch3GPR, Entry::offsetOfOffset()), scratch2GPR);
-    loadProperty(scratch1GPR, scratch2GPR, resultGPR);
+    load16SignedExtendTo64(Address(scratch3GPR, Entry::offsetOfEncodedOffset()), scratch2GPR);
+    loadPropertyWithEncodedOffset(scratch1GPR, scratch2GPR, resultGPR);
 
     return slowCases;
 }
@@ -606,7 +636,7 @@ std::tuple<AssemblyHelpers::JumpList, AssemblyHelpers::JumpList> AssemblyHelpers
         // So we either get super lucky and use zero for the hash and somehow collide with the entity
         // we're looking for, or we realize we're comparing against another entity, and go to the
         // slow path anyways.
-        load32(Address(uidGPR, UniquedStringImpl::flagsOffset()), scratch2GPR);
+        load64(Address(uidGPR, UniquedStringImpl::stateOffset()), scratch2GPR);
         addUnsignedRightShift32(scratch3GPR, scratch2GPR, TrustedImm32(StringImpl::s_flagCount), scratch3GPR);
     }
 
@@ -635,14 +665,14 @@ std::tuple<AssemblyHelpers::JumpList, AssemblyHelpers::JumpList> AssemblyHelpers
     Label cacheHit = label();
     reallocatingCases.append(branchTest8(NonZero, Address(scratch3GPR, MegamorphicCache::StoreEntry::offsetOfReallocating())));
     load32(Address(scratch3GPR, MegamorphicCache::StoreEntry::offsetOfNewStructureID()), scratch2GPR);
-    load16(Address(scratch3GPR, MegamorphicCache::StoreEntry::offsetOfOffset()), scratch3GPR);
+    load16SignedExtendTo64(Address(scratch3GPR, MegamorphicCache::StoreEntry::offsetOfEncodedOffset()), scratch3GPR);
     auto replaceCase = branch32(Equal, scratch2GPR, scratch1GPR);
 
     // We only support non-allocating transition. This means we do not need to nuke Structure* for transition here.
     store32(scratch2GPR, Address(baseGPR, JSCell::structureIDOffset()));
 
     replaceCase.link(this);
-    storeProperty(valueGPR, baseGPR, scratch3GPR, scratch1GPR);
+    storePropertyWithEncodedOffset(valueGPR, baseGPR, scratch3GPR, scratch1GPR);
     auto done = jump();
 
     // Secondary cache lookup
@@ -700,7 +730,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::hasMegamorphicProperty(VM& vm, GPRReg
         // So we either get super lucky and use zero for the hash and somehow collide with the entity
         // we're looking for, or we realize we're comparing against another entity, and go to the
         // slow path anyways.
-        load32(Address(uidGPR, UniquedStringImpl::flagsOffset()), scratch2GPR);
+        load64(Address(uidGPR, UniquedStringImpl::stateOffset()), scratch2GPR);
         addUnsignedRightShift32(scratch3GPR, scratch2GPR, TrustedImm32(StringImpl::s_flagCount), scratch3GPR);
     }
 
@@ -800,27 +830,13 @@ void AssemblyHelpers::emitLoadStructure(RegisterID source, RegisterID dest)
     emitNonNullDecodeZeroExtendedStructureID(dest, dest);
 }
 
-void AssemblyHelpers::emitLoadStructure(VM&, RegisterID source, RegisterID dest)
-{
-    emitLoadStructure(source, dest);
-}
-
-void AssemblyHelpers::emitEncodeStructureID(RegisterID source, RegisterID dest)
-{
-#if CPU(ADDRESS64)
-    and64(TrustedImm32(static_cast<uint32_t>(StructureID::structureIDMask)), source, dest);
-#else
-    move(source, dest);
-#endif
-}
-
-void AssemblyHelpers::emitLoadPrototype(VM& vm, GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath)
+void AssemblyHelpers::emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath)
 {
     ASSERT(resultGPR != objectGPR);
 
     slowPath.append(branchTest8(MacroAssembler::NonZero, MacroAssembler::Address(objectGPR, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
 
-    emitLoadStructure(vm, objectGPR, resultGPR);
+    emitLoadStructure(objectGPR, resultGPR);
     loadValue(MacroAssembler::Address(resultGPR, Structure::prototypeOffset()), resultGPR);
     auto hasMonoProto = branchIfNotEmpty(resultGPR);
     loadValue(MacroAssembler::Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
@@ -919,10 +935,10 @@ void AssemblyHelpers::emitRandomThunk(JSGlobalObject* globalObject, GPRReg scrat
     emitRandomThunkImpl(*this, scratch0, scratch1, scratch2, result, loadFromHigh, storeToHigh, loadFromLow, storeToLow);
 }
 
-void AssemblyHelpers::emitRandomThunk(VM& vm, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result)
+void AssemblyHelpers::emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result)
 {
     emitGetFromCallFrameHeaderPtr(CallFrameSlot::callee, scratch3);
-    emitLoadStructure(vm, scratch3, scratch3);
+    emitLoadStructure(scratch3, scratch3);
     loadPtr(Address(scratch3, Structure::realmOffset()), scratch3);
     // Now, scratch3 holds JSGlobalObject*.
 
@@ -1369,7 +1385,7 @@ void AssemblyHelpers::emitConvertValueToBoolean(VM& vm, GPRReg value, GPRReg res
         ASSERT(scratchIfShouldCheckMasqueradesAsUndefined != InvalidGPRReg);
         JumpList isNotMasqueradesAsUndefined;
         isNotMasqueradesAsUndefined.append(branchTest8(Zero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
-        emitLoadStructure(vm, value, result);
+        emitLoadStructure(value, result);
         move(TrustedImmPtr(globalObject), scratchIfShouldCheckMasqueradesAsUndefined);
         isNotMasqueradesAsUndefined.append(branchPtr(NotEqual, Address(result, Structure::realmOffset()), scratchIfShouldCheckMasqueradesAsUndefined));
 
@@ -1438,7 +1454,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::branchIfValue(VM& vm, GPRReg value, G
         ASSERT(scratchIfShouldCheckMasqueradesAsUndefined != InvalidGPRReg);
         JumpList isNotMasqueradesAsUndefined;
         isNotMasqueradesAsUndefined.append(branchTest8(Zero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
-        emitLoadStructure(vm, value, scratch);
+        emitLoadStructure(value, scratch);
         if (std::holds_alternative<JSGlobalObject*>(globalObject))
             move(TrustedImmPtr(std::get<JSGlobalObject*>(globalObject)), scratchIfShouldCheckMasqueradesAsUndefined);
         else if (std::holds_alternative<GPRReg>(globalObject))
@@ -1552,7 +1568,9 @@ void AssemblyHelpers::cage(Gigacage::Kind kind, GPRReg storage)
     if (!Gigacage::isEnabled(kind))
         return;
     andPtr(TrustedImmPtr(Gigacage::mask(kind)), storage);
-    addPtr(TrustedImmPtr(Gigacage::basePtr(kind)), storage);
+    // The base is aligned to the cage size, so OR adds it, and arm64 can encode many bases as a logical immediate.
+    ASSERT(!(std::bit_cast<uintptr_t>(Gigacage::basePtr(kind)) & Gigacage::mask(kind)));
+    orPtr(TrustedImmPtr(Gigacage::basePtr(kind)), storage);
 #else
     UNUSED_PARAM(kind);
     UNUSED_PARAM(storage);
@@ -1806,6 +1824,21 @@ void AssemblyHelpers::getArityPadding(VM& vm, unsigned numberOfParameters, GPRRe
     stackOverflow.append(branchPtr(GreaterThan, AbsoluteAddress(vm.addressOfSoftStackLimit()), scratchGPR1));
 }
 
+AssemblyHelpers::JumpList AssemblyHelpers::loadTypedArrayBufferWrapper(GPRReg baseGPR, GPRReg resultGPR)
+{
+    JumpList slowCases;
+
+    slowCases.append(branchTest8(Zero, Address(baseGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(isWastefulTypedArrayMode)));
+    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
+    loadPtr(Address(resultGPR, Butterfly::offsetOfArrayBuffer()), resultGPR);
+    loadPtr(Address(resultGPR, ArrayBuffer::offsetOfWrapper()), resultGPR);
+    slowCases.append(branchTestPtr(Zero, resultGPR));
+    slowCases.append(branchTestPtr(NonZero, Address(resultGPR, WeakImpl::offsetOfWeakHandleOwner()), TrustedImm32(WeakImpl::StateMask)));
+    loadPtr(Address(resultGPR, WeakImpl::offsetOfJSValue()), resultGPR);
+
+    return slowCases;
+}
+
 AssemblyHelpers::JumpList AssemblyHelpers::branchIfResizableOrGrowableSharedTypedArrayIsOutOfBounds(GPRReg baseGPR, GPRReg scratchGPR, GPRReg scratch2GPR, std::optional<TypedArrayType> typedArrayType)
 {
     ASSERT(scratchGPR != scratch2GPR);
@@ -2039,6 +2072,50 @@ void AssemblyHelpers::loadTypedArrayLength(GPRReg baseGPR, GPRReg valueGPR, GPRR
     loadTypedArrayByteLengthCommonImpl(baseGPR, valueGPR, scratchGPR, scratch2GPR, typedArrayType, TypedArrayField::Length);
 }
 
+AssemblyHelpers::JumpList AssemblyHelpers::emitTypeofIsObject(GPRReg valueGPR, GPRReg resultGPR)
+{
+    ASSERT(noOverlap(valueGPR, resultGPR));
+    JumpList slowCases;
+
+    Jump isCell = branchIfCell(valueGPR);
+    isNull(valueGPR, resultGPR);
+    Jump box = jump();
+
+    isCell.link(this);
+    Jump isExotic = branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined | OverridesGetCallData));
+    compare8(AboveOrEqual, Address(valueGPR, JSCell::typeInfoTypeOffset()), TrustedImm32(ObjectType), resultGPR);
+
+    box.link(this);
+    boxBoolean(resultGPR, resultGPR);
+    Jump done = jump();
+
+    isExotic.link(this);
+    slowCases.append(branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
+    slowCases.append(branchIfNotType(valueGPR, JSTypeRange { JSFunctionType, InternalFunctionType }));
+    moveTrustedValue(jsBoolean(false), resultGPR);
+
+    done.link(this);
+    return slowCases;
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::emitTypeofIsFunction(GPRReg valueGPR, GPRReg resultGPR)
+{
+    ASSERT(noOverlap(valueGPR, resultGPR));
+    JumpList done;
+    JumpList slowCases;
+
+    moveTrustedValue(jsBoolean(false), resultGPR);
+    done.append(branchIfNotCell(valueGPR));
+    done.append(branchIfNotObject(valueGPR));
+    done.append(branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined | OverridesGetCallData)));
+
+    slowCases.append(branchTest8(NonZero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
+    slowCases.append(branchIfNotType(valueGPR, JSTypeRange { JSFunctionType, InternalFunctionType }));
+    moveTrustedValue(jsBoolean(true), resultGPR);
+
+    done.link(this);
+    return slowCases;
+}
 
 #if ENABLE(WEBASSEMBLY)
 #if CPU(ARM64) || CPU(X86_64) || CPU(RISCV64)

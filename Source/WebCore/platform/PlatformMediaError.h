@@ -51,11 +51,13 @@ enum class PlatformMediaError : uint8_t {
     Shutdown,
     // Protected content can't be decoded here; it isn't an error.
     ProtectedContent,
+    // A hardware decoder was required and none was available.
+    HardwareDecoderUnavailable,
 };
 
 using MediaPromise = NativePromise<void, PlatformMediaError>;
 
-String convertEnumerationToString(PlatformMediaError);
+WEBCORE_EXPORT String convertEnumerationToString(PlatformMediaError);
 
 } // namespace WebCore
 
@@ -66,9 +68,9 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::PlatformMediaError> {
-    static String toString(const WebCore::PlatformMediaError error)
+    static RefPtr<StringImpl> toString(const WebCore::PlatformMediaError error)
     {
-        return convertEnumerationToString(error);
+        return convertEnumerationToString(error).releaseImpl();
     }
 };
 

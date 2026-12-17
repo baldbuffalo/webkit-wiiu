@@ -30,7 +30,7 @@ class FramebufferState;
 
 namespace egl
 {
-class Display;
+class ThreadSafeDisplay;
 struct Config;
 struct SurfaceState;
 class Thread;
@@ -51,9 +51,9 @@ class SurfaceImpl : public FramebufferAttachmentObjectImpl
   public:
     SurfaceImpl(const egl::SurfaceState &surfaceState);
     ~SurfaceImpl() override;
-    virtual void destroy(const egl::Display *display) {}
+    virtual void destroy(const egl::ThreadSafeDisplay *display) {}
 
-    virtual egl::Error initialize(const egl::Display *display) = 0;
+    virtual egl::Error initialize(const egl::ThreadSafeDisplay *display) = 0;
     virtual egl::Error makeCurrent(const gl::Context *context);
     virtual egl::Error unMakeCurrent(const gl::Context *context);
     virtual egl::Error prepareSwap(const gl::Context *);
@@ -75,18 +75,20 @@ class SurfaceImpl : public FramebufferAttachmentObjectImpl
     virtual egl::Error releaseTexImage(const gl::Context *context, EGLint buffer) = 0;
     virtual egl::Error getSyncValues(EGLuint64KHR *ust, EGLuint64KHR *msc, EGLuint64KHR *sbc);
     virtual egl::Error getMscRate(EGLint *numerator, EGLint *denominator);
-    virtual void setSwapInterval(const egl::Display *display, EGLint interval) = 0;
+    virtual void setSwapInterval(const egl::ThreadSafeDisplay *display, EGLint interval) = 0;
     virtual void setFixedWidth(EGLint width);
     virtual void setFixedHeight(EGLint height);
     virtual void setSwapBehavior(EGLenum behavior);
 
-    // Explicitly resolves surface size to use before state synchronization (e.g. validation).
+    // Explicitly resolves surface size to use before state synchronization (e.g. validation). This
+    // must be implemented in a thread safe way since it may get called from multiple threads
+    // without lock.
     virtual angle::Result ensureSizeResolved(const gl::Context *context);
     // size can change with client window resizing
     // Size must be resolved before the call either during state synchronization or explicitly.
     virtual gl::Extents getSize() const = 0;
     // Unresolved Surface size until render target is first accessed (e.g. after draw).
-    virtual egl::Error getUserSize(const egl::Display *display,
+    virtual egl::Error getUserSize(const egl::ThreadSafeDisplay *display,
                                    EGLint *width,
                                    EGLint *height) const;
 
@@ -98,6 +100,13 @@ class SurfaceImpl : public FramebufferAttachmentObjectImpl
 
     // Used to query color format from pbuffers created from D3D and WebGPU textures.
     virtual const angle::Format *getClientBufferTextureColorFormat() const;
+
+    // The init state of the texture image that bindTexImage() gives a texture, with robust
+    // resource initialization. MayNeedInit if the backend leaves part of the color buffer that the
+    // texture's format doesn't have, such as the alpha of an RGB format on an RGBA buffer, to be
+    // initialized at the texture's first use, see TextureImpl::initializeContents(). The texture's
+    // other contents are those of the color buffer.
+    virtual gl::InitState getBindTexImageInitState() const;
 
     // EGL_ANDROID_get_frame_timestamps
     virtual void setTimestampsEnabled(bool enabled);
@@ -117,17 +126,17 @@ class SurfaceImpl : public FramebufferAttachmentObjectImpl
     virtual egl::Error setAutoRefreshEnabled(bool enabled);
 
     // EGL_KHR_lock_surface3
-    virtual egl::Error lockSurface(const egl::Display *display,
+    virtual egl::Error lockSurface(const egl::ThreadSafeDisplay *display,
                                    EGLint usageHint,
                                    bool preservePixels,
                                    uint8_t **bufferPtrOut,
                                    EGLint *bufferPitchOut);
-    virtual egl::Error unlockSurface(const egl::Display *display, bool preservePixels);
+    virtual egl::Error unlockSurface(const egl::ThreadSafeDisplay *display, bool preservePixels);
     virtual EGLint origin() const;
 
     virtual egl::Error setRenderBuffer(EGLint renderBuffer);
 
-    virtual egl::Error getCompressionRate(const egl::Display *display,
+    virtual egl::Error getCompressionRate(const egl::ThreadSafeDisplay *display,
                                           const gl::Context *context,
                                           EGLint *rate);
 

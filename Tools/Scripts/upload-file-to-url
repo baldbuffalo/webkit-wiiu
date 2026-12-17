@@ -31,10 +31,42 @@ except Exception as e:
 
 import argparse
 import os
+import re
 import requests
+import urllib.parse
+
+UPLOAD_TIMEOUT = 2 * 60
+REDACT_QUERY_RE = re.compile(r'(X-Amz-(?:Signature|Security-Token|Credential)=)[^&\s\'"<>()]+', re.IGNORECASE)
+# http.client reads a streamed body 8 KB at a time and sends each block with its own write. On Windows that caps an
+# upload at under 2 MB/s, so hand it larger blocks: 64 KB to 8 MB blocks all reach about 55-60 MB/s there. The
+# timeout applies to each write, so a connection only needs to move UPLOAD_BLOCK_SIZE every UPLOAD_TIMEOUT (about
+# 9 KB/s) to count as not stalled.
+UPLOAD_BLOCK_SIZE = 1024 * 1024
 
 
-def upload(filename, url, max_attempts=2, content_type=None):
+class LargeBlockReader:
+    def __init__(self, file, block_size=UPLOAD_BLOCK_SIZE):
+        self._file = file
+        self._block_size = block_size
+        self._length = os.fstat(file.fileno()).st_size - file.tell()
+
+    def __len__(self):
+        return self._length
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._file.read()
+        return self._file.read(max(size, self._block_size))
+
+
+def redact(text, url):
+    query = urllib.parse.urlsplit(url).query
+    if query:
+        text = text.replace(query, '<redacted>')
+    return REDACT_QUERY_RE.sub(r'\1<redacted>', text)
+
+
+def upload(filename, url, content_type=None):
     if not os.path.isfile(filename):
         sys.stderr.write(f'ERROR: File not found: {filename}\n')
         return -1
@@ -49,34 +81,25 @@ def upload(filename, url, max_attempts=2, content_type=None):
         sys.stderr.write(f', content-type {content_type}')
     sys.stderr.write('\n')
 
-    with open(filename, 'rb') as f:
-        try:
-            data = f.read()
-        except Exception as e:
-            sys.stderr.write(f'Exception: {e}\n')
-            return -1
-
-        for attempt in range(1, max_attempts + 1):
-            try:
-                headers = None
-                if content_type:
-                    headers={'Content-Type': content_type}
-                response = requests.put(url, data=data, headers=headers, timeout=15*60)
-                sys.stderr.write(f'Response: {response}, status_code: {response.status_code}, {response.reason}\n')
-                if response and response.status_code // 100 == 2:
-                    return 0
-                if response.status_code // 100 != 2:
-                    # Log the S3 error code and AWS request ids for debugging in case of failure.
-                    req_id = response.headers.get('x-amz-request-id', '')
-                    ext_id = response.headers.get('x-amz-id-2', '')
-                    sys.stderr.write(f'AWS request ids: x-amz-request-id={req_id} x-amz-id-2={ext_id}\n')
-                    sys.stderr.write(f'Response body: {response.text[:2000]}\n')
-            except Exception as e:
-                sys.stderr.write(f'Exception: {e}\n')
-
-            if attempt < max_attempts:
-                sys.stderr.write(f'Retrying, attempt {attempt + 1} of {max_attempts}\n')
-        return -1
+    try:
+        headers = None
+        if content_type:
+            headers = {'Content-Type': content_type}
+        # Stream the body from the file so the timeout applies to each chunk sent rather than to the whole body:
+        # a stalled connection fails fast while a slow but progressing upload can still finish.
+        with open(filename, 'rb') as f:
+            response = requests.put(url, data=LargeBlockReader(f), headers=headers, timeout=UPLOAD_TIMEOUT)
+        sys.stderr.write(f'Response: {response}, status_code: {response.status_code}, {response.reason}\n')
+        if response.status_code // 100 == 2:
+            return 0
+        # Log the S3 error code and AWS request ids for debugging in case of failure.
+        req_id = response.headers.get('x-amz-request-id', '')
+        ext_id = response.headers.get('x-amz-id-2', '')
+        sys.stderr.write(f'AWS request ids: x-amz-request-id={req_id} x-amz-id-2={ext_id}\n')
+        sys.stderr.write(f'Response body: {redact(response.text[:2000], url)}\n')
+    except Exception as e:
+        sys.stderr.write(f'Exception: {type(e).__name__}: {redact(str(e), url)}\n')
+    return -1
 
 
 def main():

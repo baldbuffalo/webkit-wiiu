@@ -38,7 +38,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 class InsertionSet;
@@ -61,7 +61,7 @@ public:
     void ensureLocals(unsigned newNumLocals);
     void ensureTmps(unsigned newNumTmps);
 
-    Operands<AbstractValue>& ensureIntersectionOfPastValuesAtHead();
+    Operands<AbstractValue>& ensureIntersectionOfPastValuesAtHead() LIFETIME_BOUND;
 
     size_t size() const { return m_nodes.size(); }
     bool isEmpty() const { return !size(); }
@@ -144,8 +144,8 @@ public:
     }
     bool isPhiIndex(size_t i) const { return i < phis.size(); }
     
-    bool LEGACY_NODELETE isInPhis(Node* node) const;
-    bool LEGACY_NODELETE isInBlock(Node* myNode) const;
+    NODELETE bool isInPhis(Node* node) const;
+    NODELETE bool isInBlock(Node* myNode) const;
     
     BlockNodeList::iterator begin() { return m_nodes.begin(); }
     BlockNodeList::iterator end() { return m_nodes.end(); }
@@ -171,8 +171,8 @@ public:
     BlockIndex index() const { return m_index; }
     void setIndex(BlockIndex index) { m_index = index; }
 
-    void LEGACY_NODELETE removePredecessor(BasicBlock* block);
-    void LEGACY_NODELETE replacePredecessor(BasicBlock* from, BasicBlock* to);
+    NODELETE void removePredecessor(BasicBlock* block);
+    NODELETE void replacePredecessor(BasicBlock* from, BasicBlock* to);
 
     inline Node* cloneAndAppend(Graph&, const Node*);
 
@@ -296,7 +296,7 @@ static inline BasicBlock* blockForBytecodeIndex(Vector<BasicBlock*>& linkingTarg
     return *binarySearch<BasicBlock*, BytecodeIndex>(linkingTargets, linkingTargets.size(), bytecodeBegin, getBytecodeBeginForBlock);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 void printInternal(PrintStream&, JSC::DFG::BasicBlock*);

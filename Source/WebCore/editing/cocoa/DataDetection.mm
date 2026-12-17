@@ -30,10 +30,14 @@
 
 #import "Attr.h"
 #import "BoundaryPointInlines.h"
+#import "Chrome.h"
+#import "ChromeClient.h"
 #import "ColorConversion.h"
 #import "ColorSerialization.h"
 #import "CommonAtomStrings.h"
+#import "ContainerNodeInlines.h"
 #import "DataDetectionResultsStorage.h"
+#import "DataDetectorElementInfo.h"
 #import "DocumentView.h"
 #import "EditingInlines.h"
 #import "ElementAncestorIteratorInlines.h"
@@ -49,8 +53,10 @@
 #import "ImageOverlay.h"
 #import "LocalFrameInlines.h"
 #import "LocalFrameView.h"
+#import "MouseEvent.h"
 #import "NodeList.h"
 #import "NodeTraversal.h"
+#import "Page.h"
 #import "QualifiedName.h"
 #import "Range.h"
 #import "RenderObject.h"
@@ -62,9 +68,11 @@
 #import "TypedElementDescendantIteratorInlines.h"
 #import "VisiblePosition.h"
 #import "VisibleUnits.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/cocoa/DataDetectorsCoreSoftLink.h>
 #import <pal/mac/DataDetectorsSoftLink.h>
 #import <pal/spi/ios/DataDetectorsUISoftLink.h>
+#import <wtf/Borrow.h>
 #import <wtf/WorkQueue.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -188,11 +196,11 @@ static BOOL resultIsURL(DDResultRef result)
         return NO;
 
     static NeverDestroyed<RetainPtr<NSSet>> urlTypes = [NSSet setWithObjects:
-        protect(bridge_cast(PAL::get_DataDetectorsCore_DDBinderHttpURLKey())).get(),
-        protect(bridge_cast(PAL::get_DataDetectorsCore_DDBinderWebURLKey())).get(),
-        protect(bridge_cast(PAL::get_DataDetectorsCore_DDBinderMailURLKey())).get(),
-        protect(bridge_cast(PAL::get_DataDetectorsCore_DDBinderGenericURLKey())).get(),
-        protect(bridge_cast(PAL::get_DataDetectorsCore_DDBinderEmailKey())).get(),
+        protect(bridge_cast(PAL::DDBinderHttpURLKey)).get(),
+        protect(bridge_cast(PAL::DDBinderWebURLKey)).get(),
+        protect(bridge_cast(PAL::DDBinderMailURLKey)).get(),
+        protect(bridge_cast(PAL::DDBinderGenericURLKey)).get(),
+        protect(bridge_cast(PAL::DDBinderEmailKey)).get(),
         nil];
     RetainPtr type = PAL::softLink_DataDetectorsCore_DDResultGetType(result);
     return [urlTypes.get() containsObject:bridge_cast(type.get())];
@@ -254,19 +262,88 @@ bool DataDetection::canPresentDataDetectorsUIForElement(Element& element)
     return PAL::softLink_DataDetectorsCore_DDShouldImmediatelyShowActionSheetForResult(result);
 }
 
+#endif // PLATFORM(IOS_FAMILY)
+
+#if PLATFORM(MAC)
+
+static RetainPtr<DDScannerResult> scannerResultForDataDetectorLink(const Element& element)
+{
+    auto& resultAttribute = element.attributeWithoutSynchronization(x_apple_data_detectors_resultAttr);
+    if (resultAttribute.isEmpty())
+        return nil;
+
+    RefPtr frame = element.document().frame();
+    auto* dataDetectionResults = frame ? frame->dataDetectionResultsIfExists() : nullptr;
+    if (!dataDetectionResults)
+        return nil;
+
+    RetainPtr<NSArray> results = dataDetectionResults->documentLevelResults();
+    RetainPtr<DDScannerResult> result;
+    for (auto indexString : StringView { resultAttribute }.split('/')) {
+        auto index = parseInteger<unsigned>(indexString);
+        if (!index || *index >= [results count])
+            return nil;
+
+        id candidate = [results objectAtIndex:*index];
+        if (!result)
+            result = dynamic_objc_cast<DDScannerResult>(candidate);
+        else
+            result = [[PAL::getDDScannerResultClassSingleton() resultsFromCoreResults:(__bridge CFArrayRef)@[ candidate ]] firstObject];
+        if (!result)
+            return nil;
+
+        results = (__bridge NSArray *)PAL::softLink_DataDetectorsCore_DDResultGetSubResults(protect([result coreResult]));
+    }
+    return result;
+}
+
+bool DataDetection::handleClickOnDataDetectorLink(Element& element, const Event& event)
+{
+    RefPtr anchor = dynamicDowncast<HTMLAnchorElement>(element);
+    if (!anchor || !isDataDetectorURL(anchor->href()))
+        return false;
+
+    RefPtr mouseEvent = dynamicDowncast<MouseEvent>(event);
+    RefPtr page = element.document().page();
+    RefPtr view = element.document().view();
+    CheckedPtr renderer = element.renderer();
+    if (!mouseEvent || !page || !view || !renderer)
+        return true;
+
+    RetainPtr result = scannerResultForDataDetectorLink(element);
+    if (!result)
+        return true;
+
+    auto elementBounds = view->contentsToMainFrameView(renderer->absoluteBoundingBoxRect());
+    auto clickLocation = view->contentsToMainFrameView(roundedIntPoint(mouseEvent->absoluteLocation()));
+    page->chrome().client().handleClickForDataDetectionResult({ WTF::move(result), elementBounds }, clickLocation);
+    return true;
+}
+
+#endif // PLATFORM(MAC)
+
+#if PLATFORM(MAC)
+// DDURLifierPhoneNumberDetectionTypes values. The SDK marks that enum iOS-only, but DDURLStringForResult takes the same values on macOS.
+static constexpr NSUInteger phoneNumberDetectionNone = 0;
+static constexpr NSUInteger phoneNumberDetectionRegular = 1 << 1;
+#else
+static constexpr auto phoneNumberDetectionNone = DDURLifierPhoneNumberDetectionNone;
+static constexpr auto phoneNumberDetectionRegular = DDURLifierPhoneNumberDetectionRegular;
+#endif
+
 static NSString *constructURLStringForResult(DDResultRef currentResult, NSString *resultIdentifier, NSDate *referenceDate, NSTimeZone *referenceTimeZone, OptionSet<DataDetectorType> detectionTypes)
 {
     if (!PAL::softLink_DataDetectorsCore_DDResultHasProperties(currentResult, DDResultPropertyPassiveDisplay))
         return nil;
 
-    auto phoneTypes = detectionTypes.contains(DataDetectorType::PhoneNumber) ? DDURLifierPhoneNumberDetectionRegular : DDURLifierPhoneNumberDetectionNone;
+    auto phoneTypes = detectionTypes.contains(DataDetectorType::PhoneNumber) ? phoneNumberDetectionRegular : phoneNumberDetectionNone;
     auto category = PAL::softLink_DataDetectorsCore_DDResultGetCategory(currentResult);
     RetainPtr type = PAL::softLink_DataDetectorsCore_DDResultGetType(currentResult);
 
     if ((detectionTypes.contains(DataDetectorType::Address) && DDResultCategoryAddress == category)
-        || (detectionTypes.contains(DataDetectorType::TrackingNumber) && CFEqual(PAL::get_DataDetectorsCore_DDBinderTrackingNumberKey(), type))
-        || (detectionTypes.contains(DataDetectorType::FlightNumber) && CFEqual(PAL::get_DataDetectorsCore_DDBinderFlightInformationKey(), type))
-        || (detectionTypes.contains(DataDetectorType::LookupSuggestion) && CFEqual(PAL::get_DataDetectorsCore_DDBinderParsecSourceKey(), type))
+        || (detectionTypes.contains(DataDetectorType::TrackingNumber) && CFEqual(PAL::DDBinderTrackingNumberKey, type))
+        || (detectionTypes.contains(DataDetectorType::FlightNumber) && CFEqual(PAL::DDBinderFlightInformationKey, type))
+        || (detectionTypes.contains(DataDetectorType::LookupSuggestion) && CFEqual(PAL::DDBinderParsecSourceKey, type))
         || (detectionTypes.contains(DataDetectorType::PhoneNumber) && DDResultCategoryPhoneNumber == category)
         || (detectionTypes.contains(DataDetectorType::Link) && resultIsURL(currentResult))
         || (detectionTypes.contains(DataDetectorType::Money) && DDResultCategoryMoney == category)) {
@@ -466,7 +543,7 @@ void DataDetection::removeDataDetectedLinksInDocument(Document& document)
 
 std::optional<double> DataDetection::extractReferenceDate(NSDictionary *context)
 {
-    if (auto date = dynamic_objc_cast<NSDate>([context objectForKey:PAL::get_DataDetectorsUI_kDataDetectorsReferenceDateKeySingleton()]))
+    if (auto date = dynamic_objc_cast<NSDate>([context objectForKey:PAL::kDataDetectorsReferenceDateKey]))
         return [date timeIntervalSince1970];
     return std::nullopt;
 }
@@ -487,7 +564,7 @@ static std::optional<Vector<Vector<SimpleRange>>> parseAllResultRanges(const Sim
     // Iterate through the array of the expanded results to create a vector of Range objects that indicate
     // where the DOM needs to be modified.
     // Each result can be contained all in one text node or can span multiple text nodes.
-    for (auto& result : allResults) {
+    for (auto& result : borrow(allResults)) {
         DDQueryRange queryRange = PAL::softLink_DataDetectorsCore_DDResultGetQueryRangeForURLification(result.get());
         CFIndex iteratorTargetAdvanceCount = (CFIndex)PAL::softLink_DataDetectorsCore_DDScanQueryGetFragmentMetaData(scanQuery, queryRange.start.queryIndex);
         for (; iteratorCount < iteratorTargetAdvanceCount && !iterator.atEnd(); ++iteratorCount)
@@ -523,9 +600,8 @@ static std::optional<Vector<Vector<SimpleRange>>> parseAllResultRanges(const Sim
             auto fragmentRange = iterator.range();
             if (fragmentIndex == queryRange.end.queryIndex)
                 fragmentRange.end.offset = fragmentRange.start.offset + queryRange.end.offset;
-            auto& previousRange = fragmentRanges.last();
-            if (previousRange.start.container.ptr() == fragmentRange.start.container.ptr())
-                previousRange.end = fragmentRange.end;
+            if (borrow(fragmentRanges)->last().start.container.ptr() == fragmentRange.start.container.ptr())
+                borrow(fragmentRanges)->last().end = fragmentRange.end;
             else
                 fragmentRanges.append(fragmentRange);
         }
@@ -559,7 +635,7 @@ static Vector<DDQueryFragmentCore> getFragmentsFromQuery(DDScanQueryRef scanQuer
 
 static NSArray * processDataDetectorScannerResults(DDScannerRef scanner, OptionSet<DataDetectorType> types, std::optional<double> referenceDateFromContext, DDScanQueryRef scanQuery, const SimpleRange& contextRange, const Vector<DDQueryFragmentCore>& oldFragments)
 {
-    RetainPtr scannerResults = adoptCF(PAL::softLink_DataDetectorsCore_DDScannerCopyResultsWithOptions(scanner, PAL::get_DataDetectorsCore_DDScannerCopyResultsOptionsForPassiveUseSingleton() | DDScannerCopyResultsOptionsCoalesceSignatures));
+    RetainPtr scannerResults = adoptCF(PAL::softLink_DataDetectorsCore_DDScannerCopyResultsWithOptions(scanner, PAL::DDScannerCopyResultsOptionsForPassiveUse | DDScannerCopyResultsOptionsCoalesceSignatures));
 
     if (!scannerResults)
         return nil;
@@ -584,10 +660,11 @@ static NSArray * processDataDetectorScannerResults(DDScannerRef scanner, OptionS
 
     // Iterate through the scanner results to find signatures and extract all the subresults while
     // populating the array of index paths to use in the href of the anchors being created.
-    for (id resultObject in (NSArray *)scannerResults.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL id resultObject in (NSArray *)scannerResults.get()) {
         RetainPtr result = (DDResultRef)resultObject;
         NSIndexPath *indexPath = [NSIndexPath indexPathWithIndex:currentTopLevelIndex];
-        if (CFEqual(PAL::softLink_DataDetectorsCore_DDResultGetType(result), PAL::get_DataDetectorsCore_DDBinderSignatureBlockKey())) {
+        if (CFEqual(PAL::softLink_DataDetectorsCore_DDResultGetType(result), PAL::DDBinderSignatureBlockKey)) {
             RetainPtr subresults = (NSArray *)PAL::softLink_DataDetectorsCore_DDResultGetSubResults(result);
 
             for (NSUInteger subResultIndex = 0 ; subResultIndex < [subresults count] ; subResultIndex++) {
@@ -618,10 +695,11 @@ static NSArray * processDataDetectorScannerResults(DDScannerRef scanner, OptionS
     // Since there could be multiple results in the same text node, the node is only modified when
     // we are about to process a different text node.
     CFIndex resultCount = allResults.size();
+    Borrow borrowedAllResultRanges = *allResultRanges;
     for (CFIndex resultIndex = 0; resultIndex < resultCount; ++resultIndex) {
         RetainPtr coreResult = allResults[resultIndex];
         DDQueryRange queryRange = PAL::softLink_DataDetectorsCore_DDResultGetQueryRangeForURLification(coreResult);
-        auto& resultRanges = (*allResultRanges)[resultIndex];
+        auto& resultRanges = borrowedAllResultRanges[resultIndex];
 
         // Compare the query offsets to make sure we don't go backwards
         if (queryOffsetCompare(lastModifiedQueryOffset, queryRange.start) >= 0)
@@ -639,7 +717,7 @@ static NSArray * processDataDetectorScannerResults(DDScannerRef scanner, OptionS
         lastModifiedQueryOffset = queryRange.end;
         BOOL shouldUseLightLinks = PAL::softLink_DataDetectorsCore_DDShouldUseLightLinksForResult(coreResult, [indexPaths[resultIndex] length] > 1);
 
-        for (auto& range : resultRanges) {
+        for (auto& range : borrow(resultRanges)) {
             RefPtr parentNode = range.start.container->parentNode();
             if (!parentNode)
                 continue;
@@ -669,7 +747,7 @@ static NSArray * processDataDetectorScannerResults(DDScannerRef scanner, OptionS
 
             Ref anchorElement = HTMLAnchorElement::create(document);
             anchorElement->setAttributeWithoutSynchronization(hrefAttr, correspondingURL.get());
-            anchorElement->setAttributeWithoutSynchronization(dirAttr, "ltr"_s);
+            anchorElement->setAttributeWithoutSynchronization(dirAttr, ltrAtom());
 
             if (shouldUseLightLinks) {
                 document->updateStyleIfNeeded();
@@ -781,29 +859,6 @@ NSArray *DataDetection::detectContentInRange(const SimpleRange& contextRange, Op
     return processDataDetectorScannerResults(scanner.get(), types, referenceDateFromContext, scanQuery.get(), contextRange, fragments);
 }
 
-#else
-
-std::optional<double> DataDetection::extractReferenceDate(NSDictionary *)
-{
-    return std::nullopt;
-}
-
-void DataDetection::detectContentInFrame(LocalFrame*, OptionSet<DataDetectorType>, std::optional<double>, CompletionHandler<void(NSArray *)>&& completionHandler)
-{
-    completionHandler(nil);
-}
-
-NSArray *DataDetection::detectContentInRange(const SimpleRange&, OptionSet<DataDetectorType>, std::optional<double>)
-{
-    return nil;
-}
-
-void DataDetection::removeDataDetectedLinksInDocument(Document&)
-{
-}
-
-#endif
-
 const String& DataDetection::dataDetectorURLProtocol()
 {
     static NeverDestroyed<String> protocol(MAKE_STATIC_STRING_IMPL("x-apple-data-detectors"));
@@ -845,7 +900,7 @@ std::optional<std::pair<Ref<HTMLElement>, IntRect>> DataDetection::findDataDetec
             dataDetectorElements.append(child);
     }
 
-    for (auto& element : dataDetectorElements) {
+    for (auto& element : borrow(dataDetectorElements)) {
         auto elementBounds = element->boundsInRootViewSpace();
         if (elementBounds.contains(roundedIntPoint(location)))
             return { { WTF::move(element), elementBounds } };
@@ -870,13 +925,13 @@ static std::optional<DataDetectorType> typeForResult(DDResultRef result)
     }
 
     RetainPtr type = PAL::softLink_DataDetectorsCore_DDResultGetType(result);
-    if (CFEqual(type.get(), PAL::get_DataDetectorsCore_DDBinderTrackingNumberKey()))
+    if (CFEqual(type.get(), PAL::DDBinderTrackingNumberKey))
         return DataDetectorType::TrackingNumber;
 
-    if (CFEqual(type.get(), PAL::get_DataDetectorsCore_DDBinderFlightInformationKey()))
+    if (CFEqual(type.get(), PAL::DDBinderFlightInformationKey))
         return DataDetectorType::FlightNumber;
 
-    if (CFEqual(type.get(), PAL::get_DataDetectorsCore_DDBinderParsecSourceKey()))
+    if (CFEqual(type.get(), PAL::DDBinderParsecSourceKey))
         return DataDetectorType::LookupSuggestion;
 
     if (resultIsURL(result))
@@ -902,8 +957,7 @@ Vector<SimpleRange> DataDetection::detectRanges(const SimpleRange& contextRange,
         return ranges;
 
     RetainPtr results = adoptCF(PAL::softLink_DataDetectorsCore_DDScannerCopyResultsWithOptions(scanner.get(), DDScannerCopyResultsOptionsNoOverlap));
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id resultObject in static_cast<NSArray *>(results.get())) {
+    for (id resultObject in static_cast<NSArray *>(results.get())) {
         RetainPtr ddResult = static_cast<DDResultRef>(resultObject);
         auto dataType = typeForResult(ddResult.get());
         if (!dataType)

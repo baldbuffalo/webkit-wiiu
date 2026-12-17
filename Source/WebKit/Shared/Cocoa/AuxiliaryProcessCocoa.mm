@@ -37,6 +37,7 @@
 #import <algorithm>
 #import <mach/task.h>
 #import <objc/runtime.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/NSKeyedUnarchiverSPI.h>
 #import <pal/spi/cocoa/NotifySPI.h>
@@ -113,7 +114,7 @@ static void prewarmLogs()
     } };
 
     for (auto& log : logs) {
-        OSObjectPtr logHandle = adoptOSObject(os_log_create(log.first, log.second));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr logHandle = adoptOSObject(os_log_create(log.first, log.second));
         bool enabled = os_log_type_enabled(logHandle.get(), OS_LOG_TYPE_ERROR);
         UNUSED_PARAM(enabled);
     }
@@ -243,7 +244,7 @@ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationPa
 
     [[NSFileManager defaultManager] changeCurrentDirectoryPath:retainPtr([[NSBundle mainBundle] bundlePath]).get()];
 
-    setApplicationBundleIdentifier(parameters.clientBundleIdentifier);
+    setApplicationBundleIdentifier(parameters.clientBundleIdentifier.impl());
 
 #if USE(SOURCE_APPLICATION_AUDIT_DATA)
     if (OSObjectPtr<xpc_connection_t> connection = parameters.connectionIdentifier.xpcConnection) {
@@ -265,7 +266,7 @@ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationPa
 void AuxiliaryProcess::didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName messageName, const Vector<uint32_t>& indicesOfObjectsFailingDecoding)
 {
     auto errorMessage = makeString("Received invalid message: '"_s, description(messageName), "' ("_s, messageName, ')');
-    logAndSetCrashLogMessage(errorMessage.utf8());
+    logAndSetCrashLogMessage(makeUTF8CString(errorMessage));
 
     ASSERT(indicesOfObjectsFailingDecoding.size() <= 6);
     auto index = [&](size_t i) -> int32_t {
@@ -409,7 +410,7 @@ void AuxiliaryProcess::handleAXPreferenceChange(const String& domain, const Stri
         return;
 #endif
 
-    if (domain == String(kAXSAccessibilityPreferenceDomain)) {
+    if (domain == String(PAL::kAXSAccessibilityPreferenceDomain)) {
 #if HAVE(UPDATE_WEB_ACCESSIBILITY_SETTINGS) && ENABLE(CFPREFS_DIRECT_MODE)
         if (WebKit::canLoad_libAccessibility__AXSUpdateWebAccessibilitySettings())
             WebKit::softLink_libAccessibility__AXSUpdateWebAccessibilitySettings();

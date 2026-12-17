@@ -64,7 +64,7 @@ using namespace WebCore;
 
 using DOMRangeHandleCache = HashMap<SingleThreadWeakRef<WebCore::Range>, WeakRef<InjectedBundleRangeHandle>>;
 
-static DOMRangeHandleCache& LEGACY_NODELETE domRangeHandleCache()
+NODELETE static DOMRangeHandleCache& domRangeHandleCache()
 {
     static NeverDestroyed<DOMRangeHandleCache> cache;
     return cache;
@@ -82,11 +82,10 @@ RefPtr<InjectedBundleRangeHandle> InjectedBundleRangeHandle::getOrCreate(WebCore
         return nullptr;
 
     RefPtr<InjectedBundleRangeHandle> newRange;
-    auto result = domRangeHandleCache().ensure(*range, [&] {
+    return Ref { domRangeHandleCache().ensure(*range, [&] {
         newRange = adoptRef(*new InjectedBundleRangeHandle(*range));
         return WeakRef { *newRange };
-    });
-    return newRange ? newRange.releaseNonNull() : Ref { result.iterator->value.get() };
+    }).iterator->value.get() };
 }
 
 InjectedBundleRangeHandle::InjectedBundleRangeHandle(WebCore::Range& range)

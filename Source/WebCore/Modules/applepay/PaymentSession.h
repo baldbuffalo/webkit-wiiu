@@ -46,6 +46,7 @@ class PaymentSession : public virtual PaymentSessionBase {
 public:
     WEBCORE_EXPORT static bool isSecureForSession(const URL&, const std::optional<const CertificateInfo>&);
     static ExceptionOr<void> canCreateSession(Document&);
+    static bool shouldDiscloseApplePayCapability(Document&);
 
     virtual unsigned version() const = 0;
     virtual void validateMerchant(URL&&) = 0;
@@ -57,6 +58,10 @@ public:
     virtual void didChangeCouponCode(String&& couponCode) = 0;
 #endif
     virtual void didCancelPaymentSession(PaymentSessionError&&) = 0;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    virtual void validateDelegate() { }
+    virtual void didCompleteDelegatedWebCheckoutPayment() { }
+#endif
 };
 
 } // namespace WebCore

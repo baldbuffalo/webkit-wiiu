@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2006-2023 Apple Inc. All rights reserved.
+ * Copyright (C) 2006-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -129,7 +129,9 @@
 #import <pal/spi/cocoa/NSURLDownloadSPI.h>
 #import <pal/spi/cocoa/NSURLFileTypeMappingsSPI.h>
 #import <wtf/BlockObjCExceptions.h>
+#import <wtf/Borrow.h>
 #import <wtf/EnumTraits.h>
+#import <wtf/FileSystem.h>
 #import <wtf/MainThread.h>
 #import <wtf/NakedPtr.h>
 #import <wtf/Ref.h>
@@ -151,7 +153,6 @@
 #if USE(QUICK_LOOK)
 #import <WebCore/LegacyPreviewLoaderClient.h>
 #import <WebCore/QuickLook.h>
-#import <pal/spi/cocoa/NSFileManagerSPI.h>
 #endif
 
 #if HAVE(APP_LINKS)
@@ -350,7 +351,7 @@ void WebFrameLoaderClient::assignIdentifierToInitialRequest(WebCore::ResourceLoa
     [webView.get() _addObject:object.get() forIdentifier:identifier];
 }
 
-void WebFrameLoaderClient::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirectResponse)
+void WebFrameLoaderClient::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirectResponse, const std::optional<WebCore::NetworkRequestDetails>&)
 {
     RetainPtr nsRedirectResponse = redirectResponse.nsURLResponse();
     RetainPtr webView = getWebView(m_webFrame.get());
@@ -490,7 +491,7 @@ void WebFrameLoaderClient::willCacheResponse(WebCore::DocumentLoader* loader, We
 #if PLATFORM(IOS_FAMILY)
     if (implementations->webThreadWillCacheResponseFunc) {
         if (id resource = [webView.get() _objectForIdentifier:identifier])
-            return completionHandler(protect(CallResourceLoadDelegateInWebThread(implementations->webThreadWillCacheResponseFunc, webView.get(), @selector(webThreadWebView:resource:willCacheResponse:fromDataSource:), resource, response, protect(dataSource(loader)))));
+            return completionHandler(dynamic_objc_cast<NSCachedURLResponse>(protect(CallResourceLoadDelegateInWebThread(implementations->webThreadWillCacheResponseFunc, webView.get(), @selector(webThreadWebView:resource:willCacheResponse:fromDataSource:), resource, response, protect(dataSource(loader))))));
     } else
 #endif
     if (implementations->willCacheResponseFunc) {
@@ -566,7 +567,7 @@ void WebFrameLoaderClient::dispatchDidFailLoading(WebCore::DocumentLoader* loade
     downcast<WebDocumentLoaderMac>(*loader).decreaseLoadCount(identifier);
 }
 
-void WebFrameLoaderClient::dispatchDidDispatchOnloadEvents()
+void WebFrameLoaderClient::dispatchDidDispatchOnloadEvents(WebCore::DocumentWasOpenedByScript)
 {
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -584,7 +585,7 @@ void WebFrameLoaderClient::dispatchDidReceiveServerRedirectForProvisionalLoad()
     if (!provisionalDocumentLoader)
         return;
 
-    m_webFrame->_private->provisionalURL = provisionalDocumentLoader->url().string().createNSString().autorelease();
+    m_webFrame->_private->provisionalURL = createNSString(provisionalDocumentLoader->url().string()).autorelease();
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -612,7 +613,7 @@ void WebFrameLoaderClient::dispatchWillPerformClientRedirect(const URL& url, dou
 
 void WebFrameLoaderClient::dispatchDidChangeLocationWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -625,7 +626,7 @@ void WebFrameLoaderClient::dispatchDidChangeLocationWithinPage()
 
 void WebFrameLoaderClient::dispatchDidPushStateWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -635,7 +636,7 @@ void WebFrameLoaderClient::dispatchDidPushStateWithinPage()
 
 void WebFrameLoaderClient::dispatchDidReplaceStateWithinPage()
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -643,9 +644,9 @@ void WebFrameLoaderClient::dispatchDidReplaceStateWithinPage()
         CallFrameLoadDelegate(implementations->didReplaceStateWithinPageForFrameFunc, webView.get(), @selector(webView:didReplaceStateWithinPageForFrame:), m_webFrame.get());
 }
 
-void WebFrameLoaderClient::dispatchDidPopStateWithinPage()
+void WebFrameLoaderClient::dispatchDidPopStateWithinPage(WebCore::IsNavigationToCurrentFragment)
 {
-    m_webFrame->_private->url = core(m_webFrame.get())->document()->url().string().createNSString();
+    m_webFrame->_private->url = createNSString(core(m_webFrame.get())->document()->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -667,7 +668,7 @@ void WebFrameLoaderClient::dispatchWillClose()
 void WebFrameLoaderClient::dispatchDidStartProvisionalLoad()
 {
     ASSERT(!m_webFrame->_private->provisionalURL);
-    m_webFrame->_private->provisionalURL = protect(protect(core(m_webFrame.get()))->loader().provisionalDocumentLoader())->url().string().createNSString();
+    m_webFrame->_private->provisionalURL = createNSString(protect(protect(core(m_webFrame.get()))->loader().provisionalDocumentLoader())->url().string());
 
     RetainPtr webView = getWebView(m_webFrame.get());
 #if !PLATFORM(IOS_FAMILY)
@@ -908,7 +909,7 @@ void WebFrameLoaderClient::dispatchDecidePolicyForNewWindowAction(const WebCore:
     if (tryAppLink) {
         appLinkURL = request.url().createNSURL();
         if (!request.httpReferrer().isEmpty())
-            referrerURL = URL(request.httpReferrer()).createNSURL();
+            referrerURL = URL(request.httpReferrer().impl()).createNSURL();
     }
 
     [[webView.get() _policyDelegateForwarder] webView:webView.get()
@@ -928,7 +929,7 @@ void WebFrameLoaderClient::dispatchDecidePolicyForNavigationAction(const WebCore
     if (tryAppLink) {
         appLinkURL = request.url().createNSURL();
         if (!request.httpReferrer().isEmpty())
-            referrerURL = URL(request.httpReferrer()).createNSURL();
+            referrerURL = URL(request.httpReferrer().impl()).createNSURL();
     }
 
     [[webView.get() _policyDelegateForwarder] webView:webView.get()
@@ -958,7 +959,7 @@ static NSDictionary *makeFormFieldValuesDictionary(WebCore::FormState& formState
     auto& textFieldValues = formState.textFieldValues();
     size_t size = textFieldValues.size();
     auto dictionary = adoptNS([[NSMutableDictionary alloc] initWithCapacity:size]);
-    for (auto& value : textFieldValues)
+    for (auto& value : borrow(textFieldValues))
         [dictionary setObject:value.second.createNSString().get() forKey:value.first.createNSString().get()];
     return dictionary.autorelease();
 }
@@ -1063,7 +1064,7 @@ void WebFrameLoaderClient::updateGlobalHistory()
     if ([view.get() historyDelegate]) {
         WebHistoryDelegateImplementationCache* implementations = WebViewGetHistoryDelegateImplementations(view.get());
         if (implementations->navigatedFunc) {
-            auto data = adoptNS([[WebNavigationData alloc] initWithURLString:loader->url().string().createNSString().get()
+            RetainPtr data = adoptNS([[WebNavigationData alloc] initWithURLString:createNSString(loader->url().string()).get()
                 title:protect(nilOrNSString(loader->title().string))
                 originalRequest:protect(loader->originalRequestCopy().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody)).get()
                 response:protect(loader->response().nsURLResponse()).get()
@@ -1112,7 +1113,7 @@ void WebFrameLoaderClient::updateGlobalHistoryRedirectLinks()
         if (implementations) {
             if (implementations->serverRedirectFunc) {
                 CallHistoryDelegate(implementations->serverRedirectFunc, view.get(), @selector(webView:didPerformServerRedirectFromURL:toURL:inFrame:),
-                    loader->serverRedirectSourceForHistory().createNSString().get(), loader->serverRedirectDestinationForHistory().createNSString().get(), m_webFrame.get());
+                    loader->serverRedirectSourceForHistory().createNSString().get(), createNSString(loader->serverRedirectDestinationForHistory()).get(), m_webFrame.get());
             }
         } else if (RetainPtr item = [[WebHistory optionalSharedHistory] _itemForURLString:loader->serverRedirectSourceForHistory().createNSString().get()])
             addRedirectURL(item.get(), loader->serverRedirectDestinationForHistory());
@@ -1136,10 +1137,6 @@ void WebFrameLoaderClient::shouldGoToHistoryItemAsync(WebCore::HistoryItem&, Com
 }
 
 void WebFrameLoaderClient::dispatchGoToBackForwardItemAtIndex(int)
-{
-}
-
-void WebFrameLoaderClient::dispatchEnqueueHistoryTraversalDelta(int)
 {
 }
 
@@ -1317,10 +1314,10 @@ void WebFrameLoaderClient::setTitle(const WebCore::StringWithDirection& title, c
         WebHistoryDelegateImplementationCache* implementations = WebViewGetHistoryDelegateImplementations(view.get());
         // FIXME: Use direction of title.
         if (implementations->setTitleFunc)
-            CallHistoryDelegate(implementations->setTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:inFrame:), title.string.createNSString().get(), url.string().createNSString().get(), m_webFrame.get());
+            CallHistoryDelegate(implementations->setTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:inFrame:), title.string.createNSString().get(), createNSString(url.string()).get(), m_webFrame.get());
         else if (implementations->deprecatedSetTitleFunc) {
             IGNORE_WARNINGS_BEGIN("undeclared-selector")
-            CallHistoryDelegate(implementations->deprecatedSetTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:), title.string.createNSString().get(), url.string().createNSString().get());
+            CallHistoryDelegate(implementations->deprecatedSetTitleFunc, view.get(), @selector(webView:updateHistoryTitle:forURL:), title.string.createNSString().get(), createNSString(url.string()).get());
             IGNORE_WARNINGS_END
         }
         return;
@@ -1350,7 +1347,8 @@ void WebFrameLoaderClient::savePlatformDataToCachedFrame(WebCore::CachedFrame* c
 
 void WebFrameLoaderClient::transitionToCommittedFromCachedFrame(WebCore::CachedFrame* cachedFrame)
 {
-    WebCachedFramePlatformData* platformData = static_cast<WebCachedFramePlatformData*>(cachedFrame->cachedFramePlatformData());
+    // Only subclass of CachedFramePlatformData in WebKitLegacy is WebCachedFramePlatformData.
+    SUPPRESS_MEMORY_UNSAFE_CAST WebCachedFramePlatformData* platformData = static_cast<WebCachedFramePlatformData*>(cachedFrame->cachedFramePlatformData());
     RetainPtr<NSView<WebDocumentView>> cachedView = platformData->webDocumentView();
     ASSERT(cachedView);
     ASSERT(cachedFrame->documentLoader());
@@ -1543,7 +1541,11 @@ NSDictionary *WebFrameLoaderClient::actionDictionary(const WebCore::NavigationAc
         RetainPtr element = adoptNS([[WebElementDictionary alloc] initWithHitTestResult:protect(core(m_webFrame.get())->eventHandler())->hitTestResultAtPoint(mouseEventData->absoluteLocation, hitType)]);
         [result setObject:element.get() forKey:WebActionElementKey];
 
-        auto button = std::to_underlying(mouseEventData->isTrusted ? mouseEventData->button : MouseButton::None);
+        int button = std::to_underlying(MouseButtonState::None);
+        if (mouseEventData->isTrusted) {
+            auto eventButton = mouseEventData->button;
+            button = eventButton ? std::to_underlying(*eventButton) : std::to_underlying(eventButton.error());
+        }
         [result setObject:@(button) forKey:WebActionButtonKey];
     }
 
@@ -1653,7 +1655,7 @@ WebCore::ObjectContentType WebFrameLoaderClient::objectContentType(const URL& ur
     return WebCore::ObjectContentType::None;
 }
 
-static AtomString LEGACY_NODELETE parameterValue(const Vector<AtomString>& paramNames, const Vector<AtomString>& paramValues, ASCIILiteral name)
+NODELETE static AtomString parameterValue(const Vector<AtomString>& paramNames, const Vector<AtomString>& paramValues, ASCIILiteral name)
 {
     size_t size = paramNames.size();
     ASSERT(size == paramValues.size());
@@ -1935,7 +1937,7 @@ RefPtr<WebCore::LegacyPreviewLoaderClient> WebFrameLoaderClient::createPreviewLo
 
         ~QuickLookDocumentWriter()
         {
-            [[NSFileManager defaultManager] _web_removeFileOnlyAtPath:m_filePath.get()];
+            FileSystem::deleteFile(StringImpl::create(m_filePath.get()).get());
         }
 
     private:
@@ -1995,7 +1997,7 @@ void WebFrameLoaderClient::getLoadDecisionForIcons(const Vector<std::pair<WebCor
 
 #if PLATFORM(MAC)
     if (!WebKitLinkedOnOrAfter(WEBKIT_FIRST_VERSION_WITH_DEFAULT_ICON_LOADING)) {
-        for (auto& icon : icons)
+        for (auto& icon : borrow(icons))
             documentLoader->didGetLoadDecisionForIcon(false, icon.second, [](auto) { });
 
         return;
@@ -2007,7 +2009,7 @@ void WebFrameLoaderClient::getLoadDecisionForIcons(const Vector<std::pair<WebCor
         disallowedDueToImageLoadSettings = true;
 
     if (disallowedDueToImageLoadSettings || !frame->isMainFrame() || !documentLoader->url().protocolIsInHTTPFamily() || ![WebView _isIconLoadingEnabled]) {
-        for (auto& icon : icons)
+        for (auto& icon : borrow(icons))
             documentLoader->didGetLoadDecisionForIcon(false, icon.second, [](auto) { });
 
         return;
@@ -2015,46 +2017,32 @@ void WebFrameLoaderClient::getLoadDecisionForIcons(const Vector<std::pair<WebCor
 
 #if !PLATFORM(IOS_FAMILY)
     ASSERT(!m_loadingIcon);
-    // WebKit 1, which only supports one icon per page URL, traditionally has preferred the last icon in case of multiple icons listed.
-    // To preserve that behavior we walk the list backwards.
-    for (auto icon = icons.rbegin(); icon != icons.rend(); ++icon) {
-        if (icon->first.type != WebCore::LinkIconType::Favicon || m_loadingIcon) {
-            documentLoader->didGetLoadDecisionForIcon(false, icon->second, [](auto) { });
+    // WebKit 1 supports one icon per page URL. Load the smallest favicon, and the last declared of those.
+    std::optional<size_t> iconToLoad;
+    for (size_t i = 0; i < icons.size(); ++i) {
+        auto& icon = icons[i].first;
+        if (icon.type == WebCore::LinkIconType::Favicon && (!iconToLoad || icon.size.value_or(0) < icons[*iconToLoad].first.size.value_or(0)))
+            iconToLoad = i;
+    }
+
+    for (size_t i = 0; i < icons.size(); ++i) {
+        if (i != iconToLoad || m_loadingIcon) {
+            documentLoader->didGetLoadDecisionForIcon(false, icons[i].second, [](auto) { });
             continue;
         }
 
         m_loadingIcon = true;
-        documentLoader->didGetLoadDecisionForIcon(true, icon->second, [weakThis = WeakPtr { *this }] (WebCore::FragmentedSharedBuffer* buffer) {
+        documentLoader->didGetLoadDecisionForIcon(true, icons[i].second, [weakThis = WeakPtr { *this }](WebCore::FragmentedSharedBuffer* buffer) {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->finishedLoadingIcon(buffer);
         });
     }
 #else
     // No WebCore icon loading on iOS
-    for (auto& icon : icons)
+    for (auto& icon : borrow(icons))
         documentLoader->didGetLoadDecisionForIcon(false, icon.second, [](auto) { });
 #endif
 }
-
-#if !PLATFORM(IOS_FAMILY)
-static NSImage *webGetNSImage(WebCore::Image* image, NSSize size)
-{
-    ASSERT(size.width);
-    ASSERT(size.height);
-
-    // FIXME: We're doing the resize here for now because WebCore::Image doesn't yet support resizing/multiple representations
-    // This makes it so there's effectively only one size of a particular icon in the system at a time. We should move this
-    // to WebCore::Image at some point.
-    if (!image)
-        return nil;
-    RetainPtr nsImage = image->adapter().nsImage();
-    if (!nsImage)
-        return nil;
-    if (!NSEqualSizes([nsImage.get() size], size))
-        [nsImage.get() setSize:size];
-    return nsImage.autorelease();
-}
-#endif // !PLATFORM(IOS_FAMILY)
 
 void WebFrameLoaderClient::finishedLoadingIcon(WebCore::FragmentedSharedBuffer* iconData)
 {
@@ -2066,13 +2054,18 @@ void WebFrameLoaderClient::finishedLoadingIcon(WebCore::FragmentedSharedBuffer* 
     if (!webView)
         return;
 
-    auto image = WebCore::BitmapImage::create();
+    Ref image = WebCore::BitmapImage::create();
     if (image->setData(iconData, true) < WebCore::EncodedDataStatus::SizeAvailable)
         return;
 
-    RetainPtr icon = webGetNSImage(image.ptr(), NSMakeSize(16, 16));
-    if (icon)
-        [webView.get() _setMainFrameIcon:icon.get()];
+    WebCore::FloatSize size { 16, 16 };
+    RetainPtr icon = image->adapter().nsImage(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(size), WebCore::ImageRenditionOptions::withoutURL("The icon is decoded as a BitmapImage, which never uses a URL"_s) });
+    if (!icon)
+        return;
+    if (!NSEqualSizes([icon size], size))
+        [icon setSize:size];
+
+    [webView.get() _setMainFrameIcon:icon.get()];
 #else
     UNUSED_PARAM(iconData);
 #endif

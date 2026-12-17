@@ -47,10 +47,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WorkerOrWorkletGlobalScope);
 WorkerOrWorkletGlobalScope::WorkerOrWorkletGlobalScope(WorkerThreadType type, PAL::SessionID sessionID, Ref<JSC::VM>&& vm, ReferrerPolicy referrerPolicy, WorkerOrWorkletThread* thread, std::optional<uint64_t> noiseInjectionHashSalt, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, std::optional<ScriptExecutionContextIdentifier> contextIdentifier)
     : ScriptExecutionContext(Type::WorkerOrWorkletGlobalScope, contextIdentifier)
     , m_contextThreadUID(Thread::currentSingleton().uid())
+    , m_inspectorController(makeUniqueRef<WorkerInspectorController>(*this))
     , m_script(makeUnique<WorkerOrWorkletScriptController>(type, WTF::move(vm), this))
     , m_moduleLoader(makeUniqueRef<ScriptModuleLoader>(*this, ScriptModuleLoader::OwnerType::WorkerOrWorklet))
     , m_thread(thread)
-    , m_inspectorController(makeUniqueRef<WorkerInspectorController>(*this))
     , m_sessionID(sessionID)
     , m_referrerPolicy(referrerPolicy)
     , m_noiseInjectionHashSalt(noiseInjectionHashSalt)
@@ -58,7 +58,13 @@ WorkerOrWorkletGlobalScope::WorkerOrWorkletGlobalScope(WorkerThreadType type, PA
 {
 }
 
-WorkerOrWorkletGlobalScope::~WorkerOrWorkletGlobalScope() = default;
+WorkerOrWorkletGlobalScope::~WorkerOrWorkletGlobalScope()
+{
+    // RejectedPromiseTracker holds a CheckedRef to us, so it must be destroyed while the CheckedPtr counter is still alive.
+    // This is normally already done in prepareForDestruction().
+    removeRejectedPromiseTracker();
+    markInDestructor();
+}
 
 void WorkerOrWorkletGlobalScope::prepareForDestruction()
 {
@@ -119,7 +125,7 @@ bool WorkerOrWorkletGlobalScope::isJSExecutionForbidden() const
 
 EventLoopTaskGroup& WorkerOrWorkletGlobalScope::eventLoop()
 {
-    ASSERT(isContextThread());
+    RELEASE_ASSERT(isContextThread());
     if (!m_defaultTaskGroup) [[unlikely]] {
         lazyInitialize(m_eventLoop, WorkerEventLoop::create(*this));
         lazyInitialize(m_defaultTaskGroup, makeUnique<EventLoopTaskGroup>(*m_eventLoop));

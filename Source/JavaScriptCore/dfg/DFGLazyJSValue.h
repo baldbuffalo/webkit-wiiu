@@ -102,7 +102,7 @@ public:
         return u.character;
     }
 
-    String tryGetString(Graph&) const;
+    String tryGetString() const;
     
     StringImpl* stringImpl() const
     {
@@ -112,7 +112,7 @@ public:
 
     TriState strictEqual(const LazyJSValue& other) const;
     
-    uintptr_t LEGACY_NODELETE switchLookupValue(SwitchKind) const;
+    NODELETE uintptr_t switchLookupValue(SwitchKind) const;
 
     void emit(CCallHelpers&, GPRReg, Plan&) const;
     
@@ -120,7 +120,7 @@ public:
     void dumpInContext(PrintStream&, DumpContext*) const;
     
 private:
-    const StringImpl* LEGACY_NODELETE tryGetStringImpl() const;
+    NODELETE StringImpl* tryGetStringImpl() const;
     
     union {
         FrozenValue* value;

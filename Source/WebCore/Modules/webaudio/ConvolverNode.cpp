@@ -51,7 +51,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ConvolverNode);
 
-static unsigned LEGACY_NODELETE computeNumberOfOutputChannels(unsigned inputChannels, unsigned responseChannels)
+NODELETE static unsigned computeNumberOfOutputChannels(unsigned inputChannels, unsigned responseChannels)
 {
     // The number of output channels for a Convolver must be one or two. And can only be one if
     // there's a mono source and a mono response buffer.
@@ -113,8 +113,9 @@ void ConvolverNode::process(size_t framesToProcess)
     }
 }
 
-ExceptionOr<void> ConvolverNode::setBufferForBindings(RefPtr<AudioBuffer>&& buffer)
+ExceptionOr<void> ConvolverNode::setBufferForBindings(RefPtr<AudioBuffer>&& bufferMoveIn)
 {
+    RefPtr buffer = WTF::move(bufferMoveIn);
     ASSERT(isMainThread());
 
     if (!buffer) {
@@ -166,7 +167,7 @@ ExceptionOr<void> ConvolverNode::setBufferForBindings(RefPtr<AudioBuffer>&& buff
     return { };
 }
 
-AudioBuffer* LEGACY_NODELETE ConvolverNode::bufferForBindings() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+NODELETE AudioBuffer* ConvolverNode::bufferForBindings() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     ASSERT(isMainThread());
     return m_buffer.get();
@@ -218,7 +219,7 @@ ExceptionOr<void> ConvolverNode::setChannelCountMode(ChannelCountMode mode)
 
 void ConvolverNode::checkNumberOfChannelsForInput(AudioNodeInput* input)
 {
-    ASSERT(context().isAudioThread() && context().isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isAudioThread() && protect(context())->isGraphOwner());
     std::optional<unsigned> numberOfBufferChannels;
     if (m_processLock.tryLock()) {
         Locker locker { AdoptLock, m_processLock };

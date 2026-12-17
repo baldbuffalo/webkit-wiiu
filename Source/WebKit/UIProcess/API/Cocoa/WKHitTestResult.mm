@@ -28,7 +28,7 @@
 
 #import "APIJSHandle.h"
 #import "WKJSHandleInternal.h"
-#import <WebCore/WebCoreObjCExtras.h>
+#import "WKObject.h"
 #import <wtf/URL.h>
 
 namespace WebKit {
@@ -40,18 +40,17 @@ NSURL *URLFromHitTestResultString(const String& urlString)
     // existing %XX sequences. CFURLCreateAbsoluteURLWithBytes preserves them.
     if (urlString.isEmpty())
         return nil;
-    return WTF::URL { urlString }.createNSURL().autorelease();
+    return WTF::URL { urlString.impl() }.createNSURL().autorelease();
 }
 
 }
 
 @implementation WKHitTestResult
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKHitTestResult);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKHitTestResult.class, self))
-        return;
-
     SUPPRESS_UNCOUNTED_ARG _hitTestResult->~HitTestResult();
 
     [super dealloc];
@@ -79,7 +78,7 @@ NSURL *URLFromHitTestResultString(const String& urlString)
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [self retain];
+    return retainPtr(self).leakRef();
 }
 
 #pragma mark WKObject protocol implementation

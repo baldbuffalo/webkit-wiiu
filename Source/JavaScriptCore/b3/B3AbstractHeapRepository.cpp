@@ -60,6 +60,7 @@
 #include "JSWrapperObject.h"
 #include "KeyAtomStringCache.h"
 #include "NumericStrings.h"
+#include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "ScopedArguments.h"
 #include "ShadowChicken.h"
@@ -70,6 +71,7 @@
 #include "WasmGlobal.h"
 #include "WasmTable.h"
 #include "WasmTypeDefinition.h"
+#include "WeakImpl.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/TZoneMallocInlines.h>
 

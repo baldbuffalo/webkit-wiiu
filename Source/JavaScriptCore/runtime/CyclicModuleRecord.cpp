@@ -38,7 +38,6 @@
 #include "JSModuleRecord.h"
 #include "JSPromise.h"
 #include "ModuleProgramExecutable.h"
-#include "SourceProfiler.h"
 #include "SymbolTableInlines.h"
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "WebAssemblyModuleRecord.h"
@@ -198,7 +197,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 
                 case Resolution::Type::Resolved:
                     // 7.c.iii. If resolution.[[BindingName]] is NAMESPACE, then
-                    if (vm.propertyNames->starNamespacePrivateName == resolution.localName) {
+                    if (Identifiers::starNamespacePrivateName() == resolution.localName) {
                         // 7.c.iii.1. Let namespace be GetModuleNamespace(resolution.[[Module]]).
                         JSModuleNamespaceObject* ns = resolution.moduleRecord->getModuleNamespace(globalObject); // Force module namespace object materialization.
                         RETURN_IF_EXCEPTION(scope, void());
@@ -293,7 +292,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             }
             // 24.a.iii. If d is either a FunctionDeclaration, a GeneratorDeclaration, an AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration, then
             // 24.a.iii.1. Let fo be InstantiateFunctionObject of d with arguments env and privateEnv.
-            auto* executable = unlinkedFunctionExecutable->link(vm, moduleProgramExecutable, moduleProgramExecutable->source());
+            auto* executable = unlinkedFunctionExecutable->link(vm, moduleProgramExecutable, moduleProgramExecutable->source(), globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             SourceParseMode parseMode = executable->parseMode();
             JSFunction* function = nullptr;
@@ -317,7 +316,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         JSObject* metaProperties = globalObject->moduleLoader()->createImportMetaProperties(globalObject, identifierToJSValue(vm, moduleKey()), jsModule, scriptFetcher);
         RETURN_IF_EXCEPTION(scope, void());
         bool putResult = false;
-        symbolTablePutTouchWatchpointSet(env, globalObject, vm.propertyNames->builtinNames().metaPrivateName(), metaProperties, /* shouldThrowReadOnlyError */ false, /* ignoreReadOnlyErrors */ true, putResult);
+        symbolTablePutTouchWatchpointSet(env, globalObject, Identifiers::metaPrivateName(), metaProperties, /* shouldThrowReadOnlyError */ false, /* ignoreReadOnlyErrors */ true, putResult);
         RETURN_IF_EXCEPTION(scope, void());
     }
 

@@ -52,7 +52,9 @@ struct WebKit::EditorState {
     bool isInPasswordField;
     bool hasComposition;
     bool triggeredByAccessibilitySelectionChange;
+    bool triggeredBySelectionGeometryChange;
     bool isInPlugin;
+    uint64_t selectionChangeIdentifier;
 #if PLATFORM(MAC)
     bool canEnableAutomaticSpellingCorrection;
     bool inputMethodUsesCorrectKeyEventOrder;
@@ -124,10 +126,10 @@ using WebCore::ScrollOffset = WebCore::IntPoint;
     Vector<WebCore::SelectionGeometry> selectionGeometries;
     Vector<WebCore::PlatformLayerIdentifier> intersectingLayerIDs;
         WebCore::IntRect caretRectAtEnd;
-#endif
-#if PLATFORM(IOS_FAMILY)
     WebCore::IntRect selectionClipRect;
     WebCore::IntRect editableRootBounds;
+#endif
+#if PLATFORM(IOS_FAMILY)
     Vector<WebCore::SelectionGeometry> markedTextRects;
     WebCore::IntRect markedTextCaretRectAtStart;
     WebCore::IntRect markedTextCaretRectAtEnd;
@@ -209,6 +211,24 @@ header: <WebCore/FontAttributes.h>
     bool ordered
 };
 
+[Nested] enum class WebCore::BlockPresentationIntent::Kind : uint8_t {
+    Paragraph,
+    Header,
+    OrderedList,
+    UnorderedList,
+    ListItem,
+    CodeBlock,
+    BlockQuote,
+    ThematicBreak
+};
+
+[CustomHeader] struct WebCore::BlockPresentationIntent {
+    WebCore::BlockPresentationIntent::Kind kind
+    [Validator='*kind == WebCore::BlockPresentationIntent::Kind::Header ? *headerLevel >= 1 && *headerLevel <= 6 : !*headerLevel'] uint8_t headerLevel
+    [Validator='*kind == WebCore::BlockPresentationIntent::Kind::ListItem || !*ordinal'] int ordinal
+    [Validator='*kind == WebCore::BlockPresentationIntent::Kind::CodeBlock || languageHint->isEmpty()'] String languageHint
+};
+
 struct WebCore::FontShadow {
     WebCore::Color color;
     WebCore::FloatSize offset;
@@ -223,6 +243,7 @@ struct WebCore::FontShadow {
     WebCore::FontAttributes::SubscriptOrSuperscript subscriptOrSuperscript
     WebCore::FontAttributes::HorizontalAlignment horizontalAlignment
     Vector<WebCore::TextList> textLists
+    Vector<WebCore::BlockPresentationIntent> blockPresentationIntents
     bool hasUnderline
     bool hasStrikeThrough
     bool hasMultipleFonts

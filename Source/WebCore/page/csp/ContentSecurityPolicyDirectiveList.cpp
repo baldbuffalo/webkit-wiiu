@@ -28,10 +28,10 @@
 #include "ContentSecurityPolicyDirectiveList.h"
 
 #include "ContentSecurityPolicyDirectiveNames.h"
-#include "DocumentSecurityOrigin.h"
 #include "HTTPParsers.h"
-#include "LocalFrameInlines.h"
+#include "LocalFrame.h"
 #include "SecurityContext.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -41,32 +41,32 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ContentSecurityPolicyDirectiveList);
 
-template<typename CharacterType> static bool LEGACY_NODELETE isDirectiveNameCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isDirectiveNameCharacter(CharacterType c)
 {
     return isASCIIAlphanumeric(c) || c == '-';
 }
 
-template<typename CharacterType> static bool LEGACY_NODELETE isDirectiveValueCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isDirectiveValueCharacter(CharacterType c)
 {
     return isASCIIWhitespace(c) || (c >= 0x21 && c <= 0x7e); // Whitespace + VCHAR
 }
 
-static inline bool LEGACY_NODELETE checkEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowEval();
 }
 
-static inline bool LEGACY_NODELETE checkTrustedEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkTrustedEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowTrustedEval();
 }
 
-static inline bool LEGACY_NODELETE checkWasmEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkWasmEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowWasmEval();
 }
 
-static inline bool LEGACY_NODELETE checkInline(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkInline(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowInline();
 }
@@ -76,7 +76,7 @@ static inline bool checkUnsafeHashes(ContentSecurityPolicySourceListDirective* d
     return !directive || directive->allowUnsafeHashes(hashes);
 }
 
-static inline bool LEGACY_NODELETE checkNonParserInsertedScripts(ContentSecurityPolicySourceListDirective* directive, ParserInserted parserInserted)
+NODELETE static inline bool checkNonParserInsertedScripts(ContentSecurityPolicySourceListDirective* directive, ParserInserted parserInserted)
 {
     if (!directive)
         return true;
@@ -105,7 +105,7 @@ static inline bool checkNonce(ContentSecurityPolicySourceListDirective* directiv
 // by anyone. See <https://github.com/w3c/webappsec/issues/311> for more details.
 static inline URL urlFromOrigin(const SecurityOrigin& origin)
 {
-    return { URL { }, origin.toString() };
+    return { URL { }, origin.toString().impl() };
 }
 
 static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective* directive, const LocalFrame& frame)
@@ -113,8 +113,11 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (Ref localFrame : ancestorFrames<LocalFrame>(frame)) {
-        URL origin = urlFromOrigin(protect(protect(localFrame->document())->securityOrigin()));
+    for (Ref ancestor : ancestorFramesOfPossiblyProvisionalFrame(frame)) {
+        RefPtr securityOrigin = ancestor->frameDocumentSecurityOrigin();
+        if (!securityOrigin)
+            return false;
+        URL origin = urlFromOrigin(*securityOrigin);
         if (!origin.isValid() || !directive->allows(origin, didReceiveRedirectResponse))
             return false;
     }
@@ -126,7 +129,7 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (auto& origin : ancestorOrigins) {
+    for (auto& origin : borrow(ancestorOrigins)) {
         URL originURL = urlFromOrigin(origin);
         if (!originURL.isValid() || !directive->allows(originURL, didReceiveRedirectResponse))
             return false;

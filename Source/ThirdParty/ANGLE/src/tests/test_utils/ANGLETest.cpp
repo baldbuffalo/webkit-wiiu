@@ -20,6 +20,7 @@
 #include "util/EGLWindow.h"
 #include "util/OSWindow.h"
 #include "util/random_utils.h"
+#include "util/test_blob_cache.h"
 #include "util/test_utils.h"
 
 #if defined(ANGLE_PLATFORM_WINDOWS)
@@ -194,8 +195,9 @@ bool ShouldAlwaysForceNewDisplay(const PlatformParameters &params)
 bool ShouldAlwaysForceNewWindow(const PlatformParameters &params)
 {
     // The WebGPU underlying vulkan and D3D swap chain appears to fail to get a new image after
-    // swapping when rapidly creating new swap chains for an existing window.
-    if (params.isWebGPU())
+    // swapping when rapidly creating new swap chains for an existing window. The Metal swap chain
+    // does not, and a new window for every test makes the tests four times slower.
+    if (params.isWebGPU() && !IsApple())
     {
         return true;
     }
@@ -542,6 +544,7 @@ ANGLETestBase::ANGLETestBase(const PlatformParameters &params)
       mDeferContextInit(false),
       mAlwaysForceNewDisplay(ShouldAlwaysForceNewDisplay(params)),
       mForceNewDisplay(mAlwaysForceNewDisplay),
+      mNeedsBlobCache(false),
       mSetUpCalled(false),
       mTearDownCalled(false),
       mCurrentParams(nullptr),
@@ -689,6 +692,11 @@ ANGLETestBase::~ANGLETestBase()
     {
         GTEST_NONFATAL_FAILURE_("TearDown not called.");
     }
+
+    if (!mBlobCacheDir.empty())
+    {
+        RemoveTestBlobCacheDirectory(mBlobCacheDir);
+    }
 }
 
 void ANGLETestBase::ANGLETestSetUp()
@@ -818,19 +826,44 @@ void ANGLETestBase::ANGLETestSetUp()
         }
     }
 
-    if (mForceNewDisplay || !mFixture->eglWindow->isDisplayInitialized())
+    // A Display given the TestBlobCache callbacks keeps them, so one that has them when the test
+    // needs none, or the other way around, is replaced
+    if (mForceNewDisplay || !mFixture->eglWindow->isDisplayInitialized() ||
+        mFixture->hasTestBlobCache != mNeedsBlobCache)
     {
         mFixture->eglWindow->destroyGL();
+        mFixture->hasTestBlobCache = false;
         if (!mFixture->eglWindow->initializeDisplay(mFixture->osWindow, driverLib,
                                                     mCurrentParams->driver,
                                                     mCurrentParams->eglParameters))
         {
             FAIL() << "EGL Display init failed.";
         }
+
+        if (mNeedsBlobCache)
+        {
+            EGLDisplay display = mFixture->eglWindow->getDisplay();
+            if (!IsEGLDisplayExtensionEnabled(display, "EGL_ANDROID_blob_cache"))
+            {
+                GTEST_SKIP() << "Test skipped because EGL_ANDROID_blob_cache is not available.";
+            }
+            InitTestBlobCache(display, eglSetBlobCacheFuncsANDROID, mBlobCacheDir,
+                              TestBlobCacheLimits());
+            mFixture->hasTestBlobCache = true;
+        }
     }
-    else if (mCurrentParams->eglParameters != mFixture->eglWindow->getPlatform())
+    else
     {
-        FAIL() << "Internal parameter conflict error.";
+        if (mCurrentParams->eglParameters != mFixture->eglWindow->getPlatform())
+        {
+            FAIL() << "Internal parameter conflict error.";
+        }
+
+        // The Display has the callbacks already
+        if (mNeedsBlobCache)
+        {
+            OpenTestBlobCacheDirectory(mBlobCacheDir, TestBlobCacheLimits());
+        }
     }
 
     // Skip tests that require unsupported ANGLE extensions.
@@ -1735,6 +1768,15 @@ void ANGLETestBase::forceNewDisplay()
     mForceNewDisplay = true;
 }
 
+void ANGLETestBase::setNeedsBlobCache(bool needed)
+{
+    mNeedsBlobCache = needed;
+    if (mNeedsBlobCache && mBlobCacheDir.empty())
+    {
+        mBlobCacheDir = CreateTestBlobCacheDirectory();
+    }
+}
+
 void ANGLETestBase::setDeferContextInit(bool enabled)
 {
     mDeferContextInit = enabled;
@@ -1803,6 +1845,53 @@ void ANGLETestBase::ignoreD3D11SDKLayersWarnings()
 {
     // Some tests may need to disable the D3D11 SDK Layers Warnings checks
     mIgnoreD3D11SDKLayersWarnings = true;
+}
+
+angle::VulkanPerfCounters ANGLETestBase::getPerfCounters()
+{
+    ASSERT(IsVulkan());
+    if (mPerfCounterIndexMap.empty())
+    {
+        mPerfCounterIndexMap = BuildCounterNameToIndexMap();
+    }
+
+    std::vector<angle::PerfMonitorTriplet> perfResults = GetPerfMonitorTriplets();
+
+    auto getPerfCounterValue = [&](const char *name, GLuint64 *counterOut) {
+        auto iter = mPerfCounterIndexMap.find(name);
+        ASSERT(iter != mPerfCounterIndexMap.end());
+        GLuint counterIndex = iter->second;
+
+        for (const angle::PerfMonitorTriplet &triplet : perfResults)
+        {
+            ASSERT(triplet.group == 0);
+            if (triplet.counter == counterIndex)
+            {
+                *counterOut = triplet.value;
+                return;
+            }
+        }
+
+        // Additional logs for b/382094011
+        std::cerr << "GetPerfCounterValue missing counter: " << name << "; index: " << counterIndex
+                  << "; triplets: " << std::endl;
+        for (const angle::PerfMonitorTriplet &triplet : perfResults)
+        {
+            std::cerr << triplet.counter << " " << triplet.value << std::endl;
+        }
+
+        ASSERT(false);
+    };
+
+    angle::VulkanPerfCounters counters = {};
+
+#define ANGLE_UNPACK_PERF_COUNTER(COUNTER) getPerfCounterValue(#COUNTER, &counters.COUNTER);
+
+    ANGLE_VK_PERF_COUNTERS_X(ANGLE_UNPACK_PERF_COUNTER)
+
+#undef ANGLE_UNPACK_PERF_COUNTER
+
+    return counters;
 }
 
 ANGLETestBase::ScopedIgnorePlatformMessages::ScopedIgnorePlatformMessages()

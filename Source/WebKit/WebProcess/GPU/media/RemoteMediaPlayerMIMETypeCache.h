@@ -37,6 +37,10 @@
 #include <wtf/WeakPtr.h>
 #include <wtf/text/StringHash.h>
 
+namespace IPC {
+class Connection;
+}
+
 namespace WebCore {
 struct MediaEngineSupportParameters;
 }
@@ -51,13 +55,14 @@ class RemoteMediaPlayerMIMETypeCache final : public CanMakeThreadSafeCheckedPtr<
 public:
     RemoteMediaPlayerMIMETypeCache(RemoteMediaPlayerManager&, WebCore::MediaPlayerEnums::MediaEngineIdentifier);
 
-    HashSet<String>& supportedTypes();
+    HashSet<String>& supportedTypes() LIFETIME_BOUND;
     WebCore::MediaPlayerEnums::SupportsType supportsTypeAndCodecs(const WebCore::MediaEngineSupportParameters&);
     void addSupportedTypes(const Vector<String>&);
-    bool LEGACY_NODELETE isEmpty() const;
+    NODELETE bool isEmpty() const;
 
 private:
     Ref<RemoteMediaPlayerManager> manager() const;
+    Ref<IPC::Connection> connection() const;
 
     ThreadSafeWeakRef<RemoteMediaPlayerManager> m_manager;
     WebCore::MediaPlayerEnums::MediaEngineIdentifier m_engineIdentifier;

@@ -50,6 +50,7 @@ WI.Frame = class Frame extends WI.Object
         this._loadEventTimestamp = NaN;
 
         this._executionContextList = new WI.ExecutionContextList;
+        this._pageExecutionContextWasRemoved = false;
 
         this.initialize(name, securityOrigin, loaderIdentifier, mainResource);
     }
@@ -75,6 +76,8 @@ WI.Frame = class Frame extends WI.Object
 
         this._mainResource = mainResource;
         this._mainResource._parentFrame = this;
+        this._documentURL = null;
+        this._documentBaseURL = null;
 
         this._domContentReadyEventTimestamp = NaN;
         this._loadEventTimestamp = NaN;
@@ -143,6 +146,19 @@ WI.Frame = class Frame extends WI.Object
         this.dispatchEventToListeners(WI.Frame.Event.ProvisionalLoadStarted);
     }
 
+    navigatedWithinDocument(url, baseURL)
+    {
+        this._documentBaseURL = baseURL || null;
+
+        let oldDocumentURL = this.documentURL;
+        if (url === oldDocumentURL)
+            return;
+
+        this._documentURL = url;
+
+        this.dispatchEventToListeners(WI.Frame.Event.DocumentURLDidChange, {oldDocumentURL});
+    }
+
     commitProvisionalLoad(name, securityOrigin)
     {
         console.assert(this._provisionalMainResource);
@@ -158,6 +174,8 @@ WI.Frame = class Frame extends WI.Object
         this._securityOrigin = securityOrigin || null;
         this._loaderIdentifier = this._provisionalLoaderIdentifier;
         this._mainResource = this._provisionalMainResource;
+        this._documentURL = null;
+        this._documentBaseURL = null;
 
         this._domContentReadyEventTimestamp = NaN;
         this._loadEventTimestamp = NaN;
@@ -166,6 +184,9 @@ WI.Frame = class Frame extends WI.Object
             this._disassociateWithResource(oldMainResource);
 
         this.removeAllResources();
+
+        for (let script of this._extraScriptCollection)
+            script.releaseDisplayName();
 
         this._resourceCollection = this._provisionalResourceCollection;
         this._provisionalResourceCollection = new WI.ResourceCollection;
@@ -191,6 +212,11 @@ WI.Frame = class Frame extends WI.Object
     {
         if (!this._provisionalLoaderIdentifier)
             return;
+
+        if (this._provisionalMainResource !== this._mainResource)
+            this._provisionalMainResource?.releaseDisplayName();
+        for (let resource of this._provisionalResourceCollection)
+            resource.releaseDisplayName();
 
         this._provisionalLoaderIdentifier = null;
         this._provisionalMainResource = null;
@@ -235,6 +261,16 @@ WI.Frame = class Frame extends WI.Object
         return this._mainResource.urlComponents;
     }
 
+    get documentURL()
+    {
+        return this._documentURL || this._mainResource.url;
+    }
+
+    get documentBaseURL()
+    {
+        return this._documentBaseURL;
+    }
+
     get domTree()
     {
         if (!this._domTree)
@@ -260,6 +296,7 @@ WI.Frame = class Frame extends WI.Object
             this.dispatchEventToListeners(WI.Frame.Event.ExecutionContextsCleared, {committingProvisionalLoad: !!committingProvisionalLoad, contexts});
         }
         this._executionContextPromise = null;
+        this._pageExecutionContextWasRemoved = false;
     }
 
     addExecutionContext(context)
@@ -288,8 +325,9 @@ WI.Frame = class Frame extends WI.Object
 
         let pageExecutionContext = this._executionContextList.pageExecutionContext;
         // The target is part of a context's identity: every target numbers its realms from 1, so
-        // comparing ids alone would mistake a replacement target's realm for the existing one.
-        if (context.type === WI.ExecutionContext.Type.Normal && pageExecutionContext && (pageExecutionContext.target !== context.target || pageExecutionContext.id !== context.id))
+        // comparing ids alone would mistake a replacement target's realm for the existing one. A new
+        // main-world context also replaces the contexts that outlived a destroyed one.
+        if (context.type === WI.ExecutionContext.Type.Normal && (pageExecutionContext ? (pageExecutionContext.target !== context.target || pageExecutionContext.id !== context.id) : this._pageExecutionContextWasRemoved))
             this.clearExecutionContexts();
 
         if (!this._executionContextList.add(context))
@@ -299,6 +337,32 @@ WI.Frame = class Frame extends WI.Object
 
         if (this._executionContextList.pageExecutionContext === context)
             this.dispatchEventToListeners(WI.Frame.Event.PageExecutionContextChanged);
+    }
+
+    // Returns whether the context was in the frame.
+    removeExecutionContext(context)
+    {
+        let wasPageExecutionContext = this._executionContextList.pageExecutionContext === context;
+        if (!this._executionContextList.remove(context))
+            return false;
+
+        if (wasPageExecutionContext) {
+            this._executionContextPromise = null;
+            this._pageExecutionContextWasRemoved = true;
+        }
+
+        this.dispatchEventToListeners(WI.Frame.Event.ExecutionContextRemoved, {context});
+        return true;
+    }
+
+    removeExecutionContextWithIdentifier(target, executionContextId)
+    {
+        let context = this._executionContextList.contexts.find((existing) => existing.target === target && existing.id === executionContextId);
+        if (!context)
+            return null;
+
+        this.removeExecutionContext(context);
+        return context;
     }
 
     ensurePageExecutionContext()
@@ -351,14 +415,14 @@ WI.Frame = class Frame extends WI.Object
 
     markDOMContentReadyEvent(timestamp)
     {
-        console.assert(isNaN(this._domContentReadyEventTimestamp));
+        console.assert(isNaN(this._domContentReadyEventTimestamp), this, this._domContentReadyEventTimestamp, timestamp);
 
         this._domContentReadyEventTimestamp = timestamp || NaN;
     }
 
     markLoadEvent(timestamp)
     {
-        console.assert(isNaN(this._loadEventTimestamp));
+        console.assert(isNaN(this._loadEventTimestamp), this, this._loadEventTimestamp, timestamp);
 
         this._loadEventTimestamp = timestamp || NaN;
     }
@@ -430,6 +494,7 @@ WI.Frame = class Frame extends WI.Object
     {
         for (let childFrame of this._childFrameCollection) {
             childFrame.removeAllChildFrames();
+            childFrame.releaseDisplayName();
             childFrame._detachFromParentFrame();
         }
 
@@ -472,7 +537,7 @@ WI.Frame = class Frame extends WI.Object
             return;
 
         if (resource.parentFrame)
-            resource.parentFrame.remove(resource);
+            resource.parentFrame._removeResource(resource, {preserveDisplayName: true});
 
         this._associateWithResource(resource);
 
@@ -489,11 +554,7 @@ WI.Frame = class Frame extends WI.Object
     {
         // This does not remove provisional resources.
 
-        this._resourceCollection.remove(resource);
-
-        this._disassociateWithResource(resource);
-
-        this.dispatchEventToListeners(WI.Frame.Event.ResourceWasRemoved, {resource});
+        this._removeResource(resource);
     }
 
     removeAllResources()
@@ -516,6 +577,20 @@ WI.Frame = class Frame extends WI.Object
         this._extraScriptCollection.add(script);
 
         this.dispatchEventToListeners(WI.Frame.Event.ExtraScriptAdded, {script});
+    }
+
+    releaseDisplayName()
+    {
+        this._mainResource?.releaseDisplayName();
+        this._provisionalMainResource?.releaseDisplayName();
+        for (let resource of this._resourceCollection)
+            resource.releaseDisplayName();
+        for (let resource of this._provisionalResourceCollection)
+            resource.releaseDisplayName();
+        for (let script of this._extraScriptCollection)
+            script.releaseDisplayName();
+        for (let childFrame of this._childFrameCollection)
+            childFrame.releaseDisplayName();
     }
 
     saveIdentityToCookie(cookie)
@@ -541,6 +616,15 @@ WI.Frame = class Frame extends WI.Object
         return resource.loaderIdentifier && this._provisionalLoaderIdentifier && resource.loaderIdentifier === this._provisionalLoaderIdentifier;
     }
 
+    _removeResource(resource, options = {})
+    {
+        this._resourceCollection.remove(resource);
+
+        this._disassociateWithResource(resource, options);
+
+        this.dispatchEventToListeners(WI.Frame.Event.ResourceWasRemoved, {resource});
+    }
+
     _associateWithResource(resource)
     {
         console.assert(!resource._parentFrame);
@@ -550,13 +634,16 @@ WI.Frame = class Frame extends WI.Object
         resource._parentFrame = this;
     }
 
-    _disassociateWithResource(resource)
+    _disassociateWithResource(resource, {preserveDisplayName} = {})
     {
         console.assert(resource.parentFrame === this);
         if (resource.parentFrame !== this)
             return;
 
         resource._parentFrame = null;
+
+        if (!preserveDisplayName)
+            resource.releaseDisplayName();
     }
 
     _dispatchMainResourceDidChangeEvent(oldMainResource)
@@ -569,6 +656,7 @@ WI.Frame.Event = {
     NameDidChange: "frame-name-did-change",
     SecurityOriginDidChange: "frame-security-origin-did-change",
     MainResourceDidChange: "frame-main-resource-did-change",
+    DocumentURLDidChange: "frame-document-url-did-change",
     ProvisionalLoadStarted: "frame-provisional-load-started",
     ProvisionalLoadCommitted: "frame-provisional-load-committed",
     ProvisionalLoadCleared: "frame-provisional-load-cleared",
@@ -582,6 +670,7 @@ WI.Frame.Event = {
     AllChildFramesRemoved: "frame-all-child-frames-removed",
     PageExecutionContextChanged: "frame-page-execution-context-changed",
     ExecutionContextAdded: "frame-execution-context-added",
+    ExecutionContextRemoved: "frame-execution-context-removed",
     ExecutionContextsCleared: "frame-execution-contexts-cleared"
 };
 

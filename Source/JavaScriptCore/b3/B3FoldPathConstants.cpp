@@ -36,7 +36,7 @@
 #include "B3SwitchValue.h"
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -62,7 +62,7 @@ public:
         // Find all of the values that are the subject of a branch or switch. For any successor
         // that we dominate, install a value override at that block.
 
-        UncheckedKeyHashMap<Value*, Vector<Override>> overrides;
+        HashMap<Value*, Vector<Override>> overrides;
 
         Dominators& dominators = m_proc.dominators();
         
@@ -105,7 +105,7 @@ public:
             case Switch: {
                 SwitchValue* switchValue = branch->as<SwitchValue>();
 
-                UncheckedKeyHashMap<BasicBlock*, unsigned> targetUses;
+                HashMap<BasicBlock*, unsigned> targetUses;
                 for (SwitchCase switchCase : switchValue->cases(block))
                     targetUses.add(switchCase.targetBlock(), 0).iterator->value++;
                 targetUses.add(switchValue->fallThrough(block), 0).iterator->value++;
@@ -214,7 +214,7 @@ private:
         {
         }
 
-        static Override LEGACY_NODELETE constant(BasicBlock* block, int64_t value)
+        NODELETE static Override constant(BasicBlock* block, int64_t value)
         {
             Override result;
             result.block = block;
@@ -225,7 +225,7 @@ private:
             return result;
         }
 
-        static Override LEGACY_NODELETE nonZero(BasicBlock* block)
+        NODELETE static Override nonZero(BasicBlock* block)
         {
             Override result;
             result.block = block;
@@ -233,7 +233,7 @@ private:
             return result;
         }
 
-        bool LEGACY_NODELETE isBetterThan(const Override& override)
+        NODELETE bool isBetterThan(const Override& override)
         {
             if (hasValue && !override.hasValue)
                 return true;
@@ -275,7 +275,7 @@ void foldPathConstants(Procedure& proc)
     foldPathConstants.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

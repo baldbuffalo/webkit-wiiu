@@ -134,7 +134,7 @@ struct PendingReply {
     _remoteObjectRegistry = nullptr;
 }
 
-static uint64_t LEGACY_NODELETE generateReplyIdentifier()
+NODELETE static uint64_t generateReplyIdentifier()
 {
     static uint64_t identifier;
 
@@ -249,7 +249,7 @@ static NSString *replyBlockSignature(Protocol *protocol, SEL selector, NSUIntege
             return;
         }
 
-        RetainPtr<NSString> wireBlockSignature = [NSMethodSignature signatureWithObjCTypes:replyInfo->blockSignature.utf8().legacyCStringPointer()]._typeString;
+        RetainPtr<NSString> wireBlockSignature = [NSMethodSignature signatureWithObjCTypes:makeUTF8CString(replyInfo->blockSignature).legacyCStringPointer()]._typeString;
         RetainPtr<NSString> expectedBlockSignature = replyBlockSignature(retainPtr([interface protocol]).get(), invocation.get().selector, i);
 
         if (!expectedBlockSignature) {
@@ -285,7 +285,7 @@ static NSString *replyBlockSignature(Protocol *protocol, SEL selector, NSUIntege
                 remoteObjectRegistry->sendUnusedReply(m_replyID);
             }
 
-            void LEGACY_NODELETE didCallReplyBlock() { m_didCallReplyBlock = true; }
+            NODELETE void didCallReplyBlock() { m_didCallReplyBlock = true; }
 
         private:
             ReplyBlockCallChecker(_WKRemoteObjectRegistry *registry, uint64_t replyID)
@@ -300,7 +300,7 @@ static NSString *replyBlockSignature(Protocol *protocol, SEL selector, NSUIntege
         };
 
         RefPtr<ReplyBlockCallChecker> checker = ReplyBlockCallChecker::create(self, replyID);
-        auto replyBlock = adoptNS(__NSMakeSpecialForwardingCaptureBlock([wireBlockSignature UTF8String], [interface, remoteObjectRegistry, replyID, checker](NSInvocation *invocation) {
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr replyBlock = adoptNS(__NSMakeSpecialForwardingCaptureBlock([wireBlockSignature UTF8String], [interface, remoteObjectRegistry, replyID, checker](NSInvocation *invocation) {
             auto encoder = adoptNS([[WKRemoteObjectEncoder alloc] init]);
             [encoder encodeObject:invocation forKey:invocationKey];
 
@@ -333,18 +333,15 @@ static NSString *replyBlockSignature(Protocol *protocol, SEL selector, NSUIntege
     if (!encodedInvocation || encodedInvocation->type() != API::Object::Type::Dictionary)
         return;
 
-    auto it = _pendingReplies.find(replyID);
-    if (it == _pendingReplies.end())
+    auto pendingReply = _pendingReplies.takeOptional(replyID);
+    if (!pendingReply)
         return;
 
-    auto pendingReply = it->value;
-    _pendingReplies.remove(it);
-
-    auto decoder = adoptNS([[WKRemoteObjectDecoder alloc] initWithInterface:pendingReply.interface.get() rootObjectDictionary:Ref { *downcast<API::Dictionary>(encodedInvocation.get()) } replyToSelector:pendingReply.selector]);
+    RetainPtr decoder = adoptNS([[WKRemoteObjectDecoder alloc] initWithInterface:pendingReply->interface.get() rootObjectDictionary:Ref { *downcast<API::Dictionary>(encodedInvocation) } replyToSelector:pendingReply->selector]);
 
     RetainPtr replyInvocation = [decoder decodeObjectOfClass:[NSInvocation class] forKey:invocationKey];
 
-    [replyInvocation setTarget:pendingReply.block.get()];
+    [replyInvocation setTarget:pendingReply->block.get()];
     [replyInvocation invoke];
 }
 

@@ -36,6 +36,7 @@
 #include <WebCore/ScrollSnapOffsetsInfo.h>
 #include <WebCore/WheelEventTestMonitor.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/RefCounted.h>
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
@@ -66,12 +67,13 @@ class RemoteAnimationStack;
 class RemoteAnimationTimeline;
 #endif
 
-class RemoteScrollingCoordinatorProxy : public CanMakeWeakPtr<RemoteScrollingCoordinatorProxy>, public CanMakeCheckedPtr<RemoteScrollingCoordinatorProxy> {
+class RemoteScrollingCoordinatorProxy : public RefCounted<RemoteScrollingCoordinatorProxy>, public CanMakeWeakPtr<RemoteScrollingCoordinatorProxy> {
     WTF_MAKE_TZONE_ALLOCATED(RemoteScrollingCoordinatorProxy);
     WTF_MAKE_NONCOPYABLE(RemoteScrollingCoordinatorProxy);
-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteScrollingCoordinatorProxy);
 public:
     virtual ~RemoteScrollingCoordinatorProxy();
+
+    virtual void invalidate();
     
     constexpr bool isRemoteScrollingCoordinatorProxyIOS() const
     {
@@ -103,23 +105,24 @@ public:
     bool isPointInScrollbar(WebCore::FloatPoint);
 
     // Called externally when native views move around.
-    void viewportChangedViaDelegatedScrolling(const WebCore::FloatPoint& scrollPosition, const WebCore::FloatRect& layoutViewport, double scale);
+    virtual void viewportChangedViaDelegatedScrolling(const WebCore::FloatPoint& scrollPosition, const WebCore::FloatRect& layoutViewport, double scale, WebCore::DeferViewportConstrainedLayerRepositioning = WebCore::DeferViewportConstrainedLayerRepositioning::No);
 
     virtual void applyScrollingTreeLayerPositionsAfterCommit();
+    virtual void flushMainThreadTransactionIfNeeded() { }
 
     void currentSnapPointIndicesDidChange(WebCore::ScrollingNodeID, std::optional<unsigned> horizontal, std::optional<unsigned> vertical);
 
     virtual void cacheWheelEventScrollingAccelerationCurve(const NativeWebWheelEvent&) { }
     virtual void handleWheelEvent(Ref<WebWheelEvent>&&, WebCore::RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges);
     void continueWheelEventHandling(Ref<WebWheelEvent>&&, WebCore::WheelEventHandlingResult);
-    virtual void wheelEventHandlingCompleted(const WebCore::PlatformWheelEvent&, std::optional<WebCore::ScrollingNodeID>, std::optional<WebCore::WheelScrollGestureState>, bool /* wasHandled */) { }
+    virtual void wheelEventHandlingCompleted(const WebCore::PlatformWheelEvent&, std::optional<WebCore::FrameIdentifier> /* defaultHandlingFrameID */, std::optional<WebCore::ScrollingNodeID>, std::optional<WebCore::WheelScrollGestureState>, bool /* wasHandled */) { }
 
     virtual WebCore::PlatformWheelEvent filteredWheelEvent(const WebCore::PlatformWheelEvent& wheelEvent) { return wheelEvent; }
 
-    std::optional<WebCore::ScrollingNodeID> LEGACY_NODELETE rootScrollingNodeID() const;
+    std::optional<WebCore::ScrollingNodeID> rootScrollingNodeID() const;
 
-    const RemoteLayerTreeHost* LEGACY_NODELETE layerTreeHost() const;
-    WebPageProxy& LEGACY_NODELETE webPageProxy() const;
+    NODELETE const RemoteLayerTreeHost* layerTreeHost() const;
+    NODELETE WebPageProxy& webPageProxy() const;
 
     virtual void stickyScrollingTreeNodeBeganSticking(WebCore::ScrollingNodeID);
 #if ENABLE(OVERLAY_REGIONS_REMOTE_EFFECT)
@@ -142,6 +145,7 @@ public:
 
     virtual void scrollingTreeNodeWillStartPanGesture(WebCore::ScrollingNodeID) { }
     virtual void scrollingTreeNodeWillStartScroll(WebCore::ScrollingNodeID) { }
+    virtual void scrollingTreeNodeDidScroll(WebCore::ScrollingNodeID) { }
     virtual void scrollingTreeNodeDidEndScroll(WebCore::ScrollingNodeID) { }
     virtual void clearNodesWithUserScrollInProgress() { }
     virtual void hasNodeWithAnimatedScrollChanged(bool) { }
@@ -173,7 +177,10 @@ public:
     virtual String animationStackJSONForNodeWithIDForTesting(WebCore::PlatformLayerIdentifier) const { return emptyString(); }
     virtual HashSet<Ref<RemoteProgressBasedTimeline>> timelinesForScrollingNodeIDForTesting(WebCore::ScrollingNodeID) const { return { }; }
     virtual HashSet<Ref<RemoteMonotonicTimeline>> monotonicTimelinesForProcessForTesting(WebCore::ProcessIdentifier) const { return { }; }
-    virtual bool hasHighImpactMonotonicAnimations() const { return false; }
+    virtual bool monotonicAnimationsWantHighFrameRate() const { return false; }
+    virtual bool hasVisibleMonotonicAnimations() const { return false; }
+    virtual void setAnimatedContentVisibilityNeedsUpdate() { }
+    virtual void updateAnimatedContentVisibilityIfNeeded() { }
 #endif
 
     String scrollingTreeAsText() const;
@@ -183,10 +190,10 @@ public:
     void resetStateAfterProcessExited();
 
     virtual void displayDidRefresh(WebCore::PlatformDisplayID);
-    void LEGACY_NODELETE reportExposedUnfilledArea(MonotonicTime, unsigned unfilledArea);
+    NODELETE void reportExposedUnfilledArea(MonotonicTime, unsigned unfilledArea);
     void reportSynchronousScrollingReasonsChanged(MonotonicTime, OptionSet<WebCore::SynchronousScrollingReason>);
     void reportFilledVisibleFreshTile(MonotonicTime, unsigned);
-    bool LEGACY_NODELETE scrollingPerformanceTestingEnabled() const;
+    NODELETE bool scrollingPerformanceTestingEnabled() const;
     
     void receivedWheelEventWithPhases(WebCore::PlatformWheelEventPhase phase, WebCore::PlatformWheelEventPhase momentumPhase);
     void deferWheelEventTestCompletionForReason(std::optional<WebCore::ScrollingNodeID>, WebCore::WheelEventTestMonitor::DeferReason);
@@ -225,15 +232,18 @@ public:
     void scrollingTreeNodeScrollbarVisibilityDidChange(WebCore::ScrollingNodeID, WebCore::ScrollbarOrientation, bool);
     void scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(WebCore::ScrollingNodeID, WebCore::ScrollbarOrientation, int);
     void requestFullScrollingTreeCommitForFrame(WebCore::FrameIdentifier);
+    void removeHostedSubtreesFromProcess(WebCore::ProcessIdentifier);
     void receivedLastScrollingTreeNodeUpdateReply();
-    bool LEGACY_NODELETE isMonitoringWheelEvents();
+    NODELETE bool isMonitoringWheelEvents();
 
     void establishLayerTreeScrollingRelations(IPC::Connection&);
+
+    Lock& scrollingTreeLock() const LIFETIME_BOUND WTF_RETURNS_LOCK(m_scrollingTree->treeLock());
 
 protected:
     explicit RemoteScrollingCoordinatorProxy(WebPageProxy&);
 
-    RemoteScrollingTree& scrollingTree() const { return m_scrollingTree.get(); }
+    RemoteScrollingTree& scrollingTree() const LIFETIME_BOUND { return m_scrollingTree.get(); }
 
     virtual void connectStateNodeLayers(WebCore::ScrollingStateTree&, const RemoteLayerTreeHost&) = 0;
 
@@ -242,13 +252,17 @@ protected:
     void sendUIStateChangedIfNecessary();
 
 private:
+    void respondToScrollRequestsInDiscardedCommit(const WebCore::ScrollingStateTree&, WebCore::FrameIdentifier);
+
     WeakRef<WebPageProxy> m_webPageProxy;
     const Ref<RemoteScrollingTree> m_scrollingTree;
+    HashSet<WebCore::FrameIdentifier> m_framesAwaitingFullScrollingTreeCommit;
 
 protected:
     WebCore::ScrollRequestData m_scrollRequestData;
     RemoteScrollingUIState m_uiState;
     bool m_waitingForDidScrollReply { false };
+    bool m_isInvalidated { false };
     HashSet<WebCore::PlatformLayerIdentifier> m_layersWithScrollingRelations;
 };
 

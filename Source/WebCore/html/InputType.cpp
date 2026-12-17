@@ -84,6 +84,7 @@
 #include "WindowProxy.h"
 #include <limits>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringHash.h>
@@ -162,11 +163,11 @@ static InputTypeFactoryMap createInputTypeFactoryMap()
 static inline std::pair<const AtomString&, InputTypeFactory*> findFactory(const AtomString& typeName)
 {
     static NeverDestroyed factoryMap = createInputTypeFactoryMap();
-    auto& map = factoryMap.get();
-    auto it = map.find(typeName);
-    if (it == map.end()) [[unlikely]] {
-        it = map.find(typeName.convertToASCIILowercase());
-        if (it == map.end())
+    Borrow map { factoryMap.get() };
+    auto it = map->find(typeName);
+    if (it == map->end()) [[unlikely]] {
+        it = map->find(typeName.convertToASCIILowercase());
+        if (it == map->end())
             return { nullAtom(), nullptr };
     }
     return { it->key, &it->value };
@@ -621,7 +622,7 @@ bool InputType::shouldSubmitImplicitly(Event& event)
     return keyboardEvent && event.type() == eventNames().keypressEvent && keyboardEvent->charCode() == '\r';
 }
 
-RenderPtr<RenderElement> InputType::createInputRenderer(Style::ComputedStyle&& style)
+RenderPtr<RenderElement> InputType::createInputRenderer(UniqueRef<Style::ComputedStyle>&& style)
 {
     ASSERT(element());
     return RenderPtr<RenderElement>(RenderElement::createFor(*protect(element()), WTF::move(style)));
@@ -773,12 +774,12 @@ bool InputType::rendererIsNeeded()
     return true;
 }
 
-ValueOrReference<String> LEGACY_NODELETE InputType::fallbackValue() const
+NODELETE ValueOrReference<String> InputType::fallbackValue() const
 {
     return String();
 }
 
-String LEGACY_NODELETE InputType::defaultValue() const
+NODELETE String InputType::defaultValue() const
 {
     return String();
 }

@@ -27,18 +27,14 @@
 #include "config.h"
 #include "Pattern.h"
 
-#include "Image.h"
-#include "ImageBuffer.h"
-#include "NativeImage.h"
-
 namespace WebCore {
 
-Ref<Pattern> Pattern::create(SourceImage&& tileImage, const Parameters& parameters)
+Ref<const Pattern> Pattern::create(Ref<NativeImage>&& tileImage, const Parameters& parameters)
 {
     return adoptRef(*new Pattern(WTF::move(tileImage), parameters));
 }
 
-Pattern::Pattern(SourceImage&& tileImage, const Parameters& parameters)
+Pattern::Pattern(Ref<NativeImage>&& tileImage, const Parameters& parameters)
     : m_tileImage(WTF::move(tileImage))
     , m_parameters(parameters)
 {
@@ -46,29 +42,9 @@ Pattern::Pattern(SourceImage&& tileImage, const Parameters& parameters)
 
 Pattern::~Pattern() = default;
 
-void Pattern::setPatternSpaceTransform(const AffineTransform& patternSpaceTransform)
+Ref<const Pattern> Pattern::withPatternSpaceTransform(const AffineTransform& patternSpaceTransform) const
 {
-    m_parameters.patternSpaceTransform = patternSpaceTransform;
-}
-
-const SourceImage& Pattern::tileImage() const
-{
-    return m_tileImage;
-}
-
-RefPtr<NativeImage> Pattern::tileNativeImage() const
-{
-    return m_tileImage.nativeImage();
-}
-
-RefPtr<ImageBuffer> Pattern::tileImageBuffer() const
-{
-    return m_tileImage.imageBuffer();
-}
-
-void Pattern::setTileImage(SourceImage&& tileImage)
-{
-    m_tileImage = WTF::move(tileImage);
+    return create(m_tileImage.copyRef(), { repeatX(), repeatY(), patternSpaceTransform });
 }
 
 }

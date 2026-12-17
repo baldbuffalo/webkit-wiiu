@@ -23,11 +23,11 @@
 
 #if PLATFORM(WIN)
 
-#include "CSSFontFaceSrcValue.h"
 #include "FontCreationContext.h"
 #include "FontDescription.h"
 #include "FontMemoryResource.h"
 #include "FontPlatformData.h"
+#include "FontTechnology.h"
 #include "OpenTypeUtilities.h"
 #include "SharedBuffer.h"
 #include <wtf/RetainPtr.h>
@@ -50,7 +50,7 @@ static String createUniqueFontName()
     GUID fontUuid;
     CoCreateGuid(&fontUuid);
 
-    auto fontName = base64EncodeToString({ reinterpret_cast<const uint8_t*>(&fontUuid), sizeof(fontUuid) });
+    String fontName = base64EncodeToString({ reinterpret_cast<const uint8_t*>(&fontUuid), sizeof(fontUuid) });
     ASSERT(fontName.length() < LF_FACESIZE);
     return fontName;
 }

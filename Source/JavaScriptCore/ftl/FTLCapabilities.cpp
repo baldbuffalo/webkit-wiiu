@@ -28,11 +28,11 @@
 
 #if ENABLE(FTL_JIT)
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace DFG;
 
-static bool LEGACY_NODELETE verboseCapabilities()
+NODELETE static bool verboseCapabilities()
 {
     return verboseCompilationEnabled() || Options::verboseFTLFailure();
 }
@@ -120,6 +120,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case ArithMin:
     case ArithMax:
     case ArithAbs:
+    case ArithSign:
     case ArithPow:
     case ArithRandom:
     case ArithRound:
@@ -188,6 +189,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case GetTypedArrayByteOffset:
     case GetTypedArrayByteOffsetAsInt52:
     case GetPrototypeOf:
+    case GetTypedArrayBuffer:
     case GetWebAssemblyInstanceExports:
     case NotifyWrite:
     case StoreBarrier:
@@ -201,6 +203,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case Construct:
     case DirectConstruct:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CallDirectEval:
     case TailCallVarargs:
     case TailCallVarargsInlinedCaller:
@@ -215,6 +218,8 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case CallCustomAccessorSetter:
     case VarargsLength:
     case LoadVarargs:
+    case VarargsLengthWithSpread:
+    case LoadVarargsWithSpread:
     case ValueToInt32:
     case DFG::Branch:
     case ToBoolean:
@@ -415,6 +420,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case StringReplace:
     case StringReplaceAll:
     case StringReplaceRegExp:
@@ -692,7 +698,7 @@ CapabilityLevel canCompile(Graph& graph)
     return result;
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

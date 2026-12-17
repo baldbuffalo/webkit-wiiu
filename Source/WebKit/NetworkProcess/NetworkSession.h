@@ -115,7 +115,7 @@ class NetworkSession : public WebCore::SWServerDelegate, public CanMakeCheckedPt
     WTF_MAKE_TZONE_ALLOCATED(NetworkSession);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(NetworkSession);
 public:
-    static std::unique_ptr<NetworkSession> create(NetworkProcess&, const NetworkSessionCreationParameters&);
+    static std::unique_ptr<NetworkSession> create(const NetworkSessionCreationParameters&);
     virtual ~NetworkSession();
 
     virtual void invalidateAndCancel();
@@ -137,38 +137,39 @@ public:
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
     PAL::SessionID sessionID() const { return m_sessionID; }
-    NetworkProcess& networkProcess() { return m_networkProcess; }
-    NetworkStorageSession* LEGACY_NODELETE networkStorageSession() const;
+    NODELETE NetworkStorageSession* networkStorageSession() const;
 
     void registerNetworkDataTask(NetworkDataTask&);
     void unregisterNetworkDataTask(NetworkDataTask&);
 
     void destroyPrivateClickMeasurementStore(CompletionHandler<void()>&&);
 
-    WebResourceLoadStatisticsStore* resourceLoadStatistics() const { return m_resourceLoadStatistics.get(); }
+    WebResourceLoadStatisticsStore* resourceLoadStatistics() const LIFETIME_BOUND { return m_resourceLoadStatistics.get(); }
     void setTrackingPreventionEnabled(bool);
-    bool LEGACY_NODELETE isTrackingPreventionEnabled() const;
+    NODELETE bool isTrackingPreventionEnabled() const;
     static WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest&);
     static WebCore::IsKnownCrossSiteTracker isResourceFromKnownCrossSiteTracker(const URL& firstParty, const URL& resource);
-    bool isPrevalentDomain(const URL&) const;
     void deleteAndRestrictWebsiteDataForRegistrableDomains(OptionSet<WebsiteDataType>, RegistrableDomainsToDeleteOrRestrictWebsiteDataFor&&, CompletionHandler<void(HashSet<WebCore::RegistrableDomain>&&)>&&);
     void registrableDomainsWithWebsiteData(OptionSet<WebsiteDataType>, CompletionHandler<void(HashSet<WebCore::RegistrableDomain>&&)>&&);
     bool enableResourceLoadStatisticsLogTestingEvent() const { return m_enableResourceLoadStatisticsLogTestingEvent; }
     void setResourceLoadStatisticsLogTestingEvent(bool log) { m_enableResourceLoadStatisticsLogTestingEvent = log; }
     virtual bool hasIsolatedSession(const WebCore::RegistrableDomain&) const { return false; }
     virtual void clearIsolatedSessions() { }
-    void LEGACY_NODELETE setShouldDowngradeReferrerForTesting(bool);
-    bool LEGACY_NODELETE shouldDowngradeReferrer() const;
+    NODELETE void setShouldDowngradeReferrerForTesting(bool);
+    NODELETE bool shouldDowngradeReferrer() const;
     void setThirdPartyCookieBlockingMode(WebCore::ThirdPartyCookieBlockingMode);
     WebCore::ThirdPartyCookieBlockingMode thirdPartyCookieBlockingMode() const { return m_thirdPartyCookieBlockingMode; }
     void setShouldEnbleSameSiteStrictEnforcement(WebCore::SameSiteStrictEnforcementEnabled);
     void setExemptAllowlistedCookiesFromITP(bool);
+    void setScriptWrittenStorageRemovalEnabled(bool, CompletionHandler<void()>&&);
     void setFirstPartyHostCNAMEDomain(String&& firstPartyHost, WebCore::RegistrableDomain&& cnameDomain);
     std::optional<WebCore::RegistrableDomain> firstPartyHostCNAMEDomain(const String& firstPartyHost);
     void setFirstPartyHostIPAddress(const String& firstPartyHost, const String& addressString);
     std::optional<WebCore::IPAddress> firstPartyHostIPAddress(const String& firstPartyHost);
     void setThirdPartyCNAMEDomainForTesting(WebCore::RegistrableDomain&& domain) { m_thirdPartyCNAMEDomainForTesting = WTF::move(domain); };
     std::optional<WebCore::RegistrableDomain> thirdPartyCNAMEDomainForTesting() const { return m_thirdPartyCNAMEDomainForTesting; }
+    void setResolvedCNAMEChainForTesting(String&& host, Vector<String>&& chain);
+    std::optional<Vector<String>> resolvedCNAMEChainForTesting(const String& host) const;
     void resetFirstPartyDNSData();
     void destroyResourceLoadStatistics(CompletionHandler<void()>&&);
 
@@ -186,7 +187,7 @@ public:
     virtual void notifyAdAttributionKitOfSessionTermination() { }
     void handlePrivateClickMeasurementConversion(WebCore::PCM::AttributionTriggerData&&, const URL& requestURL, const WebCore::ResourceRequest& redirectRequest, String&& attributedBundleIdentifier);
     void simulatePrivateClickMeasurementConversion(int priority, int triggerData, const URL& sourceURL, const URL& destinationURL);
-    void dumpPrivateClickMeasurement(CompletionHandler<void(String)>&&);
+    void dumpPrivateClickMeasurement(CompletionHandler<void(String&&)>&&);
     void clearPrivateClickMeasurement(CompletionHandler<void()>&&);
     void clearPrivateClickMeasurementForRegistrableDomain(WebCore::RegistrableDomain&&, CompletionHandler<void()>&&);
     void setPrivateClickMeasurementOverrideTimerForTesting(bool value);
@@ -195,7 +196,7 @@ public:
     void setPrivateClickMeasurementTokenSignatureURLForTesting(URL&&);
     void setPrivateClickMeasurementAttributionReportURLsForTesting(URL&& sourceURL, URL&& destinationURL);
     void markPrivateClickMeasurementsAsExpiredForTesting();
-    void LEGACY_NODELETE setPrivateClickMeasurementEphemeralMeasurementForTesting(bool);
+    NODELETE void setPrivateClickMeasurementEphemeralMeasurementForTesting(bool);
     void setPCMFraudPreventionValuesForTesting(String&& unlinkableToken, String&& secretToken, String&& signature, String&& keyID);
     void firePrivateClickMeasurementTimerImmediatelyForTesting();
     void allowTLSCertificateChainForLocalPCMTesting(const WebCore::CertificateInfo&);
@@ -207,6 +208,7 @@ public:
     void addLoaderAwaitingWebProcessTransfer(Ref<NetworkResourceLoader>&&);
     void setParkedLoaderDestinationAndResolvePendingClaims(NetworkResourceLoadIdentifier, WebCore::ProcessIdentifier destinationWebProcess);
     void removeLoaderWaitingWebProcessTransfer(NetworkResourceLoadIdentifier);
+    size_t loadersAwaitingWebProcessTransferCount() const { return m_loadersAwaitingWebProcessTransfer.size(); }
 
     enum class LoaderAwaitingWebProcessTransferOutcome : uint8_t {
         Success, // loader returned in claim.loader
@@ -237,9 +239,9 @@ public:
     void removeSyntheticLoaderAwaitingWebProcessTransferForTesting(NetworkResourceLoadIdentifier);
 #endif
 
-    NetworkCache::Cache* cache() { return m_cache.get(); }
+    NetworkCache::Cache* cache() LIFETIME_BOUND { return m_cache.get(); }
 
-    PrefetchCache& LEGACY_NODELETE prefetchCache();
+    NODELETE PrefetchCache& prefetchCache() LIFETIME_BOUND;
     void clearPrefetchCache() { m_prefetchCache->clear(); }
 
     virtual RefPtr<WebSocketTask> createWebSocketTask(WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, NetworkSocketChannel&, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker);
@@ -247,7 +249,7 @@ public:
     virtual void addWebSocketTask(WebSocketTask&) { }
 
     WebCore::BlobRegistryImpl& blobRegistry() LIFETIME_BOUND { return m_blobRegistry; }
-    NetworkBroadcastChannelRegistry& broadcastChannelRegistry() { return m_broadcastChannelRegistry; }
+    NetworkBroadcastChannelRegistry& broadcastChannelRegistry() LIFETIME_BOUND { return m_broadcastChannelRegistry; }
 
     unsigned testSpeedMultiplier() const { return m_testSpeedMultiplier; }
     bool allowsServerPreconnect() const { return m_allowsServerPreconnect; }
@@ -260,15 +262,16 @@ public:
 
     void removeSoftUpdateLoader(ServiceWorkerSoftUpdateLoader* loader) { m_softUpdateLoaders.remove(loader); }
     void addNavigationPreloaderTask(ServiceWorkerFetchTask&);
-    ServiceWorkerFetchTask* LEGACY_NODELETE navigationPreloaderTaskFromFetchIdentifier(WebCore::FetchIdentifier);
+    NODELETE ServiceWorkerFetchTask* navigationPreloaderTaskFromFetchIdentifier(WebCore::FetchIdentifier);
     void removeNavigationPreloaderTask(ServiceWorkerFetchTask&);
 
-    WebCore::SWServer* swServer() { return m_swServer.get(); }
-    WebCore::SWServer& ensureSWServer();
+    WebCore::SWServer* swServer() LIFETIME_BOUND { return m_swServer.get(); }
+    WebCore::SWServer& ensureSWServer() LIFETIME_BOUND;
     void registerSWServerConnection(WebSWServerConnection&);
     void unregisterSWServerConnection(WebSWServerConnection&);
 
-    bool LEGACY_NODELETE hasServiceWorkerDatabasePath() const;
+    NODELETE bool hasServiceWorkerDatabasePath() const;
+    bool remoteWorkerProcessTerminationDelayEnabled() const { return valueOrDefault(m_serviceWorkerInfo).processTerminationDelayEnabled; }
 
     void getAllBackgroundFetchIdentifiers(CompletionHandler<void(Vector<String>&&)>&&);
     void getBackgroundFetchState(const String&, CompletionHandler<void(std::optional<BackgroundFetchState>&&)>&&);
@@ -277,21 +280,21 @@ public:
     void resumeBackgroundFetch(const String&, CompletionHandler<void()>&&);
     void clickBackgroundFetch(const String&, CompletionHandler<void()>&&);
 
-    WebSharedWorkerServer* sharedWorkerServer() { return const_cast<WebSharedWorkerServer*>(m_sharedWorkerServer.getIfExists()); }
-    WebSharedWorkerServer& ensureSharedWorkerServer() { return const_cast<WebSharedWorkerServer&>(m_sharedWorkerServer.get(*this)); }
+    WebSharedWorkerServer* sharedWorkerServer() LIFETIME_BOUND { return const_cast<WebSharedWorkerServer*>(m_sharedWorkerServer.getIfExists()); }
+    WebSharedWorkerServer& ensureSharedWorkerServer() LIFETIME_BOUND { return const_cast<WebSharedWorkerServer&>(m_sharedWorkerServer.get(*this)); }
 
-    NetworkStorageManager& storageManager() { return m_storageManager.get(); }
+    NetworkStorageManager& storageManager() LIFETIME_BOUND { return m_storageManager.get(); }
     void clearCacheEngine();
 
-    NetworkLoadScheduler& networkLoadScheduler();
+    NetworkLoadScheduler& networkLoadScheduler() LIFETIME_BOUND;
 
-    PCM::ManagerInterface& privateClickMeasurement() { return m_privateClickMeasurement.get(); }
+    PCM::ManagerInterface& privateClickMeasurement() LIFETIME_BOUND { return m_privateClickMeasurement.get(); }
     void setPrivateClickMeasurementDebugMode(bool);
     bool privateClickMeasurementDebugModeEnabled() const { return m_privateClickMeasurementDebugModeEnabled; }
     void setPrivateClickMeasurementPrivateRelayEnforcement(bool);
     bool privateClickMeasurementPrivateRelayEnforcementEnabled() const { return m_privateClickMeasurementPrivateRelayEnforcementEnabled; }
 
-    void LEGACY_NODELETE setShouldSendPrivateTokenIPCForTesting(bool);
+    NODELETE void setShouldSendPrivateTokenIPCForTesting(bool);
     bool shouldSendPrivateTokenIPCForTesting() const { return m_shouldSendPrivateTokenIPCForTesting; }
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     void setOptInCookiePartitioningEnabled(bool);
@@ -309,17 +312,17 @@ public:
     virtual void removeWebPageNetworkParameters(WebPageProxyIdentifier) { }
     virtual size_t countNonDefaultSessionSets() const { return 0; }
 
-    String LEGACY_NODELETE attributedBundleIdentifierFromPageIdentifier(WebPageProxyIdentifier) const;
+    NODELETE String attributedBundleIdentifierFromPageIdentifier(WebPageProxyIdentifier) const;
 
 #if ENABLE(NETWORK_ISSUE_REPORTING)
     void reportNetworkIssue(WebPageProxyIdentifier, const URL&);
 #endif
 
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
-    NetworkNotificationManager& notificationManager() { return m_notificationManager.get(); }
+    NetworkNotificationManager& notificationManager() LIFETIME_BOUND { return m_notificationManager.get(); }
 #endif
 
-    const Vector<WebCore::SecurityOriginData>& mockPushSubscriptionOriginsForTesting() const { return m_mockPushSubscriptionOriginsForTesting; }
+    const Vector<WebCore::SecurityOriginData>& mockPushSubscriptionOriginsForTesting() const LIFETIME_BOUND { return m_mockPushSubscriptionOriginsForTesting; }
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
     std::pair<std::optional<uint64_t> /* bandwidthBytesPerSecond */, Seconds /* latency */> emulatedConditions() const { return { m_emulatedBandwidthBytesPerSecond, m_emulatedLatency }; }
@@ -330,6 +333,9 @@ public:
     virtual void clearProxyConfigData() { }
     virtual void setProxyConfigData(const Vector<std::pair<Vector<uint8_t>, std::optional<WTF::UUID>>>&) { };
 #endif
+
+    virtual bool canPrefetchDNS() const { return true; }
+    virtual bool hasCompressionDictionarySupport() const { return false; }
 
     void setInspectionForServiceWorkersAllowed(bool);
     void setPersistedDomains(HashSet<WebCore::RegistrableDomain>&&);
@@ -344,7 +350,7 @@ public:
 #endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
-    WebCore::ResourceMonitorThrottlerHolder& resourceMonitorThrottler();
+    WebCore::ResourceMonitorThrottlerHolder& resourceMonitorThrottler() LIFETIME_BOUND;
 
     void clearResourceMonitorThrottlerData(CompletionHandler<void()>&&);
 #endif
@@ -356,10 +362,10 @@ public:
     std::optional<WTF::UUID> dataStoreIdentifier() const { return m_dataStoreIdentifier; }
 
 protected:
-    NetworkSession(NetworkProcess&, const NetworkSessionCreationParameters&);
+    NetworkSession(const NetworkSessionCreationParameters&);
 
     void forwardResourceLoadStatisticsSettings();
-    WebSWOriginStore* LEGACY_NODELETE swOriginStore() const LIFETIME_BOUND;
+    NODELETE WebSWOriginStore* swOriginStore() const LIFETIME_BOUND;
 
     // SWServerDelegate
     void softUpdate(WebCore::ServiceWorkerJobData&&, bool shouldRefreshCache, WebCore::ResourceRequest&&, CompletionHandler<void(WebCore::WorkerFetchResult&&)>&&) final;
@@ -371,10 +377,9 @@ protected:
     RefPtr<WebCore::BackgroundFetchRecordLoader> createBackgroundFetchRecordLoader(WebCore::BackgroundFetchRecordLoaderClient&, const WebCore::BackgroundFetchRequest&, size_t responseDataSize, const WebCore::ClientOrigin&) final;
     Ref<WebCore::BackgroundFetchStore> createBackgroundFetchStore() final;
 
-    BackgroundFetchStoreImpl& ensureBackgroundFetchStore();
+    BackgroundFetchStoreImpl& ensureBackgroundFetchStore() LIFETIME_BOUND;
 
     PAL::SessionID m_sessionID;
-    const Ref<NetworkProcess> m_networkProcess;
     ThreadSafeWeakHashSet<NetworkDataTask> m_dataTaskSet;
     String m_resourceLoadStatisticsDirectory;
     RefPtr<WebResourceLoadStatisticsStore> m_resourceLoadStatistics;
@@ -386,11 +391,13 @@ protected:
     WebCore::ThirdPartyCookieBlockingMode m_thirdPartyCookieBlockingMode { WebCore::ThirdPartyCookieBlockingMode::All };
     WebCore::SameSiteStrictEnforcementEnabled m_sameSiteStrictEnforcementEnabled { WebCore::SameSiteStrictEnforcementEnabled::No };
     WebCore::FirstPartyWebsiteDataRemovalMode m_firstPartyWebsiteDataRemovalMode { WebCore::FirstPartyWebsiteDataRemovalMode::AllButCookies };
+    bool m_scriptWrittenStorageRemovalEnabled { true };
     WebCore::RegistrableDomain m_standaloneApplicationDomain;
     HashSet<WebCore::RegistrableDomain> m_persistedDomains;
     HashMap<String, WebCore::RegistrableDomain> m_firstPartyHostCNAMEDomains;
     HashMap<String, WebCore::IPAddress> m_firstPartyHostIPAddresses;
     std::optional<WebCore::RegistrableDomain> m_thirdPartyCNAMEDomainForTesting;
+    HashMap<String, Vector<String>> m_resolvedCNAMEChainsForTesting;
     bool m_isStaleWhileRevalidateEnabled { false };
     const Ref<PCM::ManagerInterface> m_privateClickMeasurement;
     bool m_privateClickMeasurementDebugModeEnabled { false };

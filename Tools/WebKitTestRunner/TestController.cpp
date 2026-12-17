@@ -542,7 +542,7 @@ static void addMessageToConsole(WKPageRef, WKStringRef message, const void*)
     if (!invocation || invocation->gotFinalMessage())
         return;
     if (invocation->shouldDumpJSConsoleLogInStdErr()) {
-        if (auto string = messageString.tryGetUTF8())
+        if (auto string = tryMakeUTF8CString(messageString))
             SAFE_FPRINTF(stderr, "%s", *string);
         else
             SAFE_FPRINTF(stderr, "Out of memory\n");
@@ -611,6 +611,8 @@ void TestController::Callbacks::notifyListeners()
 void TestController::closeOtherPage(WKPageRef page, PlatformWebView* view)
 {
     WKPageClose(page);
+    if (m_targetView == view)
+        m_targetView = nullptr;
     auto index = m_auxiliaryWebViews.findIf([view](auto& auxiliaryWebView) { return auxiliaryWebView.ptr() == view; });
     if (index != notFound)
         m_auxiliaryWebViews.removeAt(index);
@@ -888,8 +890,8 @@ PlatformWebView* TestController::createOtherPlatformWebView(PlatformWebView* par
     };
     WKPageSetFullScreenClientForTesting(newPage, &fullscreenClient.base);
 
-    WKPageNavigationClientV3 pageNavigationClient = {
-        { 3, &TestController::singleton() },
+    WKPageNavigationClientV4 pageNavigationClient = {
+        { 4, &TestController::singleton() },
         decidePolicyForNavigationAction,
         decidePolicyForNavigationResponse,
         decidePolicyForPluginLoad,
@@ -911,12 +913,13 @@ PlatformWebView* TestController::createOtherPlatformWebView(PlatformWebView* par
         willEndNavigationGesture,
         didEndNavigationGesture,
         didRemoveNavigationGestureSnapshot,
-        webProcessDidTerminate, // webProcessDidTerminate
+        nullptr, // webProcessDidTerminate
         nullptr, // contentRuleListNotification
         nullptr, // copySignedPublicKeyAndChallengeString
         navigationActionDidBecomeDownload,
         navigationResponseDidBecomeDownload,
-        nullptr // contextMenuDidCreateDownload
+        nullptr, // contextMenuDidCreateDownload
+        webProcessDidTerminate, // webProcessDidTerminateWithProcessID
     };
     WKPageSetPageNavigationClient(newPage, &pageNavigationClient.base);
 
@@ -980,13 +983,14 @@ void TestController::initialize(int argc, const char* argv[])
     m_forceComplexText = options.forceComplexText;
     m_paths = options.paths;
     m_allowedHosts = options.allowedHosts;
+    m_disabledKeys = options.disabledKeys;
     m_localhostAliases = options.localhostAliases;
     m_checkForWorldLeaks = options.checkForWorldLeaks;
     m_allowAnyHTTPSCertificateForAllowedHosts = options.allowAnyHTTPSCertificateForAllowedHosts;
     m_enableAllExperimentalFeatures = options.enableAllExperimentalFeatures;
     m_globalFeatures = std::move(options.features);
     if (options.siteIsolationEnabledByDefault)
-        m_globalFeatures.boolWebPreferenceFeatures.insert_or_assign("SiteIsolationEnabled", true);
+        m_globalFeatures.boolWebPreferenceFeatures.insert_or_assign("SiteIsolationEnabled", *options.siteIsolationEnabledByDefault);
 #if ENABLE(WPE_PLATFORM)
     m_useWPELegacyAPI = options.useWPELegacyAPI;
 #endif
@@ -1091,10 +1095,11 @@ WKWebsiteDataStoreRef TestController::websiteDataStore()
 WKRetainPtr<WKPageConfigurationRef> TestController::generatePageConfiguration(const TestOptions& options)
 {
     if (!m_context || !m_mainWebView || !m_mainWebView->viewSupportsOptions(options)) {
-        auto contextConfiguration = generateContextConfiguration(options);
-        if (options.siteIsolationEnabled())
-            WKContextConfigurationSetPrewarmsProcessesAutomatically(contextConfiguration.get(), false);
         m_preferences = adoptWK(WKPreferencesCreate());
+        resetPreferencesToConsistentValues(options);
+        auto contextConfiguration = generateContextConfiguration(options);
+        if (siteIsolationEnabled())
+            WKContextConfigurationSetPrewarmsProcessesAutomatically(contextConfiguration.get(), false);
         m_context = adoptWK(WKContextCreateWithConfiguration(contextConfiguration.get()));
 
         auto localhostAliases = adoptWK(WKMutableArrayCreate());
@@ -1187,7 +1192,7 @@ WKRetainPtr<WKPageConfigurationRef> TestController::generatePageConfiguration(co
     // Cocoa sets the application manifest in platformCreateWebView() via _WKApplicationManifest SPI instead.
     auto applicationManifestPath = options.applicationManifest();
     if (!applicationManifestPath.empty()) {
-        if (auto fileContents = FileSystem::readEntireFile(String::fromUTF8(applicationManifestPath.c_str())))
+        if (auto fileContents = FileSystem::readEntireFile(String::fromUTF8(applicationManifestPath.c_str()).impl()))
             WKPageConfigurationSetApplicationManifest(pageConfiguration.get(), toWK(String::fromUTF8(fileContents->span())).get(), nullptr, nullptr);
     }
 #endif
@@ -1250,6 +1255,13 @@ bool TestController::denyNotificationPermissionOnPrompt(WKStringRef originString
     return true;
 }
 
+#if !PLATFORM(MAC)
+void TestController::setScrollbarStyleOverride(const String&, CompletionHandler<void(WKTypeRef)>&& completionHandler)
+{
+    completionHandler(nullptr);
+}
+#endif
+
 #if !PLATFORM(COCOA)
 void TestController::updatePresentation(CompletionHandler<void(WKTypeRef)>&& completionHandler)
 {
@@ -1273,6 +1285,10 @@ void TestController::resumeBackgroundFetch(WKStringRef)
 {
 }
 
+void TestController::setStatisticsLinkDecorationFilteringData(WKStringRef)
+{
+}
+
 void TestController::simulateClickBackgroundFetch(WKStringRef)
 {
 }
@@ -1292,6 +1308,11 @@ void TestController::createWebViewWithOptions(const TestOptions& options)
 
     auto configuration = generatePageConfiguration(options);
     platformInitializeDataStore(configuration.get(), options);
+    // The data store may have changed, so set its script-written storage removal state before the view's page is added
+    // to it. Otherwise, the store would lock the state from the page preference, which experimental features enable for
+    // most tests, only for configureWebsiteDataStoreForTest() to override it.
+    m_scriptWrittenStorageRemovalEnabled = std::nullopt;
+    setStatisticsScriptWrittenStorageRemovalEnabled(!options.filterLinkDecorationByDefaultEnabled());
 
     // Some preferences (notably mock scroll bars setting) currently cannot be re-applied to an existing view, so we need to set them now.
     // FIXME: Migrate these preferences to WKContextConfigurationRef.
@@ -1403,8 +1424,8 @@ void TestController::createWebViewWithOptions(const TestOptions& options)
     };
     WKPageSetFullScreenClientForTesting(m_mainWebView->page(), &fullscreenClient.base);
 
-    WKPageNavigationClientV3 pageNavigationClient = {
-        { 3, this },
+    WKPageNavigationClientV4 pageNavigationClient = {
+        { 4, this },
         decidePolicyForNavigationAction,
         decidePolicyForNavigationResponse,
         decidePolicyForPluginLoad,
@@ -1426,12 +1447,13 @@ void TestController::createWebViewWithOptions(const TestOptions& options)
         willEndNavigationGesture,
         didEndNavigationGesture,
         didRemoveNavigationGestureSnapshot,
-        webProcessDidTerminate, // webProcessDidTerminate
+        nullptr, // webProcessDidTerminate
         nullptr, // contentRuleListNotification
         nullptr, // copySignedPublicKeyAndChallengeString
         navigationActionDidBecomeDownload,
         navigationResponseDidBecomeDownload,
-        nullptr // contextMenuDidCreateDownload
+        nullptr, // contextMenuDidCreateDownload
+        webProcessDidTerminate, // webProcessDidTerminateWithProcessID
     };
     WKPageSetPageNavigationClient(m_mainWebView->page(), &pageNavigationClient.base);
     
@@ -1475,6 +1497,7 @@ void TestController::ensureViewSupportsOptionsForTest(const TestInvocation& test
         WKPageSetPageNavigationClient(m_mainWebView->page(), nullptr);
         WKPageClose(m_mainWebView->page());
 
+        m_targetView = nullptr;
         m_mainWebView = nullptr;
         m_createdOtherPage = false;
     }
@@ -1484,6 +1507,11 @@ void TestController::ensureViewSupportsOptionsForTest(const TestInvocation& test
 
     if (!resetStateToConsistentValues(options, ResetStage::BeforeTest))
         TestInvocation::dumpWebProcessUnresponsiveness("<unknown> - TestController::run - Failed to reset state to consistent values\n"_s);
+}
+
+bool TestController::siteIsolationEnabled() const
+{
+    return WKPreferencesGetBoolValueForKeyForTesting(m_preferences.get(), toWK("SiteIsolationEnabled").get());
 }
 
 template<typename F> static void batchUpdatePreferences(WKPreferencesRef preferences, F&& functor)
@@ -1500,10 +1528,10 @@ void TestController::resetPreferencesToConsistentValues(const TestOptions& optio
 
         if (enableAllExperimentalFeatures) {
             WKPreferencesEnableAllExperimentalFeatures(preferences);
-            WKPreferencesSetExperimentalFeatureForKey(preferences, false, toWK("SiteIsolationEnabled").get());
             WKPreferencesSetExperimentalFeatureForKey(preferences, false, toWK("VerifyWindowOpenUserGestureFromUIProcess").get());
             WKPreferencesSetExperimentalFeatureForKey(preferences, true, toWK("WebGPUEnabled").get());
             WKPreferencesSetExperimentalFeatureForKey(preferences, true, toWK("ModelElementEnabled").get());
+            WKPreferencesSetExperimentalFeatureForKey(preferences, false, toWK("SpatialPortalEnabled").get());
             WKPreferencesSetExperimentalFeatureForKey(preferences, false, toWK("HTTPSByDefaultEnabled").get());
             WKPreferencesSetExperimentalFeatureForKey(preferences, false, toWK("WebRTCL4SEnabled").get()); // FIXME: Remove this once L4S SDP negotation is supported.
         }
@@ -1542,12 +1570,15 @@ bool TestController::resetStateToConsistentValues(const TestOptions& options, Re
 
 #if PLATFORM(MAC)
     handleAXRemoveNotificationListener();
+    resetAXAuthenticationModeForTesting();
 #endif
 
+    m_targetView = nullptr;
     for (auto& auxiliaryWebView : std::exchange(m_auxiliaryWebViews, { }))
         WKPageClose(auxiliaryWebView->page());
 
     WKPageSetCustomUserAgent(m_mainWebView->page(), nullptr);
+    WKPageSetMuted(m_mainWebView->page(), kWKMediaNoneMuted);
 
     auto resetMessageBody = adoptWK(WKMutableDictionaryCreate());
 
@@ -1590,6 +1621,8 @@ bool TestController::resetStateToConsistentValues(const TestOptions& options, Re
     WKPageSetMockCameraOrientationForTesting(m_mainWebView->page(), 0, nullptr);
     resetMockMediaDevices();
     WKPageSetMediaCaptureReportingDelayForTesting(m_mainWebView->page(), 0);
+
+    WKPageSetVirtualWalletBehaviorForTesting(m_mainWebView->page(), toWK("clear").get(), nullptr, nullptr);
 
     WKWebsiteDataStoreResetResourceMonitorThrottler(websiteDataStore(), nullptr, nullptr);
 
@@ -1634,7 +1667,9 @@ bool TestController::resetStateToConsistentValues(const TestOptions& options, Re
     m_geolocationPermissionRequests.clear();
     m_isGeolocationPermissionSet = false;
     m_isGeolocationPermissionAllowed = false;
+    m_isGeolocationPermissionApproximate = false;
     m_geolocationPermissionQueryOrigins.clear();
+    m_geolocationProvider->reset();
 
     // Reset Screen Wake Lock permission.
     m_screenWakeLockPermission = std::nullopt;
@@ -2008,7 +2043,7 @@ void TestController::dumpResponse(const String& result)
     unsigned resultLength = result.length();
     printf("Content-Type: text/plain\n");
     printf("Content-Length: %u\n", resultLength);
-    fwrite(result.utf8().legacyCStringPointer(), 1, resultLength, stdout);
+    fwrite(makeUTF8CString(result).legacyCStringPointer(), 1, resultLength, stdout);
     printf("#EOF\n");
     fprintf(stderr, "#EOF\n");
     fflush(stdout);
@@ -2089,7 +2124,7 @@ void TestController::reattachPageToWebProcess()
 ASCIILiteral TestController::webProcessName()
 {
     // FIXME: Find a way to not hardcode the process name.
-#if PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if USE(EXTENSIONKIT) || (PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR))
     return "com.apple.WebKit.WebContent"_s;
 #elif PLATFORM(COCOA)
     return "com.apple.WebKit.WebContent.Development"_s;
@@ -2105,7 +2140,7 @@ ASCIILiteral TestController::webProcessName()
 ASCIILiteral TestController::networkProcessName()
 {
     // FIXME: Find a way to not hardcode the process name.
-#if PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if USE(EXTENSIONKIT) || (PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR))
     return "com.apple.WebKit.Networking"_s;
 #elif PLATFORM(COCOA)
     return "com.apple.WebKit.Networking.Development"_s;
@@ -2121,7 +2156,7 @@ ASCIILiteral TestController::networkProcessName()
 ASCIILiteral TestController::gpuProcessName()
 {
     // FIXME: Find a way to not hardcode the process name.
-#if PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if USE(EXTENSIONKIT) || (PLATFORM(IOS_FAMILY) && !PLATFORM(IOS_FAMILY_SIMULATOR))
     return "com.apple.WebKit.GPU"_s;
 #elif PLATFORM(COCOA)
     return "com.apple.WebKit.GPU.Development"_s;
@@ -2194,35 +2229,39 @@ WKURLRef TestController::createTestURL(std::span<const char> pathOrURL)
         auto url = adoptWK(WKURLCreateWithUTF8String(pathOrURL.data(), pathOrURL.size()));
         auto path = testPath(url.get());
         auto pathString = String::fromUTF8(std::span { path });
-        if (!m_usingServerMode && !WTF::FileSystemImpl::fileExists(pathString)) {
-            SAFE_PRINTF("Failed: File for URL ‘%s’ was not found or is inaccessible\n", pathString.utf8());
+        if (!m_usingServerMode && !WTF::FileSystemImpl::fileExists(pathString.impl())) {
+            SAFE_PRINTF("Failed: File for URL ‘%s’ was not found or is inaccessible\n", pathString);
             return nullptr;
         }
         return url.leakRef();
     }
 
     // Creating from filesytem path.
-    auto urlString = makeString("file://"_s, FileSystem::realPath(String::fromUTF8(pathOrURL))).utf8();
+    auto urlString = makeUTF8CString(makeString("file://"_s, FileSystem::realPath(String::fromUTF8(pathOrURL).impl())));
     auto url = toWKURL(urlString);
     auto path = testPath(url.get());
     auto pathString = String::fromUTF8(std::span { path });
-    if (!m_usingServerMode && !FileSystem::fileExists(pathString)) {
-        SAFE_PRINTF("Failed: File ‘%s’ was not found or is inaccessible\n", pathString.utf8());
+    if (!m_usingServerMode && !FileSystem::fileExists(pathString.impl())) {
+        SAFE_PRINTF("Failed: File ‘%s’ was not found or is inaccessible\n", pathString);
         return nullptr;
     }
     return url.leakRef();
 }
 
-TestOptions TestController::testOptionsForTest(const TestCommand& command) const
+TestOptions TestController::testOptionsForTest(const TestCommand& command, TestFeatures testHeaderFeatures) const
 {
     TestFeatures features = TestOptions::defaults();
     merge(features, m_globalFeatures);
     merge(features, hardcodedFeaturesBasedOnPathForTest(command));
     merge(features, platformSpecificFeatureDefaultsForTest(command));
     merge(features, featureDefaultsFromSelfComparisonHeader(command, TestOptions::keyTypeMapping()));
-    merge(features, featureDefaultsFromTestHeaderForTest(command, TestOptions::keyTypeMapping()));
+    merge(features, WTF::move(testHeaderFeatures));
     merge(features, featureFromAdditionalHeaderOption(command, TestOptions::keyTypeMapping()));
     merge(features, platformSpecificFeatureOverridesDefaultsForTest(command));
+
+    if (features.boolTestRunnerFeatures["dumpCSSPageBoxes"])
+        features.boolWebPreferenceFeatures.insert_or_assign("ShouldPrintBackgrounds", true);
+
     return TestOptions { features };
 }
 
@@ -2236,9 +2275,23 @@ void TestController::updateWindowScaleForTest(PlatformWebView* view, const TestI
     view->changeWindowScaleIfNeeded(test.options().deviceScaleFactor());
 }
 
+void TestController::configureWebsiteDataStoreForTest(const TestInvocation& test)
+{
+    // Script-written storage removal is a website data store setting tied to the FilterLinkDecorationByDefaultEnabled
+    // flag, so it does not follow the per-page preference. Because experimental features are enabled by default, most
+    // tests run with the page preference on; only tests that set the flag in their test header disable removal, which
+    // keeps the remaining resource load statistics tests on the default removal behavior.
+    // This must run for every test, not only when the view is recreated, because the data store outlives individual
+    // tests. Skip the round trip when the store already has the requested value.
+    bool enabled = !test.options().filterLinkDecorationByDefaultEnabled();
+    if (m_scriptWrittenStorageRemovalEnabled != enabled)
+        setStatisticsScriptWrittenStorageRemovalEnabled(enabled);
+}
+
 void TestController::configureViewForTest(const TestInvocation& test)
 {
     ensureViewSupportsOptionsForTest(test);
+    configureWebsiteDataStoreForTest(test);
     updateWebViewSizeForTest(test);
     updateWindowScaleForTest(mainWebView(), test);
     configureContentExtensionForTest(test);
@@ -2353,6 +2406,7 @@ if (window.testRunner) {
     testRunner.waitBeforeFinishingFullscreenExit = () => post(['WaitBeforeFinishingFullscreenExit']);
     testRunner.finishFullscreenExit = () => post(['FinishFullscreenExit']);
     testRunner.requestExitFullscreenFromUIProcess = () => post(['RequestExitFullscreenFromUIProcess']);
+    testRunner.isInFullscreen = () => post(['IsInFullscreen']);
     testRunner.keyExistsInKeychain = (attrLabel, applicationLabelBase64) => post(['KeyExistsInKeychain', attrLabel, applicationLabelBase64]);
     testRunner.indicateFindMatch = index => post(['IndicateFindMatch', index]);
     testRunner.setShouldLogDownloadCallbacks = value => post(['SetShouldLogDownloadCallbacks', value]);
@@ -2528,6 +2582,8 @@ if (window.testRunner) {
     testRunner.updatePresentation = () => post(['UpdatePresentation']);
     testRunner.setPageScaleFactor = (scaleFactor, x, y) => post(['SetPageScaleFactor', { scaleFactor: scaleFactor, x: x, y: y }]);
     testRunner.setObscuredContentInsets = (top, right, bottom, left) => post(['SetObscuredContentInsets', [top, right, bottom, left]]);
+    testRunner.setScrollbarStyleOverride = style => post(['SetScrollbarStyleOverride', style ?? '']);
+    testRunner.setAudioMuted = muted => post(['SetAudioMuted', muted]);
     testRunner.setResourceMonitorList = (rulesText) => post(['SetResourceMonitorList', rulesText]);
     testRunner.findStringMatchesInPage = (target, options) => post(['FindStringMatches', { String: target, FindOptions: options }]);
     testRunner.setAuthenticationUsername = username => post(['SetAuthenticationUsername', username]);
@@ -2610,7 +2666,7 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, WKCompl
 static WKRetainPtr<WKURLRef> makeOpenPanelURL(WKURLRef baseURL, const String& filePath)
 {
 #if OS(WINDOWS)
-    auto cFilePath = FileSystem::fileSystemRepresentation(filePath);
+    auto cFilePath = FileSystem::fileSystemRepresentation(filePath.impl());
     if (!PathIsRelativeA(cFilePath.legacyCStringPointer())) {
         char fileURI[INTERNET_MAX_PATH_LENGTH];
         DWORD fileURILength = INTERNET_MAX_PATH_LENGTH;
@@ -2712,6 +2768,14 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, Complet
         auto bottom = static_cast<float>(doubleValue(WKArrayGetItemAtIndex(insetValues, 2)));
         auto left = static_cast<float>(doubleValue(WKArrayGetItemAtIndex(insetValues, 3)));
         return WKPageSetObscuredContentInsetsForTesting(TestController::singleton().mainWebView()->page(), top, right, bottom, left, completionHandler.leak(), adoptAndCallCompletionHandler);
+    }
+
+    if (WKStringIsEqualToUTF8CString(command, "SetScrollbarStyleOverride"))
+        return setScrollbarStyleOverride(toWTFString(stringValue(argument)), WTF::move(completionHandler));
+
+    if (WKStringIsEqualToUTF8CString(command, "SetAudioMuted")) {
+        WKPageSetMuted(mainWebView()->page(), booleanValue(argument) ? kWKMediaAudioMuted : kWKMediaNoneMuted);
+        return completionHandler(nullptr);
     }
 
     if (WKStringIsEqualToUTF8CString(command, "UpdatePresentation"))
@@ -2991,6 +3055,9 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, Complet
     if (WKStringIsEqualToUTF8CString(command, "KeyExistsInKeychain"))
         return completionHandler(adoptWK(WKBooleanCreate(keyExistsInKeychain(toWTFString(argument), toWTFString(argument2)))).get());
 
+    if (WKStringIsEqualToUTF8CString(command, "IsInFullscreen"))
+        return completionHandler(adoptWK(WKBooleanCreate(WKPageIsInFullScreenForTesting(mainWebView()->page()))).get());
+
     if (WKStringIsEqualToUTF8CString(command, "SetShouldLogDownloadCallbacks")) {
         m_shouldLogDownloadCallbacks = WKBooleanGetValue(dynamic_wk_cast<WKBooleanRef>(argument));
         return completionHandler(nullptr);
@@ -3115,8 +3182,7 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, Complet
     if (WKStringIsEqualToUTF8CString(command, "SetAllowedMenuActions")) {
         auto argumentArray = dynamic_wk_cast<WKArrayRef>(argument);
         auto size = WKArrayGetSize(argumentArray);
-        Vector<String> actions;
-        actions.reserveInitialCapacity(size);
+        Vector<String> actions(ReserveCapacityTag { }, size);
         for (size_t index = 0; index < size; ++index)
             actions.append(toWTFString(stringValue(WKArrayGetItemAtIndex(argumentArray, index))));
         TestController::singleton().setAllowedMenuActions(actions);
@@ -3383,10 +3449,16 @@ bool TestController::runTest(const char* inputLine)
     WKTextCheckerSetTestingMode(true);
     
     auto command = parseInputLine(std::string(inputLine));
+    auto testHeader = testHeaderForTest(command, TestOptions::keyTypeMapping());
+
+    if (auto disabledKey = firstDisabledKeyForTest(command, testHeader, m_disabledKeys)) {
+        dumpSkippedTestReply(*disabledKey);
+        return true;
+    }
 
     m_state = RunningTest;
 
-    TestOptions options = testOptionsForTest(command);
+    TestOptions options = testOptionsForTest(command, WTF::move(testHeader.features));
 
     m_mainResourceURL = adoptWK(createTestURL(command.pathOrURL));
     if (!m_mainResourceURL)
@@ -3400,6 +3472,8 @@ bool TestController::runTest(const char* inputLine)
 
     if (command.forceDumpPixels)
         currentInvocation->setForceDumpPixels(true);
+
+    currentInvocation->setIsReference(command.isReference);
 
     if (command.timeout > 0_s)
         currentInvocation->setCustomTimeout(command.timeout);
@@ -3925,6 +3999,8 @@ static ASCIILiteral terminationReasonToString(WKProcessTerminationReason reason)
         return "requested by client"_s;
     case kWKProcessTerminationReasonCrash:
         return "crash"_s;
+    case kWKProcessTerminationReasonInvalidMessage:
+        return "invalid message"_s;
     default:
         break;
     }
@@ -3988,9 +4064,9 @@ void TestController::didReceiveAuthenticationChallenge(WKPageRef page, WKAuthent
     static_cast<TestController*>(const_cast<void*>(clientInfo))->didReceiveAuthenticationChallenge(page, /*frame,*/ authenticationChallenge);
 }
 
-void TestController::webProcessDidTerminate(WKPageRef page, WKProcessTerminationReason reason, const void* clientInfo)
+void TestController::webProcessDidTerminate(WKPageRef, WKProcessID processID, WKProcessTerminationReason reason, const void* clientInfo)
 {
-    static_cast<TestController*>(const_cast<void*>(clientInfo))->webProcessDidTerminate(reason);
+    static_cast<TestController*>(const_cast<void*>(clientInfo))->webProcessDidTerminate(processID, reason);
 }
 
 void TestController::didBeginNavigationGesture(WKPageRef page, const void *clientInfo)
@@ -4162,7 +4238,7 @@ void TestController::didFailProvisionalNavigation(WKPageRef page, WKErrorRef err
     auto errorDescription = toWTFString(adoptWK(WKErrorCopyLocalizedDescription(error)));
     int errorCode = WKErrorGetErrorCode(error);
     auto errorMessage = makeString("Failed: "_s, errorDescription, " (errorDomain="_s, errorDomain, ", code="_s, errorCode, ") for URL "_s, failingURLString);
-    SAFE_PRINTF("%s\n", errorMessage.utf8());
+    SAFE_PRINTF("%s\n", errorMessage);
 }
 
 WKRetainPtr<WKStringRef> TestController::lastProvisionalNavigationFailureURL() const
@@ -4264,8 +4340,8 @@ WKStringRef TestController::decideDestinationWithSuggestedFilename(WKDownloadRef
     auto destination = makeString(temporaryFolder, pathSeparator, suggestedFilename);
     if (auto downloadIndex = m_downloadIndex++)
         destination = makeString(destination, downloadIndex);
-    if (FileSystem::fileExists(destination))
-        FileSystem::deleteFile(destination);
+    if (FileSystem::fileExists(destination.impl()))
+        FileSystem::deleteFile(destination.impl());
 
     return toWK(destination).leakRef();
 }
@@ -4328,15 +4404,22 @@ void TestController::downloadDidWriteData(WKDownloadRef download, long long byte
     static_cast<TestController*>(const_cast<void*>(clientInfo))->downloadDidWriteData(totalBytesWritten, totalBytesExpectedToWrite);
 }
 
-void TestController::webProcessDidTerminate(WKProcessTerminationReason reason)
+void TestController::webProcessDidTerminate(WKProcessID pid, WKProcessTerminationReason reason)
 {
-    if (protectedCurrentInvocation()->options().shouldIgnoreWebProcessTermination())
+    RefPtr currentInvocation = m_currentInvocation;
+    if (currentInvocation && currentInvocation->options().shouldIgnoreWebProcessTermination())
         return;
+
+    if (reason == kWKProcessTerminationReasonInvalidMessage && m_state == RunningTest && currentInvocation && currentInvocation->gotInitialResponse() && currentInvocation->options().shouldExpectInvalidMessageWebContentTermination()) {
+        SAFE_FPRINTF(stderr, "%s terminated (pid %ld) for reason: %s, %s\n", webProcessName(), static_cast<long>(pid), terminationReasonToString(reason), currentInvocation->gotFinalMessage() ? "after the test finished"_s : "as the test expects"_s);
+        fflush(stderr);
+        currentInvocation->webProcessTerminatedAsExpected();
+        return;
+    }
 
     // This function can be called multiple times when crash logs are being saved on Windows, so
     // ensure we only print the crashed message once.
     if (!m_didPrintWebProcessCrashedMessage) {
-        pid_t pid = WKPageGetProcessIdentifier(m_mainWebView->page());
         SAFE_FPRINTF(stderr, "%s terminated (pid %ld) for reason: %s\n", webProcessName(), static_cast<long>(pid), terminationReasonToString(reason));
         if (reason == kWKProcessTerminationReasonRequestedByClient) {
             fflush(stderr);
@@ -4382,14 +4465,16 @@ void TestController::simulateWebNotificationClickForServiceWorkerNotifications()
     m_webNotificationProvider.simulateWebNotificationClickForServiceWorkerNotifications();
 }
 
-void TestController::setGeolocationPermission(bool enabled)
+void TestController::setGeolocationPermission(bool enabled, bool approximate)
 {
+    approximate = enabled && approximate;
     bool permissionChanged = false;
-    if (!m_isGeolocationPermissionSet || m_isGeolocationPermissionAllowed != enabled)
+    if (!m_isGeolocationPermissionSet || m_isGeolocationPermissionAllowed != enabled || m_isGeolocationPermissionApproximate != approximate)
         permissionChanged = true;
 
     m_isGeolocationPermissionSet = true;
     m_isGeolocationPermissionAllowed = enabled;
+    m_isGeolocationPermissionApproximate = approximate;
     decidePolicyForGeolocationPermissionRequestIfPossible();
 
     if (!permissionChanged)
@@ -4566,7 +4651,7 @@ void TestController::decidePolicyForGeolocationPermissionRequestIfPossible()
     for (size_t i = 0; i < m_geolocationPermissionRequests.size(); ++i) {
         WKGeolocationPermissionRequestRef permissionRequest = m_geolocationPermissionRequests[i].get();
         if (m_isGeolocationPermissionAllowed)
-            WKGeolocationPermissionRequestAllow(permissionRequest);
+            WKGeolocationPermissionRequestAllowWithAccuracy(permissionRequest, m_isGeolocationPermissionApproximate ? kWKGeolocationAccuracyModeApproximate : kWKGeolocationAccuracyModePrecise);
         else
             WKGeolocationPermissionRequestDeny(permissionRequest);
     }
@@ -4700,7 +4785,7 @@ void TestController::decidePolicyForNavigationAction(WKPageRef page, WKNavigatio
                     auto blockedURL = sanitizeExternalURL(urlString.get());
                     auto message = makeString("CONSOLE MESSAGE: Blocked access to external URL "_s, blockedURL, '\n');
                     if (protectedCurrentInvocation()->shouldDumpJSConsoleLogInStdErr()) {
-                        if (auto string = message.tryGetUTF8())
+                        if (auto string = tryMakeUTF8CString(message))
                             SAFE_FPRINTF(stderr, "%s", *string);
                         else
                             SAFE_FPRINTF(stderr, "Out of memory\n");
@@ -4716,7 +4801,8 @@ void TestController::decidePolicyForNavigationAction(WKPageRef page, WKNavigatio
     if (targetFrame && m_dumpPolicyDelegateCallbacks) {
         protectedCurrentInvocation()->outputText(makeString(" - decidePolicyForNavigationAction\n"_s, string(request.get(), page),
             " is main frame - "_s, targetFrame && WKFrameInfoGetIsMainFrame(targetFrame.get()) ? "yes"_s : "no"_s,
-            " should open URLs externally - "_s, WKNavigationActionGetShouldOpenExternalSchemes(navigationAction) ? "yes"_s : "no"_s, '\n'));
+            " should open URLs externally - "_s, WKNavigationActionGetShouldOpenExternalSchemes(navigationAction) ? "yes"_s : "no"_s,
+            " has unconsumed user gesture - "_s, WKNavigationActionHasUnconsumedUserGesture(navigationAction) ? "yes"_s : "no"_s, '\n'));
     }
 
     if (m_policyDelegateEnabled) {
@@ -5179,6 +5265,11 @@ bool TestController::isDoingMediaCapture() const
 {
     return false;
 }
+
+bool TestController::isEnhancedSecurity() const
+{
+    return false;
+}
 #endif
 
 struct ResourceStatisticsCallbackContext {
@@ -5563,6 +5654,16 @@ void TestController::statisticsResetToConsistentState()
     ResourceStatisticsCallbackContext context(*this);
     WKWebsiteDataStoreStatisticsResetToConsistentState(websiteDataStore(), &context, resourceStatisticsVoidResultCallback);
     runUntil(context.done, noTimeout);
+    // WKWebsiteDataStoreStatisticsResetToConsistentState re-enables script-written storage removal.
+    m_scriptWrittenStorageRemovalEnabled = true;
+}
+
+void TestController::setStatisticsScriptWrittenStorageRemovalEnabled(bool enabled)
+{
+    ResourceStatisticsCallbackContext context(*this);
+    WKWebsiteDataStoreSetScriptWrittenStorageRemovalEnabledForTesting(websiteDataStore(), enabled, &context, resourceStatisticsVoidResultCallback);
+    runUntil(context.done, noTimeout);
+    m_scriptWrittenStorageRemovalEnabled = enabled;
 }
 
 void TestController::removeAllCookies(CompletionHandler<void(WKTypeRef)>&& completionHandler)
@@ -5751,6 +5852,25 @@ static void privateClickMeasurementStringResultCallback(WKStringRef privateClick
     context->testController.notifyDone();
 }
 
+String TestController::dumpBackForwardListsForAllPages()
+{
+    auto dumpPage = [](WKPageRef page) {
+        auto history = adoptWK(WKPageCopyBackForwardListDumpForTesting(page, toWK("/LayoutTests/").get()));
+        return makeString(
+            "\n============== Back Forward List ==============\n"_s,
+            toWTFString(history.get()),
+            "===============================================\n"_s
+        );
+    };
+
+    StringBuilder builder;
+    if (m_mainWebView)
+        builder.append(dumpPage(m_mainWebView->page()));
+    for (auto& auxiliaryWebView : m_auxiliaryWebViews)
+        builder.append(dumpPage(auxiliaryWebView->page()));
+    return builder.toString();
+}
+
 String TestController::dumpPrivateClickMeasurement()
 {
     PrivateClickMeasurementStringResultCallbackContext callbackContext(*this);
@@ -5896,6 +6016,12 @@ void TestController::setHasMouseDeviceForTesting(bool)
 }
 #endif
 
+#if !PLATFORM(MAC)
+void TestController::setHasFakePaymentUIForTesting(bool)
+{
+}
+#endif
+
 #if PLATFORM(MAC)
 // Client accessibility IPC implementation
 
@@ -5984,6 +6110,12 @@ std::optional<WKRetainPtr<WKTypeRef>> TestController::handleAXRequest(WKStringRe
 
     if (WKStringIsEqualToUTF8CString(messageName, "AXElementAtPosition"))
         return handleAXElementAtPosition(dictionaryValue(messageBody));
+
+    if (WKStringIsEqualToUTF8CString(messageName, "AXCopyAttributeValue"))
+        return handleAXCopyAttributeValue(dictionaryValue(messageBody));
+
+    if (WKStringIsEqualToUTF8CString(messageName, "AXCopyParameterizedAttributeValue"))
+        return handleAXCopyParameterizedAttributeValue(dictionaryValue(messageBody));
 
     if (WKStringIsEqualToUTF8CString(messageName, "AXPerformAction")) {
         handleAXPerformAction(dictionaryValue(messageBody));
@@ -6130,8 +6262,7 @@ WKRetainPtr<WKTypeRef> TestController::handleAXCopyAttributeValueAsElementArray(
     CFArrayRef elementArray = static_cast<CFArrayRef>(value.get());
     CFIndex count = CFArrayGetCount(elementArray);
 
-    Vector<WKTypeRef> tokens;
-    tokens.reserveInitialCapacity(count);
+    Vector<WKTypeRef> tokens(ReserveCapacityTag { }, count);
 
     for (CFIndex i = 0; i < count; i++) {
         CFTypeRef childElement = CFArrayGetValueAtIndex(elementArray, i);
@@ -6333,6 +6464,126 @@ WKRetainPtr<WKTypeRef> TestController::handleAXElementAtPosition(WKDictionaryRef
         return nullptr;
 
     return adoptWK(WKUInt64Create(storeAXElement(hitElement)));
+}
+
+// Converts an attribute value for the injected bundle. Unlike axValueToWK, which turns text marker ranges
+// into the text they span for notifications, this keeps text markers and ranges as their bytes, so a test
+// can pass them back to another attribute. AccessibilityUIElementClientMac decodes them.
+WKRetainPtr<WKTypeRef> TestController::axAttributeValueToWK(CFTypeRef value)
+{
+    auto typeID = CFGetTypeID(value);
+    if (typeID == AXTextMarkerGetTypeID()) {
+        auto marker = static_cast<AXTextMarkerRef>(value);
+        WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+        setValue(dictionary, "AXTextMarker", adoptWK(WKDataCreate(AXTextMarkerGetBytePtr(marker), AXTextMarkerGetLength(marker))));
+        return dictionary;
+    }
+    if (typeID == AXTextMarkerRangeGetTypeID()) {
+        auto range = static_cast<AXTextMarkerRangeRef>(value);
+        RetainPtr start = adoptCF(AXTextMarkerRangeCopyStartMarker(range));
+        RetainPtr end = adoptCF(AXTextMarkerRangeCopyEndMarker(range));
+        if (!start || !end)
+            return nullptr;
+        WKRetainPtr dictionary = adoptWK(WKMutableDictionaryCreate());
+        setValue(dictionary, "AXTextMarkerRangeStart", adoptWK(WKDataCreate(AXTextMarkerGetBytePtr(start.get()), AXTextMarkerGetLength(start.get()))));
+        setValue(dictionary, "AXTextMarkerRangeEnd", adoptWK(WKDataCreate(AXTextMarkerGetBytePtr(end.get()), AXTextMarkerGetLength(end.get()))));
+        return dictionary;
+    }
+    if (typeID == CFArrayGetTypeID()) {
+        WKRetainPtr array = adoptWK(WKMutableArrayCreate());
+        auto cfArray = static_cast<CFArrayRef>(value);
+        for (CFIndex i = 0; i < CFArrayGetCount(cfArray); ++i) {
+            if (auto item = axAttributeValueToWK(CFArrayGetValueAtIndex(cfArray, i)))
+                WKArrayAppendItem(array.get(), item.get());
+        }
+        return array;
+    }
+    if (typeID == CFStringGetTypeID() || typeID == CFBooleanGetTypeID() || typeID == CFNumberGetTypeID() || typeID == AXUIElementGetTypeID())
+        return axValueToWK(value, nullptr);
+    return nullptr;
+}
+
+static RetainPtr<AXTextMarkerRef> axTextMarkerFromWK(WKTypeRef value)
+{
+    WKDataRef data = dataValue(value);
+    if (!data)
+        return nullptr;
+    auto bytes = WKDataGetSpan(data);
+    return adoptCF(AXTextMarkerCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
+}
+
+// The inverse of axAttributeValueToWK, for parameters. Points and rects are screen coordinates with a
+// top-left origin, as AX clients use them.
+RetainPtr<CFTypeRef> TestController::axAttributeValueFromWK(WKTypeRef value)
+{
+    if (!value)
+        return nullptr;
+
+    auto typeID = WKGetTypeID(value);
+    if (typeID == WKStringGetTypeID())
+        return toWTFString(value).createCFString();
+    if (typeID == WKBooleanGetTypeID())
+        return WKBooleanGetValue(static_cast<WKBooleanRef>(value)) ? kCFBooleanTrue : kCFBooleanFalse;
+    if (typeID == WKDoubleGetTypeID()) {
+        double number = WKDoubleGetValue(static_cast<WKDoubleRef>(value));
+        return adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &number));
+    }
+    if (typeID == WKArrayGetTypeID()) {
+        auto array = static_cast<WKArrayRef>(value);
+        RetainPtr cfArray = adoptCF(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
+        for (size_t i = 0; i < WKArrayGetSize(array); ++i) {
+            if (RetainPtr item = axAttributeValueFromWK(WKArrayGetItemAtIndex(array, i)))
+                CFArrayAppendValue(cfArray.get(), item.get());
+        }
+        return cfArray;
+    }
+    if (typeID != WKDictionaryGetTypeID())
+        return nullptr;
+
+    auto dictionary = static_cast<WKDictionaryRef>(value);
+    if (WKTypeRef token = WTR::value(dictionary, "AXUIElementToken"))
+        return getAXElement(uint64Value(token));
+    if (WKTypeRef marker = WTR::value(dictionary, "AXTextMarker"))
+        return axTextMarkerFromWK(marker);
+    if (WTR::value(dictionary, "AXTextMarkerRangeStart")) {
+        RetainPtr start = axTextMarkerFromWK(WTR::value(dictionary, "AXTextMarkerRangeStart"));
+        RetainPtr end = axTextMarkerFromWK(WTR::value(dictionary, "AXTextMarkerRangeEnd"));
+        if (!start || !end)
+            return nullptr;
+        return adoptCF(AXTextMarkerRangeCreate(kCFAllocatorDefault, start.get(), end.get()));
+    }
+    if (WKDictionaryRef point = dictionaryValue(WTR::value(dictionary, "AXPoint"))) {
+        CGPoint cgPoint = CGPointMake(doubleValue(point, "x"), doubleValue(point, "y"));
+        return adoptCF(AXValueCreate(static_cast<AXValueType>(kAXValueCGPointType), &cgPoint));
+    }
+    if (WKDictionaryRef rect = dictionaryValue(WTR::value(dictionary, "AXRect"))) {
+        CGRect cgRect = CGRectMake(doubleValue(rect, "x"), doubleValue(rect, "y"), doubleValue(rect, "width"), doubleValue(rect, "height"));
+        return adoptCF(AXValueCreate(static_cast<AXValueType>(kAXValueCGRectType), &cgRect));
+    }
+    return nullptr;
+}
+
+WKRetainPtr<WKTypeRef> TestController::handleAXCopyAttributeValue(WKDictionaryRef messageBody)
+{
+    RetainPtr value = axCopyAttributeValue(messageBody);
+    return value ? axAttributeValueToWK(value.get()) : nullptr;
+}
+
+WKRetainPtr<WKTypeRef> TestController::handleAXCopyParameterizedAttributeValue(WKDictionaryRef messageBody)
+{
+    AXUIElementRef element = static_cast<AXUIElementRef>(getAXElement(uint64Value(messageBody, "elementToken")));
+    RetainPtr parameter = axAttributeValueFromWK(value(messageBody, "parameter"));
+    if (!element || !parameter)
+        return nullptr;
+
+    RetainPtr attributeName = toWTFString(stringValue(messageBody, "attributeName")).createCFString();
+    CFTypeRef result = nullptr;
+    AXError error = AXUIElementCopyParameterizedAttributeValue(element, attributeName.get(), parameter.get(), &result);
+    RetainPtr adoptedResult = adoptCF(result);
+    if (error != kAXErrorSuccess || !result)
+        return nullptr;
+
+    return axAttributeValueToWK(result);
 }
 
 void TestController::handleAXPerformAction(WKDictionaryRef messageBody)

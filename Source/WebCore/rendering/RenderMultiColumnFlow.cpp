@@ -28,10 +28,12 @@
 #include "RenderMultiColumnFlow.h"
 
 #include "HitTestResult.h"
+#include "LineClampUpdater.h"
 #include "LocalFrameViewInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderIterator.h"
+#include "RenderLayer.h"
 #include "RenderLayoutState.h"
 #include "RenderMultiColumnSet.h"
 #include "RenderMultiColumnSpannerPlaceholder.h"
@@ -45,7 +47,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMultiColumnFlow);
 
-RenderMultiColumnFlow::RenderMultiColumnFlow(Document& document, Style::ComputedStyle&& style)
+RenderMultiColumnFlow::RenderMultiColumnFlow(Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderFragmentedFlow(Type::MultiColumnFlow, document, WTF::move(style))
 {
     setFragmentedFlowState(FragmentedFlowState::InsideFlow);
@@ -115,32 +117,98 @@ void RenderMultiColumnFlow::layout()
     ASSERT(!m_inLayout);
     m_inLayout = true;
     m_lastSetWorkedOn = nullptr;
-    if (RenderBox* first = firstColumnSetOrSpanner()) {
+    if (CheckedPtr first = firstColumnSetOrSpanner()) {
         if (CheckedPtr multiColumnSet = dynamicDowncast<RenderMultiColumnSet>(*first)) {
             m_lastSetWorkedOn = multiColumnSet.get();
             multiColumnSet->beginFlow(this);
         }
     }
     RenderFragmentedFlow::layout();
-    if (RenderMultiColumnSet* lastSet = lastMultiColumnSet()) {
+    if (CheckedPtr lastSet = lastMultiColumnSet()) {
         if (!nextColumnSetOrSpannerSiblingOf(lastSet))
             lastSet->endFlow(this, logicalHeight());
         lastSet->expandToEncompassFragmentedFlowContentsIfNeeded();
     }
+    discardOverflowColumnsIfNeeded();
     m_inLayout = false;
     m_lastSetWorkedOn = nullptr;
+}
+
+void RenderMultiColumnFlow::discardOverflowColumnsIfNeeded()
+{
+    // "Additionally, if the box is a multi-column container, any overflow columns are also not rendered, nor is any subsequent content"
+    // https://drafts.csswg.org/css-overflow-4/#discarding-content
+    // FIXME: The content of the flow in and after the overflow columns is only clipped out, so it is still exposed (e.g. to innerText and
+    // accessibility).
+    if (multiColumnBlockFlow()->style().overflowContinue() != OverflowContinue::Discard)
+        return;
+    for (CheckedPtr columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet()) {
+        if (columnSet->discardOverflowColumns())
+            return;
+    }
+}
+
+bool RenderMultiColumnFlow::isAfterDiscardedOverflowColumns(const RenderBox& columnSetOrSpanner) const
+{
+    if (multiColumnBlockFlow()->style().overflowContinue() != OverflowContinue::Discard)
+        return false;
+    for (CheckedPtr previous = previousColumnSetOrSpannerSiblingOf(&columnSetOrSpanner); previous; previous = previousColumnSetOrSpannerSiblingOf(previous.get())) {
+        if (CheckedPtr columnSet = dynamicDowncast<RenderMultiColumnSet>(*previous); columnSet && columnSet->hasDiscardedOverflowColumns())
+            return true;
+    }
+    return false;
+}
+
+bool RenderMultiColumnFlow::updateDiscardedContent()
+{
+    auto discardedOverflowColumnsLogicalTop = [&] -> std::optional<LayoutUnit> {
+        for (CheckedPtr columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet()) {
+            if (columnSet->hasDiscardedOverflowColumns())
+                return columnSet->logicalBottomInFragmentedFlow();
+        }
+        return { };
+    }();
+    // "Ignoring any intervening absolutely positioned elements or element closing boundaries, this property affects a line box
+    // that immediately precedes a region break or a clamp point when both participate in the same independent formatting context."
+    // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
+    auto blockEllipsisLineCount = discardedOverflowColumnsLogicalTop ? LineClampUpdater::lineCountBeforeRegionBreak(*this, *discardedOverflowColumnsLogicalTop) : std::nullopt;
+    if (discardedOverflowColumnsLogicalTop == m_discardedOverflowColumnsLogicalTop && blockEllipsisLineCount == m_blockEllipsisLineCount)
+        return false;
+    m_discardedOverflowColumnsLogicalTop = discardedOverflowColumnsLogicalTop;
+    m_blockEllipsisLineCount = blockEllipsisLineCount;
+    return true;
+}
+
+bool RenderMultiColumnFlow::isStaticPositionInDiscardedOverflowColumns(const RenderBox& outOfFlowBox)
+{
+    // "nor is any subsequent content—including any out of flow content whose static position is in or after overflow columns"
+    // https://drafts.csswg.org/css-overflow-4/#discarding-content
+    // The static position is relative to the nearest box ancestor (see staticDistance in PositionedLayoutConstraints).
+    auto staticPositionContainer = [&] -> CheckedPtr<const RenderBox> {
+        for (CheckedPtr<const RenderElement> ancestor = outOfFlowBox.parent(); ancestor; ancestor = ancestor->container()) {
+            if (CheckedPtr box = dynamicDowncast<RenderBox>(*ancestor))
+                return box;
+        }
+        return nullptr;
+    }();
+    if (!staticPositionContainer)
+        return false;
+    CheckedPtr multiColumnFlow = dynamicDowncast<RenderMultiColumnFlow>(staticPositionContainer->enclosingFragmentedFlow());
+    if (!multiColumnFlow || !multiColumnFlow->m_discardedOverflowColumnsLogicalTop)
+        return false;
+    auto staticLogicalTop = multiColumnFlow->offsetFromLogicalTopOfFirstFragment(staticPositionContainer.get()) + outOfFlowBox.layer()->staticBlockPosition();
+    return staticLogicalTop >= *multiColumnFlow->m_discardedOverflowColumnsLogicalTop;
 }
 
 void RenderMultiColumnFlow::addFragmentToThread(RenderFragmentContainer* fragmentContainer)
 {
     auto* columnSet = downcast<RenderMultiColumnSet>(fragmentContainer);
-    if (RenderMultiColumnSet* nextSet = columnSet->nextSiblingMultiColumnSet()) {
+    if (CheckedPtr nextSet = columnSet->nextSiblingMultiColumnSet()) {
         auto it = m_fragmentList.find(*nextSet);
         ASSERT(it != m_fragmentList.end());
         m_fragmentList.insertBefore(it, *columnSet);
     } else
         m_fragmentList.add(*columnSet);
-    fragmentContainer->setIsValid(true);
 }
 
 void RenderMultiColumnFlow::willBeRemovedFromTree()
@@ -148,7 +216,7 @@ void RenderMultiColumnFlow::willBeRemovedFromTree()
     // Detach all column sets from the flow thread. Cannot destroy them at this point, since they
     // are siblings of this object, and there may be pointers to this object's sibling somewhere
     // further up on the call stack.
-    for (RenderMultiColumnSet* columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet())
+    for (CheckedPtr columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet())
         columnSet->detachFragment();
     RenderFragmentedFlow::willBeRemovedFromTree();
 }
@@ -161,14 +229,14 @@ void RenderMultiColumnFlow::fragmentedFlowDescendantBoxLaidOut(RenderBox* descen
 
     CheckedPtr container = placeholder->containingBlock();
 
-    for (RenderBox* prev = previousColumnSetOrSpannerSiblingOf(placeholder->spanner()); prev; prev = previousColumnSetOrSpannerSiblingOf(prev)) {
+    for (CheckedPtr prev = previousColumnSetOrSpannerSiblingOf(placeholder->spanner()); prev; prev = previousColumnSetOrSpannerSiblingOf(prev)) {
         if (CheckedPtr multiColumnSet = dynamicDowncast<RenderMultiColumnSet>(*prev)) {
             multiColumnSet->endFlow(container.get(), placeholder->logicalTop());
             break;
         }
     }
 
-    for (RenderBox* next = nextColumnSetOrSpannerSiblingOf(placeholder->spanner()); next; next = nextColumnSetOrSpannerSiblingOf(next)) {
+    for (CheckedPtr next = nextColumnSetOrSpannerSiblingOf(placeholder->spanner()); next; next = nextColumnSetOrSpannerSiblingOf(next)) {
         if (CheckedPtr multiColumnSet = dynamicDowncast<RenderMultiColumnSet>(*next)) {
             m_lastSetWorkedOn = multiColumnSet.get();
             multiColumnSet->beginFlow(container.get());
@@ -275,7 +343,7 @@ void RenderMultiColumnFlow::setFragmentRangeForBox(const RenderBox& box, RenderF
 
 bool RenderMultiColumnFlow::addForcedFragmentBreak(const RenderBlock* block, LayoutUnit offset, RenderBox* /*breakChild*/, bool /*isBefore*/, LayoutUnit* offsetBreakAdjustment)
 {
-    if (auto* multicolSet = downcast<RenderMultiColumnSet>(fragmentAtBlockOffset(block, offset))) {
+    if (CheckedPtr multicolSet = downcast<RenderMultiColumnSet>(fragmentAtBlockOffset(block, offset))) {
         multicolSet->addForcedBreak(offset);
         if (offsetBreakAdjustment)
             *offsetBreakAdjustment = pageLogicalHeightForOffset(offset) ? pageRemainingLogicalHeightForOffset(offset, IncludePageBoundary) : 0_lu;
@@ -292,7 +360,7 @@ LayoutSize RenderMultiColumnFlow::offsetFromContainer(const RenderElement& enclo
         *offsetDependsOnPoint = true;
     
     LayoutPoint translatedPhysicalPoint(physicalPoint);
-    if (RenderFragmentContainer* fragment = physicalTranslationFromFlowToFragment(translatedPhysicalPoint))
+    if (CheckedPtr fragment = physicalTranslationFromFlowToFragment(translatedPhysicalPoint))
         translatedPhysicalPoint.moveBy(fragment->topLeftLocation());
     
     LayoutSize offset(translatedPhysicalPoint.x(), translatedPhysicalPoint.y());
@@ -304,38 +372,39 @@ LayoutSize RenderMultiColumnFlow::offsetFromContainer(const RenderElement& enclo
 void RenderMultiColumnFlow::mapAbsoluteToLocalPoint(OptionSet<MapCoordinatesMode> mode, TransformState& transformState) const
 {
     // First get the transform state's point into the block flow thread's physical coordinate space.
-    parent()->mapAbsoluteToLocalPoint(mode, transformState);
+    CheckedRef parent = *this->parent();
+    parent->mapAbsoluteToLocalPoint(mode, transformState);
     LayoutPoint transformPoint(transformState.mappedPoint());
     
     // Now walk through each fragment.
-    const RenderMultiColumnSet* candidateColumnSet = nullptr;
+    CheckedPtr<const RenderMultiColumnSet> candidateColumnSet;
     LayoutPoint candidatePoint;
     LayoutSize candidateContainerOffset;
     
-    for (const auto& columnSet : childrenOfType<RenderMultiColumnSet>(*parent())) {
-        candidateContainerOffset = columnSet.offsetFromContainer(*parent(), LayoutPoint());
+    for (CheckedRef columnSet : childrenOfType<RenderMultiColumnSet>(parent)) {
+        candidateContainerOffset = columnSet->offsetFromContainer(parent, LayoutPoint());
         
         candidatePoint = transformPoint - candidateContainerOffset;
-        candidateColumnSet = &columnSet;
+        candidateColumnSet = columnSet.ptr();
         
         // We really have no clue what to do with overflow. We'll just use the closest fragment to the point in that case.
         LayoutUnit pointOffset = isHorizontalWritingMode() ? candidatePoint.y() : candidatePoint.x();
-        LayoutUnit fragmentOffset = isHorizontalWritingMode() ? columnSet.topLeftLocation().y() : columnSet.topLeftLocation().x();
-        if (pointOffset < fragmentOffset + columnSet.logicalHeight())
+        LayoutUnit fragmentOffset = isHorizontalWritingMode() ? columnSet->topLeftLocation().y() : columnSet->topLeftLocation().x();
+        if (pointOffset < fragmentOffset + columnSet->logicalHeight())
             break;
     }
     
     // Once we have a good guess as to which fragment we hit tested through (and yes, this was just a heuristic, but it's
     // the best we could do), then we can map from the fragment into the flow thread.
     LayoutSize translationOffset = physicalTranslationFromFragmentToFlow(candidateColumnSet, candidatePoint) + candidateContainerOffset;
-    pushOntoTransformState(transformState, mode, nullptr, parent(), translationOffset, false);
+    pushOntoTransformState(transformState, mode, nullptr, parent.ptr(), translationOffset, false);
 }
 
 LayoutSize RenderMultiColumnFlow::physicalTranslationFromFragmentToFlow(const RenderMultiColumnSet* columnSet, const LayoutPoint& physicalPoint) const
 {
-    LayoutPoint logicalPoint = columnSet->flipForWritingMode(physicalPoint);
+    LayoutPoint logicalPoint = columnSet->physicalToBlockStartRelative(physicalPoint);
     LayoutPoint translatedPoint = columnSet->translateFragmentPointToFragmentedFlow(logicalPoint);
-    LayoutPoint physicalTranslatedPoint = columnSet->flipForWritingMode(translatedPoint);
+    LayoutPoint physicalTranslatedPoint = columnSet->blockStartRelativeToPhysical(translatedPoint);
     return physicalPoint - physicalTranslatedPoint;
 }
 
@@ -346,7 +415,7 @@ RenderFragmentContainer* RenderMultiColumnFlow::mapFromFlowToFragment(TransformS
 
     // Get back into our local flow thread space.
     LayoutRect boxRect = transformState.mappedQuad().enclosingBoundingBox();
-    flipForWritingMode(boxRect);
+    physicalToBlockStartRelative(boxRect);
 
     // FIXME: We need to refactor RenderObject::absoluteQuads to be able to split the quads across fragments,
     // for now we just take the center of the mapped enclosing box and map it to a column.
@@ -375,7 +444,7 @@ LayoutSize RenderMultiColumnFlow::physicalTranslationOffsetFromFlowToFragment(co
             columnRect.setHeight(portionRect.height());
         else
             columnRect.setWidth(portionRect.width());
-        columnSet->flipForWritingMode(columnRect);
+        columnSet->blockStartRelativeToPhysical(columnRect);
         if (isHorizontalWritingMode())
             translationOffset.move(0_lu, columnRect.y() - portionRect.y() - physicalDeltaFromPortionBottom);
         else
@@ -391,7 +460,7 @@ RenderFragmentContainer* RenderMultiColumnFlow::physicalTranslationFromFlowToFra
         return nullptr;
     
     // Put the physical point into the flow thread's coordinate space.
-    LayoutPoint logicalPoint = flipForWritingMode(physicalPoint);
+    LayoutPoint logicalPoint = physicalToBlockStartRelative(physicalPoint);
     
     // Now get the fragment that we are in.
     LayoutUnit logicalOffset = isHorizontalWritingMode() ? logicalPoint.y() : logicalPoint.x();
@@ -413,18 +482,6 @@ bool RenderMultiColumnFlow::isPageLogicalHeightKnown() const
     if (RenderMultiColumnSet* columnSet = lastMultiColumnSet())
         return columnSet->columnHeightComputed();
     return false;
-}
-
-bool RenderMultiColumnFlow::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    // You cannot be inside an in-flow RenderFragmentedFlow without a corresponding DOM node. It's better to
-    // just let the ancestor figure out where we are instead.
-    if (hitTestAction == HitTestAction::BlockBackground)
-        return false;
-    bool inside = RenderFragmentedFlow::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction);
-    if (inside && !result.innerNode())
-        return false;
-    return inside;
 }
 
 bool RenderMultiColumnFlow::shouldCheckColumnBreaks() const

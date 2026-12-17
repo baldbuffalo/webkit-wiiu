@@ -95,6 +95,11 @@ public:
     Error waitForAndDispatchImmediately(ObjectIdentifierGeneric<U, V> destinationID, OptionSet<WaitForOption> = { });
     template<typename>
     Error waitForAsyncReplyAndDispatchImmediately(AsyncReplyID);
+    // Dispatches one async reply of a message declared with ReplyCanDispatchOutOfOrder, a stream message or not. See
+    // Connection::waitForAnyAsyncReplyAndDispatchImmediately(). The overload without a timeout uses defaultTimeout().
+    // Call on the dispatcher of the connection.
+    Error waitForAnyAsyncReplyAndDispatchImmediately();
+    Error waitForAnyAsyncReplyAndDispatchImmediately(Timeout);
 
     // Ensures batched messages are processed sometime in the future. FIXME: Currently distinct from flushSentMessages().
     void flushBatch() { wakeUpServer(WakeUpServer::No); }
@@ -102,8 +107,8 @@ public:
     void addWorkQueueMessageReceiver(ReceiverName, WorkQueue&, WorkQueueMessageReceiverBase&, uint64_t destinationID = 0);
     void removeWorkQueueMessageReceiver(ReceiverName, uint64_t destinationID = 0);
 
-    StreamClientConnectionBuffer& LEGACY_NODELETE bufferForTesting();
-    Connection& LEGACY_NODELETE connectionForTesting();
+    NODELETE StreamClientConnectionBuffer& bufferForTesting() LIFETIME_BOUND;
+    NODELETE Connection& connectionForTesting() LIFETIME_BOUND;
 
     // Returns the timeout moment for current time.
     Timeout defaultTimeout() const { return m_defaultTimeoutDuration; }
@@ -122,7 +127,7 @@ public:
         }
         return state == SignpostState::Enabled;
     }
-    static void LEGACY_NODELETE forceEnableSignposts();
+    NODELETE static void forceEnableSignposts();
 #endif
 
 private:
@@ -138,8 +143,23 @@ private:
     bool trySendAsyncWithReplyStream(std::span<uint8_t>, T& message, AsyncReplyID);
     template<typename T>
     std::optional<SendSyncResult<T>> trySendSyncStream(T& message, Timeout, std::span<uint8_t>);
+    // The span may end at a server offset that was read some messages ago, so if the message does not fit, reads it
+    // again and retries with a larger span before the caller sends out of stream. Updates span to the last one acquired.
+    template<typename TrySend>
+    auto trySendStreamWithLargerSpanRetry(std::optional<std::span<uint8_t>>& span, NOESCAPE TrySend&& trySend) -> decltype(trySend(*span))
+    {
+        if (auto result = trySend(*span))
+            return result;
+        auto largerSpan = m_buffer.acquireLargerNoWait(span->size());
+        if (!largerSpan)
+            return { };
+        span = largerSpan;
+        return trySend(*span);
+    }
     Error trySendDestinationIDIfNeeded(uint64_t destinationID, Timeout);
     std::optional<std::span<uint8_t>> tryAcquire(Timeout);
+    // The error of a failed tryAcquire().
+    Error acquireFailureError() const;
     void sendProcessOutOfStreamMessage(std::span<uint8_t>);
     using WakeUpServer = StreamClientConnectionBuffer::WakeUpServer;
     void wakeUpServerBatched(WakeUpServer);
@@ -207,11 +227,11 @@ Error StreamClientConnection::send(T&& message, ObjectIdentifierGeneric<U, V> de
             return error;
         span = tryAcquire(timeout);
         if (!span)
-            return Error::FailedToAcquireBufferSpan;
+            return acquireFailureError();
     }
 
     if constexpr (T::isStreamEncodable) {
-        if (trySendStream(*span, message))
+        if (trySendStreamWithLargerSpanRetry(span, [&](auto streamSpan) { return trySendStream(streamSpan, message); }))
             return Error::NoError;
     }
     sendProcessOutOfStreamMessage(WTF::move(*span));
@@ -254,7 +274,7 @@ std::optional<StreamClientConnection::AsyncReplyID> StreamClientConnection::send
     connection->addAsyncReplyHandler(WTF::move(handler));
 
     if constexpr (T::isStreamEncodable) {
-        if (trySendAsyncWithReplyStream(*span, message, replyID))
+        if (trySendStreamWithLargerSpanRetry(span, [&](auto streamSpan) { return trySendAsyncWithReplyStream(streamSpan, message, replyID); }))
             return replyID;
     }
 
@@ -315,7 +335,7 @@ std::optional<StreamClientConnection::AsyncReplyID> StreamClientConnection::send
     connection->addAsyncReplyHandlerWithDispatcher(WTF::move(handler));
 
     if constexpr(T::isStreamEncodable) {
-        if (trySendAsyncWithReplyStream(*span, message, replyID))
+        if (trySendStreamWithLargerSpanRetry(span, [&](auto streamSpan) { return trySendAsyncWithReplyStream(streamSpan, message, replyID); }))
             return replyID;
     }
 
@@ -393,12 +413,11 @@ StreamClientConnection::SendSyncResult<T> StreamClientConnection::sendSync(T&& m
 
     auto span = tryAcquire(timeout);
     if (!span)
-        return { Error::FailedToAcquireBufferSpan };
+        return { acquireFailureError() };
 
     if constexpr (T::isStreamEncodable) {
-        auto maybeSendResult = trySendSyncStream(message, timeout, *span);
-        if (maybeSendResult)
-            return WTF::move(*maybeSendResult);
+        if (auto sendResult = trySendStreamWithLargerSpanRetry(span, [&](auto streamSpan) { return trySendSyncStream(message, timeout, streamSpan); }))
+            return WTF::move(*sendResult);
     }
     sendProcessOutOfStreamMessage(WTF::move(*span));
     return m_connection->sendSync(std::forward<T>(message), destinationID.toUInt64(), timeout);
@@ -475,7 +494,7 @@ inline Error StreamClientConnection::trySendDestinationIDIfNeeded(uint64_t desti
 
     auto span = tryAcquire(timeout);
     if (!span)
-        return Error::FailedToAcquireBufferSpan;
+        return acquireFailureError();
 
     StreamConnectionEncoder encoder { MessageName::SetStreamDestinationID, *span };
     if (!(encoder << destinationID)) {
@@ -492,10 +511,19 @@ inline std::optional<std::span<uint8_t>> StreamClientConnection::tryAcquire(Time
 {
     if (auto span = m_buffer.acquireNoWait())
         return span;
-    // The buffer is full. If a batch is pending, the server may be asleep and nothing else will wake it, so it would
+    // The buffer is full. A closed connection has no server to free space, so do not wait for it. This is
+    // checked only here, as most messages find buffer space and need not pay for the check.
+    if (!m_connection->isValid()) [[unlikely]]
+        return std::nullopt;
+    // If a batch is pending, the server may be asleep and nothing else will wake it, so it would
     // never free the space waited for below. Flush the batch first. This does nothing if no batch is pending.
     flushBatch();
     return m_buffer.tryAcquire(timeout);
+}
+
+inline Error StreamClientConnection::acquireFailureError() const
+{
+    return m_connection->isValid() ? Error::FailedToAcquireBufferSpan : Error::InvalidConnection;
 }
 
 inline void StreamClientConnection::sendProcessOutOfStreamMessage(std::span<uint8_t> span)

@@ -42,6 +42,7 @@
 #include "ResourceTiming.h"
 #include "SecurityOrigin.h"
 #include "WebsitePolicies.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/HexNumber.h>
 #include <wtf/text/StringBuilder.h>
@@ -67,6 +68,7 @@ RemoteFrame::RemoteFrame(Page& page, ClientCreator&& clientCreator, FrameIdentif
     , m_colorSchemePreference(ColorSchemePreference::NoPreference)
 {
     setView(RemoteFrameView::create(*this));
+    updateViewScrollPositionFromFrameTreeSyncData();
 }
 
 RemoteFrame::~RemoteFrame()
@@ -162,6 +164,12 @@ void RemoteFrame::setView(RefPtr<RemoteFrameView>&& view)
     m_view = WTF::move(view);
 }
 
+void RemoteFrame::updateViewScrollPositionFromFrameTreeSyncData()
+{
+    if (RefPtr view = m_view)
+        view->scrollTo(frameTreeSyncData().frameViewportInfo.scrollPosition);
+}
+
 void RemoteFrame::frameDetached()
 {
     // Unload handlers can re-enter.
@@ -176,11 +184,10 @@ void RemoteFrame::frameDetached()
 
 void RemoteFrame::detachLocalDescendants()
 {
-    Vector<Ref<Frame>> children;
-    children.reserveInitialCapacity(tree().childCount());
+    Vector<Ref<Frame>> children(ReserveCapacityTag { }, tree().childCount());
     for (RefPtr child = tree().lastChild(); child; child = child->tree().previousSibling())
         children.append(*child);
-    for (auto& child : children) {
+    for (auto& child : borrow(children)) {
         if (RefPtr localChild = dynamicDowncast<LocalFrame>(child.get()))
             localChild->loader().detachFromParent();
         else {
@@ -238,9 +245,9 @@ void RemoteFrame::reportMixedContentViolation(bool blocked, const URL& target) c
     m_client->reportMixedContentViolation(blocked, target);
 }
 
-void RemoteFrame::addResourceTimingFromChild(ResourceTiming&& resourceTiming)
+void RemoteFrame::addResourceTimingFromChild(FrameIdentifier childFrameID, ResourceTiming&& resourceTiming)
 {
-    m_client->addResourceTimingFromChild(WTF::move(resourceTiming));
+    m_client->addResourceTimingFromChild(childFrameID, WTF::move(resourceTiming));
 }
 
 SecurityOrigin* RemoteFrame::frameDocumentSecurityOrigin() const
@@ -261,7 +268,8 @@ std::optional<AgentClusterIdentifier> RemoteFrame::frameAgentClusterIdentifier()
 
 bool RemoteFrame::frameDocumentIsSandboxedOrigin() const
 {
-    return frameTreeSyncData().frameDocumentIsSandboxedOrigin;
+    auto& securityPolicy = frameTreeSyncData().frameDocumentSecurityPolicy;
+    return securityPolicy && securityPolicy->isSandboxedOrigin;
 }
 
 String RemoteFrame::frameURLProtocol() const
@@ -286,12 +294,22 @@ ColorSchemePreference RemoteFrame::colorSchemePreference() const
     return m_colorSchemePreference;
 }
 
-float RemoteFrame::frameScaleFactorForChild(const Frame& child) const
+float RemoteFrame::frameOwnerZoomFactorForChild(const Frame& child) const
 {
-    if (RefPtr info = frameTreeSyncData().frameGeometry.childrenFrameLayoutInfo.get(child.frameID()))
-        return info->frameScaleFactor();
+    return child.frameTreeSyncData().frameRectAndZoom.ownerZoom;
+}
 
-    return 1.0;
+void RemoteFrame::updateFrameRectAndZoom()
+{
+    RefPtr view = m_view;
+    if (!view)
+        return;
+    RefPtr parentFrame = tree().parent();
+    FrameRectAndZoom frameRectAndZoom { view->frameRect(), parentFrame ? parentFrame->frameOwnerZoomFactorForChild(*this) : 1.0f };
+    if (frameRectAndZoom == frameTreeSyncData().frameRectAndZoom)
+        return;
+    frameTreeSyncData().frameRectAndZoom = frameRectAndZoom;
+    m_client->frameRectAndZoomDidChange(frameRectAndZoom);
 }
 
 String RemoteFrame::debugDescription() const

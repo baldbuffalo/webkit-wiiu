@@ -56,7 +56,7 @@ public:
     void setDocumentURL(URL&&);
     WEBCORE_EXPORT void addNetworkUsage(size_t);
     size_t networkUsageThreshold() const { return m_networkUsageThreshold; }
-    WEBCORE_EXPORT UsageLevel LEGACY_NODELETE networkUsageLevel() const;
+    NODELETE WEBCORE_EXPORT UsageLevel networkUsageLevel() const;
 
     void updateNetworkUsageThreshold(size_t);
 
@@ -67,6 +67,7 @@ private:
     void continueAfterDidReceiveEligibility(Eligibility, const URL&, OptionSet<ContentExtensions::ResourceType>);
     void checkNetworkUsageExcessIfNecessary();
     ResourceMonitor* parentResourceMonitorIfExists() const;
+    bool addNetworkUsageToParent(size_t);
 
     WeakPtr<LocalFrame> m_frame;
     URL m_frameURL;

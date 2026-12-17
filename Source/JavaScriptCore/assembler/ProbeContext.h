@@ -34,8 +34,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Probe {
+namespace JSC::Probe {
 
 struct CPUState {
     using RegisterID = MacroAssembler::RegisterID;
@@ -45,7 +44,7 @@ struct CPUState {
     static ASCIILiteral gprName(RegisterID id) { return MacroAssembler::gprName(id); }
     static ASCIILiteral sprName(SPRegisterID id) { return MacroAssembler::sprName(id); }
     static ASCIILiteral fprName(FPRegisterID id) { return MacroAssembler::fprName(id); }
-    inline UCPURegister& gpr(RegisterID);
+    inline UCPURegister& gpr(RegisterID) LIFETIME_BOUND;
     inline UCPURegister& spr(SPRegisterID);
     inline double& fpr(FPRegisterID);
 #if CPU(X86_64) || CPU(ARM64)
@@ -248,7 +247,7 @@ public:
     template<typename T> T fp() { return cpu.fp<T>(); }
     template<typename T> T sp() { return cpu.sp<T>(); }
 
-    Stack& stack()
+    Stack& stack() LIFETIME_BOUND
     {
         ASSERT(m_stack.isValid());
         return m_stack;
@@ -263,13 +262,12 @@ private:
     State* m_state;
     Stack m_stack;
 
-    friend JS_EXPORT_PRIVATE void* LEGACY_NODELETE probeStateForContext(Context&); // Not for general use. This should only be for writing tests.
+    friend JS_EXPORT_PRIVATE void* probeStateForContext(Context&); // Not for general use. This should only be for writing tests.
 };
 
 extern "C" void SYSV_ABI executeJSCJITProbe(State*) REFERENCED_FROM_ASM WTF_INTERNAL;
 
-} // namespace Probe
-} // namespace JSC
+} // namespace JSC::Probe
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

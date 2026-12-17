@@ -2523,18 +2523,39 @@ class MtcCosignersPathBuilderDelegate : public CertPathBuilderDelegateBase {
   std::map<std::vector<uint8_t>, MTCCosigner> cosigners_;
 };
 
-class PathBuilderMTCPlants04Test : public PathBuilderSimpleChainTest {
+class PathBuilderMTCTest : public PathBuilderSimpleChainTest {
  public:
-  PathBuilderMTCPlants04Test() = default;
+  PathBuilderMTCTest() = default;
 
  protected:
+  std::string TestDataDir() const { return "mtc_plants07/"; }
+
+  std::string_view ExpectedSubtreeHashBase64() const {
+    return "K/o/0tKQMz/Qdk+F3U9ViXjhYBCgb675l9vH7atcQxQ=";
+  }
+
+  std::shared_ptr<const MTCAnchor> CreateMTCAnchor(
+      Span<const uint8_t> ca_id, SignatureAlgorithm ca_signature_algorithm,
+      UniquePtr<CRYPTO_BUFFER> ca_key,
+      std::vector<LogTrustedSubtrees> log_trusted_subtrees) const {
+    return MTCAnchor::CreatePlants07(ca_id, ca_signature_algorithm,
+                                     std::move(ca_key),
+                                     std::move(log_trusted_subtrees));
+  }
+
+  ::testing::AssertionResult ReadMTCTestCert(
+      const std::string &file_name,
+      std::shared_ptr<const ParsedCertificate> *result) const {
+    return ReadTestCert(TestDataDir() + file_name, result);
+  }
+
   void SetUp() override {
     PathBuilderSimpleChainTest::SetUp();
 
     // Set up the MTCAnchor.
     std::string subtree_hash;
-    ASSERT_TRUE(string_util::Base64Decode(
-        "ir6iVcgTrbuHdXB3lKGny6VKSlE1OB5Q+LrtdFH+qIE=", &subtree_hash));
+    ASSERT_TRUE(
+        string_util::Base64Decode(ExpectedSubtreeHashBase64(), &subtree_hash));
     TrustedSubtree subtree;
     ASSERT_EQ(subtree_hash.size(), subtree.hash.size());
     memcpy(subtree.hash.data(), subtree_hash.data(), subtree_hash.size());
@@ -2564,29 +2585,27 @@ class PathBuilderMTCPlants04Test : public PathBuilderSimpleChainTest {
         ExportPublicKeyFromSeed(kCaPrivateKeySeed2);
     ASSERT_TRUE(spki2);
 
-    mtc_anchor_ = std::make_shared<MTCAnchor>(
-        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki), subtrees);
-    ASSERT_EQ(mtc_anchor_->spec_version(), MTCAnchor::kPlants04);
+    mtc_anchor_ = CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
+                                  UpRef(spki), subtrees);
+    ASSERT_TRUE(mtc_anchor_);
 
-    mtc_anchor_wrong_key_ = std::make_shared<MTCAnchor>(
+    mtc_anchor_wrong_key_ = CreateMTCAnchor(
         MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki2), subtrees);
-    ASSERT_EQ(mtc_anchor_wrong_key_->spec_version(), MTCAnchor::kPlants04);
+    ASSERT_TRUE(mtc_anchor_wrong_key_);
 
-    mtc_anchor_wrong_subtree_hash_ = std::make_shared<MTCAnchor>(
+    mtc_anchor_wrong_subtree_hash_ = CreateMTCAnchor(
         MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki), subtrees2);
-    ASSERT_EQ(mtc_anchor_wrong_subtree_hash_->spec_version(),
-              MTCAnchor::kPlants04);
+    ASSERT_TRUE(mtc_anchor_wrong_subtree_hash_);
 
-    mtc_anchor_no_subtrees_ = std::make_shared<MTCAnchor>(
-        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki),
-        std::vector<LogTrustedSubtrees>());
-    ASSERT_EQ(mtc_anchor_no_subtrees_->spec_version(), MTCAnchor::kPlants04);
+    mtc_anchor_no_subtrees_ =
+        CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
+                        UpRef(spki), std::vector<LogTrustedSubtrees>());
+    ASSERT_TRUE(mtc_anchor_no_subtrees_);
 
-    mtc_anchor_no_subtrees_wrong_key_ = std::make_shared<MTCAnchor>(
-        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki2),
-        std::vector<LogTrustedSubtrees>());
-    ASSERT_EQ(mtc_anchor_no_subtrees_wrong_key_->spec_version(),
-              MTCAnchor::kPlants04);
+    mtc_anchor_no_subtrees_wrong_key_ =
+        CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
+                        UpRef(spki2), std::vector<LogTrustedSubtrees>());
+    ASSERT_TRUE(mtc_anchor_no_subtrees_wrong_key_);
   }
 
   CertPathBuilder::Result RunPathBuilder(
@@ -2610,19 +2629,18 @@ class PathBuilderMTCPlants04Test : public PathBuilderSimpleChainTest {
     return path_builder.Run();
   }
 
-  std::shared_ptr<MTCAnchor> mtc_anchor_;
-  std::shared_ptr<MTCAnchor> mtc_anchor_wrong_key_;
-  std::shared_ptr<MTCAnchor> mtc_anchor_wrong_subtree_hash_;
-  std::shared_ptr<MTCAnchor> mtc_anchor_no_subtrees_;
-  std::shared_ptr<MTCAnchor> mtc_anchor_no_subtrees_wrong_key_;
+  std::shared_ptr<const MTCAnchor> mtc_anchor_;
+  std::shared_ptr<const MTCAnchor> mtc_anchor_wrong_key_;
+  std::shared_ptr<const MTCAnchor> mtc_anchor_wrong_subtree_hash_;
+  std::shared_ptr<const MTCAnchor> mtc_anchor_no_subtrees_;
+  std::shared_ptr<const MTCAnchor> mtc_anchor_no_subtrees_wrong_key_;
 };
 
-TEST_F(PathBuilderMTCPlants04Test, Verification) {
+TEST_F(PathBuilderMTCTest, Verification) {
   std::shared_ptr<const ParsedCertificate> signatureless_leaf;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-leaf.pem", &signatureless_leaf));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf.pem", &signatureless_leaf));
   std::shared_ptr<const ParsedCertificate> standalone_leaf;
-  ASSERT_TRUE(
-      ReadTestCert("mtc_plants04/mtc-leaf-standalone.pem", &standalone_leaf));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone.pem", &standalone_leaf));
 
   TrustStoreInMemory trust_store_with_subtrees;
   ASSERT_TRUE(trust_store_with_subtrees.AddMTCTrustAnchor(mtc_anchor_));
@@ -2716,8 +2734,8 @@ TEST_F(PathBuilderMTCPlants04Test, Verification) {
   // Cert with multiple cosigners (including valid CA cosigner) should validate
   // successfully, ignoring the unknown cosigners.
   std::shared_ptr<const ParsedCertificate> standalone_leaf_3_cosigners;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-leaf-standalone-3cosigners.pem",
-                           &standalone_leaf_3_cosigners));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-3cosigners.pem",
+                              &standalone_leaf_3_cosigners));
   result = RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
                           nullptr, &no_cosigners_delegate);
   EXPECT_TRUE(result.HasValidPath());
@@ -2733,8 +2751,8 @@ TEST_F(PathBuilderMTCPlants04Test, Verification) {
 
   // Cert with a cosigner but no CA cosigner should fail:
   std::shared_ptr<const ParsedCertificate> standalone_leaf_no_ca_signer;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-leaf-standalone-no_ca_signer.pem",
-                           &standalone_leaf_no_ca_signer));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-no_ca_signer.pem",
+                              &standalone_leaf_no_ca_signer));
   result =
       RunPathBuilder(standalone_leaf_no_ca_signer, &trust_store_no_subtrees,
                      nullptr, &no_cosigners_delegate);
@@ -2745,9 +2763,8 @@ TEST_F(PathBuilderMTCPlants04Test, Verification) {
 
   // Cert with a duplicate CA cosigner should fail:
   std::shared_ptr<const ParsedCertificate> standalone_leaf_duplicate_ca_signer;
-  ASSERT_TRUE(
-      ReadTestCert("mtc_plants04/mtc-leaf-standalone-duplicate_ca_signer.pem",
-                   &standalone_leaf_duplicate_ca_signer));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-duplicate_ca_signer.pem",
+                              &standalone_leaf_duplicate_ca_signer));
   result =
       RunPathBuilder(standalone_leaf_duplicate_ca_signer,
                      &trust_store_no_subtrees, nullptr, &no_cosigners_delegate);
@@ -2758,9 +2775,8 @@ TEST_F(PathBuilderMTCPlants04Test, Verification) {
 
   // Cert with a cosigners in non-sorted order should fail:
   std::shared_ptr<const ParsedCertificate> standalone_leaf_cosigner_wrong_order;
-  ASSERT_TRUE(
-      ReadTestCert("mtc_plants04/mtc-leaf-standalone-cosigner_wrong_order.pem",
-                   &standalone_leaf_cosigner_wrong_order));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-cosigner_wrong_order.pem",
+                              &standalone_leaf_cosigner_wrong_order));
   result =
       RunPathBuilder(standalone_leaf_cosigner_wrong_order,
                      &trust_store_no_subtrees, nullptr, &no_cosigners_delegate);
@@ -2770,7 +2786,7 @@ TEST_F(PathBuilderMTCPlants04Test, Verification) {
       cert_errors::kVerifySignedDataFailed));
 }
 
-TEST_F(PathBuilderMTCPlants04Test, CosignatureVerification) {
+TEST_F(PathBuilderMTCTest, CosignatureVerification) {
   static constexpr uint8_t kCosignerId1[] = {0x81, 0xfd, 0x59, 0x00};
   static constexpr uint8_t kCosignerPrivateKeySeed1[] = {
       0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
@@ -2795,8 +2811,8 @@ TEST_F(PathBuilderMTCPlants04Test, CosignatureVerification) {
       mtc_anchor_no_subtrees_wrong_key_));
 
   std::shared_ptr<const ParsedCertificate> standalone_leaf_3_cosigners;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-leaf-standalone-3cosigners.pem",
-                           &standalone_leaf_3_cosigners));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-3cosigners.pem",
+                              &standalone_leaf_3_cosigners));
   CertPathBuilder::Result result;
 
   {
@@ -2861,10 +2877,9 @@ TEST_F(PathBuilderMTCPlants04Test, CosignatureVerification) {
 
     // If the CA key is correct but the cosigners fail to validate, it should
     // be called with empty valid cosigners list:
-    EXPECT_CALL(
-        wrong_cosigner_keys_delegate,
-        IsCosignatureVerificationResultAcceptable(
-            mtc_anchor_no_subtrees_.get(), ElementsAre()))
+    EXPECT_CALL(wrong_cosigner_keys_delegate,
+                IsCosignatureVerificationResultAcceptable(
+                    mtc_anchor_no_subtrees_.get(), ElementsAre()))
         .WillOnce(Return(true));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2889,8 +2904,7 @@ TEST_F(PathBuilderMTCPlants04Test, CosignatureVerification) {
     // list:
     EXPECT_CALL(wrong_ca1_cosigner_key_delegate,
                 IsCosignatureVerificationResultAcceptable(
-                    mtc_anchor_no_subtrees_.get(),
-                    ElementsAre(cosigner_id_2)))
+                    mtc_anchor_no_subtrees_.get(), ElementsAre(cosigner_id_2)))
         .WillOnce(Return(true));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2927,10 +2941,10 @@ TEST_F(PathBuilderMTCPlants04Test, CosignatureVerification) {
   }
 }
 
-TEST_F(PathBuilderMTCPlants04Test, CheckPathAfterVerification) {
+TEST_F(PathBuilderMTCTest, CheckPathAfterVerification) {
   // Set up MTC leaf and its trust anchor.
   std::shared_ptr<const ParsedCertificate> mtc_leaf;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-leaf.pem", &mtc_leaf));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf.pem", &mtc_leaf));
   TrustStoreInMemory in_memory;
   ASSERT_TRUE(in_memory.AddMTCTrustAnchor(mtc_anchor_));
 
@@ -2961,11 +2975,11 @@ TEST_F(PathBuilderMTCPlants04Test, CheckPathAfterVerification) {
       << error.DiagnosticString();
 }
 
-TEST_F(PathBuilderMTCPlants04Test, PathLength) {
+TEST_F(PathBuilderMTCTest, PathLength) {
   std::shared_ptr<const ParsedCertificate> leaf;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/leaf.pem", &leaf));
+  ASSERT_TRUE(ReadMTCTestCert("leaf.pem", &leaf));
   std::shared_ptr<const ParsedCertificate> ica;
-  ASSERT_TRUE(ReadTestCert("mtc_plants04/mtc-ica.pem", &ica));
+  ASSERT_TRUE(ReadMTCTestCert("mtc-ica.pem", &ica));
 
   // Test that verifying leaf succeeds using ica as the trusted root.
   {

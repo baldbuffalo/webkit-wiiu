@@ -37,6 +37,7 @@
 #include "ProcessCapabilities.h"
 #include "RenderingMode.h"
 #include <wtf/NumberOfCores.h>
+#include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
@@ -60,7 +61,7 @@ static bool canPerformAcceleratedRendering()
     return ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext();
 }
 
-unsigned CoordinatedTileManager::numberOfCPUPaintingThreads()
+unsigned CoordinatedTileManager::numberOfPaintingThreads()
 {
     static std::once_flag onceFlag;
     static unsigned numberOfThreads = 0;
@@ -68,7 +69,11 @@ unsigned CoordinatedTileManager::numberOfCPUPaintingThreads()
     std::call_once(onceFlag, [] {
         numberOfThreads = std::max(1, std::min(8, WTF::numberOfProcessorCores() / 2)); // By default, use half the CPU cores, capped at 8.
 
-        if (const char* envString = getenv("WEBKIT_SKIA_CPU_PAINTING_THREADS")) {
+        const char* envString = getenv("WEBKIT_SKIA_TILE_PAINTING_THREADS");
+        if (!envString)
+            envString = getenv("WEBKIT_SKIA_CPU_PAINTING_THREADS");
+
+        if (envString) {
             auto newValue = parseInteger<unsigned>(StringView::fromLatin1(envString));
             if (newValue && *newValue >= 1 && *newValue <= 8)
                 numberOfThreads = *newValue;
@@ -80,37 +85,9 @@ unsigned CoordinatedTileManager::numberOfCPUPaintingThreads()
     return numberOfThreads;
 }
 
-#if USE(TEXTURE_MAPPER)
-unsigned CoordinatedTileManager::numberOfGPUPaintingThreads()
-{
-    static std::once_flag onceFlag;
-    static unsigned numberOfThreads = 0;
-
-    std::call_once(onceFlag, [] {
-        // By default, use 2 GPU worker threads if there are four or more CPU cores, otherwise use 1 thread only.
-        numberOfThreads = WTF::numberOfProcessorCores() >= 4 ? 2 : 1;
-
-        if (const char* envString = getenv("WEBKIT_SKIA_GPU_PAINTING_THREADS")) {
-            auto newValue = parseInteger<unsigned>(StringView::fromLatin1(envString));
-            if (newValue && *newValue >= 1 && *newValue <= 4)
-                numberOfThreads = *newValue;
-            else
-                WTFLogAlways("The number of Skia/GPU painting threads is not between 1 and 4. Using the default value %u\n", numberOfThreads);
-        }
-    });
-
-    return numberOfThreads;
-}
-#endif
-
 static Ref<WorkerPool> createWorkerPool()
 {
-#if USE(TEXTURE_MAPPER)
-    if (canPerformAcceleratedRendering())
-        return WorkerPool::create("SkiaGPUWorker"_s, CoordinatedTileManager::numberOfGPUPaintingThreads());
-#endif
-
-    return WorkerPool::create("SkiaCPUWorker"_s, CoordinatedTileManager::numberOfCPUPaintingThreads());
+    return WorkerPool::create("SkiaWorker"_s, CoordinatedTileManager::numberOfPaintingThreads());
 }
 
 std::unique_ptr<CoordinatedTileManager> CoordinatedTileManager::create(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
@@ -124,6 +101,19 @@ CoordinatedTileManager::CoordinatedTileManager(sk_sp<GrContextThreadSafeProxy>&&
 {
 }
 
+CoordinatedTileManager::~CoordinatedTileManager()
+{
+    auto tasks = [&] {
+        Locker locker { m_paintingTaskQueueLock };
+        return std::exchange(m_paintingTaskQueue, { });
+    }();
+
+    for (auto& task : tasks) {
+        if (auto tileRenderingUpdateID = task.buffer->cancelPainting())
+            task.layer->didPaintTile(*tileRenderingUpdateID);
+    }
+}
+
 const sk_sp<GrContextThreadSafeProxy>& CoordinatedTileManager::threadSafeGrContext() const
 {
     return m_paintingEngine->threadSafeGrContext();
@@ -134,31 +124,91 @@ Ref<SkiaRecordingResult> CoordinatedTileManager::record(const GraphicsLayerCoord
     return m_paintingEngine->record(layer, recordRect, canPerformAcceleratedRendering() ? RenderingMode::Accelerated : RenderingMode::Unaccelerated, contentsOpaque, contentsScale, dirtyTilesCount);
 }
 
-Ref<CoordinatedTileBuffer> CoordinatedTileManager::scheduleReplay(const GraphicsLayerCoordinated& layer, const Ref<SkiaRecordingResult>& recording, const IntRect& tileRect, const IntRect& dirtyRect)
+Ref<CoordinatedTileBuffer> CoordinatedTileManager::scheduleReplay(const GraphicsLayerCoordinated& layer, const Ref<SkiaRecordingResult>& recording, const IntRect& tileRect, const IntRect& dirtyRect, unsigned distance, bool isInScrollDirection)
 {
+    std::optional<uint64_t> tileRenderingUpdateID;
+    if (!distance)
+        tileRenderingUpdateID = m_currentRenderingUpdate;
+
     Ref buffer = [&] -> Ref<CoordinatedTileBuffer> {
         auto flags = recording->contentsOpaque() ? CoordinatedTileBuffer::NoFlags : CoordinatedTileBuffer::SupportsAlpha;
+        auto inScrollDirection = isInScrollDirection ? CoordinatedTileBuffer::IsInScrollDirection::Yes : CoordinatedTileBuffer::IsInScrollDirection::No;
         if (recording->renderingMode() == RenderingMode::Unaccelerated)
-            return CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), flags);
+            return CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), flags, distance, inScrollDirection, tileRenderingUpdateID);
 
-#if USE(TEXTURE_MAPPER)
-        return CoordinatedAcceleratedTileBuffer::create(dirtyRect.size(), flags);
-#else
-        return CoordinatedAcceleratedTileBuffer::create(threadSafeGrContext(), tileRect.size(), flags);
-#endif
+        return CoordinatedAcceleratedTileBuffer::create(threadSafeGrContext(), tileRect.size(), flags, distance, inScrollDirection, tileRenderingUpdateID);
     }();
 
     Ref platformLayer = layer.coordinatedPlatformLayer();
-    platformLayer->willPaintTile();
+    if (!distance)
+        platformLayer->willPaintTile(*tileRenderingUpdateID);
 
-    m_paintingWorkerPool->postTask([this, layer = WTF::move(platformLayer), buffer = Ref { buffer }, recording = Ref { recording }, tileRect, dirtyRect] {
-        if (buffer->beginPainting()) {
-            m_paintingEngine->replay(buffer, recording, tileRect, dirtyRect);
-            buffer->completePainting();
+    WTFBeginSignpost(this, QueueTilePaintingTask);
+    {
+        Locker locker { m_paintingTaskQueueLock };
+        PaintingTaskPriority priority = { tileRenderingUpdateID, distance, isInScrollDirection, m_nextTaskSequence++ };
+        size_t position = std::upper_bound(m_paintingTaskQueue.begin(), m_paintingTaskQueue.end(), priority, [](auto& priority, auto& task) {
+            return priority < task.priority;
+        }) - m_paintingTaskQueue.begin();
+        m_paintingTaskQueue.insert(position, { WTF::move(priority), WTF::move(platformLayer), buffer.copyRef(), recording.copyRef(), tileRect, dirtyRect });
+    }
+    WTFEndSignpost(this, QueueTilePaintingTask);
+
+    m_paintingWorkerPool->postTask([this] {
+        auto task = [&] -> std::optional<PaintingTask> {
+            Locker locker { m_paintingTaskQueueLock };
+            if (m_paintingTaskQueue.isEmpty())
+                return std::nullopt;
+            return m_paintingTaskQueue.takeLast();
+        }();
+
+        if (!task)
+            return;
+
+        switch (task->buffer->beginPainting()) {
+        case CoordinatedTileBuffer::BeginPaintingResult::Cancelled:
+            return;
+        case CoordinatedTileBuffer::BeginPaintingResult::Failed:
+            break;
+        case CoordinatedTileBuffer::BeginPaintingResult::Started:
+            m_paintingEngine->replay(task->buffer, task->recording, task->tileRect, task->dirtyRect);
+            break;
         }
-        layer->didPaintTile();
+
+        if (auto tileRenderingUpdateID = task->buffer->completePainting())
+            task->layer->didPaintTile(*tileRenderingUpdateID);
+        else
+            task->layer->didPaintPreRenderedTile();
     });
     return buffer;
+}
+
+void CoordinatedTileManager::didFinishRenderingUpdate()
+{
+    if (!m_paintingTaskQueueNeedsUpdate)
+        return;
+
+    m_paintingTaskQueueNeedsUpdate = false;
+
+    WTFBeginSignpost(this, TilePaintingTaskQueueSort);
+
+    Locker locker { m_paintingTaskQueueLock };
+    m_paintingTaskQueue.removeAllMatching([](auto& task) {
+        if (task.buffer->paintingState() == CoordinatedTileBuffer::PaintingState::Cancelled)
+            return true;
+
+        auto bufferPriority = task.buffer->priority();
+        task.priority.renderingUpdateID = bufferPriority.renderingUpdateID;
+        task.priority.distance = bufferPriority.distance;
+        task.priority.isInScrollDirection = bufferPriority.isInScrollDirection == CoordinatedTileBuffer::IsInScrollDirection::Yes;
+        return false;
+    });
+
+    std::sort(m_paintingTaskQueue.begin(), m_paintingTaskQueue.end(), [](auto& a, auto& b) {
+        return a.priority < b.priority;
+    });
+
+    WTFEndSignpost(this, TilePaintingTaskQueueSort);
 }
 
 #elif USE(CAIRO)
@@ -178,14 +228,14 @@ Ref<CoordinatedTileBuffer> CoordinatedTileManager::schedulePaint(GraphicsLayerCo
     FloatRect scaledDirtyRect(dirtyRect);
     scaledDirtyRect.scale(1 / contentsScale);
 
-    auto buffer = CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), contentsOpaque ? CoordinatedTileBuffer::NoFlags : CoordinatedTileBuffer::SupportsAlpha);
+    auto buffer = CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), contentsOpaque ? CoordinatedTileBuffer::NoFlags : CoordinatedTileBuffer::SupportsAlpha, 0, CoordinatedTileBuffer::IsInScrollDirection::No, std::nullopt);
     m_paintingEngine->paint(layer, buffer.get(), dirtyRect, enclosingIntRect(scaledDirtyRect), IntRect { { }, dirtyRect.size() }, contentsScale);
     return buffer;
 }
 
-#endif
-
 CoordinatedTileManager::~CoordinatedTileManager() = default;
+
+#endif
 
 } // namespace WebCore
 

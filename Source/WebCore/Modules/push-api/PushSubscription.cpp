@@ -26,7 +26,6 @@
 #include "config.h"
 #include "PushSubscription.h"
 
-#include "EventLoop.h"
 #include "Exception.h"
 #include "JSDOMConvertBoolean.h"
 #include "JSDOMPromiseDeferred.h"
@@ -34,7 +33,9 @@
 #include "PushSubscriptionOwner.h"
 #include "ScriptExecutionContext.h"
 #include "ServiceWorkerContainer.h"
+#include "TaskSource.h"
 #include <JavaScriptCore/ArrayBuffer.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/Base64.h>
 
@@ -96,7 +97,7 @@ ExceptionOr<RefPtr<JSC::ArrayBuffer>> PushSubscription::getKey(PushEncryptionKey
         }
     }();
 
-    auto buffer = ArrayBuffer::tryCreate(source);
+    auto buffer = ArrayBuffer::tryCreate(borrow(source)->span());
     if (!buffer)
         return Exception { ExceptionCode::OutOfMemoryError };
     return buffer;
@@ -104,7 +105,7 @@ ExceptionOr<RefPtr<JSC::ArrayBuffer>> PushSubscription::getKey(PushEncryptionKey
 
 void PushSubscription::unsubscribe(ScriptExecutionContext& scriptExecutionContext, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
-    protect(scriptExecutionContext.eventLoop())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, pushSubscriptionIdentifier = m_data.identifier, promise = WTF::move(promise)]() mutable {
+    scriptExecutionContext.queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, pushSubscriptionIdentifier = m_data.identifier, promise = WTF::move(promise)] mutable {
         if (!m_pushSubscriptionOwner) {
             promise.resolve(false);
             return;
@@ -120,8 +121,8 @@ PushSubscriptionJSON PushSubscription::toJSON() const
         endpoint(),
         expirationTime(),
         Vector<KeyValuePair<String, String>> {
-            { "p256dh"_s, base64URLEncodeToString(clientECDHPublicKey()) },
-            { "auth"_s, base64URLEncodeToString(sharedAuthenticationSecret()) }
+            { "p256dh"_s, base64URLEncodeToString(borrow(clientECDHPublicKey())->span()) },
+            { "auth"_s, base64URLEncodeToString(borrow(sharedAuthenticationSecret())->span()) }
         }
     };
 }

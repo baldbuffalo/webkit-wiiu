@@ -75,11 +75,14 @@ private:
 
 private:
     InlineContentCache& m_inlineContentCache;
-    const ElementBox& m_root;
-    const SecurityOrigin& m_securityOrigin;
+    const CheckedRef<const ElementBox> m_root;
+    const Ref<const SecurityOrigin> m_securityOrigin;
 
     size_t m_inlineBoxCount { 0 };
+    // Text before the damaged box, which partial rebuild measures the item rate of the cached items over.
+    size_t m_textLengthBeforeDamagedBox { 0 };
     bool m_hasTextAndLineBreakOnlyContent { true }; // Note that this is true for cases like <span>text content</span>
+    bool m_hasTextWithStyleOfItsOwn { false };
     bool m_contentRequiresVisualReordering { false };
     bool m_hasTextAutospace { !root().style().textAutospace().isNoAutospace() };
     bool m_hasWhiteSpaceTrim { !root().style().whiteSpaceTrim().isNone() };

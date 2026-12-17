@@ -94,7 +94,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteMediaSessionManagerAudioHardwareListener);
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteMediaSessionManagerProxy);
 
-static WeakPtr<RemoteMediaSessionManagerProxy>& LEGACY_NODELETE singletonWeakPtr()
+NODELETE static WeakPtr<RemoteMediaSessionManagerProxy>& singletonWeakPtr()
 {
     static NeverDestroyed<WeakPtr<RemoteMediaSessionManagerProxy>> singleton;
     return singleton;
@@ -139,12 +139,13 @@ void RemoteMediaSessionManagerProxy::addMediaSession(IPC::Connection& connection
 {
     Ref process = WebProcessProxy::fromConnection(connection);
 
-    auto addResult = m_sessionProxies.ensure({ state.sessionIdentifier, process->coreProcessIdentifier() }, [&] {
+    bool isNewEntry = false;
+    Ref session = m_sessionProxies.ensure({ state.sessionIdentifier, process->coreProcessIdentifier() }, [&] {
+        isNewEntry = true;
         return RemoteMediaSessionProxy::create(state, process);
-    });
+    }).iterator->value.get();
 
-    Ref session = addResult.iterator->value.get();
-    if (!addResult.isNewEntry)
+    if (!isNewEntry)
         session->updateState(state);
 
     REMOTE_MEDIA_SESSION_MANAGER_BASE_CLASS::addSession(session);
@@ -164,7 +165,7 @@ void RemoteMediaSessionManagerProxy::webProcessWillShutDown(WebCore::ProcessIden
 {
     const Vector staleKeys = [&] {
         Vector<WebCore::QualifiedMediaSessionIdentifier> staleKeys;
-        for (auto& key : m_sessionProxies.keys()) {
+        for (auto& key : borrow(m_sessionProxies).keys()) {
             if (key.processIdentifier() == processIdentifier)
                 staleKeys.append(key);
         }
@@ -280,6 +281,12 @@ void RemoteMediaSessionManagerProxy::mediaSessionWillBeginPlayback(IPC::Connecti
     // process's sessions: making this one current, and the concurrent playback restriction.
     if (RefPtr session = findAndUpdateSession(connection, state))
         REMOTE_MEDIA_SESSION_MANAGER_BASE_CLASS::sessionWillBeginPlayback(*session);
+}
+
+void RemoteMediaSessionManagerProxy::enforceConcurrentPlaybackRestriction(IPC::Connection& connection, RemoteMediaSessionState&& state)
+{
+    if (RefPtr session = findAndUpdateSession(connection, state))
+        REMOTE_MEDIA_SESSION_MANAGER_BASE_CLASS::enforceConcurrentPlaybackRestriction(*session);
 }
 
 void RemoteMediaSessionManagerProxy::addMediaSessionRestriction(WebCore::PlatformMediaSessionMediaType type, WebCore::MediaSessionRestrictions restrictions)

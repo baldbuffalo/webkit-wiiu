@@ -34,9 +34,16 @@
 #include "WorkerRunLoop.h"
 #include "WorkerThread.h"
 #include <JavaScriptCore/InspectorAgentBase.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WeakHashSet.h>
+
+#if ENABLE(WEBDRIVER_BIDI)
+#include "AutomationInstrumentation.h"
+#include "FrameDestructionObserverInlines.h"
+#include "LocalFrameInlines.h"
+#endif
 
 namespace WebCore {
 
@@ -45,13 +52,13 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WorkerInspectorProxy);
 using namespace Inspector;
 
 static Lock proxiesPerWorkerGlobalScopeLock;
-static HashMap<ScriptExecutionContextIdentifier, WeakHashSet<WorkerInspectorProxy>>& LEGACY_NODELETE proxiesPerWorkerGlobalScope() WTF_REQUIRES_LOCK(proxiesPerWorkerGlobalScopeLock)
+NODELETE static HashMap<ScriptExecutionContextIdentifier, WeakHashSet<WorkerInspectorProxy>>& proxiesPerWorkerGlobalScope() WTF_REQUIRES_LOCK(proxiesPerWorkerGlobalScopeLock)
 {
     static NeverDestroyed<HashMap<ScriptExecutionContextIdentifier, WeakHashSet<WorkerInspectorProxy>>> proxies;
     return proxies;
 }
 
-static HashMap<PageIdentifier, WeakHashSet<WorkerInspectorProxy>>& LEGACY_NODELETE proxiesPerPage()
+NODELETE static HashMap<PageIdentifier, WeakHashSet<WorkerInspectorProxy>>& proxiesPerPage()
 {
     static MainThreadNeverDestroyed<HashMap<PageIdentifier, WeakHashSet<WorkerInspectorProxy>>> proxies;
     return proxies;
@@ -86,7 +93,7 @@ void WorkerInspectorProxy::removeFromProxyMap()
             auto& proxiesForContext = iterator->value;
             ASSERT(proxiesForContext.contains(*this));
             proxiesForContext.remove(*this);
-            if (proxiesForContext.isEmptyIgnoringNullReferences())
+            if (proxiesForContext.computeIsEmpty())
                 proxiesPerPage().remove(iterator);
         }, [&](ScriptExecutionContextIdentifier globalScopeIdentifier) {
             Locker lock { proxiesPerWorkerGlobalScopeLock };
@@ -95,7 +102,7 @@ void WorkerInspectorProxy::removeFromProxyMap()
             auto& proxiesForContext = iterator->value;
             ASSERT(proxiesForContext.contains(*this));
             proxiesForContext.remove(*this);
-            if (proxiesForContext.isEmptyIgnoringNullReferences())
+            if (proxiesForContext.computeIsEmpty())
                 proxiesPerWorkerGlobalScope().remove(iterator);
         }
     );
@@ -103,8 +110,9 @@ void WorkerInspectorProxy::removeFromProxyMap()
 
 Vector<Ref<WorkerInspectorProxy>> WorkerInspectorProxy::proxiesForPage(PageIdentifier identifier)
 {
-    auto iterator = proxiesPerPage().find(identifier);
-    if (iterator == proxiesPerPage().end())
+    Borrow proxies { proxiesPerPage() };
+    auto iterator = proxies->find(identifier);
+    if (iterator == proxies->end())
         return { };
 
     return copyToVectorOf<Ref<WorkerInspectorProxy>>(iterator->value);
@@ -113,8 +121,9 @@ Vector<Ref<WorkerInspectorProxy>> WorkerInspectorProxy::proxiesForPage(PageIdent
 Vector<Ref<WorkerInspectorProxy>> WorkerInspectorProxy::proxiesForWorkerGlobalScope(ScriptExecutionContextIdentifier identifier)
 {
     Locker lock { proxiesPerWorkerGlobalScopeLock };
-    auto iterator = proxiesPerWorkerGlobalScope().find(identifier);
-    if (iterator == proxiesPerWorkerGlobalScope().end())
+    Borrow proxies { proxiesPerWorkerGlobalScope() };
+    auto iterator = proxies->find(identifier);
+    if (iterator == proxies->end())
         return { };
     return copyToVectorOf<Ref<WorkerInspectorProxy>>(iterator->value);
 }
@@ -146,6 +155,27 @@ auto WorkerInspectorProxy::pageOrWorkerGlobalScopeIdentifier(ScriptExecutionCont
     return context.identifier();
 }
 
+#if ENABLE(WEBDRIVER_BIDI)
+auto WorkerInspectorProxy::automationOwner() const -> std::optional<AutomationOwner>
+{
+    // FIXME: Support dedicated workers owned by iframes once those owner realms
+    // are registered with the BiDi script agent.
+    // https://bugs.webkit.org/show_bug.cgi?id=304305
+    // Dedicated workers owned by other workers also remain unsupported.
+    RefPtr context = scriptExecutionContext();
+    RefPtr document = dynamicDowncast<Document>(context);
+    if (!document)
+        return std::nullopt;
+
+    RefPtr frame = document->frame();
+    RefPtr page = document->page();
+    if (!frame || frame->document() != document.get() || !frame->isMainFrame() || !page || !page->isControlledByAutomation())
+        return std::nullopt;
+
+    return AutomationOwner { frame->frameID(), document->identifier() };
+}
+#endif
+
 void WorkerInspectorProxy::workerStarted(ScriptExecutionContext& scriptExecutionContext, WorkerThread* thread, const URL& url, const String& name)
 {
     ASSERT(!m_workerThread);
@@ -155,16 +185,59 @@ void WorkerInspectorProxy::workerStarted(ScriptExecutionContext& scriptExecution
     m_workerThread = thread;
     m_url = url;
     m_name = name;
+#if ENABLE(WEBDRIVER_BIDI)
+    m_isExecutionReady = false;
+    m_wasTerminatedBeforeExecutionReady = false;
+    m_automationOwner = automationOwner();
+#endif
     addToProxyMap();
 
     InspectorInstrumentation::workerStarted(*this);
 }
+
+#if ENABLE(WEBDRIVER_BIDI)
+void WorkerInspectorProxy::workerBecameExecutionReady(const SecurityOriginData& origin)
+{
+    ASSERT(!m_scriptExecutionContext || m_scriptExecutionContext->isContextThread());
+    ASSERT(m_workerThread || m_wasTerminatedBeforeExecutionReady);
+    if (m_isExecutionReady)
+        return;
+
+    m_isExecutionReady = true;
+
+    if (!m_wasTerminatedBeforeExecutionReady && automationOwner() != m_automationOwner)
+        m_automationOwner = std::nullopt;
+
+    if (m_automationOwner) {
+        AutomationInstrumentation::scriptDedicatedWorkerRealmCreated(m_identifier, m_automationOwner->frameIdentifier, m_automationOwner->documentIdentifier, origin);
+        if (m_wasTerminatedBeforeExecutionReady)
+            AutomationInstrumentation::scriptDedicatedWorkerRealmDestroyed(m_identifier, m_automationOwner->frameIdentifier, m_automationOwner->documentIdentifier);
+    }
+
+    if (m_wasTerminatedBeforeExecutionReady) {
+        m_isExecutionReady = false;
+        m_wasTerminatedBeforeExecutionReady = false;
+        m_automationOwner = std::nullopt;
+    }
+}
+#endif
 
 void WorkerInspectorProxy::workerTerminated()
 {
     if (!m_workerThread)
         return;
 
+#if ENABLE(WEBDRIVER_BIDI)
+    if (m_isExecutionReady) {
+        if (m_automationOwner)
+            AutomationInstrumentation::scriptDedicatedWorkerRealmDestroyed(m_identifier, m_automationOwner->frameIdentifier, m_automationOwner->documentIdentifier);
+    } else
+        m_wasTerminatedBeforeExecutionReady = true;
+
+    m_isExecutionReady = false;
+    if (!m_wasTerminatedBeforeExecutionReady)
+        m_automationOwner = std::nullopt;
+#endif
     InspectorInstrumentation::workerTerminated(*this);
     removeFromProxyMap();
 

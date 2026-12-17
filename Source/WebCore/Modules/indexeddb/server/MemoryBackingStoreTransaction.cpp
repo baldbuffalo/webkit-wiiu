@@ -32,13 +32,13 @@
 #include "Logging.h"
 #include "MemoryIDBBackingStore.h"
 #include "MemoryObjectStore.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WeakPtr.h>
 
-namespace WebCore {
-namespace IDBServer {
+namespace WebCore::IDBServer {
 
 Ref<MemoryBackingStoreTransaction> MemoryBackingStoreTransaction::create(MemoryIDBBackingStore& backingStore, const IDBTransactionInfo& info)
 {
@@ -103,8 +103,9 @@ void MemoryBackingStoreTransaction::addExistingIndex(MemoryIndex& index)
     m_indexes.add(index);
 }
 
-void MemoryBackingStoreTransaction::indexDeleted(Ref<MemoryIndex>&& index)
+void MemoryBackingStoreTransaction::indexDeleted(Ref<MemoryIndex>&& indexMoveIn)
 {
+    Ref index = WTF::move(indexMoveIn);
     m_indexes.remove(&index.get());
     m_deletedIndexes.add(WTF::move(index));
 }
@@ -121,8 +122,9 @@ void MemoryBackingStoreTransaction::addExistingObjectStore(MemoryObjectStore& ob
     objectStore.writeTransactionStarted(*this);
 }
 
-void MemoryBackingStoreTransaction::objectStoreDeleted(Ref<MemoryObjectStore>&& objectStore)
+void MemoryBackingStoreTransaction::objectStoreDeleted(Ref<MemoryObjectStore>&& objectStoreMoveIn)
 {
+    Ref objectStore = WTF::move(objectStoreMoveIn);
     ASSERT(m_objectStores.contains(&objectStore.get()));
     m_objectStores.remove(&objectStore.get());
     if (m_originalObjectStoreNames.contains(objectStore.get()))
@@ -170,7 +172,7 @@ void MemoryBackingStoreTransaction::abort()
     SetForScope change(m_isAborting, true);
 
     // Restore renamed indexes.
-    for (const auto& iterator : m_originalIndexNames) {
+    for (const auto& iterator : borrow(m_originalIndexNames)) {
         Ref index = iterator.key;
         auto originalName = iterator.value;
         auto identifier = index->info().identifier();
@@ -212,7 +214,7 @@ void MemoryBackingStoreTransaction::abort()
     m_versionChangeAddedObjectStores.clear();
 
     // Restore deleted object stores.
-    for (auto& objectStore : m_deletedObjectStores.values()) {
+    for (auto& objectStore : borrow(m_deletedObjectStores).values()) {
         m_backingStore->restoreObjectStoreForVersionChangeAbort(objectStore.get());
         ASSERT(!m_objectStores.contains(objectStore.ptr()));
         m_objectStores.add(objectStore.get());
@@ -260,7 +262,7 @@ void MemoryBackingStoreTransaction::finish()
 
     for (auto& objectStore : m_objectStores)
         objectStore->transactionFinished(*this);
-    for (auto& objectStore : m_deletedObjectStores.values())
+    for (auto& objectStore : borrow(m_deletedObjectStores).values())
         objectStore->transactionFinished(*this);
 }
 
@@ -274,5 +276,4 @@ void MemoryBackingStoreTransaction::addCursor(MemoryCursor& cursor)
     m_cursors.add(cursor.info().identifier(), &cursor);
 }
 
-} // namespace IDBServer
-} // namespace WebCore
+} // namespace WebCore::IDBServer

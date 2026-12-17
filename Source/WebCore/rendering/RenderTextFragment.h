@@ -54,10 +54,7 @@ public:
     CheckedPtr<RenderBlock> blockForAccompanyingFirstLetter();
 
     void setContentString(const String& text);
-    StringImpl* contentString() const { return m_contentString.impl(); }
-
-    const String& altText() const LIFETIME_BOUND { return m_altText; }
-    void setAltText(const String& altText) { m_altText = altText; }
+    StringImpl* contentString() const LIFETIME_BOUND { return m_contentString.impl(); }
 
     // Which quote mark an open-quote/close-quote shows depends on the quotes before it in document order,
     // so RenderTreeUpdater::GeneratedContent fills in the content string once the tree is built.
@@ -76,14 +73,11 @@ private:
     void setTextWithOffset(const String&, unsigned offset) override;
     Node* nodeForHitTest() const override;
     char32_t previousCharacter() const override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
     void insertedIntoTree() override;
     void willBeRemovedFromTree() override;
 
     unsigned m_start;
     unsigned m_end;
-    // Alternative description that can be used for accessibility instead of the native text.
-    String m_altText;
     String m_contentString;
     SingleThreadWeakPtr<RenderBoxModelObject> m_firstLetter;
     std::optional<QuoteType> m_quoteType;

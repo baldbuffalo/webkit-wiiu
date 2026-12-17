@@ -27,6 +27,8 @@
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RetainPtr.h>
+#include <wtf/cf/VectorCF.h>
+#include <wtf/text/StringBuffer.h>
 
 namespace WTF {
 
@@ -35,7 +37,7 @@ namespace StringWrapperCFAllocator {
     DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(StringWrapperCFAllocator, WTF_INTERNAL);
     DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringWrapperCFAllocator);
 
-    static RefPtr<StringImpl>& LEGACY_NODELETE currentString()
+    NODELETE static RefPtr<StringImpl>& currentString()
     {
         static NeverDestroyed<RefPtr<StringImpl>> currentString;
         return currentString;
@@ -45,18 +47,18 @@ namespace StringWrapperCFAllocator {
         const RefPtr<StringImpl> m_stringImpl;
     };
 
-    static const void* LEGACY_NODELETE retain(const void* info)
+    NODELETE static const void* retain(const void* info)
     {
         return info;
     }
 
-    NO_RETURN_DUE_TO_ASSERT
-    static void LEGACY_NODELETE release(const void*)
+    NODELETE NO_RETURN_DUE_TO_ASSERT
+    static void release(const void*)
     {
         ASSERT_NOT_REACHED();
     }
 
-    static CFStringRef LEGACY_NODELETE copyDescription(const void*)
+    NODELETE static CFStringRef copyDescription(const void*)
     {
         return CFSTR("WTF::String-based allocator");
     }
@@ -91,7 +93,7 @@ namespace StringWrapperCFAllocator {
         }
     }
 
-    static CFIndex LEGACY_NODELETE preferredSize(CFIndex size, CFOptionFlags, void*)
+    NODELETE static CFIndex preferredSize(CFIndex size, CFOptionFlags, void*)
     {
         // FIXME: If FastMalloc provided a "good size" callback, we'd want to use it here.
         // Note that this optimization would help performance for strings created with the
@@ -141,6 +143,38 @@ RetainPtr<CFStringRef> StringImpl::createCFString()
     StringWrapperCFAllocator::currentString() = nullptr;
 
     return string;
+}
+
+RefPtr<StringImpl> StringImpl::create(CFStringRef str)
+{
+    if (!str)
+        return nullptr;
+
+    // We cannot use CFIndex here since CFStringGetLength can return values larger than
+    // CFIndex can hold.  (<rdar://problem/6806478>)
+    size_t size = CFStringGetLength(str);
+    if (!size)
+        return StringImpl::empty();
+
+    // Fast path: check if CF exposes its internal buffer directly.
+    if (auto span = CFStringGetLatin1CStringSpan(str); span.data())
+        return StringImpl::create(span);
+
+    if (auto span = CFStringGetCharactersSpan(str); span.data())
+        return StringImpl::create8BitIfPossible(span);
+
+    // Slow path: try converting to Latin1, then fall back to UTF-16.
+    {
+        StringBuffer<Latin1Character> buffer(size);
+        CFIndex usedBufLen;
+        CFIndex convertedSize = CFStringGetBytes(str, CFRangeMake(0, size), kCFStringEncodingISOLatin1, 0, false, byteCast<UInt8>(buffer.characters()), size, &usedBufLen);
+        if (static_cast<size_t>(convertedSize) == size && static_cast<size_t>(usedBufLen) == size)
+            return StringImpl::adopt(WTF::move(buffer));
+    }
+
+    StringBuffer<char16_t> ucharBuffer(size);
+    CFStringCopyCharactersSpan(str, ucharBuffer.span());
+    return StringImpl::adopt(WTF::move(ucharBuffer));
 }
 
 // On StringImpl creation we could check if the allocator is the StringWrapperCFAllocator.

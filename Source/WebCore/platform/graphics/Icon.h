@@ -77,12 +77,7 @@ public:
     WEBCORE_EXPORT static RefPtr<Icon> create(CocoaImage *);
     WEBCORE_EXPORT static RefPtr<Icon> create(PlatformImagePtr&&);
 
-    CocoaImage* image() const { return m_image.get(); };
-#endif
-
-#if PLATFORM(MAC)
-    static RefPtr<Icon> createIconForUTI(const String&);
-    static RefPtr<Icon> createIconForFileExtension(const String&);
+    CocoaImage* image() const LIFETIME_BOUND { return m_image.get(); };
 #endif
 
 private:

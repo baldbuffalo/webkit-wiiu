@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <WebCore/FloatSize.h>
 #include <WebCore/IntPoint.h>
 #include <WebCore/NativeImage.h>
 #include <wtf/Assertions.h>
@@ -129,11 +130,16 @@ class Cursor {
 public:
     using Type = PlatformCursorType;
 
+    // The largest size, in logical (UI) pixels, of a custom cursor. Keeps them from being used to cover UI elements in chrome.
+    static constexpr FloatSize maximumCustomCursorSize { 128, 128 };
+
+    NODELETE WEBCORE_EXPORT static bool isValidCustomCursorSize(const FloatSize&, const IntSize& imageSize);
+
     struct CustomCursorIPCData {
         Ref<ShareableBitmap> image;
         IntPoint hotSpot;
 #if ENABLE(MOUSE_CURSOR_SCALE)
-        float scaleFactor { 0 };
+        FloatSize size;
 #endif
     };
     using IPCData = Variant<Type /* Non custom type */, std::optional<CustomCursorIPCData>>;
@@ -141,16 +147,16 @@ public:
     Cursor() = default;
     WEBCORE_EXPORT static std::optional<Cursor> fromIPCData(IPCData&&);
 
-    WEBCORE_EXPORT static const Cursor& LEGACY_NODELETE fromType(Cursor::Type);
+    NODELETE WEBCORE_EXPORT static const Cursor& fromType(Cursor::Type);
 
     WEBCORE_EXPORT Cursor(RefPtr<NativeImage>&&, const IntPoint& hotSpot);
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
-    // Hot spot is in image pixels.
-    WEBCORE_EXPORT Cursor(RefPtr<NativeImage>&&, const IntPoint& hotSpot, float imageScaleFactor);
+    // The size is in logical (UI) pixels. The hot spot is in image pixels.
+    WEBCORE_EXPORT Cursor(RefPtr<NativeImage>&&, const FloatSize&, const IntPoint& hotSpot);
 #endif
 
-    explicit Cursor(Type);
+    NODELETE explicit Cursor(Type);
 
     WEBCORE_EXPORT IPCData ipcData() const;
 
@@ -159,8 +165,8 @@ public:
     const IntPoint& hotSpot() const LIFETIME_BOUND { return m_hotSpot; }
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
-    // Image scale in image pixels per logical (UI) pixel.
-    float imageScaleFactor() const { return m_imageScaleFactor; }
+    // Size in logical (UI) pixels.
+    const FloatSize& size() const LIFETIME_BOUND { return m_size; }
 #endif
 
     WEBCORE_EXPORT PlatformCursor platformCursor() const;
@@ -175,7 +181,7 @@ private:
     IntPoint m_hotSpot;
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
-    float m_imageScaleFactor { 1 };
+    FloatSize m_size;
 #endif
 
 #if !HAVE(NSCURSOR)
@@ -186,51 +192,51 @@ private:
 
 };
 
-IntPoint LEGACY_NODELETE determineHotSpot(const IntSize& imageSize, std::optional<IntPoint> specifiedHotSpot, std::optional<IntPoint> intrinsicHotSpot = std::nullopt);
+NODELETE IntPoint determineHotSpot(const IntSize& imageSize, std::optional<IntPoint> specifiedHotSpot, std::optional<IntPoint> intrinsicHotSpot = std::nullopt);
 
-WEBCORE_EXPORT const Cursor& LEGACY_NODELETE pointerCursor();
-const Cursor& LEGACY_NODELETE crossCursor();
-WEBCORE_EXPORT const Cursor& LEGACY_NODELETE handCursor();
-const Cursor& LEGACY_NODELETE moveCursor();
-WEBCORE_EXPORT const Cursor& LEGACY_NODELETE iBeamCursor();
-const Cursor& LEGACY_NODELETE waitCursor();
-const Cursor& LEGACY_NODELETE helpCursor();
-const Cursor& LEGACY_NODELETE eastResizeCursor();
-const Cursor& LEGACY_NODELETE northResizeCursor();
-const Cursor& LEGACY_NODELETE northEastResizeCursor();
-const Cursor& LEGACY_NODELETE northWestResizeCursor();
-const Cursor& LEGACY_NODELETE southResizeCursor();
-const Cursor& LEGACY_NODELETE southEastResizeCursor();
-const Cursor& LEGACY_NODELETE southWestResizeCursor();
-const Cursor& LEGACY_NODELETE westResizeCursor();
-const Cursor& LEGACY_NODELETE northSouthResizeCursor();
-const Cursor& LEGACY_NODELETE eastWestResizeCursor();
-const Cursor& LEGACY_NODELETE northEastSouthWestResizeCursor();
-const Cursor& LEGACY_NODELETE northWestSouthEastResizeCursor();
-const Cursor& LEGACY_NODELETE columnResizeCursor();
-const Cursor& LEGACY_NODELETE rowResizeCursor();
-const Cursor& LEGACY_NODELETE middlePanningCursor();
-const Cursor& LEGACY_NODELETE eastPanningCursor();
-const Cursor& LEGACY_NODELETE northPanningCursor();
-const Cursor& LEGACY_NODELETE northEastPanningCursor();
-const Cursor& LEGACY_NODELETE northWestPanningCursor();
-const Cursor& LEGACY_NODELETE southPanningCursor();
-const Cursor& LEGACY_NODELETE southEastPanningCursor();
-const Cursor& LEGACY_NODELETE southWestPanningCursor();
-const Cursor& LEGACY_NODELETE westPanningCursor();
-const Cursor& LEGACY_NODELETE verticalTextCursor();
-const Cursor& LEGACY_NODELETE cellCursor();
-const Cursor& LEGACY_NODELETE contextMenuCursor();
-const Cursor& LEGACY_NODELETE noDropCursor();
-const Cursor& LEGACY_NODELETE notAllowedCursor();
-const Cursor& LEGACY_NODELETE progressCursor();
-const Cursor& LEGACY_NODELETE aliasCursor();
-const Cursor& LEGACY_NODELETE zoomInCursor();
-const Cursor& LEGACY_NODELETE zoomOutCursor();
-const Cursor& LEGACY_NODELETE copyCursor();
-const Cursor& LEGACY_NODELETE noneCursor();
-const Cursor& LEGACY_NODELETE grabCursor();
-const Cursor& LEGACY_NODELETE grabbingCursor();
+NODELETE WEBCORE_EXPORT const Cursor& pointerCursor();
+NODELETE const Cursor& crossCursor();
+NODELETE WEBCORE_EXPORT const Cursor& handCursor();
+NODELETE const Cursor& moveCursor();
+NODELETE WEBCORE_EXPORT const Cursor& iBeamCursor();
+NODELETE const Cursor& waitCursor();
+NODELETE const Cursor& helpCursor();
+NODELETE const Cursor& eastResizeCursor();
+NODELETE const Cursor& northResizeCursor();
+NODELETE const Cursor& northEastResizeCursor();
+NODELETE const Cursor& northWestResizeCursor();
+NODELETE const Cursor& southResizeCursor();
+NODELETE const Cursor& southEastResizeCursor();
+NODELETE const Cursor& southWestResizeCursor();
+NODELETE const Cursor& westResizeCursor();
+NODELETE const Cursor& northSouthResizeCursor();
+NODELETE const Cursor& eastWestResizeCursor();
+NODELETE const Cursor& northEastSouthWestResizeCursor();
+NODELETE const Cursor& northWestSouthEastResizeCursor();
+NODELETE const Cursor& columnResizeCursor();
+NODELETE const Cursor& rowResizeCursor();
+NODELETE const Cursor& middlePanningCursor();
+NODELETE const Cursor& eastPanningCursor();
+NODELETE const Cursor& northPanningCursor();
+NODELETE const Cursor& northEastPanningCursor();
+NODELETE const Cursor& northWestPanningCursor();
+NODELETE const Cursor& southPanningCursor();
+NODELETE const Cursor& southEastPanningCursor();
+NODELETE const Cursor& southWestPanningCursor();
+NODELETE const Cursor& westPanningCursor();
+NODELETE const Cursor& verticalTextCursor();
+NODELETE const Cursor& cellCursor();
+NODELETE const Cursor& contextMenuCursor();
+NODELETE const Cursor& noDropCursor();
+NODELETE const Cursor& notAllowedCursor();
+NODELETE const Cursor& progressCursor();
+NODELETE const Cursor& aliasCursor();
+NODELETE const Cursor& zoomInCursor();
+NODELETE const Cursor& zoomOutCursor();
+NODELETE const Cursor& copyCursor();
+NODELETE const Cursor& noneCursor();
+NODELETE const Cursor& grabCursor();
+NODELETE const Cursor& grabbingCursor();
 
 inline Cursor::Type Cursor::type() const
 {

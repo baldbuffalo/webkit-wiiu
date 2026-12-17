@@ -1,4 +1,3 @@
-<!DOCTYPE html><!-- webkit-test-runner [ HTMLInCanvasEnabled=true ] -->
 <html>
 <body>
 <canvas id="canvas" width="100" height="100" content="drawable">
@@ -9,10 +8,7 @@
         testRunner.waitUntilDone();
 
     function nextPaint() {
-        return new Promise(resolve => {
-            canvas.addEventListener('paint', resolve, { once: true });
-            canvas.requestPaint();
-        });
+        return new Promise(resolve => canvas.addEventListener('paint', resolve, { once: true }));
     }
 
     const canvas = document.getElementById('canvas');

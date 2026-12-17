@@ -31,7 +31,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -43,6 +42,10 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
+#if !HAVE(MKOSTEMPS)
+#include <wtf/UniStdExtras.h>
+#endif
+
 #if USE(GLIB)
 #include <glib.h>
 #endif
@@ -52,11 +55,9 @@
 #include "Path.h"
 #endif
 
-namespace WTF {
+namespace WTF::FileSystemImpl {
 
-namespace FileSystemImpl {
-
-FileHandle openFile(const String& path, FileOpenMode mode, FileAccessPermission permission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)
+FileHandle openFile(StringImpl* path, FileOpenMode mode, FileAccessPermission permission, OptionSet<FileLockMode> lockMode, bool failIfFileExists)
 {
     auto fsRep = fileSystemRepresentation(path);
 
@@ -93,7 +94,7 @@ FileHandle openFile(const String& path, FileOpenMode mode, FileAccessPermission 
     return FileHandle::adopt(posixOpen(fsRep, platformFlag, permissionFlag), lockMode);
 }
 
-std::optional<WallTime> fileCreationTime(const String& path)
+std::optional<WallTime> fileCreationTime(StringImpl* path)
 {
 #if (OS(LINUX) && HAVE(STATX)) || OS(DARWIN) || OS(OPENBSD) || OS(NETBSD) || OS(FREEBSD)
     auto fsRep = fileSystemRepresentation(path);
@@ -126,7 +127,7 @@ bool fileIDsAreEqual(std::optional<PlatformFileID> a, std::optional<PlatformFile
     return a == b;
 }
 
-std::optional<uint32_t> volumeFileBlockSize(const String& path)
+std::optional<uint32_t> volumeFileBlockSize(StringImpl* path)
 {
     struct statvfs fileStat;
     if (!posixStatvfs(fileSystemRepresentation(path), &fileStat))
@@ -136,63 +137,84 @@ std::optional<uint32_t> volumeFileBlockSize(const String& path)
 }
 
 #if !USE(CF)
-String stringFromFileSystemRepresentation(UTF8CStringView path)
+RefPtr<StringImpl> stringFromFileSystemRepresentation(UTF8CStringView path)
 {
     if (path.isNull())
-        return String();
+        return nullptr;
 
-    return String::fromUTF8(path.span());
+    return StringImpl::fromUTF8(path.span());
 }
 
-UTF8CString fileSystemRepresentation(const String& path)
+UTF8CString fileSystemRepresentation(StringImpl* path)
 {
-    return path.utf8();
+    return makeUTF8CString(path);
 }
 #endif
 
 #if !PLATFORM(COCOA)
-static const char* temporaryFileDirectory()
+static inline RefPtr<StringImpl> defaultTemporaryDirectory()
 {
-#if USE(GLIB)
-    return g_get_tmp_dir();
-#elif OS(HAIKU)
-    static char buffer[B_PATH_NAME_LENGTH];
-    static std::once_flag once;
-    std::call_once(once, [] {
-        BPath path;
-        if (find_directory(B_SYSTEM_TEMP_DIRECTORY, &path) == B_OK)
-            strlcpy(buffer, path.Path(), sizeof(buffer));
-        else
-            strlcpy(buffer, "/tmp", sizeof(buffer));
-    });
-    return buffer;
-#else
-    if (auto* tmpDir = getenv("TMPDIR"))
-        return tmpDir;
+    RefPtr<StringImpl> directoryPath;
 
-    return "/tmp";
+#if USE(GLIB)
+    directoryPath = StringImpl::fromUTF8(g_get_tmp_dir());
+#elif OS(HAIKU)
+    BPath path;
+    if (find_directory(B_SYSTEM_TEMP_DIRECTORY, &path) == B_OK)
+        directoryPath = StringImpl::fromUTF8(path.Path());
+#else
+    static const char* tmpDir = getenv("TMPDIR");
+    if (tmpDir)
+        directoryPath = StringImpl::fromUTF8(UTF8CString::unsafeFromUTF8(tmpDir).span());
 #endif
+
+    if (!isEmpty(directoryPath))
+        return directoryPath;
+
+    return "/tmp"_si;
 }
 
-std::pair<String, FileHandle> openTemporaryFile(StringView prefix, StringView suffix, const String& temporaryDirectory)
+std::pair<RefPtr<StringImpl>, FileHandle> openTemporaryFile(StringView prefix, StringView suffix, StringImpl* temporaryDirectory)
 {
-    // Suffix is not supported because that's incompatible with mkostemp, mkostemps would be needed for that.
-    // This is OK for now since the code using it is built on macOS only.
+#if PLATFORM(PLAYSTATION)
+    // Suffix is not supported because there is no mkostemps() nor mkstemps() in the PlayStation libc.
     ASSERT_UNUSED(suffix, suffix.isEmpty());
 
-    auto directory = !temporaryDirectory.isEmpty() ? temporaryDirectory : String::fromUTF8(temporaryFileDirectory());
-    // mkostemp overwrites the XXXXXX in place, so this needs to be a mutable buffer.
-    auto path = makeString(directory, '/', prefix, "-XXXXXX"_s).utf8();
+    // In release builds, fall back to not using the suffix.
+    suffix = ""_s;
+#endif // PLATFORM(PLAYSTATION)
 
-    auto handle = FileHandle::adopt(mkostemp(byteCast<char>(path.mutableSpan()).data(), O_CLOEXEC));
+    auto templatePath = makeString(isEmpty(temporaryDirectory) ? defaultTemporaryDirectory() : RefPtr { temporaryDirectory }, "/"_s, prefix, "-XXXXXX"_s, suffix);
+    UTF8CString templatePathUTF8 = makeUTF8CString(templatePath);
+    UTF8CString suffixUTF8 = makeUTF8CString(suffix);
+
+#if HAVE(MKOSTEMPS)
+    auto handle = FileHandle::adopt(mkostemps(byteCast<char>(templatePathUTF8.mutableSpanIncludingNullTerminator().data()), suffixUTF8.length(), O_CLOEXEC));
+#else
+    static const auto openTemporaryFileWithSuffixTemplate = [](char* templatePathBuffer, int suffixLength) -> int {
+        if (!suffixLength)
+            return mkostemp(templatePathBuffer, O_CLOEXEC);
+
+#if !PLATFORM(PLAYSTATION)
+        int fd = mkstemps(templatePathBuffer, suffixLength);
+        if (fd >= 0 && setCloseOnExec(fd))
+            return fd;
+
+        closeWithRetry(fd);
+#endif // !PLATFORM(PLAYSTATION)
+
+        return -1;
+    };
+    auto handle = FileHandle::adopt(openTemporaryFileWithSuffixTemplate(byteCast<char>(templatePathUTF8.mutableSpanIncludingNullTerminator().data()), suffixUTF8.length()));
+#endif // HAVE(MKOSTEMPS)
     if (!handle)
-        return { String(), FileHandle() };
+        return { nullptr, FileHandle() };
 
-    return { String { path }, WTF::move(handle) };
+    return { StringImpl::fromUTF8(templatePathUTF8.span()), WTF::move(handle) };
 }
 #endif // !PLATFORM(COCOA)
 
-std::optional<int32_t> getFileDeviceId(const String& path)
+std::optional<int32_t> getFileDeviceId(StringImpl* path)
 {
     auto fsFile = fileSystemRepresentation(path);
     if (fsFile.isNull())
@@ -209,12 +231,12 @@ std::optional<int32_t> getFileDeviceId(const String& path)
 // This fast path exists to avoid calls to stat(). It's not needed on other platforms.
 #if ENABLE(FILESYSTEM_POSIX_FAST_PATH)
 
-bool fileExists(const String& path)
+bool fileExists(StringImpl* path)
 {
     return posixAccess(fileSystemRepresentation(path), F_OK) != -1;
 }
 
-bool deleteFile(const String& path)
+bool deleteFile(StringImpl* path)
 {
     // unlink(...) returns 0 on successful deletion of the path and non-zero in any other case (including invalid permissions or non-existent file)
     bool unlinked = !posixUnlink(fileSystemRepresentation(path));
@@ -224,7 +246,7 @@ bool deleteFile(const String& path)
     return unlinked;
 }
 
-bool makeAllDirectories(const String& path)
+bool makeAllDirectories(StringImpl* path)
 {
     auto fullPath = fileSystemRepresentation(path);
     int length = fullPath.length();
@@ -241,28 +263,28 @@ bool makeAllDirectories(const String& path)
         if (p[0] == '/') {
             p[0] = '\0';
             if (posixAccess(fullPath, F_OK)) {
-                if (posixMkdir(fullPath, S_IRWXU))
+                if (posixMkdir(fullPath, S_IRWXU) && errno != EEXIST)
                     return false;
             }
             p[0] = '/';
         }
     }
     if (posixAccess(fullPath, F_OK)) {
-        if (posixMkdir(fullPath, S_IRWXU))
+        if (posixMkdir(fullPath, S_IRWXU) && errno != EEXIST)
             return false;
     }
 
     return true;
 }
 
-String pathByAppendingComponent(StringView path, StringView component)
+RefPtr<StringImpl> pathByAppendingComponent(StringView path, StringView component)
 {
     if (path.endsWith('/'))
-        return makeString(path, component);
-    return makeString(path, '/', component);
+        return makeString(path, component).releaseImpl();
+    return makeString(path, '/', component).releaseImpl();
 }
 
-String pathByAppendingComponents(StringView path, std::span<const StringView> components)
+RefPtr<StringImpl> pathByAppendingComponents(StringView path, std::span<const StringView> components)
 {
     StringBuilder builder;
     builder.append(path);
@@ -277,10 +299,9 @@ String pathByAppendingComponents(StringView path, std::span<const StringView> co
         }
         builder.append('/', component);
     }
-    return builder.toString();
+    return builder.releaseStringImpl();
 }
 
 #endif
 
-} // namespace FileSystemImpl
-} // namespace WTF
+} // namespace WTF::FileSystemImpl

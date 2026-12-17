@@ -35,8 +35,7 @@
 
 #if ENABLE(DARK_MODE_CSS)
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct ColorScheme {
     ColorScheme(CSS::Keyword::Normal) : schemes { }, only { std::nullopt } { }
@@ -54,7 +53,7 @@ struct ColorScheme {
     bool operator==(const ColorScheme&) const = default;
 };
 
-template<size_t I> const auto& get(const ColorScheme& colorScheme)
+template<size_t I> const auto& get(const ColorScheme& colorScheme LIFETIME_BOUND)
 {
     if constexpr (!I)
         return colorScheme.schemes;
@@ -78,8 +77,7 @@ template<> struct Serialize<ColorScheme> { void operator()(StringBuilder&, const
 
 TextStream& operator<<(TextStream&, const ColorScheme&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_TUPLE_LIKE_CONFORMANCE(WebCore::Style::ColorScheme, 2)
 

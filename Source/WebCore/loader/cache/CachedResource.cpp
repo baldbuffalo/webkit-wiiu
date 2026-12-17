@@ -51,6 +51,7 @@
 #include "ProgressTracker.h"
 #include "SecurityOrigin.h"
 #include "SubresourceLoader.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
@@ -98,10 +99,10 @@ CachedResource::CachedResource(CachedResourceRequest&& request, Type type, PAL::
 {
     ASSERT(m_sessionID.isValid());
 
-    setLoadPriority(request.priority(), request.fetchPriority());
+    setLoadPriority(request.internalPriority(), request.priority());
 
     // FIXME: We should have a better way of checking for Navigation loads, maybe FetchMode::Options::Navigate.
-    ASSERT(m_origin || m_type == Type::MainResource || m_options.cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch);
+    ASSERT(m_origin || m_type == Type::MainResource || m_type == Type::MainResourcePrefetch);
 
     if (isRequestCrossOrigin(m_origin.get(), m_resourceRequest.url(), m_options))
         setCrossOrigin();
@@ -130,7 +131,7 @@ CachedResource::~CachedResource()
     ASSERT(url().isNull() || !allowsCaching() || MemoryCache::singleton().resourceForRequest(resourceRequest(), sessionID()) != this);
 
     auto callbacks = std::exchange(m_loadedCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback();
 }
 
@@ -186,6 +187,12 @@ void CachedResource::load(CachedResourceLoader& cachedResourceLoader)
         }
     }
 
+    if (RefPtr document = cachedResourceLoader.document(); document && document->backForwardCacheState() == Document::InBackForwardCache) {
+        CACHEDRESOURCE_RELEASE_LOG_WITH_FRAME("load: Document already in back/forward cache", frame.get());
+        failBeforeStarting();
+        return;
+    }
+
     Ref frameLoader = frame->loader();
     if (m_options.securityCheck == SecurityCheckPolicy::DoSecurityCheck && !m_options.keepAlive && !shouldUsePingLoad(type())) {
         while (true) {
@@ -223,7 +230,7 @@ void CachedResource::load(CachedResourceLoader& cachedResourceLoader)
 
     if (type() == Type::LinkPrefetch)
         m_resourceRequest.setHTTPHeaderField(HTTPHeaderName::SecPurpose, "prefetch"_s);
-    m_resourceRequest.setPriority(loadPriority());
+    m_resourceRequest.setInternalPriority(loadPriority());
 
     // Navigation algorithm is setting up the request before sending it to CachedResourceLoader?CachedResource.
     // So no need for extra fields for MainResource.
@@ -362,7 +369,7 @@ void CachedResource::setLoading(bool b)
     if (m_loading)
         return;
     auto callbacks = std::exchange(m_loadedCallbacks, { });
-    for (auto& callback : callbacks)
+    for (auto& callback : borrow(callbacks))
         callback();
 }
 
@@ -533,7 +540,7 @@ bool CachedResource::addClientToSet(CachedResourceClient& client)
     if (allowsCaching() && !hasClients() && inCache())
         MemoryCache::singleton().addToLiveResourcesSize(*this);
 
-    if ((m_type == Type::RawResource || m_type == Type::MainResource) && !response().isNull() && !m_proxyResource && m_options.cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch) {
+    if ((m_type == Type::RawResource || m_type == Type::MainResource) && !response().isNull() && !m_proxyResource) {
         // Certain resources (especially XHRs and main resources) do crazy things if an asynchronous load returns
         // synchronously (e.g., scripts may not have set all the state they need to handle the load).
         // Therefore, rather than immediately sending callbacks on a cache hit like other CachedResources,
@@ -740,17 +747,17 @@ void CachedResource::switchClientsToRevalidatedResource()
         }
     }
 
-    for (auto& client : clientsToMove) {
+    for (auto& client : borrow(clientsToMove)) {
         if (RefPtr protectedClient = client)
             removeClient(*protectedClient);
     }
     ASSERT(!m_clients.computeSize());
 
-    for (auto& client : clientsToMove) {
+    for (auto& client : borrow(clientsToMove)) {
         if (RefPtr protectedClient = client)
             protect(m_resourceToRevalidate)->addClientToSet(*protectedClient);
     }
-    for (auto& client : clientsToMove) {
+    for (auto& client : borrow(clientsToMove)) {
         // Calling didAddClient may do anything, including trying to cancel revalidation.
         // Assert that it didn't succeed.
         ASSERT(m_resourceToRevalidate);
@@ -843,7 +850,7 @@ bool CachedResource::varyHeaderValuesMatch(const ResourceRequest& request)
 unsigned CachedResource::overheadSize() const
 {
     static const int kAverageClientsHashMapSize = 384;
-    return sizeof(CachedResource) + response().memoryUsage() + kAverageClientsHashMapSize + m_resourceRequest.url().string().length() * 2;
+    return sizeof(CachedResource) + response().memoryUsage() + kAverageClientsHashMapSize + length(m_resourceRequest.url().string()) * 2;
 }
 
 void CachedResource::setLoadPriority(const std::optional<ResourceLoadPriority>& loadPriority, RequestPriority fetchPriority)

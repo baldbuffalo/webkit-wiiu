@@ -31,8 +31,7 @@
 #include <WebCore/LineLayoutResult.h>
 #include <wtf/HashMap.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 // InlineContentCache is used to cache content for subsequent layouts.
 class InlineContentCache {
@@ -46,13 +45,16 @@ public:
             bool requiresVisualReordering { false };
             // Note that <span>this is text</span> returns true as inline boxes are not considered 'content' here.
             bool hasTextAndLineBreakOnlyContent { false };
+            // Text in a display: contents element.
+            bool hasTextWithStyleOfItsOwn { false };
             bool hasTextAutospace { false };
             bool hasWhiteSpaceTrim { false };
             size_t inlineBoxCount { 0 };
         };
         enum class IsPopulatedFromCache : bool { No, Yes };
-        void set(InlineItemList&&, ContentAttributes, IsPopulatedFromCache);
-        void replace(size_t insertionPosition, InlineItemList&&, ContentAttributes, IsPopulatedFromCache);
+        enum class IsPartialRebuild : bool { No, Yes };
+        // The items are rebuilt in place in content().
+        void didRebuild(ContentAttributes, IsPopulatedFromCache, IsPartialRebuild);
         // Drops the items that rebuilding from this position replaces. Partial rebuild starts at the item at the position, so that one stays.
         void removeItemsReplacedByRebuild(InlineItemPosition rebuildStartPosition);
         void shrinkToFit() { m_inlineItemList.shrinkToFit(); }
@@ -62,6 +64,7 @@ public:
 
         bool requiresVisualReordering() const { return m_contentAttributes.requiresVisualReordering; }
         bool hasTextAndLineBreakOnlyContent() const { return m_contentAttributes.hasTextAndLineBreakOnlyContent; }
+        bool hasTextWithStyleOfItsOwn() const { return m_contentAttributes.hasTextWithStyleOfItsOwn; }
         bool hasTextAutospace() const { return m_contentAttributes.hasTextAutospace; }
         bool hasInlineBoxes() const { return !!inlineBoxCount(); }
         size_t inlineBoxCount() const { return m_contentAttributes.inlineBoxCount; }
@@ -109,11 +112,13 @@ inline void InlineContentCache::resetMinimumMaximumContentSizes()
     m_maximumIntrinsicWidthLineContent = { };
 }
 
-inline void InlineContentCache::InlineItems::set(InlineItemList&& inlineItemList, ContentAttributes contentAttributes, IsPopulatedFromCache isPopulatedFromCache)
+inline void InlineContentCache::InlineItems::didRebuild(ContentAttributes contentAttributes, IsPopulatedFromCache isPopulatedFromCache, IsPartialRebuild isPartialRebuild)
 {
-    m_inlineItemList = WTF::move(inlineItemList);
     m_contentAttributes = contentAttributes;
-    m_isPopulatedFromCache = isPopulatedFromCache == IsPopulatedFromCache::Yes;
+    if (isPartialRebuild == IsPartialRebuild::No)
+        m_isPopulatedFromCache = isPopulatedFromCache == IsPopulatedFromCache::Yes;
+    else if (isPopulatedFromCache == IsPopulatedFromCache::No)
+        m_isPopulatedFromCache = false;
 }
 
 inline void InlineContentCache::InlineItems::removeItemsReplacedByRebuild(InlineItemPosition rebuildStartPosition)
@@ -125,15 +130,4 @@ inline void InlineContentCache::InlineItems::removeItemsReplacedByRebuild(Inline
     m_inlineItemList.shrink(std::min(m_inlineItemList.size(), rebuildStartPosition.index + 1));
 }
 
-inline void InlineContentCache::InlineItems::replace(size_t insertionPosition, InlineItemList&& inlineItemList, ContentAttributes contentAttributes, IsPopulatedFromCache isPopulatedFromCache)
-{
-    m_inlineItemList.removeAt(insertionPosition, m_inlineItemList.size() - insertionPosition);
-    m_inlineItemList.appendVector(WTF::move(inlineItemList));
-    m_contentAttributes = contentAttributes;
-    if (isPopulatedFromCache == IsPopulatedFromCache::No)
-        m_isPopulatedFromCache = false;
 }
-
-}
-}
-

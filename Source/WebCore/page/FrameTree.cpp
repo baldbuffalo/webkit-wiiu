@@ -161,7 +161,6 @@ void FrameTree::replaceChild(Frame& oldChild, Frame& newChild)
     ASSERT(!newTree.previousSibling());
     ASSERT(!newTree.firstChild());
     ASSERT(!newTree.lastChild());
-    ASSERT(newTree.m_scopedChildCount == invalidCount);
     ASSERT(!newTree.m_remoteFrameDescendantCount);
     ASSERT(newTree.m_thisFrame.ptr() == &newChild);
     ASSERT(is<LocalFrame>(oldChild) != is<LocalFrame>(newChild));
@@ -178,6 +177,7 @@ void FrameTree::replaceChild(Frame& oldChild, Frame& newChild)
         removeChild(oldChild);
 
     newTree.m_parent = m_thisFrame.ptr();
+    newTree.m_scopedChildCount = invalidCount;
     newTree.m_nextSibling = oldNextSibling.get();
     newTree.m_previousSibling = oldPreviousSibling.get();
 
@@ -194,7 +194,7 @@ void FrameTree::replaceChild(Frame& oldChild, Frame& newChild)
     ASSERT(m_remoteFrameDescendantCount == remoteFrameDescendantCountSlow());
 }
 
-static bool LEGACY_NODELETE inScope(Frame& frame, TreeScope& scope)
+NODELETE static bool inScope(Frame& frame, TreeScope& scope)
 {
     auto* localFrame = dynamicDowncast<LocalFrame>(frame);
     if (!localFrame)
@@ -286,7 +286,7 @@ unsigned FrameTree::scopedChildCount() const
     return m_scopedChildCount;
 }
 
-unsigned LEGACY_NODELETE FrameTree::childCount() const
+NODELETE unsigned FrameTree::childCount() const
 {
     unsigned count = 0;
     for (auto* child = firstChild(); child; child = child->tree().nextSibling())
@@ -330,7 +330,7 @@ Frame* FrameTree::childBySpecifiedName(const AtomString& name) const
 
 // FrameTree::find() only returns frames in pages that are related to the active
 // page by an opener <-> openee relationship.
-static bool LEGACY_NODELETE isFrameFamiliarWith(Frame& frameA, Frame& frameB)
+NODELETE static bool isFrameFamiliarWith(Frame& frameA, Frame& frameB)
 {
     if (frameA.page() == frameB.page())
         return true;
@@ -403,7 +403,7 @@ RefPtr<Frame> FrameTree::findBySpecifiedName(const AtomString& specifiedName, Fr
     }, activeFrame);
 }
 
-bool LEGACY_NODELETE FrameTree::isDescendantOf(const Frame* ancestor) const
+NODELETE bool FrameTree::isDescendantOf(const Frame* ancestor) const
 {
     if (!ancestor)
         return false;
@@ -522,24 +522,6 @@ RefPtr<Frame> FrameTree::nextRenderedSibling() const
             return sibling;
     }
     
-    return nullptr;
-}
-
-LocalFrame* FrameTree::firstLocalDescendant() const
-{
-    for (auto* child = firstChild(); child; child = child->tree().traverseNext()) {
-        if (auto* localChild = dynamicDowncast<LocalFrame>(child))
-            return localChild;
-    }
-    return nullptr;
-}
-
-LocalFrame* FrameTree::nextLocalSibling() const
-{
-    for (auto* sibling = nextSibling(); sibling; sibling = sibling->tree().nextSibling()) {
-        if (auto* localSibling = dynamicDowncast<LocalFrame>(sibling))
-            return localSibling;
-    }
     return nullptr;
 }
 
@@ -738,7 +720,7 @@ static void printFrames(const WebCore::Frame& frame, const WebCore::Frame* targe
         printIndent(indent);
         printf("  document=%p (needs style recalc %d)\n", localFrame->document(), localFrame->document() ? localFrame->document()->childNeedsStyleRecalc() : false);
         printIndent(indent);
-        SAFE_PRINTF("  uri=%s\n", localFrame->document()->documentURI().utf8());
+        SAFE_PRINTF("  uri=%s\n", localFrame->document()->documentURI());
     }
     for (auto* child = frame.tree().firstChild(); child; child = child->tree().nextSibling())
         printFrames(*child, targetFrame, indent + 1);

@@ -66,6 +66,8 @@ STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSObjectWithButterfly);
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSFinalObject);
 
 const ASCIILiteral NonExtensibleObjectPropertyDefineError { "Attempting to define property on object that is not extensible."_s };
+const ASCIILiteral NonExtensibleObjectPrivateFieldDefineError { "Attempting to define private field on object that is not extensible."_s };
+const ASCIILiteral NonExtensibleObjectPrivateMethodDefineError { "Attempting to define private method on object that is not extensible."_s };
 const ASCIILiteral ReadonlyPropertyWriteError { "Attempted to assign to readonly property."_s };
 const ASCIILiteral ReadonlyPropertyChangeError { "Attempting to change value of a readonly property."_s };
 const ASCIILiteral UnableToDeletePropertyError { "Unable to delete property."_s };
@@ -512,10 +514,10 @@ String JSObject::calculatedClassName(JSObject* object)
     // Check for a display name of obj.constructor.
     // This is useful to get `Foo` for the `(class Foo).prototype` object.
     PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
-    if (object->getOwnPropertySlot(object, globalObject, vm.propertyNames->constructor, slot)) {
+    if (object->getOwnPropertySlot(object, globalObject, Identifiers::constructorAtom(), slot)) {
         EXCEPTION_ASSERT(!scope.exception());
         if (slot.isValue()) {
-            if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, vm.propertyNames->constructor))) {
+            if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, Identifiers::constructorAtom()))) {
                 if (JSFunction* constructorFunction = dynamicDowncast<JSFunction>(ctorObject))
                     constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
                 else if (InternalFunction* constructorFunction = dynamicDowncast<InternalFunction>(ctorObject))
@@ -536,10 +538,10 @@ String JSObject::calculatedClassName(JSObject* object)
             if (protoValue.isObject()) {
                 JSObject* protoObject = asObject(protoValue);
                 PropertySlot slot(protoValue, PropertySlot::InternalMethodType::VMInquiry, &vm);
-                if (protoObject->getPropertySlot(globalObject, vm.propertyNames->constructor, slot)) {
+                if (protoObject->getPropertySlot(globalObject, Identifiers::constructorAtom(), slot)) {
                     EXCEPTION_ASSERT(!scope.exception());
                     if (slot.isValue()) {
-                        if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, vm.propertyNames->constructor))) {
+                        if (JSObject* ctorObject = dynamicDowncast<JSObject>(slot.getValue(globalObject, Identifiers::constructorAtom()))) {
                             if (JSFunction* constructorFunction = dynamicDowncast<JSFunction>(ctorObject))
                                 constructorFunctionName = constructorFunction->calculatedDisplayName(vm);
                             else if (InternalFunction* constructorFunction = dynamicDowncast<InternalFunction>(ctorObject))
@@ -557,10 +559,10 @@ String JSObject::calculatedClassName(JSObject* object)
 
     if (constructorFunctionName.isNull() || constructorFunctionName == "Object"_s) {
         PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        if (object->getPropertySlot(globalObject, vm.propertyNames->toStringTagSymbol, slot)) {
+        if (object->getPropertySlot(globalObject, Identifiers::toStringTagSymbol(), slot)) {
             EXCEPTION_ASSERT(!scope.exception());
             if (slot.isValue()) {
-                JSValue value = slot.getValue(globalObject, vm.propertyNames->toStringTagSymbol);
+                JSValue value = slot.getValue(globalObject, Identifiers::toStringTagSymbol());
                 if (value.isString()) {
                     auto tag = asString(value)->value(globalObject);
                     if (scope.exception()) [[unlikely]]
@@ -608,7 +610,7 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
         
         JSValue value = butterfly->contiguous().at(thisObject, i).get();
         if (value) {
-            slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+            slot.setValue(thisObject, thisObject->vectorElementAttributes(), value);
             return true;
         }
         
@@ -622,7 +624,7 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
         
         double value = butterfly->contiguousDouble().at(thisObject, i);
         if (value == value) {
-            slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), JSValue(JSValue::EncodeAsDouble, value));
+            slot.setValue(thisObject, thisObject->vectorElementAttributes(), JSValue(JSValue::EncodeAsDouble, value));
             return true;
         }
         
@@ -667,6 +669,27 @@ bool JSObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject
     return getOwnPropertySlotImpl(object, globalObject, propertyName, slot);
 }
 #endif // ASSERT_ENABLED
+
+// The result holds only until user code runs. [[GetOwnProperty]] on it can add a trap to, or revoke, a skipped
+// proxy, so callers walk again afterwards and define through the original receiver if the walk ends elsewhere.
+static ALWAYS_INLINE JSObject* skipProxiesForwardingOwnPropertyDefinition(JSObject* receiver)
+{
+    while (receiver->type() == ProxyObjectType) {
+        auto* proxy = uncheckedDowncast<ProxyObject>(receiver);
+        if (!proxy->forwardsOwnPropertyDefinitionToTarget())
+            break;
+        receiver = proxy->target();
+    }
+    return receiver;
+}
+
+static ALWAYS_INLINE JSObject* receiverForDefinePropertyOnReceiver(JSObject* receiver)
+{
+    receiver = skipProxiesForwardingOwnPropertyDefinition(receiver);
+    if (receiver->type() == GlobalProxyType)
+        receiver = uncheckedDowncast<JSGlobalProxy>(receiver)->target();
+    return receiver;
+}
 
 // https://tc39.github.io/ecma262/#sec-ordinaryset
 bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyName propertyName, JSValue value, JSValue receiver, bool shouldThrow)
@@ -745,10 +768,12 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         // So, we perform [[GetOwnProperty]] onto the receiver while we already perform [[GetOwnProperty]] onto the object.
 
         // 9.1.9.1-4-c Let existingDescriptor be ? Receiver.[[GetOwnProperty]](P).
-        JSObject* receiverObject = asObject(receiver);
+        JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
         PropertyDescriptor existingDescriptor;
         bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
+        if (skipProxiesForwardingOwnPropertyDefinition(asObject(receiver)) != receiverObject)
+            receiverObject = asObject(receiver);
 
         // 9.1.9.1-4-d If existingDescriptor is not undefined, then
         if (existingDescriptorFound) {
@@ -928,20 +953,23 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
     return putInlineFast(globalObject, propertyName, value, slot);
 }
 
-bool JSObject::mightBeSpecialProperty(VM& vm, JSType type, UniquedStringImpl* uid)
+bool JSObject::mightBeSpecialProperty(JSType type, UniquedStringImpl* uid)
 {
     switch (type) {
     case ArrayType:
     case DerivedArrayType:
-        return uid == vm.propertyNames->length.impl();
+        return uid == Identifiers::lengthAtom().impl();
     case JSFunctionType:
-        return uid == vm.propertyNames->length.impl() || uid == vm.propertyNames->name.impl() || uid == vm.propertyNames->prototype.impl();
+        return uid == Identifiers::lengthAtom().impl() || uid == Identifiers::nameAtom().impl() || uid == Identifiers::prototypeAtom().impl();
+    case StringObjectType:
+    case DerivedStringObjectType:
+        return uid == Identifiers::lengthAtom().impl() || parseIndex(*uid);
     default:
         return true;
     }
 }
 
-static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, JSObject* receiver, bool shouldThrow)
+static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, JSObject* originalReceiver, JSObject* receiver, bool shouldThrow)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -949,13 +977,16 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
     PropertySlot slot(receiver, PropertySlot::InternalMethodType::GetOwnProperty);
     bool hasProperty = receiver->methodTable()->getOwnPropertySlot(receiver, globalObject, propertyName, slot);
     RETURN_IF_EXCEPTION(scope, false);
+    JSObject* definitionReceiver = receiverForDefinePropertyOnReceiver(originalReceiver) == receiver ? receiver : originalReceiver;
 
     if (hasProperty) {
         // FIXME: For an accessor with setter, the error message is misleading.
         if (slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
             return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
 
-        if (slot.attributes() & PropertyAttribute::CustomValue) {
+        // A custom setter stands in for [[Set]] on the receiver itself. Through a proxy, the property is
+        // reached by [[DefineOwnProperty]] instead, which replaces the custom value.
+        if (originalReceiver->type() != ProxyObjectType && (slot.attributes() & PropertyAttribute::CustomValue)) {
             PutValueFunc customSetter = slot.customSetter();
             if (customSetter)
                 RELEASE_AND_RETURN(scope, customSetter(receiver->realm(), JSValue::encode(receiver), JSValue::encode(value), propertyName));
@@ -963,10 +994,10 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
 
         PropertyDescriptor descriptor;
         descriptor.setValue(value);
-        RELEASE_AND_RETURN(scope, receiver->methodTable()->defineOwnProperty(receiver, globalObject, propertyName, descriptor, shouldThrow));
+        RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
     }
 
-    RELEASE_AND_RETURN(scope, receiver->createDataProperty(globalObject, propertyName, value, shouldThrow));
+    RELEASE_AND_RETURN(scope, definitionReceiver->createDataProperty(globalObject, propertyName, value, shouldThrow));
 }
 
 // https://tc39.es/ecma262/#sec-ordinaryset (step 3)
@@ -982,22 +1013,25 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     if (!receiver)
         return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
     scope.release();
-    if (receiver->type() == GlobalProxyType)
-        receiver = uncheckedDowncast<JSGlobalProxy>(receiver)->target();
+    JSObject* originalReceiver = receiver;
+    receiver = receiverForDefinePropertyOnReceiver(receiver);
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
-        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))
-            return definePropertyOnReceiverSlow(globalObject, propertyName, value, receiver, slot.isStrictMode());
+        if (mightBeSpecialProperty(receiver->type(), propertyName.uid()))
+            return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 
     if (receiver->structure()->hasAnyKindOfGetterSetterProperties()) {
         unsigned attributes;
         if (receiver->getDirectOffset(vm, propertyName, attributes) != invalidOffset && (attributes & PropertyAttribute::CustomValue))
-            return definePropertyOnReceiverSlow(globalObject, propertyName, value, receiver, slot.isStrictMode());
+            return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 
-    if (receiver->hasNonReifiedStaticProperties()) [[unlikely]]
+    if (receiver->hasNonReifiedStaticProperties()) [[unlikely]] {
+        if (originalReceiver->type() == ProxyObjectType)
+            return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
         return receiver->putInlineFastReplacingStaticPropertyIfNeeded(globalObject, propertyName, value, slot);
+    }
     return receiver->putInlineFast(globalObject, propertyName, value, slot);
 }
 
@@ -1038,6 +1072,11 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
     if (propertyName > MAX_ARRAY_INDEX) {
         PutPropertySlot slot(cell, shouldThrow);
         return thisObject->methodTable()->put(thisObject, globalObject, Identifier::from(vm, propertyName), value, slot);
+    }
+
+    if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
     }
 
     thisObject->ensureWritable(vm);
@@ -1189,7 +1228,7 @@ ArrayStorage* JSObject::enterDictionaryIndexingModeWhenArrayStorageAlreadyExists
     return newButterfly->arrayStorage();
 }
 
-void JSObject::enterDictionaryIndexingMode(VM& vm)
+ArrayStorage* JSObject::enterDictionaryIndexingMode(VM& vm)
 {
     switch (indexingType()) {
     case NonArray:
@@ -1200,7 +1239,7 @@ void JSObject::enterDictionaryIndexingMode(VM& vm)
         // allocated ArrayStorage, so do not skip for JSArray subclasses that
         // use NonArray indexing (e.g. $vm RuntimeArray with DerivedArrayType).
         if (!inherits<JSArray>()) [[likely]]
-            return;
+            return nullptr;
         [[fallthrough]];
     case ArrayClass:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -1212,14 +1251,13 @@ void JSObject::enterDictionaryIndexingMode(VM& vm)
         // doesn't support traditional indexed properties. At the time of writing, this just affects
         // typed arrays.
         if (ArrayStorage* storage = ensureArrayStorageSlow(vm))
-            enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, storage);
-        break;
+            return enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, storage);
+        return nullptr;
     case ALL_ARRAY_STORAGE_INDEXING_TYPES:
-        enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, this->butterfly()->arrayStorage());
-        break;
+        return enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, this->butterfly()->arrayStorage());
         
     default:
-        break;
+        return nullptr;
     }
 }
 
@@ -1821,6 +1859,13 @@ void JSObject::convertFromCopyOnWrite(VM& vm)
     ASSERT(isCopyOnWrite(indexingMode()));
     ASSERT(structure()->indexingMode() == indexingMode());
 
+    // A frozen array that still gets here, through a define-style write or a write to an object that
+    // inherits from it, goes back to the representation that records each element as read-only.
+    if (!structure()->isStructureExtensible()) [[unlikely]] {
+        convertFrozenCopyOnWriteToArrayStorage(vm);
+        return;
+    }
+
     const bool hasIndexingHeader = true;
     Butterfly* oldButterfly = this->butterfly();
     size_t propertyCapacity = 0;
@@ -1846,6 +1891,13 @@ void JSObject::convertFromCopyOnWrite(VM& vm)
     })();
     StructureID oldStructureID = structureID();
     Structure* oldStructure = oldStructureID.decode();
+    if (oldStructure->transitionWatchpointSetHasBeenInvalidated()) {
+        // An invalidated watchpoint set has nothing left to fire, so there is nothing to defer.
+        Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, nullptr);
+        nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
+        setStructure(vm, newStructure);
+        return;
+    }
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
@@ -1881,6 +1933,9 @@ ContiguousJSValues JSObject::tryMakeWritableInt32Slow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousJSValues();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, Int32Shape) == Int32Shape) {
             ASSERT(hasInt32(indexingMode()));
             convertFromCopyOnWrite(vm);
@@ -1918,6 +1973,9 @@ ContiguousDoubles JSObject::tryMakeWritableDoubleSlow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousDoubles();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, DoubleShape) == DoubleShape) {
             convertFromCopyOnWrite(vm);
             if (hasDouble(indexingMode()))
@@ -1957,6 +2015,9 @@ ContiguousJSValues JSObject::tryMakeWritableContiguousSlow(VM& vm)
     ASSERT(inherits(info()));
 
     if (isCopyOnWrite(indexingMode())) {
+        // A frozen array keeps its elements; the DFG exits instead of converting it.
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return ContiguousJSValues();
         if (leastUpperBoundOfIndexingTypes(indexingType() & IndexingShapeMask, ContiguousShape) == ContiguousShape) {
             convertFromCopyOnWrite(vm);
             if (hasContiguous(indexingMode()))
@@ -2001,6 +2062,8 @@ ArrayStorage* JSObject::ensureArrayStorageSlow(VM& vm)
         return nullptr;
 
     ensureWritable(vm);
+    if (hasAnyArrayStorage(indexingType())) [[unlikely]]
+        return arrayStorage();
 
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -2070,6 +2133,8 @@ ArrayStorage* JSObject::ensureArrayStorageExistsAndEnterDictionaryIndexingMode(V
 void JSObject::switchToSlowPutArrayStorage(VM& vm)
 {
     ensureWritable(vm);
+    if (hasSlowPutArrayStorage(indexingType())) [[unlikely]]
+        return;
 
     switch (indexingType()) {
     case ArrayClass:
@@ -2266,7 +2331,7 @@ bool JSObject::putDirectCustomAccessor(VM& vm, PropertyName propertyName, JSValu
     Structure* structure = this->structure();
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
-    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
+    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
     return result;
 }
 
@@ -2283,7 +2348,7 @@ void JSObject::putDirectCustomGetterSetterWithoutTransition(VM& vm, PropertyName
 
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
-    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
+    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
 }
 
 bool JSObject::putDirectNonIndexAccessor(VM& vm, PropertyName propertyName, GetterSetter* accessor, unsigned attributes)
@@ -2296,7 +2361,7 @@ bool JSObject::putDirectNonIndexAccessor(VM& vm, PropertyName propertyName, Gett
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
 
-    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
+    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
     return result;
 }
 
@@ -2310,7 +2375,7 @@ void JSObject::putDirectNonIndexAccessorWithoutTransition(VM& vm, PropertyName p
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
 
-    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
+    structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
 }
 
 // https://tc39.es/ecma262/#sec-hasproperty
@@ -2415,6 +2480,10 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
     return true;
 }
 
+// The DeleteByVal IC inlines this for FinalObjectType and ArrayType. A subclass of JSArray that overrides it must use DerivedArrayType.
+static_assert(JSFinalObject::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+
 bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned i)
 {
     VM& vm = globalObject->vm();
@@ -2433,6 +2502,8 @@ bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject,
         Butterfly* butterfly = thisObject->butterfly();
         if (i >= butterfly->vectorLength())
             return true;
+        if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return false;
         thisObject->convertFromCopyOnWrite(vm);
         [[fallthrough]];
     }
@@ -2450,6 +2521,8 @@ bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject,
         Butterfly* butterfly = thisObject->butterfly();
         if (i >= butterfly->vectorLength())
             return true;
+        if (thisObject->hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return false;
         thisObject->convertFromCopyOnWrite(vm);
         [[fallthrough]];
     }
@@ -2578,20 +2651,20 @@ JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPri
 
     JSValue value;
     if (hint == PreferString) {
-        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToString>(globalObject, this, vm.propertyNames->toString, hint);
+        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToString>(globalObject, this, Identifiers::toStringAtom(), hint);
         EXCEPTION_ASSERT(!scope.exception() || scope.exception() == value.asCell());
         if (value)
             return value;
-        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ValueOf>(globalObject, this, vm.propertyNames->valueOf, hint);
+        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ValueOf>(globalObject, this, Identifiers::valueOfAtom(), hint);
         EXCEPTION_ASSERT(!scope.exception() || scope.exception() == value.asCell());
         if (value)
             return value;
     } else {
-        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ValueOf>(globalObject, this, vm.propertyNames->valueOf, hint);
+        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ValueOf>(globalObject, this, Identifiers::valueOfAtom(), hint);
         EXCEPTION_ASSERT(!scope.exception() || scope.exception() == value.asCell());
         if (value)
             return value;
-        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToString>(globalObject, this, vm.propertyNames->toString, hint);
+        value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToString>(globalObject, this, Identifiers::toStringAtom(), hint);
         EXCEPTION_ASSERT(!scope.exception() || scope.exception() == value.asCell());
         if (value)
             return value;
@@ -2616,7 +2689,7 @@ JSValue JSObject::toPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveTy
     if (auto* tag = structure()->defaultToPrimitiveFastAndNonObservable(vm))
         return tag;
 
-    JSValue value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToPrimitive>(globalObject, this, vm.propertyNames->toPrimitiveSymbol, preferredType);
+    JSValue value = callToPrimitiveFunction<CachedSpecialPropertyKey::ToPrimitive>(globalObject, this, Identifiers::toPrimitiveSymbol(), preferredType);
     RETURN_IF_EXCEPTION(scope, { });
     if (value)
         return value;
@@ -2664,7 +2737,7 @@ bool JSObject::hasInstance(JSGlobalObject* globalObject, JSValue value, JSValue 
     if (info.implementsDefaultHasInstance()) {
         if (!value.isObject())
             return false;
-        JSValue prototype = get(globalObject, vm.propertyNames->prototype);
+        JSValue prototype = get(globalObject, Identifiers::prototypeAtom());
         RETURN_IF_EXCEPTION(scope, false);
         RELEASE_AND_RETURN(scope, defaultHasInstance(globalObject, value, prototype));
     }
@@ -2684,7 +2757,7 @@ bool JSObject::hasInstance(JSGlobalObject* globalObject, JSValue value)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue hasInstanceValue = get(globalObject, vm.propertyNames->hasInstanceSymbol);
+    JSValue hasInstanceValue = get(globalObject, Identifiers::hasInstanceSymbol());
     RETURN_IF_EXCEPTION(scope, false);
 
     RELEASE_AND_RETURN(scope, hasInstance(globalObject, value, hasInstanceValue));
@@ -2864,7 +2937,7 @@ JSString* JSObject::toString(JSGlobalObject* globalObject) const
     if (auto* tag = structure()->defaultToPrimitiveFastAndNonObservable(vm))
         return tag;
 
-    JSValue primitive = callToPrimitiveFunction<CachedSpecialPropertyKey::ToPrimitive>(globalObject, this, vm.propertyNames->toPrimitiveSymbol, PreferString);
+    JSValue primitive = callToPrimitiveFunction<CachedSpecialPropertyKey::ToPrimitive>(globalObject, this, Identifiers::toPrimitiveSymbol(), PreferString);
     RETURN_IF_EXCEPTION(scope, jsEmptyString(vm));
     if (!primitive) [[likely]] {
         primitive = ordinaryToPrimitive(globalObject, PreferString);
@@ -2879,7 +2952,8 @@ void JSObject::seal(VM& vm)
     if (isSealed(vm))
         return;
     materializeLazyOwnProperties(vm);
-    enterDictionaryIndexingMode(vm);
+    if (ArrayStorage* storage = enterDictionaryIndexingMode(vm))
+        storage->m_sparseMap->seal();
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
@@ -2892,7 +2966,16 @@ void JSObject::freeze(VM& vm)
     if (isFrozen(vm))
         return;
     materializeLazyOwnProperties(vm);
-    enterDictionaryIndexingMode(vm);
+    if (tryFreezeWithCopyOnWrite(vm))
+        return;
+    if (ArrayStorage* storage = enterDictionaryIndexingMode(vm)) {
+        SparseArrayValueMap* map = storage->m_sparseMap.get();
+        map->freeze();
+        if (indexingType() & IsArray)
+            map->setLengthIsReadOnly();
+        if (!map->isEmpty())
+            notifyPresenceOfIndexedAccessors(vm);
+    }
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
@@ -2902,9 +2985,112 @@ void JSObject::freeze(VM& vm)
     }
 }
 
+bool JSObject::tryFreezeWithCopyOnWrite(VM& vm)
+{
+    Structure* oldStructure = structure();
+    if (!oldStructure->canFreezeToCopyOnWrite())
+        return false;
+
+    IndexingType oldMode = indexingMode();
+    unsigned length = hasIndexedProperties(oldMode) ? butterfly()->publicLength() : 0;
+    JSCellButterfly* cellButterfly = nullptr;
+    if (!isCopyOnWrite(oldMode)) {
+        // Copy-on-write arrays never have holes, and code that reuses their butterfly relies on it.
+        Butterfly* butterfly = this->butterfly();
+        switch (oldMode & IndexingShapeMask) {
+        case Int32Shape:
+        case ContiguousShape:
+            if (containsHole(butterfly->contiguous().data(), length))
+                return false;
+            break;
+        case DoubleShape:
+            if (containsHole(butterfly->contiguousDouble().data(), length))
+                return false;
+            break;
+        default:
+            if (length)
+                return false;
+            break;
+        }
+
+        IndexingType cellButterflyMode = copyOnWriteIndexingModeForFrozenArray(oldMode) & IndexingModeMask;
+        cellButterfly = JSCellButterfly::tryCreate(vm, cellButterflyMode, length);
+        if (!cellButterfly)
+            return false;
+        if (length) {
+            Butterfly* destination = cellButterfly->toButterfly();
+            if (hasDouble(cellButterflyMode))
+                memcpySpan(unsafeMakeSpan(destination->contiguousDouble().data(), length), unsafeMakeSpan(butterfly->contiguousDouble().data(), length));
+            else if (hasInt32(cellButterflyMode))
+                memcpySpan(unsafeMakeSpan(destination->contiguous().data(), length), unsafeMakeSpan(butterfly->contiguous().data(), length));
+            else {
+                // The cell butterfly is already visible to the concurrent collector.
+                gcSafeMemcpy(destination->contiguous().data(), butterfly->contiguous().data(), length * sizeof(JSValue));
+                vm.writeBarrier(cellButterfly);
+            }
+        }
+    }
+
+    {
+        StructureID oldStructureID = structureID();
+        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+        Structure* newStructure = Structure::freezeTransition(vm, oldStructure, &deferred);
+        ASSERT(isCopyOnWrite(newStructure->indexingMode()));
+        if (cellButterfly) {
+            WTF::storeStoreFence();
+            nukeStructureAndSetButterfly(vm, oldStructureID, cellButterfly->toButterfly());
+        }
+        setStructure(vm, newStructure);
+    }
+
+    // Read-only elements must stop assignments through objects that inherit from this array.
+    if (length)
+        notifyPresenceOfIndexedAccessors(vm);
+    if (mayBePrototype()) [[unlikely]]
+        vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change);
+    return true;
+}
+
+void JSObject::convertFrozenCopyOnWriteToArrayStorage(VM& vm)
+{
+    ArrayStorage* storage = nullptr;
+    switch (indexingType()) {
+    case ArrayWithInt32:
+        storage = convertInt32ToArrayStorage(vm);
+        break;
+    case ArrayWithDouble:
+        storage = convertDoubleToArrayStorage(vm);
+        break;
+    case ArrayWithContiguous:
+        storage = convertContiguousToArrayStorage(vm);
+        break;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+    storage = enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(vm, storage);
+    SparseArrayValueMap* map = storage->m_sparseMap.get();
+    map->freeze();
+    map->setLengthIsReadOnly();
+}
+
+bool JSObject::isSealedWithArrayStorage(VM& vm)
+{
+    return structure()->isSealed(vm) && arrayStorage()->m_sparseMap->isSealed();
+}
+
+bool JSObject::isFrozenWithArrayStorage(VM& vm)
+{
+    if (!structure()->isFrozen(vm))
+        return false;
+    SparseArrayValueMap* map = arrayStorage()->m_sparseMap.get();
+    if ((indexingType() & IsArray) && !map->lengthIsReadOnly())
+        return false;
+    return map->isFrozen();
+}
+
 void JSObject::materializeLazyOwnProperties(VM& vm)
 {
-    if (!structure()->typeInfo().overridesGetOwnSpecialPropertyNames())
+    if (!structure()->typeInfo().overridesGetOwnSpecialPropertyNames() || isJSArray(this))
         return;
 
     // Force reifying lazy properties. Special properties (e.g. function "length" / "name",
@@ -2939,11 +3125,6 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 {
     return obj->isStructureExtensible();
-}
-
-bool JSObject::isExtensible(JSGlobalObject* globalObject)
-{ 
-    return methodTable()->isExtensible(this, globalObject);
 }
 
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
@@ -3039,6 +3220,13 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(index <= MAX_ARRAY_INDEX);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        // Nothing about a frozen array can change, so a define that passes validation has nothing to apply.
+        JSValue value = tryGetIndexQuickly(index);
+        PropertyDescriptor current(value, vectorElementAttributes());
+        RELEASE_AND_RETURN(scope, validateAndApplyPropertyDescriptor(globalObject, nullptr, Identifier::from(vm, index), false, descriptor, !!value, current, throwException));
+    }
 
     ensureWritable(vm);
 
@@ -3197,7 +3385,12 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // allows a prototype to intercept a put if (a) the prototype declares the property
         // we're after rather than intercepting it via an override of JSObject::put(), and
         // (b) that property is declared as ReadOnly or Accessor.
-        
+
+        if (current->hasFrozenCopyOnWriteButterfly() && i < current->butterfly()->publicLength()) [[unlikely]] {
+            putResult = typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return true;
+        }
+
         ArrayStorage* storage = current->arrayStorageOrNull();
         if (storage && storage->m_sparseMap) {
             SparseArrayValueMap::iterator iter = storage->m_sparseMap->find(i);
@@ -3646,7 +3839,7 @@ bool JSObject::putDirectNativeFunction(VM& vm, JSGlobalObject* globalObject, con
 {
     StringImpl* name = propertyName.publicName();
     if (!name)
-        name = vm.propertyNames->anonymous.impl();
+        name = Identifiers::anonymousAtom().impl();
     ASSERT(name);
 
     JSFunction* function = JSFunction::create(vm, globalObject, functionLength, name, nativeFunction, implementationVisibility, intrinsic);
@@ -3657,7 +3850,7 @@ bool JSObject::putDirectNativeFunction(VM& vm, JSGlobalObject* globalObject, con
 {
     StringImpl* name = propertyName.publicName();
     if (!name)
-        name = vm.propertyNames->anonymous.impl();
+        name = Identifiers::anonymousAtom().impl();
     ASSERT(name);
 
     JSFunction* function = JSFunction::create(vm, globalObject, functionLength, name, nativeFunction, implementationVisibility, intrinsic, callHostFunctionAsConstructor, signature);
@@ -3668,7 +3861,7 @@ void JSObject::putDirectNativeFunctionWithoutTransition(VM& vm, JSGlobalObject* 
 {
     StringImpl* name = propertyName.publicName();
     if (!name)
-        name = vm.propertyNames->anonymous.impl();
+        name = Identifiers::anonymousAtom().impl();
     ASSERT(name);
     JSFunction* function = JSFunction::create(vm, globalObject, functionLength, name, nativeFunction, implementationVisibility, intrinsic);
     putDirectWithoutTransition(vm, propertyName, function, attributes);
@@ -3678,7 +3871,7 @@ JSFunction* JSObject::putDirectBuiltinFunction(VM& vm, JSGlobalObject* globalObj
 {
     StringImpl* name = propertyName.publicName();
     if (!name)
-        name = vm.propertyNames->anonymous.impl();
+        name = Identifiers::anonymousAtom().impl();
     ASSERT(name);
     JSFunction* function = JSFunction::create(vm, globalObject, static_cast<FunctionExecutable*>(functionExecutable), globalObject);
     putDirect(vm, propertyName, function, attributes);
@@ -3846,6 +4039,7 @@ bool JSObject::increaseVectorLength(VM& vm, unsigned newLength)
 
 bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
 {
+    RELEASE_ASSERT(!hasFrozenCopyOnWriteButterfly());
     if (isCopyOnWrite(indexingMode())) {
         convertFromCopyOnWrite(vm);
         if (this->butterfly()->vectorLength() >= length)
@@ -4257,7 +4451,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 {
     unsigned i = 0;
     Structure* structure = this->structure();
-    if (!(structure->isDictionary() || (structure->transitionCountEstimate() + size) > Structure::s_maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon())) {
+    if (!(structure->isDictionary() || (structure->transitionCountEstimate() + size) > Structure::s_maxTransitionLengthForNonEvalPutById || !structure->canPerformFastPropertyEnumerationCommon())) {
         Vector<PropertyOffset, 16> offsets(size, [&](size_t index) -> std::optional<PropertyOffset> {
             PropertyName propertyName(properties[index]);
 
@@ -4281,10 +4475,10 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
             // It will go to the cacheable dictionary case. We stop the batching here and fall though to the generic case.
             // We break here before adding offset to offsets since this property itself should be put via generic path.
-            if (structure->shouldDoCacheableDictionaryTransitionForAdd(PutPropertySlot::UnknownContext)) [[unlikely]]
+            if (structure->shouldDoCacheableDictionaryTransitionForAdd(PutPropertySlot::PutById)) [[unlikely]]
                 return std::nullopt;
 
-            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, PutPropertySlot::UnknownContext, nullptr);
+            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, PutPropertySlot::PutById, nullptr);
 
             validateOffset(offset);
             ASSERT(newStructure->isValidOffset(offset));
@@ -4315,7 +4509,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     }
 
     for (; i < size; ++i) {
-        PutPropertySlot putPropertySlot(this, true);
+        PutPropertySlot putPropertySlot(this, true, PutPropertySlot::PutById);
         putOwnDataProperty(vm, properties[i], JSValue::decode(values[i]), putPropertySlot);
     }
 }
@@ -4384,7 +4578,7 @@ constexpr unsigned butterflyInButterflySpace = 10; // out-of-line only: in vm.au
 constexpr unsigned butterflyOutOfLineStorageIsZeroFilled = 11; // out-of-line only
 constexpr unsigned structureIsDictionary = 12;
 constexpr unsigned structureIsUncacheableDictionary = 13; // the kind flattenDictionaryStructure() renumbers
-constexpr unsigned structureHasBeenFlattenedBefore = 14; // ineligible for further flattening
+constexpr unsigned structureHasBeenFlattenedBefore = 14;
 constexpr unsigned structureInlineCapacity = 15; // saturated to 4 bits
 }
 

@@ -25,6 +25,7 @@
 
 #import "config.h"
 #import "PlaybackSessionManagerProxy.h"
+#import <wtf/Borrow.h>
 
 #if PLATFORM(IOS_FAMILY) || (PLATFORM(MAC) && ENABLE(VIDEO_PRESENTATION_MODE))
 
@@ -47,7 +48,7 @@
 #if HAVE(PIP_SKIP_PREROLL)
 #import <WebCore/VideoPresentationInterfaceMac.h>
 #endif
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(LINEAR_MEDIA_PLAYER) || ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
 #import <WebCore/VideoPresentationInterfaceIOS.h>
 #endif
 #import <wtf/LoggerHelper.h>
@@ -105,7 +106,7 @@ void PlaybackSessionModelContext::sendRemoteCommand(WebCore::PlatformMediaSessio
 
 void PlaybackSessionModelContext::setVideoReceiverEndpoint(const WebCore::VideoReceiverEndpoint& endpoint)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_videoReceiverEndpoint.get() == endpoint.get())
         return;
 
@@ -200,6 +201,15 @@ void PlaybackSessionModelContext::skipAd()
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
     if (RefPtr manager = m_manager.get())
         manager->skipAd(m_contextId);
+}
+#endif
+
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void PlaybackSessionModelContext::triggerCallToAction()
+{
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
+    if (RefPtr manager = m_manager)
+        manager->triggerCallToAction(m_contextId);
 }
 #endif
 
@@ -537,6 +547,14 @@ void PlaybackSessionModelContext::immersiveVideoMetadataChanged(const std::optio
         client->immersiveVideoMetadataChanged(m_immersiveVideoMetadata);
 }
 
+#if ENABLE(VIDEO_TARGET)
+void PlaybackSessionModelContext::didSetVideoReceiverEndpoint()
+{
+    for (CheckedRef client : m_clients)
+        client->didSetVideoReceiverEndpoint();
+}
+#endif
+
 void PlaybackSessionModelContext::invalidate()
 {
     setVideoReceiverEndpoint(nullptr);
@@ -599,7 +617,7 @@ void PlaybackSessionManagerProxy::invalidate()
     auto contextMap = WTF::move(m_contextMap);
     m_clientCounts.clear();
 
-    for (auto& [model, interface] : contextMap.values()) {
+    for (auto& [model, interface] : borrow(contextMap).values()) {
         model->invalidate();
         interface->invalidate();
     }
@@ -633,6 +651,8 @@ static Ref<PlatformPlaybackSessionInterface> playbackSessionInterface(WebPagePro
     return PlaybackSessionInterfaceAVKitLegacy::create(model);
 #elif PLATFORM(APPLETV)
     return PlaybackSessionInterfaceTVOS::create(model);
+#elif PLATFORM(MAC)
+    return PlaybackSessionInterfaceMac::create(model);
 #else
     return PlatformPlaybackSessionInterface::create(model);
 #endif
@@ -647,12 +667,11 @@ PlaybackSessionManagerProxy::ModelInterfaceTuple PlaybackSessionManagerProxy::cr
     return std::make_tuple(WTF::move(model), WTF::move(interface));
 }
 
-const PlaybackSessionManagerProxy::ModelInterfaceTuple& PlaybackSessionManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId)
+const PlaybackSessionManagerProxy::ModelInterfaceTuple& PlaybackSessionManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId) LIFETIME_BOUND
 {
-    auto addResult = m_contextMap.ensure(contextId, [&] {
+    return m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
-    });
-    return addResult.iterator->value;
+    }).iterator->value;
 }
 
 Ref<PlaybackSessionModelContext> PlaybackSessionManagerProxy::ensureModel(PlaybackSessionContextIdentifier contextId)
@@ -660,7 +679,7 @@ Ref<PlaybackSessionModelContext> PlaybackSessionManagerProxy::ensureModel(Playba
     return std::get<0>(ensureModelAndInterface(contextId));
 }
 
-PlatformPlaybackSessionInterface& PlaybackSessionManagerProxy::ensureInterface(PlaybackSessionContextIdentifier contextId)
+PlatformPlaybackSessionInterface& PlaybackSessionManagerProxy::ensureInterface(PlaybackSessionContextIdentifier contextId) LIFETIME_BOUND
 {
     return std::get<1>(ensureModelAndInterface(contextId)).get();
 }
@@ -796,7 +815,7 @@ void PlaybackSessionManagerProxy::legibleMediaSelectionIndexChanged(IPC::Connect
     ensureModel(connection, identifier)->legibleMediaSelectionIndexChanged(selectedIndex);
 }
 
-void PlaybackSessionManagerProxy::externalPlaybackPropertiesChanged(IPC::Connection& connection, HTMLMediaElementIdentifier identifier, bool enabled, WebCore::PlaybackSessionModel::ExternalPlaybackTargetType targetType, String localizedDeviceName, String localizedRouteName)
+void PlaybackSessionManagerProxy::externalPlaybackPropertiesChanged(IPC::Connection& connection, HTMLMediaElementIdentifier identifier, bool enabled, WebCore::PlaybackSessionModel::ExternalPlaybackTargetType targetType, const String& localizedDeviceName, const String& localizedRouteName)
 {
     ensureModel(connection, identifier)->externalPlaybackChanged(enabled, targetType, localizedDeviceName, localizedRouteName);
 }
@@ -860,6 +879,28 @@ void PlaybackSessionManagerProxy::canSkipAdChanged(IPC::Connection& connection, 
 }
 #endif
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void PlaybackSessionManagerProxy::callToActionChanged(IPC::Connection& connection, HTMLMediaElementIdentifier identifier, std::optional<CallToActionLabel> label)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    RefPtr videoPresentationManager = page->videoPresentationManager();
+    if (!videoPresentationManager)
+        return;
+
+    auto contextId = contextIdForConnection(connection, identifier);
+    ASSERT(contextId == m_controlsManagerContextId);
+    RefPtr interface = videoPresentationManager->findInterface(contextId);
+    ALWAYS_LOG(LOGIDENTIFIER, "label ", label, ", has interface ", !!interface);
+    if (!interface)
+        return;
+
+    interface->callToActionChanged(label);
+}
+#endif
+
 #if ENABLE(LINEAR_MEDIA_PLAYER)
 void PlaybackSessionManagerProxy::supportsLinearMediaPlayerChanged(IPC::Connection& connection, HTMLMediaElementIdentifier identifier, bool supportsLinearMediaPlayer)
 {
@@ -872,7 +913,7 @@ void PlaybackSessionManagerProxy::immersiveVideoMetadataChanged(IPC::Connection&
     ensureModel(connection, identifier)->immersiveVideoMetadataChanged(metadata);
 }
 
-void PlaybackSessionManagerProxy::handleControlledElementIDResponse(IPC::Connection& connection, HTMLMediaElementIdentifier mediaElementIdentifier, String identifier) const
+void PlaybackSessionManagerProxy::handleControlledElementIDResponse(IPC::Connection& connection, HTMLMediaElementIdentifier mediaElementIdentifier, const String& identifier) const
 {
     auto contextId = contextIdForConnection(connection, mediaElementIdentifier);
 #if PLATFORM(MAC)
@@ -1014,6 +1055,13 @@ void PlaybackSessionManagerProxy::skipAd(PlaybackSessionContextIdentifier contex
 }
 #endif
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void PlaybackSessionManagerProxy::triggerCallToAction(PlaybackSessionContextIdentifier contextId)
+{
+    sendToWebProcess(contextId, Messages::PlaybackSessionManager::TriggerCallToAction(contextId.object()));
+}
+#endif
+
 void PlaybackSessionManagerProxy::sendRemoteCommand(PlaybackSessionContextIdentifier contextId, WebCore::PlatformMediaSession::RemoteControlCommandType command, const WebCore::PlatformMediaSession::RemoteCommandArgument& argument)
 {
     sendToWebProcess(contextId, Messages::PlaybackSessionManager::SendRemoteCommand(contextId.object(), command, argument));
@@ -1021,7 +1069,7 @@ void PlaybackSessionManagerProxy::sendRemoteCommand(PlaybackSessionContextIdenti
 
 void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContextIdentifier contextId, const WebCore::VideoReceiverEndpoint& endpoint, WebCore::VideoReceiverEndpointIdentifier endpointIdentifier)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     auto it = m_contextMap.find(contextId);
     if (it == m_contextMap.end()) {
         ALWAYS_LOG(LOGIDENTIFIER, "no context, ", contextId.loggingString());
@@ -1057,7 +1105,11 @@ void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContex
         return;
 
     VideoReceiverEndpointMessage endpointMessage(WTF::move(processIdentifier), contextId.object(), WTF::move(playerIdentifier), endpoint, endpointIdentifier);
+#if !ENABLE(LINEAR_MEDIA_PLAYER)
+    Ref protectedThis { *this };
+#endif
     xpc_connection_send_message_with_reply(xpcConnection.get(), endpointMessage.encode().get(), mainDispatchQueueSingleton(), ^(xpc_object_t reply) {
+#if ENABLE(LINEAR_MEDIA_PLAYER)
         RefPtr videoPresentationManager = page->videoPresentationManager();
         if (!videoPresentationManager)
             return;
@@ -1067,6 +1119,15 @@ void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContex
             return;
 
         controlsManagerInterface->didSetVideoReceiverEndpoint();
+#else
+        UNUSED_PARAM(reply);
+        auto it = protectedThis->m_contextMap.find(contextId);
+        if (it == protectedThis->m_contextMap.end())
+            return;
+
+        Ref model = std::get<0>(it->value);
+        model->didSetVideoReceiverEndpoint();
+#endif
     });
 #else
     UNUSED_PARAM(contextId);
@@ -1136,8 +1197,9 @@ bool PlaybackSessionManagerProxy::wirelessVideoPlaybackDisabled()
     if (!m_controlsManagerContextId)
         return true;
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
         return true;
 
     return protect(std::get<0>(it->value))->wirelessVideoPlaybackDisabled();
@@ -1148,11 +1210,25 @@ WebCore::PlatformTimeRanges PlaybackSessionManagerProxy::seekableRanges()
     if (!m_controlsManagerContextId)
         return { };
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
         return { };
 
     return protect(std::get<0>(it->value))->seekableRanges();
+}
+
+RefPtr<PlaybackSessionModelContext> PlaybackSessionManagerProxy::controlsManagerModel()
+{
+    if (!m_controlsManagerContextId)
+        return nullptr;
+
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
+        return nullptr;
+
+    return std::get<0>(it->value).ptr();
 }
 
 void PlaybackSessionManagerProxy::requestControlledElementID()
@@ -1171,8 +1247,9 @@ PlatformPlaybackSessionInterface* PlaybackSessionManagerProxy::controlsManagerIn
 
 bool PlaybackSessionManagerProxy::isPaused(PlaybackSessionContextIdentifier identifier) const
 {
-    auto iterator = m_contextMap.find(identifier);
-    if (iterator == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto iterator = contextMap->find(identifier);
+    if (iterator == contextMap->end())
         return false;
 
     Ref model = std::get<0>(iterator->value);

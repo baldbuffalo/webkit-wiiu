@@ -30,10 +30,10 @@
 
 #import "AudioUtilities.h"
 #import "DeprecatedGlobalSettings.h"
-#import "ImageAdapter.h"
 #import "Logging.h"
 #import "MediaPlayer.h"
 #import "MediaStrategy.h"
+#import "NativeImage.h"
 #import "NowPlayingInfo.h"
 #import "Page.h"
 #import "PlatformMediaSession.h"
@@ -47,12 +47,16 @@
 #import <wtf/MathExtras.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
-#import <wtf/darwin/DispatchExtras.h>
 
-#if HAVE(AVEXPERIENCECONTROLLER)
-#import <WebKitAdditions/MediaSessionManagerCocoaAdditions.h>
+#if PLATFORM(APPLETV)
+#import <pal/system/ios/Device.h>
 #endif
 
+#if PLATFORM(IOS_FAMILY)
+#import <pal/ios/UIKitSoftLink.h>
+#endif
+
+#import "MediaPlayerSoftLink.h"
 #import "MediaRemoteSoftLink.h"
 #include <pal/cocoa/AVFoundationSoftLink.h>
 
@@ -261,17 +265,15 @@ String MediaSessionManagerCocoa::audioTimePitchAlgorithmForMediaPlayerPitchCorre
     }
 }
 
-void MediaSessionManagerCocoa::scheduleSessionStatusUpdate()
+void MediaSessionManagerCocoa::performSessionStatusUpdate()
 {
-    enqueueTaskOnMainThread([this, protectedThis = Ref { *this }] () mutable {
-        if (m_nowPlayingManager) {
-            m_nowPlayingManager->setSupportsSeeking(computeSupportsSeeking());
-            updateNowPlayingInfo();
-        }
+    if (m_nowPlayingManager) {
+        m_nowPlayingManager->setSupportsSeeking(computeSupportsSeeking());
+        updateNowPlayingInfo();
+    }
 
-        forEachSession([] (auto& session) {
-            session.updateMediaUsageIfChanged();
-        });
+    forEachSession([](auto& session) {
+        session.updateMediaUsageIfChanged();
     });
 }
 
@@ -386,46 +388,69 @@ RemoteCommandListener::RemoteCommandsSet MediaSessionManagerCocoa::supportedComm
     return m_nowPlayingManager->supportedCommands();
 }
 
+static RetainPtr<MPNowPlayingInfoCenter> nowPlayingInfoCenter()
+{
+    // Sent to a Class, +defaultCenter resolves to +[NSNotificationCenter defaultCenter].
+    RetainPtr<id> center = [getMPNowPlayingInfoCenterClassSingleton() defaultCenter];
+    return checked_objc_cast<MPNowPlayingInfoCenter>(WTF::move(center));
+}
+
 void MediaSessionManagerCocoa::clearNowPlayingInfo()
 {
-    if (!isMediaRemoteFrameworkAvailable())
+    if (!isMediaRemoteFrameworkAvailable() || !isMediaPlayerFrameworkAvailable())
         return;
 
     // Swallow ObjC exceptions raised inside MediaRemote (e.g. crash from
     // MRMediaRemotePlaybackQueueDataSourceContentItemChangedWithRequestForPlayer
     // building an NSArray with a nil element)
     @try {
+#if HAVE(TOUCH_BAR)
         if (canLoad_MediaRemote_MRMediaRemoteSetNowPlayingVisibility())
             MRMediaRemoteSetNowPlayingVisibility(MRMediaRemoteGetLocalOrigin(), MRNowPlayingClientVisibilityNeverVisible);
+#endif
 
         if (canLoad_MediaRemote_MRMediaRemoteSetParentApplication())
             MRMediaRemoteSetParentApplication(MRMediaRemoteGetLocalOrigin(), nullptr);
 
         MRMediaRemoteSetCanBeNowPlayingApplication(false);
-        MRMediaRemoteSetNowPlayingInfo(nullptr);
-        MRMediaRemoteSetNowPlayingApplicationPlaybackStateForOrigin(MRMediaRemoteGetLocalOrigin(), kMRPlaybackStateStopped, mainDispatchQueueSingleton(), ^(MRMediaRemoteError error) {
-#if LOG_DISABLED
-            UNUSED_PARAM(error);
-#else
-            if (error)
-                WTFLogAlways("MRMediaRemoteSetNowPlayingApplicationPlaybackStateForOrigin(stopped) failed with error %d", error);
-#endif
-        });
+
+        RetainPtr center = nowPlayingInfoCenter();
+        [center setNowPlayingInfo:nil];
+        [center setPlaybackState:MPNowPlayingPlaybackStateStopped];
     } @catch (NSException *exception) {
         SAFE_WTFLOGALWAYS("MediaSessionManagerCocoa::clearNowPlayingInfo swallowed exception: %@", [exception description]);
     }
 
-#if USE(NOW_PLAYING_ACTIVITY_SUPPRESSION)
+#if PLATFORM(APPLETV)
     updateNowPlayingSuppression(nullptr);
 #endif
 }
 
+static RetainPtr<MPMediaItemArtwork> createArtwork(const NativeImage& image)
+{
+    RetainPtr platformImage = image.platformImage();
+    if (!platformImage)
+        return nil;
+
+#if PLATFORM(MAC)
+    using ArtworkImage = NSImage;
+    RetainPtr artworkImage = adoptNS([[NSImage alloc] initWithCGImage:platformImage.get() size:NSZeroSize]);
+#else
+    using ArtworkImage = UIImage;
+    RetainPtr artworkImage = adoptNS([PAL::allocUIImageInstance() initWithCGImage:platformImage.get()]);
+#endif
+
+    return adoptNS([allocMPMediaItemArtworkInstance() initWithBoundsSize:image.size() requestHandler:^ArtworkImage *(CGSize) {
+        return artworkImage.get();
+    }]);
+}
+
 void MediaSessionManagerCocoa::setNowPlayingInfo(bool setAsNowPlayingApplication, bool shouldUpdateNowPlayingSuppression, const NowPlayingInfo& nowPlayingInfo)
 {
-    if (!isMediaRemoteFrameworkAvailable())
+    if (!isMediaRemoteFrameworkAvailable() || !isMediaPlayerFrameworkAvailable())
         return;
 
-#if USE(NOW_PLAYING_ACTIVITY_SUPPRESSION)
+#if PLATFORM(APPLETV)
     if (shouldUpdateNowPlayingSuppression)
         updateNowPlayingSuppression(&nowPlayingInfo);
 #else
@@ -436,64 +461,48 @@ void MediaSessionManagerCocoa::setNowPlayingInfo(bool setAsNowPlayingApplication
     if (setAsNowPlayingApplication)
         MRMediaRemoteSetCanBeNowPlayingApplication(true);
 
-    auto info = adoptCF(CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+    RetainPtr info = adoptNS([[NSMutableDictionary alloc] initWithCapacity:8]);
 
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtist, nowPlayingInfo.metadata.artist.createCFString().get());
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoAlbum, nowPlayingInfo.metadata.album.createCFString().get());
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoTitle, nowPlayingInfo.metadata.title.createCFString().get());
+    [info setObject:nowPlayingInfo.metadata.artist.createNSString().get() forKey:MPMediaItemPropertyArtist];
+    [info setObject:nowPlayingInfo.metadata.album.createNSString().get() forKey:MPMediaItemPropertyAlbumTitle];
+    [info setObject:nowPlayingInfo.metadata.title.createNSString().get() forKey:MPMediaItemPropertyTitle];
 
-    if (std::isfinite(nowPlayingInfo.duration) && !std::isnan(nowPlayingInfo.duration)) {
-        auto cfDuration = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &nowPlayingInfo.duration));
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoDuration, cfDuration.get());
-    }
+    if (std::isfinite(nowPlayingInfo.duration))
+        [info setObject:@(nowPlayingInfo.duration) forKey:MPMediaItemPropertyPlaybackDuration];
 
     double rate = nowPlayingInfo.isPlaying ? nowPlayingInfo.rate : 0;
-    auto cfRate = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &rate));
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoPlaybackRate, cfRate.get());
+    [info setObject:@(rate) forKey:MPNowPlayingInfoPropertyPlaybackRate];
 
-    // FIXME: This is a workaround Control Center not updating the artwork when refreshed.
+    // FIXME: This is a workaround for Control Center not updating the artwork when refreshed.
     // We force the identifier to be reloaded to the new artwork if available.
-    auto lastUpdatedNowPlayingInfoUniqueIdentifier = nowPlayingInfo.metadata.artwork ? nowPlayingInfo.metadata.artwork->src.hash() : (nowPlayingInfo.uniqueIdentifier ? nowPlayingInfo.uniqueIdentifier->toUInt64() : 0);
-    auto cfIdentifier = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &lastUpdatedNowPlayingInfoUniqueIdentifier));
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoUniqueIdentifier, cfIdentifier.get());
+    uint64_t uniqueIdentifier = nowPlayingInfo.metadata.artwork ? nowPlayingInfo.metadata.artwork->src.hash() : (nowPlayingInfo.uniqueIdentifier ? nowPlayingInfo.uniqueIdentifier->toUInt64() : 0);
+    [info setObject:@(uniqueIdentifier) forKey:MPMediaItemPropertyPersistentID];
 
-    if (std::isfinite(nowPlayingInfo.currentTime) && !std::isnan(nowPlayingInfo.currentTime)) {
-        auto cfCurrentTime = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &nowPlayingInfo.currentTime));
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoElapsedTime, cfCurrentTime.get());
-    }
-    RefPtr artworkImage = nowPlayingInfo.metadata.artwork ? nowPlayingInfo.metadata.artwork->image : nullptr;
-    RetainPtr tiffImage = artworkImage ? ImageAdapter::tiffRepresentation({ *artworkImage }) : nullptr;
-    if (tiffImage) {
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtworkData, tiffImage.get());
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtworkMIMEType, @"image/tiff");
-        auto artworkSize = artworkImage->size();
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtworkDataWidth, @(artworkSize.width()));
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtworkDataHeight, @(artworkSize.height()));
-        CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoArtworkIdentifier, String::number(nowPlayingInfo.metadata.artwork->src.hash()).createCFString().get());
+    if (std::isfinite(nowPlayingInfo.currentTime))
+        [info setObject:@(nowPlayingInfo.currentTime) forKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
+
+    if (RefPtr artworkImage = nowPlayingInfo.metadata.artwork ? nowPlayingInfo.metadata.artwork->image : nullptr) {
+        if (RetainPtr artwork = createArtwork(*artworkImage))
+            [info setObject:artwork.get() forKey:MPMediaItemPropertyArtwork];
     }
 
 #if HAVE(AVEXPERIENCECONTROLLER)
-    CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoMediaType, nowPlayingInfo.isVideo ? kMRMediaRemoteNowPlayingInfoTypeVideo : kMRMediaRemoteNowPlayingInfoTypeAudio);
+    [info setObject:@(nowPlayingInfo.isVideo ? MPNowPlayingInfoMediaTypeVideo : MPNowPlayingInfoMediaTypeAudio) forKey:MPNowPlayingInfoPropertyMediaType];
 #endif
 
     if (canLoad_MediaRemote_MRMediaRemoteSetParentApplication() && !nowPlayingInfo.metadata.sourceApplicationIdentifier.isEmpty())
         MRMediaRemoteSetParentApplication(MRMediaRemoteGetLocalOrigin(), nowPlayingInfo.metadata.sourceApplicationIdentifier.createCFString().get());
 
-    MRPlaybackState playbackState = (nowPlayingInfo.isPlaying) ? kMRPlaybackStatePlaying : kMRPlaybackStatePaused;
-    MRMediaRemoteSetNowPlayingApplicationPlaybackStateForOrigin(MRMediaRemoteGetLocalOrigin(), playbackState, mainDispatchQueueSingleton(), ^(MRMediaRemoteError error) {
-#if LOG_DISABLED
-        UNUSED_PARAM(error);
-#else
-        if (error)
-            WTFLogAlways("MRMediaRemoteSetNowPlayingApplicationPlaybackStateForOrigin(playing) failed with error %d", error);
-#endif
-    });
-    MRMediaRemoteSetNowPlayingInfoWithMergePolicy(info.get(), MRMediaRemoteMergePolicyReplace);
+    RetainPtr center = nowPlayingInfoCenter();
+    [center setPlaybackState:nowPlayingInfo.isPlaying ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused];
+    [center setNowPlayingInfo:info.get()];
 
+#if HAVE(TOUCH_BAR)
     if (canLoad_MediaRemote_MRMediaRemoteSetNowPlayingVisibility()) {
         MRNowPlayingClientVisibility visibility = nowPlayingInfo.allowsNowPlayingControlsVisibility ? MRNowPlayingClientVisibilityAlwaysVisible : MRNowPlayingClientVisibilityNeverVisible;
         MRMediaRemoteSetNowPlayingVisibility(MRMediaRemoteGetLocalOrigin(), visibility);
     }
+#endif
     } @catch (NSException *exception) {
         SAFE_WTFLOGALWAYS("MediaSessionManagerCocoa::setNowPlayingInfo swallowed exception: %@", [exception description]);
     }
@@ -613,14 +622,20 @@ bool MediaSessionManagerCocoa::shouldUpdateNowPlaying(const NowPlayingInfo& nowP
 
 void MediaSessionManagerCocoa::adjustNowPlayingUpdateInterval()
 {
-    RefPtr session = nowPlayingEligibleSession().get();
+    std::optional<NowPlayingInfo> nowPlayingInfo;
+    RefPtr<PlatformMediaSessionInterface> session;
+    {
+        auto selectionScope = beginRemoteControlsSelection();
+        session = nowPlayingEligibleSession().get();
+        if (session)
+            nowPlayingInfo = session->nowPlayingInfo();
+    }
     if (!session)
         return;
 
     auto interval = [&] {
         constexpr Seconds defaultNowPlayingUpdateInterval = 5_s;
 
-        auto nowPlayingInfo = session->nowPlayingInfo();
         if (!nowPlayingInfo)
             return defaultNowPlayingUpdateInterval;
 
@@ -663,9 +678,14 @@ void MediaSessionManagerCocoa::updateNowPlayingInfo()
     BEGIN_BLOCK_OBJC_EXCEPTIONS
 
     std::optional<NowPlayingInfo> nowPlayingInfo;
-    RefPtr session = nowPlayingEligibleSession().get();
-    if (session)
-        nowPlayingInfo = session->nowPlayingInfo();
+    RefPtr<PlatformMediaSessionInterface> session;
+    {
+        // One scope covers both calls so the page is searched for its active media element once.
+        auto selectionScope = beginRemoteControlsSelection();
+        session = nowPlayingEligibleSession().get();
+        if (session)
+            nowPlayingInfo = session->nowPlayingInfo();
+    }
 
     if (!nowPlayingInfo) {
 
@@ -768,7 +788,7 @@ void MediaSessionManagerCocoa::audioOutputDeviceChanged()
     updateSessionState();
 }
 
-#if USE(NOW_PLAYING_ACTIVITY_SUPPRESSION)
+#if PLATFORM(APPLETV)
 
 static id<MRNowPlayingActivityUIControllable> nowPlayingActivityController()
 {
@@ -784,6 +804,9 @@ static void setPreferredState(MRNowPlayingActivityUIState preferredState)
 
 void MediaSessionManagerCocoa::updateNowPlayingSuppression(const NowPlayingInfo* nowPlayingInfo)
 {
+    if (!PAL::deviceClassIsHomeView())
+        return;
+
     if (!nowPlayingInfo || !nowPlayingInfo->isVideo || nowPlayingInfo->fullscreenMode != MediaPlayerEnums::VideoFullscreenModeNone) {
         RELEASE_LOG(Media, "MediaSessionManagerCocoa::updateNowPlayingSuppression: clearing suppressPresentationOverBundleIdentifiers (hasNowPlayingInfo=%d, isVideo=%d, fullscreenMode=%d)", !!nowPlayingInfo, nowPlayingInfo && nowPlayingInfo->isVideo, nowPlayingInfo && nowPlayingInfo->fullscreenMode);
         [nowPlayingActivityController() suppressPresentationOverBundleIdentifiers:nil];
@@ -792,12 +815,12 @@ void MediaSessionManagerCocoa::updateNowPlayingSuppression(const NowPlayingInfo*
         if (nowPlayingInfo && nowPlayingInfo->fullscreenMode != MediaPlayerEnums::VideoFullscreenModeNone)
             preferredState = MRNowPlayingActivityUIStateFullScreen;
         else
-            preferredState = MRNowPlayingActivityUIStateInline;
+            preferredState = MRNowPlayingActivityUIStateRound;
         setPreferredState(preferredState);
     } else {
-        setPreferredState(MRNowPlayingActivityUIStateInline);
+        setPreferredState(MRNowPlayingActivityUIStateRound);
 
-        RetainPtr parentApplicationBundleIdentifier = applicationBundleIdentifier().createNSString();
+        RetainPtr parentApplicationBundleIdentifier = createNSString(applicationBundleIdentifier());
         RetainPtr presentingApplicationBundleIdentifier = nowPlayingInfo->metadata.sourceApplicationIdentifier.createNSString();
         NSSet *bundleIdentifiers = [NSSet setWithArray:@[parentApplicationBundleIdentifier.get(), presentingApplicationBundleIdentifier.get()]];
         RELEASE_LOG(Media, "MediaSessionManagerCocoa::updateNowPlayingSuppression: setting suppressPresentationOverBundleIdentifiers to %@", bundleIdentifiers);
@@ -805,7 +828,7 @@ void MediaSessionManagerCocoa::updateNowPlayingSuppression(const NowPlayingInfo*
     }
 }
 
-#endif // USE(NOW_PLAYING_ACTIVITY_SUPPRESSION)
+#endif // PLATFORM(APPLETV)
 
 } // namespace WebCore
 

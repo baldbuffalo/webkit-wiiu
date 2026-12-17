@@ -61,7 +61,7 @@ void PropertyInlineCache::initGetByIdSelf(const ConcurrentJSLockerBase& locker, 
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::GetByIdSelf);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::initArrayLength(const ConcurrentJSLockerBase& locker)
@@ -82,7 +82,7 @@ void PropertyInlineCache::initPutByIdReplace(const ConcurrentJSLockerBase& locke
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::PutByIdReplace);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::initInByIdSelf(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock, Structure* inlineAccessBaseStructure, PropertyOffset offset)
@@ -91,7 +91,7 @@ void PropertyInlineCache::initInByIdSelf(const ConcurrentJSLockerBase& locker, C
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::InByIdSelf);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::deref()
@@ -167,7 +167,8 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
     if (!accessCase)
         return AccessGenerationResult::GaveUp;
 
-    AccessGenerationResult result = ([&](Ref<AccessCase>&& accessCase) -> AccessGenerationResult {
+    AccessGenerationResult result = ([&](Ref<AccessCase>&& accessCaseMoveIn) -> AccessGenerationResult {
+        const Ref accessCase = WTF::move(accessCaseMoveIn);
         dataLogLnIf(PropertyInlineCacheInternal::verbose, "Adding access case: ", accessCase);
 
         if (is<HandlerPropertyInlineCache>(*this)) {
@@ -260,7 +261,7 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         if (is<HandlerPropertyInlineCache>(*this))
             prependHandler(codeBlock, Ref { *result.handler() }, result.generatedMegamorphicCode());
         else
-            rewireStubAsJumpInAccess(codeBlock, Ref { *result.handler() });
+            rewireStubAsCallInAccess(codeBlock, Ref { *result.handler() });
     }
 
     vm.writeBarrier(codeBlock);
@@ -393,19 +394,38 @@ void RepatchingPropertyInlineCache::visitBufferedStructures(Visitor& visitor)
         });
 }
 
+static bool isDeadBufferedStructure(VM& vm, StructureID structureID)
+{
+    return !vm.heap.isMarked(structureID.decode());
+}
+
+static bool isDeadBufferedStructure(VM& vm, const std::tuple<StructureID, CacheableIdentifier>& entry)
+{
+    return isDeadBufferedStructure(vm, std::get<0>(entry));
+}
+
+bool RepatchingPropertyInlineCache::hasDeadBufferedStructure(VM& vm) const
+{
+    Locker locker { m_bufferedStructuresLock };
+    return WTF::switchOn(m_bufferedStructures,
+        [&](std::monostate) {
+            return false;
+        },
+        [&](const auto& structures) {
+            return std::ranges::any_of(structures, [&](const auto& entry) {
+                return isDeadBufferedStructure(vm, entry);
+            });
+        });
+}
+
 void RepatchingPropertyInlineCache::pruneDeadBufferedStructures(VM& vm)
 {
     Locker locker { m_bufferedStructuresLock };
     WTF::switchOn(m_bufferedStructures,
         [&](std::monostate) { },
-        [&](Vector<StructureID>& structures) {
-            structures.removeAllMatching([&](StructureID structureID) {
-                return !vm.heap.isMarked(structureID.decode());
-            });
-        },
-        [&](Vector<std::tuple<StructureID, CacheableIdentifier>>& structures) {
-            structures.removeAllMatching([&](auto& tuple) {
-                return !vm.heap.isMarked(std::get<0>(tuple).decode());
+        [&](auto& structures) {
+            structures.removeAllMatching([&](const auto& entry) {
+                return isDeadBufferedStructure(vm, entry);
             });
         });
 }
@@ -464,6 +484,29 @@ void PropertyInlineCache::reconcileWeakReferencesAtGCEnd(const ConcurrentJSLocke
 
     reset(locker, codeBlock);
     resetByGC = true;
+}
+
+bool PropertyInlineCache::hasDeadWeakReferenceAtGCEnd(VM& vm) const
+{
+    if (Structure* structure = inlineAccessBaseStructure(); structure && !vm.heap.isMarked(structure))
+        return true;
+
+    if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(*this)) {
+        if (handlerIC->m_inlinedHandler && handlerIC->m_inlinedHandler->hasDeadWeakReferenceAtGCEnd(vm))
+            return true;
+    }
+    for (auto* cursor = m_handler.get(); cursor; cursor = cursor->next()) {
+        if (cursor->hasDeadWeakReferenceAtGCEnd(vm))
+            return true;
+    }
+
+    if (auto* repatchingIC = dynamicDowncast<RepatchingPropertyInlineCache>(*this)) {
+        if (repatchingIC->hasDeadBufferedStructure(vm))
+            return true;
+        if (repatchingIC->m_stub && !repatchingIC->m_stub->isStillLive(vm))
+            return true;
+    }
+    return false;
 }
 
 template<typename Visitor>
@@ -577,7 +620,7 @@ ALWAYS_INLINE void PropertyInlineCache::setCacheType(const ConcurrentJSLockerBas
     m_cacheType = newCacheType;
 }
 
-static CodePtr<OperationPtrTag> LEGACY_NODELETE slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
+NODELETE static CodePtr<OperationPtrTag> slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
 {
     switch (unlinkedPropertyCache.accessType) {
     case AccessType::DeleteByValStrict:
@@ -812,23 +855,23 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     switch (m_inlinedHandler->cacheType()) {
     case CacheType::GetByIdSelf: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
         break;
     }
     case CacheType::GetByIdPrototype: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
         m_inlineHolder = m_inlinedHandler->holder();
         break;
     }
     case CacheType::PutByIdReplace: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
         break;
     }
     case CacheType::InByIdSelf: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
         break;
     }
     case CacheType::ArrayLength:
@@ -862,8 +905,9 @@ void PropertyInlineCache::initializeWithUnitHandler(CodeBlock* codeBlock, Ref<In
     }
 }
 
-void PropertyInlineCache::prependHandler(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handler, bool isMegamorphic)
+void PropertyInlineCache::prependHandler(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handlerMoveIn, bool isMegamorphic)
 {
+    Ref handler = WTF::move(handlerMoveIn);
     auto& handlerIC = downcast<HandlerPropertyInlineCache>(*this);
     if (isMegamorphic) {
         initializeWithUnitHandler(codeBlock, WTF::move(handler));
@@ -882,12 +926,24 @@ void PropertyInlineCache::prependHandler(CodeBlock* codeBlock, Ref<InlineCacheHa
     m_handler->addOwner(codeBlock);
 }
 
-void PropertyInlineCache::rewireStubAsJumpInAccess(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handler)
+void PropertyInlineCache::rewireStubAsCallInAccess(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handler)
 {
-    ASSERT(!isHandlerIC());
-    CodeLocationLabel label { handler->callTarget() };
+    auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*this);
+    CodeLocationLabel<JITStubRoutinePtrTag> stub { handler->callTarget() };
     initializeWithUnitHandler(codeBlock, WTF::move(handler));
-    CCallHelpers::replaceWithJump(downcast<RepatchingPropertyInlineCache>(*this).startLocation.retagged<JSInternalPtrTag>(), label);
+
+    // The stub returns to doneLocation, which stays valid even when the inline code is rewritten while a stub is still on the stack.
+    constexpr ptrdiff_t callSize = CCallHelpers::callReplacementSize();
+    ptrdiff_t inlineCodeSize = repatchingIC.inlineCodeSize();
+    RELEASE_ASSERT(inlineCodeSize >= callSize);
+    auto start = repatchingIC.startLocation.retagged<JSInternalPtrTag>();
+    auto callLocation = repatchingIC.doneLocation.labelAtOffset(-static_cast<int>(callSize));
+    CCallHelpers::replaceWithCall(callLocation, stub);
+    ptrdiff_t bytesBeforeCall = inlineCodeSize - callSize;
+    if (bytesBeforeCall >= CCallHelpers::jumpReplacementSize())
+        CCallHelpers::replaceWithJump(start, callLocation);
+    else if (bytesBeforeCall)
+        CCallHelpers::replaceWithNops(start, bytesBeforeCall);
 }
 
 void PropertyInlineCache::resetStubAsJumpInAccess(CodeBlock* codeBlock)
@@ -904,7 +960,9 @@ void PropertyInlineCache::resetStubAsJumpInAccess(CodeBlock* codeBlock)
         return;
     }
 
-    rewireStubAsJumpInAccess(codeBlock, InlineCacheHandler::createNonHandlerSlowPath(downcast<RepatchingPropertyInlineCache>(*this).slowPathStartLocation));
+    auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*this);
+    initializeWithUnitHandler(codeBlock, InlineCacheHandler::createSlowPathForRepatchingIC(repatchingIC.slowPathStartLocation));
+    CCallHelpers::replaceWithJump(repatchingIC.startLocation.retagged<JSInternalPtrTag>(), repatchingIC.slowPathStartLocation);
 }
 
 Vector<AccessCase*, 16> PropertyInlineCache::listedAccessCases(const AbstractLocker&) const

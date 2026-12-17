@@ -63,7 +63,17 @@ RemoteScrollingCoordinatorProxyMac::RemoteScrollingCoordinatorProxyMac(WebPagePr
 
 RemoteScrollingCoordinatorProxyMac::~RemoteScrollingCoordinatorProxyMac()
 {
+    if (!m_isInvalidated)
+        m_eventDispatcher->invalidate();
+}
+
+void RemoteScrollingCoordinatorProxyMac::invalidate()
+{
+    if (m_isInvalidated)
+        return;
+
     m_eventDispatcher->invalidate();
+    RemoteScrollingCoordinatorProxy::invalidate();
 }
 
 void RemoteScrollingCoordinatorProxyMac::cacheWheelEventScrollingAccelerationCurve(const NativeWebWheelEvent& nativeWheelEvent)
@@ -76,9 +86,9 @@ void RemoteScrollingCoordinatorProxyMac::handleWheelEvent(Ref<WebWheelEvent>&& w
     m_eventDispatcher->handleWheelEvent(WTF::move(wheelEvent), rubberBandableEdges);
 }
 
-void RemoteScrollingCoordinatorProxyMac::wheelEventHandlingCompleted(const PlatformWheelEvent& wheelEvent, std::optional<ScrollingNodeID> scrollingNodeID, std::optional<WheelScrollGestureState> gestureState, bool wasHandled)
+void RemoteScrollingCoordinatorProxyMac::wheelEventHandlingCompleted(const PlatformWheelEvent& wheelEvent, std::optional<FrameIdentifier> defaultHandlingFrameID, std::optional<ScrollingNodeID> scrollingNodeID, std::optional<WheelScrollGestureState> gestureState, bool wasHandled)
 {
-    m_eventDispatcher->wheelEventHandlingCompleted(wheelEvent, scrollingNodeID, gestureState, wasHandled);
+    m_eventDispatcher->wheelEventHandlingCompleted(wheelEvent, defaultHandlingFrameID, scrollingNodeID, gestureState, wasHandled);
 }
 
 RequestsScrollHandling RemoteScrollingCoordinatorProxyMac::scrollingTreeNodeRequestsScroll(ScrollingNodeID, const RequestedScrollData&)
@@ -284,6 +294,14 @@ void RemoteScrollingCoordinatorProxyMac::applyScrollingTreeLayerPositionsAfterCo
 {
     RemoteScrollingCoordinatorProxy::applyScrollingTreeLayerPositionsAfterCommit();
     m_eventDispatcher->renderingUpdateComplete();
+#if ENABLE(THREADED_ANIMATIONS)
+    m_eventDispatcher->updateAnimatedContentVisibilityAfterCommit();
+#endif
+}
+
+void RemoteScrollingCoordinatorProxyMac::flushMainThreadTransactionIfNeeded()
+{
+    m_eventDispatcher->flushMainThreadTransactionIfNeeded();
 }
 
 #if ENABLE(THREADED_ANIMATIONS)
@@ -310,6 +328,16 @@ void RemoteScrollingCoordinatorProxyMac::removeTimelines(WebCore::ProcessIdentif
 RefPtr<const RemoteAnimationTimeline> RemoteScrollingCoordinatorProxyMac::timeline(const TimelineID& timelineID) const
 {
     return m_eventDispatcher->timeline(timelineID);
+}
+
+bool RemoteScrollingCoordinatorProxyMac::hasVisibleMonotonicAnimations() const
+{
+    return m_eventDispatcher->hasVisibleMonotonicAnimations();
+}
+
+bool RemoteScrollingCoordinatorProxyMac::monotonicAnimationsWantHighFrameRate() const
+{
+    return m_eventDispatcher->visibleMonotonicAnimationsWantHighFrameRate();
 }
 
 String RemoteScrollingCoordinatorProxyMac::animationStackJSONForNodeWithIDForTesting(WebCore::PlatformLayerIdentifier layerID) const

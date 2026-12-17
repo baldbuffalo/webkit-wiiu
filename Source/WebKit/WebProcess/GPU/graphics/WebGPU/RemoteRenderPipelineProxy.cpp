@@ -26,20 +26,18 @@
 #include "config.h"
 #include "RemoteRenderPipelineProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteBindGroupLayoutProxy.h"
 #include "RemoteRenderPipelineMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteRenderPipelineProxy);
 
-RemoteRenderPipelineProxy::RemoteRenderPipelineProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteRenderPipelineProxy::RemoteRenderPipelineProxy(RemoteDeviceProxy& parent, WebGPURenderPipelineIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -53,11 +51,11 @@ RemoteRenderPipelineProxy::~RemoteRenderPipelineProxy()
 Ref<::WebGPU::BindGroupLayout> RemoteRenderPipelineProxy::getBindGroupLayout(uint32_t index)
 {
     // "A new GPUBindGroupLayout wrapper is returned each time"
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUBindGroupLayoutIdentifier::generate();
     auto sendResult = send(Messages::RemoteRenderPipeline::GetBindGroupLayout(index, identifier));
     UNUSED_VARIABLE(sendResult);
 
-    return RemoteBindGroupLayoutProxy::create(protect(m_parent->root()), m_convertToBackingContext, identifier);
+    return RemoteBindGroupLayoutProxy::create(protect(m_parent->root()), identifier);
 }
 
 void RemoteRenderPipelineProxy::setLabel(String&& label)
@@ -74,4 +72,4 @@ bool RemoteRenderPipelineProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

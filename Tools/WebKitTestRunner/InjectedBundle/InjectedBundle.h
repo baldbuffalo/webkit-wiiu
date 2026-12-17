@@ -63,8 +63,6 @@ public:
     uint64_t testIdentifier() const { return m_testIdentifier; }
     size_t pageCount() const { return m_pages.size(); }
 
-    void dumpBackForwardListsForAllPages(StringBuilder&);
-
     void done();
     void setAudioResult(WKDataRef audioData) { m_audioResult = audioData; }
     void setPixelResult(WKImageRef image) { m_pixelResult = image; m_pixelResultIsPending = false; }
@@ -74,6 +72,7 @@ public:
     bool isTestRunning() { return !!testRunner(); }
 
     bool shouldDumpPixels() const { return m_dumpPixels; }
+    bool shouldDumpCSSPageBoxes() const { return m_dumpCSSPageBoxes; }
 
     enum class IsFinalTestOutput : bool { No, Yes };
     void outputText(StringView, IsFinalTestOutput = IsFinalTestOutput::No);
@@ -85,7 +84,7 @@ public:
     void postSetAddsVisitedLinks(bool);
 
     // Geolocation.
-    void setGeolocationPermission(bool);
+    void setGeolocationPermission(bool, bool approximate);
     void setMockGeolocationPosition(double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel);
     void setMockGeolocationPositionUnavailableError(WKStringRef errorMessage);
     bool isGeolocationProviderActive() const;
@@ -186,6 +185,7 @@ private:
     RefPtr<TextInputController> m_textInputController;
 
     bool m_dumpPixels { false };
+    bool m_dumpCSSPageBoxes { false };
     bool m_pixelResultIsPending { false };
     bool m_accessibilityIsolatedTreeMode { false };
     uint64_t m_testIdentifier { 0 };

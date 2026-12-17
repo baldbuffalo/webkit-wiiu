@@ -27,6 +27,7 @@
 #include "SVGResources.h"
 #include "SVGResourcesCycleSolver.h"
 #include "Settings.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -40,7 +41,7 @@ SVGResourcesCache::~SVGResourcesCache() = default;
 void SVGResourcesCache::addResourcesFromRenderer(RenderElement& renderer, const Style::ComputedStyle& style)
 {
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     ASSERT(!renderer.hasCachedSVGResource());
@@ -62,8 +63,8 @@ void SVGResourcesCache::addResourcesFromRenderer(RenderElement& renderer, const 
     SingleThreadWeakHashSet<LegacyRenderSVGResourceContainer> resourceSet;
     resources.buildSetOfResources(resourceSet);
 
-    for (auto& resourceContainer : resourceSet)
-        resourceContainer.addClient(renderer);
+    for (CheckedRef resourceContainer : resourceSet)
+        resourceContainer->addClient(renderer);
 }
 
 void SVGResourcesCache::removeResourcesFromRenderer(RenderElement& renderer)
@@ -72,7 +73,7 @@ void SVGResourcesCache::removeResourcesFromRenderer(RenderElement& renderer)
         return;
 
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     auto resources = m_cache.take(renderer);
@@ -84,14 +85,14 @@ void SVGResourcesCache::removeResourcesFromRenderer(RenderElement& renderer)
     SingleThreadWeakHashSet<LegacyRenderSVGResourceContainer> resourceSet;
     resources->buildSetOfResources(resourceSet);
 
-    for (auto& resourceContainer : resourceSet)
-        resourceContainer.removeClient(renderer);
+    for (CheckedRef resourceContainer : resourceSet)
+        resourceContainer->removeClient(renderer);
 }
 
 static inline SVGResourcesCache& resourcesCacheFromRenderer(const RenderElement& renderer)
 {
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     return protect(renderer.document())->svgExtensions().resourcesCache();
@@ -120,7 +121,7 @@ void SVGResourcesCache::clientLayoutChanged(RenderElement& renderer)
         return;
 
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     auto* resources = SVGResourcesCache::cachedResourcesForRenderer(renderer);
@@ -133,7 +134,7 @@ void SVGResourcesCache::clientLayoutChanged(RenderElement& renderer)
         resources->removeClientFromCacheAndMarkForInvalidation(renderer, false);
 }
 
-static inline bool LEGACY_NODELETE rendererCanHaveResources(RenderObject& renderer)
+NODELETE static inline bool rendererCanHaveResources(RenderObject& renderer)
 {
     return renderer.node() && renderer.node()->isSVGElement() && !renderer.isRenderSVGInlineText();
 }
@@ -141,7 +142,7 @@ static inline bool LEGACY_NODELETE rendererCanHaveResources(RenderObject& render
 void SVGResourcesCache::clientStyleChanged(RenderElement& renderer, Style::Difference diff, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle)
 {
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     ASSERT(!renderer.element() || renderer.element()->isSVGElement());
@@ -213,7 +214,7 @@ void SVGResourcesCache::clientStyleChanged(RenderElement& renderer, Style::Diffe
 void SVGResourcesCache::clientWasAddedToTree(RenderObject& renderer)
 {
     // Verify that LBSE does not make use of SVGResourcesCache.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         RELEASE_ASSERT_NOT_REACHED();
 
     if (renderer.isAnonymous())
@@ -224,7 +225,7 @@ void SVGResourcesCache::clientWasAddedToTree(RenderObject& renderer)
     if (!rendererCanHaveResources(renderer))
         return;
     RenderElement& elementRenderer = downcast<RenderElement>(renderer);
-    resourcesCacheFromRenderer(elementRenderer).addResourcesFromRenderer(elementRenderer, elementRenderer.style());
+    resourcesCacheFromRenderer(elementRenderer).addResourcesFromRenderer(elementRenderer, protect(elementRenderer.style()));
 }
 
 void SVGResourcesCache::clientWillBeRemovedFromTree(RenderObject& renderer)
@@ -238,7 +239,7 @@ void SVGResourcesCache::clientWillBeRemovedFromTree(RenderObject& renderer)
 
     // While LBSE does not make use of SVGResourcesCache, we might get here after switching from legacy to LBSE
     // and destructing the legacy tree -- when LBSE is already activated - don't assert here that this is not reached.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         return;
 
     if (renderer.isAnonymous())
@@ -255,7 +256,7 @@ void SVGResourcesCache::clientDestroyed(RenderElement& renderer)
 
     // While LBSE does not make use of SVGResourcesCache, we might get here after switching from legacy to LBSE
     // and destructing the legacy tree -- when LBSE is already activated - don't assert here that this is not reached.
-    if (renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (renderer.pageSettings().layerBasedSVGEngineEnabled)
         return;
 
     if (auto* resources = SVGResourcesCache::cachedResourcesForRenderer(renderer)) {
@@ -268,7 +269,7 @@ void SVGResourcesCache::resourceDestroyed(LegacyRenderSVGResourceContainer& reso
 {
     // While LBSE does not make use of SVGResourcesCache, we might get here after switching from legacy to LBSE
     // and destructing the legacy tree -- when LBSE is already activated - don't assert here that this is not reached.
-    if (resource.document().settings().layerBasedSVGEngineEnabled())
+    if (resource.pageSettings().layerBasedSVGEngineEnabled)
         return;
 
     auto& cache = resourcesCacheFromRenderer(resource);
@@ -276,12 +277,25 @@ void SVGResourcesCache::resourceDestroyed(LegacyRenderSVGResourceContainer& reso
     // The resource itself may have clients, that need to be notified.
     cache.removeResourcesFromRenderer(resource);
 
-    for (auto& it : cache.m_cache) {
-        if (it.value->resourceDestroyed(resource)) {
-            // Mark users of destroyed resources as pending resolution based on the id of the old resource.
-            Ref clientElement = *it.key->element();
-            protect(clientElement)->treeScopeForSVGReferences().addPendingSVGResource(resource.element().getIdAttribute(), downcast<SVGElement>(clientElement.get()));
+    // Only renderers registered as clients of the resource can reference it, so visit those
+    // rather than every renderer in the cache (which is quadratic when tearing down many resources).
+    // Snapshot the clients since notifying them can invalidate and mutate the client set.
+    auto clients = copyToVectorOf<SingleThreadWeakPtr<RenderElement>>(resource.m_clients);
+    for (auto& weakClient : borrow(clients)) {
+        CheckedPtr client = weakClient.get();
+        if (!client)
+            continue;
+
+        {
+            Borrow clientResources { cache.m_cache };
+            auto* resources = clientResources->get(*client);
+            if (!resources || !resources->resourceDestroyed(resource))
+                continue;
         }
+
+        // Mark users of destroyed resources as pending resolution based on the id of the old resource.
+        Ref clientElement = *client->element();
+        protect(clientElement->treeScopeForSVGReferences())->addPendingSVGResource(resource.element().getIdAttribute(), downcast<SVGElement>(clientElement));
     }
 }
 
@@ -304,7 +318,7 @@ void SVGResourcesCache::SetStyleForScope::setStyle(const Style::ComputedStyle& s
         return;
 
     // FIXME: Check if a similar mechanism is needed for LBSE + text rendering.
-    if (m_renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (m_renderer->pageSettings().layerBasedSVGEngineEnabled)
         return;
 
     auto& cache = resourcesCacheFromRenderer(m_renderer);

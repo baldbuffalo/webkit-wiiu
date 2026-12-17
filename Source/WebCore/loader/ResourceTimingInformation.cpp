@@ -27,6 +27,7 @@
 #include "ResourceTimingInformation.h"
 
 #include "CachedResource.h"
+#include "DocumentLoader.h"
 #include "DocumentSecurityOrigin.h"
 #include "DocumentView.h"
 #include "FrameDestructionObserverInlines.h"
@@ -34,7 +35,7 @@
 #include "FrameLoader.h"
 #include "HTMLFrameOwnerElement.h"
 #include "LocalDOMWindow.h"
-#include "LocalFrame.h"
+#include "LocalFrameInlines.h"
 #include "Performance.h"
 #include "ResourceTiming.h"
 #include "SecurityOrigin.h"
@@ -72,8 +73,10 @@ void ResourceTimingInformation::addResourceTiming(CachedResource& resource, Docu
         return;
 
     RefPtr initiatorDocument = &document;
-    if (resource.type() == CachedResource::Type::MainResource && document.frame() && document.frame()->loader().shouldReportResourceTimingToParentFrame()) {
-        initiatorDocument = document.parentDocument();
+    RefPtr documentLoader = document.loader();
+    if (resource.type() == CachedResource::Type::MainResource && document.frame() && documentLoader && documentLoader->shouldReportResourceTimingToParentFrame()) {
+        RefPtr parentFrame = dynamicDowncast<LocalFrame>(protect(document.frame()->loader())->parentFrameForResourceTiming());
+        initiatorDocument = parentFrame ? parentFrame->document() : nullptr;
         if (initiatorDocument)
             resourceTiming.updateExposure(protect(initiatorDocument->securityOrigin()));
     }
@@ -99,10 +102,15 @@ void ResourceTimingInformation::removeResourceTiming(CachedResource& resource)
 void ResourceTimingInformation::storeResourceTimingInitiatorInformation(CachedResource& resource, const AtomString& initiatorType, LocalFrame* frame)
 {
     if (resource.type() == CachedResource::Type::MainResource) {
-        // <iframe>s should report the initial navigation requested by the parent document, but not subsequent navigations.
         ASSERT(frame);
-        if (frame->ownerElement()) {
-            InitiatorInfo info = { frame->ownerElement()->localName(), NotYetAdded };
+        // A provisional frame is not attached to its owner element yet, so use the one of the frame it will replace.
+        RefPtr ownerElement = frame->ownerElement();
+        if (!ownerElement) {
+            if (RefPtr frameBeingReplaced = frame->frameBeingReplaced())
+                ownerElement = frameBeingReplaced->ownerElement();
+        }
+        if (ownerElement) {
+            InitiatorInfo info = { ownerElement->localName(), NotYetAdded };
             m_initiatorMap.add(resource, info);
         }
     } else {

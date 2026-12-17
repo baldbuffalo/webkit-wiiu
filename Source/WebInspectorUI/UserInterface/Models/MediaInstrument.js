@@ -32,29 +32,58 @@ WI.MediaInstrument = class MediaInstrument extends WI.Instrument
         return WI.TimelineRecord.Type.Media;
     }
 
-    startInstrumentation(initiatedByBackend)
+    startInstrumentation(initiatingTarget)
     {
         // Audio/Video/Picture instrumentation is always happening.
 
-        if (!initiatedByBackend) {
+        // Each frame target tracks the animations in its own frame. Without frame targets that can track (no Site
+        // Isolation, WebKitLegacy, or an older backend), the main target tracks every frame it can reach.
+        let frameTargets = WI.targets.filter(MediaInstrument._canTrackAnimationsInFrameTarget);
+        if (!frameTargets.length) {
             // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
-            if (InspectorBackend.hasDomain("Animation")) {
-                let target = WI.assumingMainTarget();
-                target.AnimationAgent.startTracking();
-            }
+            let mainTarget = WI.mainTarget;
+            if (mainTarget?.hasCommand("Animation.startTracking") && mainTarget !== initiatingTarget)
+                MediaInstrument._startTrackingAnimations(mainTarget);
+            return;
+        }
+
+        for (let target of frameTargets) {
+            if (target !== initiatingTarget)
+                MediaInstrument._startTrackingAnimations(target);
         }
     }
 
-    stopInstrumentation(initiatedByBackend)
+    startInstrumentationForTarget(target)
     {
-        // Audio/Video/Picture instrumentation is always happening.
+        // A page target added during a recording is not started: without Site Isolation its clock restarts when it
+        // replaces the main target, and with Site Isolation it sends no updates.
+        if (MediaInstrument._canTrackAnimationsInFrameTarget(target))
+            MediaInstrument._startTrackingAnimations(target);
+    }
 
-        if (!initiatedByBackend) {
-            // COMPATIBILITY (iOS 13): Animation domain did not exist yet.
-            if (InspectorBackend.hasDomain("Animation")) {
-                let target = WI.assumingMainTarget();
-                target.AnimationAgent.stopTracking();
-            }
-        }
+    stopInstrumentation()
+    {
+        // Audio/Video/Picture instrumentation is always happening, and TimelineManager stops every domain that is tracking.
+    }
+
+    // Private
+
+    static _canTrackAnimationsInFrameTarget(target)
+    {
+        // WebKitLegacy also has frame targets, but they have no frame agents, and only Site Isolation frame targets
+        // have a process identifier.
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): Frame targets did not support `Animation.startTracking` yet.
+        return target instanceof WI.FrameTarget && !!target.processIdentifier && target.hasCommand("Animation.startTracking");
+    }
+
+    static _startTrackingAnimations(target)
+    {
+        // A frame that `console.profile()` started is already tracking, so don't mark its domain as started by the
+        // frontend.
+        if (WI.timelineManager.isTrackingDomainForTarget(target, "Animation"))
+            return;
+
+        WI.timelineManager.willStartTrackingForTarget(target, "Animation");
+        target.AnimationAgent.startTracking();
     }
 };

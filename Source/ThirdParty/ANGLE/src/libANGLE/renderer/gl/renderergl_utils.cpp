@@ -14,14 +14,18 @@
 #include <limits>
 
 #include "GLSLANG/ShaderLang.h"
+#include "common/CompiledShaderState.h"
 #include "common/android_util.h"
 #include "common/mathutil.h"
 #include "common/platform.h"
 #include "common/string_utils.h"
+#include "common/utilities.h"
 #include "gpu_info_util/SystemInfo.h"
 #include "libANGLE/Buffer.h"
 #include "libANGLE/Caps.h"
 #include "libANGLE/Context.h"
+#include "libANGLE/Program.h"
+#include "libANGLE/ProgramExecutable.h"
 #include "libANGLE/formatutils.h"
 #include "libANGLE/queryconversions.h"
 #include "libANGLE/renderer/driver_utils.h"
@@ -179,6 +183,12 @@ bool IsMaliG31OrOlder(const FunctionsGL *functions)
 {
     int number = getMaliGNumber(functions);
     return number != 0 && number <= 31;
+}
+
+bool IsMaliG52OrG72OrOlder(const FunctionsGL *functions)
+{
+    int number = getMaliGNumber(functions);
+    return number == 31 || number == 51 || number == 71 || number == 52 || number == 72;
 }
 
 bool IsMaliG72OrG76OrG51(const FunctionsGL *functions)
@@ -449,6 +459,26 @@ static bool MeetsRequirements(const FunctionsGL *functions,
     }
 }
 
+namespace
+{
+// Restores |previousFramebuffer| and deletes |temporaryFramebuffer|, which a renderability check
+// creates while caps are generated, before StateManagerGL and its placeholder framebuffer exist.
+// With the ensurePreviousFramebufferNotDeleted workaround, |temporaryFramebuffer| is the driver's
+// previously bound framebuffer after the restore, so it is intentionally not deleted; it is
+// reclaimed with the native context.
+void RestoreFramebufferAndDeleteTemporary(const FunctionsGL *functions,
+                                          const angle::FeaturesGL &features,
+                                          GLuint previousFramebuffer,
+                                          GLuint temporaryFramebuffer)
+{
+    functions->bindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+    if (!features.ensurePreviousFramebufferNotDeleted.enabled)
+    {
+        functions->deleteFramebuffers(1, &temporaryFramebuffer);
+    }
+}
+}  // namespace
+
 static bool CheckSizedInternalFormatTextureRenderability(const FunctionsGL *functions,
                                                          const angle::FeaturesGL &features,
                                                          GLenum internalFormat)
@@ -487,9 +517,9 @@ static bool CheckSizedInternalFormatTextureRenderability(const FunctionsGL *func
 
     bool supported = functions->checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 
-    // Delete the framebuffer and restore the previous binding
-    functions->deleteFramebuffers(1, &fbo);
-    functions->bindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(oldFramebufferBinding));
+    // Restore the previous binding and delete the framebuffer
+    RestoreFramebufferAndDeleteTemporary(functions, features,
+                                         static_cast<GLuint>(oldFramebufferBinding), fbo);
 
     // Delete the texture and restore the previous binding
     functions->deleteTextures(1, &texture);
@@ -539,9 +569,9 @@ static bool CheckInternalFormatRenderbufferRenderability(const FunctionsGL *func
 
     bool supported = functions->checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 
-    // Delete the framebuffer and restore the previous binding
-    functions->deleteFramebuffers(1, &fbo);
-    functions->bindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(oldFramebufferBinding));
+    // Restore the previous binding and delete the framebuffer
+    RestoreFramebufferAndDeleteTemporary(functions, features,
+                                         static_cast<GLuint>(oldFramebufferBinding), fbo);
 
     // Delete the renderbuffer and restore the previous binding
     functions->deleteRenderbuffers(1, &renderbuffer);
@@ -1596,9 +1626,10 @@ void GenerateCaps(const FunctionsGL *functions,
                                      functions->hasGLESExtension("GL_OES_sample_variables");
     // Some drivers do not support sample qualifiers in ESSL 3.00, so ESSL 3.10 is required on ES.
     extensions->shaderMultisampleInterpolationOES =
-        functions->isAtLeastGL(gl::Version(4, 2)) || functions->isAtLeastGLES(gl::Version(3, 2)) ||
-        (functions->isAtLeastGLES(gl::Version(3, 1)) &&
-         functions->hasGLESExtension("GL_OES_shader_multisample_interpolation"));
+        !features.disableShaderMultisampleInterpolation.enabled &&
+        (functions->isAtLeastGL(gl::Version(4, 2)) || functions->isAtLeastGLES(gl::Version(3, 2)) ||
+         (functions->isAtLeastGLES(gl::Version(3, 1)) &&
+          functions->hasGLESExtension("GL_OES_shader_multisample_interpolation")));
     if (extensions->shaderMultisampleInterpolationOES)
     {
         caps->minInterpolationOffset =
@@ -1711,85 +1742,89 @@ void GenerateCaps(const FunctionsGL *functions,
                                         functions->hasGLExtension("GL_ARB_stencil_texturing") ||
                                         functions->isAtLeastGLES(gl::Version(3, 1));
 
-    if (features.supportsShaderFramebufferFetchEXT.enabled && extensions->drawBuffersIndexedAny())
+    if (!features.disablePixelLocalStorage.enabled)
     {
-        // We can support PLS natively, probably in tiled memory.
-        extensions->shaderPixelLocalStorageANGLE         = true;
-        extensions->shaderPixelLocalStorageCoherentANGLE = true;
-        plsOptions->type             = ShPixelLocalStorageType::FramebufferFetch;
-        plsOptions->fragmentSyncType = ShFragmentSynchronizationType::Automatic;
-        plsOptions->supportsNoncoherent =
-            features.supportsShaderFramebufferFetchNonCoherentEXT.enabled;
-    }
-    else
-    {
-        bool hasFragmentShaderImageLoadStore = false;
-        if (functions->isAtLeastGL(gl::Version(4, 2)) ||
-            functions->hasGLExtension("GL_ARB_shader_image_load_store"))
+        if (features.supportsShaderFramebufferFetchEXT.enabled &&
+            extensions->drawBuffersIndexedAny())
         {
-            // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
-            // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
-            //
-            // MAX_FRAGMENT_IMAGE_UNIFORMS is at least 8 on Desktop Core and ARB.
-            hasFragmentShaderImageLoadStore = true;
-        }
-        else if (functions->isAtLeastGLES(gl::Version(3, 1)))
-        {
-            // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
-            // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
-            //
-            // ES 3.1, Table 20.44: MAX_FRAGMENT_IMAGE_UNIFORMS can be 0.
-            hasFragmentShaderImageLoadStore =
-                caps->maxShaderImageUniforms[gl::ShaderType::Fragment] >= 4;
-        }
-        if (hasFragmentShaderImageLoadStore &&
-            (features.supportsFragmentShaderInterlockNV.enabled ||
-             features.supportsFragmentShaderOrderingINTEL.enabled ||
-             features.supportsFragmentShaderInterlockARB.enabled))
-        {
-            // If shader image load/store can be coherent, prefer it over
-            // EXT_shader_framebuffer_fetch_non_coherent.
+            // We can support PLS natively, probably in tiled memory.
             extensions->shaderPixelLocalStorageANGLE         = true;
             extensions->shaderPixelLocalStorageCoherentANGLE = true;
-            plsOptions->type = ShPixelLocalStorageType::ImageLoadStore;
-            // Prefer vendor-specific extensions first. The PixelLocalStorageTest.Coherency test
-            // doesn't always pass on Intel when we use the ARB extension.
-            if (features.supportsFragmentShaderInterlockNV.enabled)
-            {
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderInterlock_NV_GL;
-            }
-            else if (features.supportsFragmentShaderOrderingINTEL.enabled)
-            {
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderOrdering_INTEL_GL;
-            }
-            else
-            {
-                ASSERT(features.supportsFragmentShaderInterlockARB.enabled);
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderInterlock_ARB_GL;
-            }
-            // OpenGL ES only allows read/write access to "r32*" images.
-            plsOptions->supportsNativeRGBA8ImageFormats =
-                functions->standard != StandardGL::STANDARD_GL_ES;
+            plsOptions->type             = ShPixelLocalStorageType::FramebufferFetch;
+            plsOptions->fragmentSyncType = ShFragmentSynchronizationType::Automatic;
+            plsOptions->supportsNoncoherent =
+                features.supportsShaderFramebufferFetchNonCoherentEXT.enabled;
         }
-        else if (features.supportsShaderFramebufferFetchNonCoherentEXT.enabled)
+        else
         {
-            ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
-            extensions->shaderPixelLocalStorageANGLE = true;
-            plsOptions->type                         = ShPixelLocalStorageType::FramebufferFetch;
+            bool hasFragmentShaderImageLoadStore = false;
+            if (functions->isAtLeastGL(gl::Version(4, 2)) ||
+                functions->hasGLExtension("GL_ARB_shader_image_load_store"))
+            {
+                // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
+                // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
+                //
+                // MAX_FRAGMENT_IMAGE_UNIFORMS is at least 8 on Desktop Core and ARB.
+                hasFragmentShaderImageLoadStore = true;
+            }
+            else if (functions->isAtLeastGLES(gl::Version(3, 1)))
+            {
+                // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
+                // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
+                //
+                // ES 3.1, Table 20.44: MAX_FRAGMENT_IMAGE_UNIFORMS can be 0.
+                hasFragmentShaderImageLoadStore =
+                    caps->maxShaderImageUniforms[gl::ShaderType::Fragment] >= 4;
+            }
+            if (hasFragmentShaderImageLoadStore &&
+                (features.supportsFragmentShaderInterlockNV.enabled ||
+                 features.supportsFragmentShaderOrderingINTEL.enabled ||
+                 features.supportsFragmentShaderInterlockARB.enabled))
+            {
+                // If shader image load/store can be coherent, prefer it over
+                // EXT_shader_framebuffer_fetch_non_coherent.
+                extensions->shaderPixelLocalStorageANGLE         = true;
+                extensions->shaderPixelLocalStorageCoherentANGLE = true;
+                plsOptions->type = ShPixelLocalStorageType::ImageLoadStore;
+                // Prefer vendor-specific extensions first. The PixelLocalStorageTest.Coherency test
+                // doesn't always pass on Intel when we use the ARB extension.
+                if (features.supportsFragmentShaderInterlockNV.enabled)
+                {
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderInterlock_NV_GL;
+                }
+                else if (features.supportsFragmentShaderOrderingINTEL.enabled)
+                {
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderOrdering_INTEL_GL;
+                }
+                else
+                {
+                    ASSERT(features.supportsFragmentShaderInterlockARB.enabled);
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderInterlock_ARB_GL;
+                }
+                // OpenGL ES only allows read/write access to "r32*" images.
+                plsOptions->supportsNativeRGBA8ImageFormats =
+                    functions->standard != StandardGL::STANDARD_GL_ES;
+            }
+            else if (features.supportsShaderFramebufferFetchNonCoherentEXT.enabled)
+            {
+                ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
+                extensions->shaderPixelLocalStorageANGLE = true;
+                plsOptions->type = ShPixelLocalStorageType::FramebufferFetch;
+            }
+            else if (hasFragmentShaderImageLoadStore)
+            {
+                ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
+                extensions->shaderPixelLocalStorageANGLE = true;
+                plsOptions->type                         = ShPixelLocalStorageType::ImageLoadStore;
+                // OpenGL ES only allows read/write access to "r32*" images.
+                plsOptions->supportsNativeRGBA8ImageFormats =
+                    functions->standard != StandardGL::STANDARD_GL_ES;
+            }
+            plsOptions->supportsNoncoherent = true;
         }
-        else if (hasFragmentShaderImageLoadStore)
-        {
-            ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
-            extensions->shaderPixelLocalStorageANGLE = true;
-            plsOptions->type                         = ShPixelLocalStorageType::ImageLoadStore;
-            // OpenGL ES only allows read/write access to "r32*" images.
-            plsOptions->supportsNativeRGBA8ImageFormats =
-                functions->standard != StandardGL::STANDARD_GL_ES;
-        }
-        plsOptions->supportsNoncoherent = true;
     }
 
     // EXT_shader_framebuffer_fetch.
@@ -1811,10 +1846,11 @@ void GenerateCaps(const FunctionsGL *functions,
     extensions->textureStorageMultisample2dArrayOES =
         nativegl::Supports2DMultisampleArrayTextures(functions);
 
-    extensions->multiviewMultisampleANGLE =
-        extensions->textureStorageMultisample2dArrayOES && extensions->multiviewOVR;
+    extensions->textureMultisampleANGLE = nativegl::Supports2DMultisampleTextures(functions) &&
+                                          nativegl::Supports2DMultisampleArrayTextures(functions);
 
-    extensions->textureMultisampleANGLE = nativegl::Supports2DMultisampleTextures(functions);
+    extensions->multiviewMultisampleANGLE =
+        extensions->textureMultisampleANGLE && extensions->multiviewOVR;
 
     extensions->textureSRGBDecodeEXT = functions->hasGLExtension("GL_EXT_texture_sRGB_decode") ||
                                        functions->hasGLESExtension("GL_EXT_texture_sRGB_decode");
@@ -2180,6 +2216,18 @@ void GenerateCaps(const FunctionsGL *functions,
     {
         limitations->roundUp3DTextureSizeToPOTForLimit = true;
     }
+
+    if (features.limitMaxTextureImageUnitsTo13.enabled)
+    {
+        caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment] =
+            std::min(caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment], 13);
+    }
+
+    if (features.limitMaxVaryingVectorsTo15.enabled)
+    {
+        caps->maxVaryingVectors    = std::min(caps->maxVaryingVectors, 15);
+        caps->maxVaryingComponents = std::min(caps->maxVaryingComponents, 60);
+    }
 }
 
 bool GetSystemInfoVendorIDAndDeviceID(const FunctionsGL *functions,
@@ -2310,10 +2358,6 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
 
     ANGLE_FEATURE_CONDITION(features, vertexIDDoesNotIncludeBaseVertex, IsApple() && isAMD);
 
-    // Triggers a bug on Marshmallow Adreno (4xx?) driver.
-    // http://anglebug.com/40096454
-    ANGLE_FEATURE_CONDITION(features, dontInitializeUninitializedLocals, !isMesa && isQualcomm);
-
     ANGLE_FEATURE_CONDITION(features, finishDoesNotCauseQueriesToBeAvailable,
                             functions->standard == STANDARD_GL_DESKTOP && isNvidia);
 
@@ -2329,16 +2373,17 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // the new test. crbug.com/529867799
     ANGLE_FEATURE_CONDITION(features, packLargeRowLengthSeparatelyPackBuffer, isMali || isPowerVR);
 
+    // Mali GLES drivers do not retain the previous contents of pixel pack buffer bytes that a
+    // readPixels pack leaves unwritten when the pack fills the buffer, and count the last row's
+    // alignment padding against the buffer's size. crbug.com/551017142
+    ANGLE_FEATURE_CONDITION(features, packLastRowSeparatelyWhenFillingPackBuffer, isMali);
+
     std::array<int, 2> powerVRVersion = {0, 0};
     bool isPowerVRDriver =
         GetPowerVRDriverVersion(GetVendorString(functions), GetRendererString(functions),
                                 GetVersionString(functions), &powerVRVersion);
     ANGLE_FEATURE_CONDITION(features, splitLevel0PboFullSubImage2D,
                             isPowerVRDriver && powerVRVersion < (std::array<int, 2>{26, 2}));
-
-    // TODO(crbug.com/548127218): conditionalize this workaround on PowerVR
-    // driver version.
-    ANGLE_FEATURE_CONDITION(features, uploadOversizedMipLevelsViaUnpackBuffer, isPowerVRDriver);
 
     ANGLE_FEATURE_CONDITION(features, initializeCurrentVertexAttributes, isNvidia);
 
@@ -2415,14 +2460,19 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, resetTexImage2DBaseLevel,
                             IsApple() && isIntel && GetMacOSVersion() >= OSVersion(10, 12, 4));
 
-    ANGLE_FEATURE_CONDITION(features, resetBaseLevelForASTCImage, isPowerVR);
-    ANGLE_FEATURE_CONDITION(features, recreateImmutableTextureOnBaseLevelIncrease, isPowerVR);
-    ANGLE_FEATURE_CONDITION(features, resetTexStorage2DBaseLevel, isPowerVR);
+    ANGLE_FEATURE_CONDITION(features, virtualizeBaseLevelAndMipchain, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, copyImageSubData3DFailsOnTailMipLevels, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, readback3DDepthStencilPbosDuringUpload, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, useScratchTextureForConvertingCopySubImage, isPowerVR);
+
     ANGLE_FEATURE_CONDITION(features, recreateTextureOnTexImage3dDepthIncrease,
                             isQualcomm && IsAndroid());
-
-    ANGLE_FEATURE_CONDITION(features, useTempForNonZeroBaseLevelGenMipmapUsingCopyImageSubData,
-                            isPowerVR);
 
     ANGLE_FEATURE_CONDITION(features, adjustSrcDstRegionForBlitFramebuffer,
                             IsLinux() || (IsAndroid() && (isNvidia || isMali)) ||
@@ -2467,6 +2517,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
                             false);
 
     ANGLE_FEATURE_CONDITION(features, disableDrawBuffersIndexed, IsWindows() && isAMD);
+
+    // Disabled on PowerVR due to incorrect implementation of interpolateAtSample
+    // http://crbug.com/586988689
+    ANGLE_FEATURE_CONDITION(features, disableShaderMultisampleInterpolation, isPowerVR);
 
     ANGLE_FEATURE_CONDITION(
         features, disableSemaphoreFd,
@@ -2640,6 +2694,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // https://anglebug.com/42266740
     ANGLE_FEATURE_CONDITION(features, explicitFragmentLocations, isQualcomm);
 
+    // https://crbug.com/576783756
+    ANGLE_FEATURE_CONDITION(features, disablePixelLocalStorage,
+                            IsMaliT8xxOrOlder(functions) || IsMaliG52OrG72OrOlder(functions));
+
     // Desktop GLSL-only fragment synchronization extensions. These are injected internally by the
     // compiler to make pixel local storage coherent.
     // https://anglebug.com/40096838
@@ -2676,8 +2734,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, finishBeforeBlitFramebufferMultiAttachment, isMali);
 
     // http://crbug.com/550489336
-    ANGLE_FEATURE_CONDITION(features, doubleClearForRobustInit,
-                            isMali || IsAdreno6xxOrOlder(functions));
+    ANGLE_FEATURE_CONDITION(features, doubleClear, isMali || IsAdreno6xxOrOlder(functions));
 
     // http://crbug.com/558870371
     ANGLE_FEATURE_CONDITION(features, deferGlDeleteBuffers, isMali);
@@ -2707,6 +2764,9 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // Mali: http://crbug.com/40063287
     // Nvidia: http://crbug.com/328015191
     ANGLE_FEATURE_CONDITION(features, scalarizeVecAndMatConstructorArgs, isMali || isNvidia);
+
+    // https://crbug.com/542746807
+    ANGLE_FEATURE_CONDITION(features, emitWhileAsForWithLatch, isMali);
 
     // http://crbug.com/40066076
     ANGLE_FEATURE_CONDITION(features, ensureNonEmptyBufferIsBoundForDraw, IsApple() || IsAndroid());
@@ -2779,9 +2839,13 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // IMG GL drivers crash while compiling shaders with more than the limit of uniform blocks.
     ANGLE_FEATURE_CONDITION(features, validateMaxPerStageUniformBlocksAtCompileTime, isPowerVR);
 
-    // Some drivers have compilation issues when shaders declare too many output varyings.
-    // crbug.com/529991907
-    ANGLE_FEATURE_CONDITION(features, limitOutputVaryingsTo256AtCompileTime, isPowerVR);
+    // Some drivers have compilation issues when shaders declare too many varyings.
+    // crbug.com/529991907, crbug.com/569367111
+    ANGLE_FEATURE_CONDITION(features, limitVaryingsAtCompileTime, isPowerVR);
+
+    // PowerVR GL drivers use 16-bit integers to index and serialize global variable and struct
+    // member info maps, wrapping at 65536 entries. crbug.com/583945831
+    ANGLE_FEATURE_CONDITION(features, limitShaderVariableFieldsAtCompileTime, isPowerVR);
 
     // crbug.com/529509587 -- IMG GLSL frontend OOB-writes during semantic analysis of a struct
     // constructor whose array-typed member receives a constant array-constructor argument with a
@@ -2793,19 +2857,70 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, reattachTextureToFboAfterLayerIncrease,
                             isPowerVR && IsAndroid());
 
+    // http://crbug.com/569156483 -- IMG drivers can sometimes reference previously bound complete
+    // framebuffers, so interpose the placeholder framebuffer on every bind transition to make
+    // sure the previously bound framebuffer is never one that can be deleted.
+    ANGLE_FEATURE_CONDITION(features, ensurePreviousFramebufferNotDeleted,
+                            isPowerVR && IsAndroid());
+
     // crbug.com/553172761
-    ANGLE_FEATURE_CONDITION(features, useTexSubImageForClientDataNpotUploads,
-                            false /* isPowerVR */);
+    ANGLE_FEATURE_CONDITION(features, useTexSubImageForClientDataNpotUploads, isPowerVR);
+
+    ANGLE_FEATURE_CONDITION(features, recreateFboOnAttachmentRespecification, isPowerVR);
+
+    // https://crbug.com/549347571 -- IMG drivers may return incorrect data when reading pixels back
+    // from a framebuffer that has multiple color attachments.
+    ANGLE_FEATURE_CONDITION(features, readPixelsViaSingleAttachmentFramebuffer, isPowerVR);
+
+    // Reject renderbuffer allocations with GL_OUT_OF_MEMORY if they would cause
+    // integer wraparound during size computation inside the driver.
+    // https://crbug.com/546644426
+    ANGLE_FEATURE_CONDITION(features, rejectRenderbufferStorageWrappingDriverSize, isPowerVR);
+
+    // Clamp GL_MAX_TEXTURE_IMAGE_UNITS to 13 so programs exceeding 13 active fragment samplers
+    // fail linking before reaching the IMG driver.
+    // https://crbug.com/577781532
+    ANGLE_FEATURE_CONDITION(features, limitMaxTextureImageUnitsTo13, isPowerVR);
 
     // Mac Intel drivers are unable to allocate buffers larger than ~1gb
     ANGLE_FEATURE_CONDITION(features, limitMaxBufferSizeTo1gb, isApple && isIntel);
+
+    // Force a finish before copying from a framebuffer that has the destination texture attached.
+    // Avoids an IMG driver bug if the source still has pending rendering.
+    // https://crbug.com/552672183
+    ANGLE_FEATURE_CONDITION(features, finishBeforeSameTextureCopy, isPowerVR);
+
+    // Force a flush before switching away from a non-default draw framebuffer to avoid stale
+    // cross-framebuffer attachment state in IMG drivers.
+    // https://crbug.com/584036299
+    ANGLE_FEATURE_CONDITION(features, flushBeforeDrawFramebufferChange, isPowerVR);
+
+    // IMG drivers keep a renderbuffer that is deleted while the GPU still uses it as a ghost. For
+    // an EGLImage renderbuffer, destroying the ghost frees the EGLImage's compression metadata,
+    // which crashes if the EGLImage source has already freed it.
+    // https://crbug.com/587099668
+    ANGLE_FEATURE_CONDITION(features, finishBeforeDeletingEGLImageRenderbuffer, isPowerVR);
+
+    // PowerVR drivers have a fixed 60-entry internal vertex output table even when reporting
+    // GL_MAX_VARYING_VECTORS > 15. Clamp GL_MAX_VARYING_VECTORS to 15 (60 components) and reject
+    // linking programs whose consumed vertex shader outputs exceed GL_MAX_VARYING_COMPONENTS.
+    // https://crbug.com/585791244
+    ANGLE_FEATURE_CONDITION(features, limitMaxVaryingVectorsTo15, isPowerVR);
+    ANGLE_FEATURE_CONDITION(features, limitVertexOutputsAtLinkTime, isPowerVR);
+
+    // Force a flush before calling glReadPixels on a non-default framebuffer so IMG drivers do not
+    // merge the read-back into a pending render's end-of-tile program hash table.
+    // https://crbug.com/590097247
+    ANGLE_FEATURE_CONDITION(features, flushBeforeUserFramebufferReadPixels, isPowerVR);
 
     // Default to state validation disabled. It is extremely costly and should only be enabled
     // explicitly when debugging.
     ANGLE_FEATURE_CONDITION(features, validateState, false);
 }
 
-void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFeatures *features)
+void InitializeFrontendFeatures(const FunctionsGL *functions,
+                                const gl::Extensions &extensions,
+                                angle::FrontendFeatures *features)
 {
     VendorID vendor = GetVendorID(functions);
     bool isQualcomm = IsQualcomm(vendor);
@@ -2843,6 +2958,15 @@ void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFea
     ANGLE_FEATURE_CONDITION(features, noperspectiveInterpolationBrokenWithPassthroughShaders,
                             isQualcomm);
     ANGLE_FEATURE_CONDITION(features, setNeedInitOnInvalidation, true);
+
+    // ANGLE's OpenGL/GLES backend does not guarantee hardware robust buffer access for indirect
+    // draws when GL_KHR_robust_buffer_access_behavior is not supported, so validate indirect draw
+    // parameters on the CPU when robust behavior is required.
+    ANGLE_FEATURE_CONDITION(features, validateIndirectDrawParams,
+                            !extensions.robustBufferAccessBehaviorKHR);
+
+    // PowerVR compiler may crash when encountering an infinite loop
+    ANGLE_FEATURE_CONDITION(features, ensureLoopForwardProgress, isPowerVR);
 }
 
 void ReInitializeFeaturesAtGPUSwitch(const FunctionsGL *functions, angle::FeaturesGL *features)
@@ -2990,11 +3114,10 @@ bool Supports2DMultisampleTextures(const FunctionsGL *functions)
 }
 bool Supports2DMultisampleArrayTextures(const FunctionsGL *functions)
 {
-    // Note that OES_texture_storage_multisample_2d_array support could be extended down to GL 3.2
-    // if we emulated texStorage* API on top of texImage*.
-    return functions->isAtLeastGL(gl::Version(4, 3)) ||
-           functions->hasGLExtension("GL_ARB_texture_storage_multisample") ||
-           functions->hasGLESExtension("GL_OES_texture_storage_multisample_2d_array");
+    return functions->isAtLeastGL(gl::Version(3, 2)) ||
+           functions->hasGLExtension("GL_ARB_texture_multisample") ||
+           (functions->isAtLeastGLES(gl::Version(3, 1)) &&
+            functions->hasGLESExtension("GL_OES_texture_storage_multisample_2d_array"));
 }
 bool SupportsOcclusionQueries(const FunctionsGL *functions)
 {
@@ -3747,6 +3870,193 @@ std::string GetVendorString(const FunctionsGL *functions)
 std::string GetVersionString(const FunctionsGL *functions)
 {
     return GetString(functions, GL_VERSION);
+}
+
+namespace
+{
+
+size_t CountBasicTypeVertexOutputs(GLenum type, bool allowComponentSplit)
+{
+    if (type == GL_NONE)
+    {
+        return 0u;
+    }
+
+    const GLenum transposedType      = gl::TransposeMatrixType(type);
+    const size_t vectorCount         = static_cast<size_t>(gl::VariableRowCount(transposedType));
+    const size_t componentsPerVector = static_cast<size_t>(gl::VariableColumnCount(transposedType));
+    // Partial component reads in the fragment shader (e.g., .xz on a vec3 or vec4) can split a
+    // single vector into at most floor((componentsPerVector + 1) / 2) separate outputs.
+    const size_t maxOutputsPerVector =
+        allowComponentSplit ? std::max<size_t>((componentsPerVector + 1u) / 2u, 1u) : 1u;
+    return vectorCount * maxOutputsPerVector;
+}
+
+CheckedNumeric<size_t> CountArrayElements(const sh::ShaderVariable &var)
+{
+    CheckedNumeric<size_t> elements = 1u;
+    for (unsigned int arraySize : var.arraySizes)
+    {
+        elements *= std::max<size_t>(1u, static_cast<size_t>(arraySize));
+    }
+    return elements;
+}
+
+CheckedNumeric<size_t> CountVariableVertexOutputs(const sh::ShaderVariable &var,
+                                                  bool allowComponentSplit)
+{
+    const CheckedNumeric<size_t> elements = CountArrayElements(var);
+    if (var.isStruct())
+    {
+        CheckedNumeric<size_t> fieldSum = 0u;
+        for (const sh::ShaderVariable &field : var.fields)
+        {
+            if (!field.isBuiltIn())
+            {
+                fieldSum += CountVariableVertexOutputs(field, allowComponentSplit);
+            }
+        }
+        return elements * fieldSum;
+    }
+
+    return elements * CountBasicTypeVertexOutputs(var.type, allowComponentSplit);
+}
+
+}  // namespace
+
+bool CountMaxVertexOutputs(
+    const gl::CompiledShaderState &vertexShader,
+    const std::vector<gl::ProgramVaryingRef> &mergedVaryings,
+    bool isSeparable,
+    gl::ShaderType linkedTransformFeedbackStage,
+    const std::vector<gl::TransformFeedbackVarying> &linkedTransformFeedbackVaryings,
+    size_t *outVertexOutputCount)
+{
+    ASSERT(outVertexOutputCount != nullptr);
+
+    // gl_Position always counts as one vertex output (ShaderGL::compile sets initGLPosition = true
+    // on vertex shaders after variable collection).
+    CheckedNumeric<size_t> totalOutputs = 1u;
+    bool countedPointSize               = false;
+    bool countedLayer                   = false;
+    size_t effectiveClipDistanceSize =
+        static_cast<size_t>(std::max(0, vertexShader.clipDistanceSize));
+    size_t effectiveCullDistanceSize =
+        static_cast<size_t>(std::max(0, vertexShader.cullDistanceSize));
+    totalOutputs += effectiveClipDistanceSize;
+    totalOutputs += effectiveCullDistanceSize;
+
+    auto accumulateClipOrCullDistance = [&](const sh::ShaderVariable &var, size_t *effectiveSize) {
+        const CheckedNumeric<size_t> count = CountArrayElements(var);
+        size_t validCount                  = 0u;
+        if (!count.AssignIfValid(&validCount))
+        {
+            totalOutputs += count;
+            return;
+        }
+        if (validCount > *effectiveSize)
+        {
+            totalOutputs += validCount - *effectiveSize;
+            *effectiveSize = validCount;
+        }
+    };
+
+    for (const sh::ShaderVariable &var : vertexShader.outputVaryings)
+    {
+        if (!var.isBuiltIn() || !var.staticUse || var.name == "gl_Position")
+        {
+            continue;
+        }
+        if (var.name == "gl_PointSize")
+        {
+            if (!countedPointSize)
+            {
+                totalOutputs += 1u;
+                countedPointSize = true;
+            }
+        }
+        else if (var.name == "gl_ClipDistance")
+        {
+            accumulateClipOrCullDistance(var, &effectiveClipDistanceSize);
+        }
+        else if (var.name == "gl_CullDistance")
+        {
+            accumulateClipOrCullDistance(var, &effectiveCullDistanceSize);
+        }
+        else
+        {
+            if (var.name == "gl_Layer")
+            {
+                countedLayer = true;
+            }
+            totalOutputs += CountVariableVertexOutputs(var, /*allowComponentSplit=*/false);
+        }
+    }
+
+    // OVR_multiview2 may synthesize gl_Layer and/or a multiview varying during shader translation.
+    if (vertexShader.numViews != -1)
+    {
+        totalOutputs += countedLayer ? 1u : 2u;
+    }
+
+    // Translating clip/cull distance via DeclarePerVertexBlocks may declare gl_PointSize even when
+    // absent from vertexShader.outputVaryings.
+    if ((effectiveClipDistanceSize > 0u || effectiveCullDistanceSize > 0u) && !countedPointSize)
+    {
+        totalOutputs += 1u;
+    }
+
+    // User varyings output from the vertex shader: count those statically read by the next stage
+    // (e.g. fragment shader), and for separable programs also count unmatched outputs
+    // (ref.backShader == nullptr) since a separate downstream stage in a program pipeline may read
+    // them.
+    for (const gl::ProgramVaryingRef &ref : mergedVaryings)
+    {
+        if (ref.frontShaderStage == gl::ShaderType::Vertex && ref.frontShader != nullptr &&
+            !ref.frontShader->isBuiltIn() &&
+            ((ref.backShader != nullptr && ref.backShader->staticUse) ||
+             (isSeparable && ref.backShader == nullptr)))
+        {
+            totalOutputs +=
+                CountVariableVertexOutputs(*ref.frontShader, /*allowComponentSplit=*/true);
+        }
+    }
+
+    // Transform feedback outputs captured from the vertex shader.
+    if (linkedTransformFeedbackStage == gl::ShaderType::Vertex)
+    {
+        for (const gl::TransformFeedbackVarying &tfVarying : linkedTransformFeedbackVaryings)
+        {
+            size_t elementCount = 1u;
+            if (tfVarying.arrayIndex == GL_INVALID_INDEX)
+            {
+                if (tfVarying.isArray())
+                {
+                    elementCount = std::max<size_t>(
+                        1u, static_cast<size_t>(tfVarying.getOutermostArraySize()));
+                }
+                if (tfVarying.name == "gl_ClipDistance")
+                {
+                    elementCount = std::max(elementCount, effectiveClipDistanceSize);
+                }
+                else if (tfVarying.name == "gl_CullDistance")
+                {
+                    elementCount = std::max(elementCount, effectiveCullDistanceSize);
+                }
+            }
+            totalOutputs += CheckedNumeric<size_t>(elementCount) *
+                            CountBasicTypeVertexOutputs(tfVarying.type,
+                                                        /*allowComponentSplit=*/false);
+        }
+    }
+
+    if (!totalOutputs.AssignIfValid(outVertexOutputCount))
+    {
+        *outVertexOutputCount = 0u;
+        return false;
+    }
+
+    return true;
 }
 
 }  // namespace rx

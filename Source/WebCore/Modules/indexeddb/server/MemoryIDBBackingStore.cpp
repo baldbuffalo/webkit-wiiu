@@ -37,11 +37,11 @@
 #include "MemoryIndexCursor.h"
 #include "MemoryObjectStore.h"
 #include "MemoryObjectStoreCursor.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace IDBServer {
+namespace WebCore::IDBServer {
 
 // The IndexedDB spec states the maximum value you can get from the key generator is 2^53.
 constexpr uint64_t maxGeneratedKeyValue = 0x20000000000000;
@@ -88,10 +88,10 @@ IDBError MemoryIDBBackingStore::beginTransaction(const IDBTransactionInfo& info)
 
     // VersionChange transactions are scoped to "every object store".
     if (transaction->isVersionChange()) {
-        for (auto& objectStore : m_objectStoresByIdentifier.values())
+        for (auto& objectStore : borrow(m_objectStoresByIdentifier).values())
             transaction->addExistingObjectStore(objectStore);
     } else if (transaction->isWriting()) {
-        for (auto& iterator : m_objectStoresByName) {
+        for (auto& iterator : borrow(m_objectStoresByName)) {
             if (info.objectStores().contains(iterator.key))
                 transaction->addExistingObjectStore(Ref { iterator.value });
         }
@@ -556,8 +556,9 @@ IDBError MemoryIDBBackingStore::iterateCursor(const IDBResourceIdentifier& trans
     return IDBError { };
 }
 
-void MemoryIDBBackingStore::registerObjectStore(Ref<MemoryObjectStore>&& objectStore)
+void MemoryIDBBackingStore::registerObjectStore(Ref<MemoryObjectStore>&& objectStoreMoveIn)
 {
+    Ref objectStore = WTF::move(objectStoreMoveIn);
     RELEASE_ASSERT(!m_objectStoresByIdentifier.contains(objectStore->info().identifier()));
     RELEASE_ASSERT(!m_objectStoresByName.contains(objectStore->info().name()));
 
@@ -697,5 +698,4 @@ MemoryObjectStore* MemoryIDBBackingStore::objectStoreForName(const String& name)
     return m_objectStoresByName.get(name);
 }
 
-} // namespace IDBServer
-} // namespace WebCore
+} // namespace WebCore::IDBServer

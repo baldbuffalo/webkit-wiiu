@@ -36,11 +36,11 @@ namespace WebCore {
 class COEPInheritenceViolationReportBody : public ReportBody {
     WTF_MAKE_TZONE_ALLOCATED(COEPInheritenceViolationReportBody);
 public:
-    WEBCORE_EXPORT static Ref<COEPInheritenceViolationReportBody> LEGACY_NODELETE create(COEPDisposition, const URL& blockedURL, const String& type);
+    NODELETE WEBCORE_EXPORT static Ref<COEPInheritenceViolationReportBody> create(COEPDisposition, const URL& blockedURL, const String& type);
 
     String disposition() const;
     const String& type() const LIFETIME_BOUND final { return m_type; }
-    const String& blockedURL() const LIFETIME_BOUND { return m_blockedURL.string(); }
+    StringImpl* blockedURL() const LIFETIME_BOUND { return m_blockedURL.string(); }
 
 private:
     friend struct IPC::ArgumentCoder<COEPInheritenceViolationReportBody>;

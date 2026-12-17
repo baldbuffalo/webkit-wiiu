@@ -28,6 +28,7 @@
 #import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/SafeBrowsingTestUtilities.h"
 #import "Helpers/cocoa/SiteIsolationUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/TestDownloadDelegate.h"
@@ -438,7 +439,7 @@ TEST(WKNavigation, FramesWithHTTPSNavigation)
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
 
     RetainPtr configuration = server.httpsProxyConfiguration();
-    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
     RetainPtr delegate = adoptNS([FrameNavigationDelegate new]);
     webView.get().navigationDelegate = delegate.get();
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
@@ -854,8 +855,7 @@ static bool navigationTestComplete;
     EXPECT_STREQ(item.URL.absoluteString.UTF8String, expectedURL);
     EXPECT_TRUE(item.title == nil);
     EXPECT_STREQ(item.initialURL.absoluteString.UTF8String, expectedURL);
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    EXPECT_EQ(inPageCache, isUsingBackForwardCache(webView));
+    EXPECT_TRUE(inPageCache);
     isDone = true;
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
@@ -894,8 +894,7 @@ static bool didRejectNavigation = false;
 {
     EXPECT_EQ(item, _targetItem);
     EXPECT_TRUE(item.title == nil);
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    EXPECT_EQ(willUseInstantBack, isUsingBackForwardCache(webView));
+    EXPECT_TRUE(willUseInstantBack);
 
     completionHandler(_allowNavigation);
     if (!_allowNavigation)
@@ -928,8 +927,7 @@ static bool didRejectNavigation = false;
 {
     EXPECT_EQ(item, _targetItem);
     EXPECT_TRUE(item.title == nil);
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    EXPECT_EQ(inPageCache, isUsingBackForwardCache(webView));
+    EXPECT_TRUE(inPageCache);
 
     completionHandler(_allowNavigation);
     if (!_allowNavigation)
@@ -2156,7 +2154,7 @@ TEST(WKNavigation, HTTPSOnlyHTTPFallbackGoBack)
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     Util::run(&failedNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -2235,7 +2233,7 @@ TEST(WKNavigation, HTTPSOnlyHTTPFallbackContinue)
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -2305,7 +2303,7 @@ TEST(WKNavigation, HTTPSOnlyHTTPFallbackContinue)
     loadCount = 0;
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&failedNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -2367,7 +2365,7 @@ TEST(WKNavigation, HTTPSOnlyLocalHostIPAddress)
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -2402,7 +2400,7 @@ TEST(WKNavigation, HTTPSOnlyLocalHostIPAddress)
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -2535,7 +2533,7 @@ TEST(WKNavigation, HTTPSOnlyWithSameSiteBypass)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -2633,7 +2631,7 @@ TEST(WKNavigation, HTTPSOnlyWithSameSiteBypass)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -2711,7 +2709,7 @@ TEST(WKNavigation, HTTPSOnlyWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, _WKErrorCodeHTTPSUpgradeRedirectLoop);
@@ -2737,7 +2735,7 @@ TEST(WKNavigation, HTTPSOnlyWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, kCFURLErrorHTTPTooManyRedirects);
@@ -2804,7 +2802,7 @@ TEST(WKNavigation, HTTPSOnlyWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     TestWebKitAPI::Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -3907,7 +3905,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackHTTPFallbackGoBac
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     Util::run(&failedNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -3986,7 +3984,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackHTTPFallbackConti
     EXPECT_FALSE(failedNavigation);
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -4056,7 +4054,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackHTTPFallbackConti
     loadCount = 0;
 
     EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     Util::run(&failedNavigation);
 
     EXPECT_EQ(errorCode, NSURLErrorServerCertificateUntrusted);
@@ -4133,7 +4131,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, _WKErrorCodeHTTPSUpgradeRedirectLoop);
@@ -4159,7 +4157,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[3], "Go Back");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[3], "Go Back");
     TestWebKitAPI::Util::run(&didFailNavigation);
 
     EXPECT_EQ(errorCode, kCFURLErrorHTTPTooManyRedirects);
@@ -4179,7 +4177,7 @@ TEST(WKNavigation, PreferredHTTPSPolicyUserMediatedHTTPFallbackWithHTTPRedirect)
         TestWebKitAPI::Util::spinRunLoop();
     EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
 
-    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    checkTitleAndClick(safeBrowsingWarningBox([webView _safeBrowsingWarning]).subviews[4], "Continue");
     TestWebKitAPI::Util::run(&finishedSuccessfully);
 
     EXPECT_EQ(errorCode, 0);
@@ -4973,7 +4971,6 @@ PrivateTokenTestSetupState setupWebViewForPrivateTokenTests(bool& didDecideServi
     return { webView, WTF::move(server), storeConfiguration, dataStore, websiteDataStoreDelegate, navigationDelegate };
 }
 
-#if HAVE(ALLOW_PRIVATE_ACCESS_TOKENS_FOR_THIRD_PARTY)
 TEST(WKNavigation, FrameNavigationWithPrivateTokenPermission)
 {
     using namespace TestWebKitAPI;
@@ -5264,7 +5261,6 @@ TEST(WKNavigation, FrameNavigationWithPrivateTokenPermissionAndAllowOriginsAndWi
     didDecideServiceWorkerRequest = false;
     didReceiveAllowPrivateToken = false;
 }
-#endif
 
 @interface SessionDelegate : NSObject <NSURLSessionDelegate>
 @end

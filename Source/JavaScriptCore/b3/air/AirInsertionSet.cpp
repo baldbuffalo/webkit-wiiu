@@ -31,7 +31,7 @@
 #include "AirBasicBlock.h"
 #include <wtf/BubbleSort.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 void InsertionSet::insertInsts(size_t index, Vector<Inst>&& insts)
 {
@@ -39,13 +39,13 @@ void InsertionSet::insertInsts(size_t index, Vector<Inst>&& insts)
         insertInst(index, WTF::move(inst));
 }
 
-void InsertionSet::execute(BasicBlock* block)
+void InsertionSet::executeSlow(BasicBlock* block)
 {
     bubbleSort(m_insertions.mutableSpan());
     executeInsertions(block->m_insts, m_insertions);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

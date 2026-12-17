@@ -23,8 +23,9 @@
 """Layout test suite format with LayoutTestStatus enum."""
 
 from enum import Flag, auto
-from typing import Dict, Set, Optional, List, Type, Tuple
+from typing import Dict, FrozenSet, Set, Optional, List, Type, Tuple
 
+from webkitexpectationspy.expectations import Expectation
 from webkitexpectationspy.suites.base import TestSuiteFormat
 from webkitexpectationspy.modifiers import ModifiersBase, LayoutTestModifiers
 
@@ -66,6 +67,29 @@ class LayoutTestStatus(Flag):
 
 
 class LayoutTestSuite(TestSuiteFormat):
+    DEFAULT_VERSION_TOKENS = frozenset({
+        'mojave', 'catalina', 'bigsur', 'monterey', 'ventura', 'sonoma', 'sequoia', 'tahoe', 'goldengate',
+        'ios16', 'ios17', 'ios18', 'ios26', 'ios27',
+    })
+    DEFAULT_FLAVOR_TOKENS = frozenset({
+        'wk1', 'wk2', 'siteisolation', 'gpuprocess', 'lbse', 'webgl',
+        'isolatedtree', 'wayland', 'gtk3', 'legacyapi',
+    })
+    RESULTS_COVERED_BY_FAILURE = frozenset({LayoutTestStatus.TEXT, LayoutTestStatus.IMAGE_PLUS_TEXT, LayoutTestStatus.AUDIO})
+
+    def __init__(
+        self,
+        version_name_map: Optional[Dict[str, Tuple[int, ...]]] = None,
+        version_tokens: Optional[Set[str]] = None,
+        flavor_tokens: Optional[Set[str]] = None,
+    ) -> None:
+        """version_name_map maps the running port's version names, including aliases, to version numbers.
+        version_tokens lists every version name any line may use, so names for other platforms still parse.
+        """
+        self._version_name_map = {name.lower(): tuple(number) for name, number in (version_name_map or {}).items()}
+        self._version_tokens = {token.lower() for token in version_tokens} if version_tokens is not None else set(self.DEFAULT_VERSION_TOKENS)
+        self._flavor_tokens = frozenset(token.lower() for token in flavor_tokens) if flavor_tokens is not None else self.DEFAULT_FLAVOR_TOKENS
+
     @property
     def name(self) -> str:
         return 'layout-tests'
@@ -88,7 +112,7 @@ class LayoutTestSuite(TestSuiteFormat):
 
     @property
     def modifier_map(self) -> Set[str]:
-        return {'skip', 'slow', 'wontfix', 'rebaseline'}
+        return {'skip', 'slow', 'wontfix', 'rebaseline', 'dumpjsconsoleloginstderr'}
 
     @property
     def modifier_class(self) -> Type[ModifiersBase]:
@@ -104,27 +128,30 @@ class LayoutTestSuite(TestSuiteFormat):
 
     @property
     def version_tokens(self) -> Set[str]:
-        return {
-            'monterey', 'ventura', 'sonoma', 'sequoia',
-            'ios16', 'ios17', 'ios18',
-            'bigsur', 'catalina', 'mojave',
-        }
+        return self._version_tokens | set(self._version_name_map)
 
     @property
     def version_order(self) -> List[str]:
-        return [
-            'mojave', 'catalina', 'bigsur', 'monterey', 'ventura', 'sonoma', 'sequoia',
-            'ios16', 'ios17', 'ios18',
-        ]
+        return sorted(self._version_name_map, key=lambda name: (self._version_name_map[name], name))
+
+    @property
+    def version_name_map(self) -> Dict[str, Tuple[int, ...]]:
+        return self._version_name_map
+
+    @property
+    def flavor_tokens(self) -> Optional[FrozenSet[str]]:
+        return self._flavor_tokens
 
     def is_wildcard_pattern(self, pattern: str) -> bool:
         if pattern.endswith('*'):
             return True
         if pattern.endswith('/'):
             return True
-        if '/' in pattern and '.' not in pattern.split('/')[-1]:
-            return True
-        return False
+        return '.' not in pattern.split('/')[-1]
+
+    @property
+    def requires_results(self) -> bool:
+        return True
 
     def validate_test_pattern(self, pattern: str) -> Optional[str]:
         if not pattern:
@@ -152,7 +179,7 @@ class LayoutTestSuite(TestSuiteFormat):
     def result_was_expected(self, actual_result, expected, modifiers=None):
         if actual_result in expected:
             return True
-        if actual_result in (LayoutTestStatus.TEXT, LayoutTestStatus.IMAGE_PLUS_TEXT, LayoutTestStatus.AUDIO):
+        if actual_result in self.RESULTS_COVERED_BY_FAILURE:
             if LayoutTestStatus.FAIL in expected:
                 return True
         if actual_result == LayoutTestStatus.MISSING:
@@ -162,6 +189,19 @@ class LayoutTestSuite(TestSuiteFormat):
             if modifiers and modifiers.skip:
                 return True
         return False
+
+    @property
+    def flakeable_results(self) -> FrozenSet:
+        return frozenset({
+            LayoutTestStatus.FAIL, LayoutTestStatus.CRASH, LayoutTestStatus.TIMEOUT,
+            LayoutTestStatus.IMAGE, LayoutTestStatus.TEXT, LayoutTestStatus.AUDIO, LayoutTestStatus.LEAK,
+        })
+
+    def flake_budget_for(self, actual_result, expectation: Expectation) -> Optional[float]:
+        budget = expectation.flake_budget(actual_result)
+        if budget is None and actual_result in self.RESULTS_COVERED_BY_FAILURE:
+            return expectation.flake_budget(LayoutTestStatus.FAIL)
+        return budget
 
     def remove_pixel_failures(self, expected):
         members = set()

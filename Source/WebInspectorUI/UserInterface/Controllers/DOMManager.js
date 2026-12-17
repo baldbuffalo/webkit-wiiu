@@ -43,6 +43,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         this._restoreSelectedNodeIsAllowed = true;
         this._loadNodeAttributesTimeout = 0;
         this._inspectedNode = null;
+        this._pendingInspectedNode = null;
 
         this._breakpointsForEventListeners = new Map;
 
@@ -52,10 +53,11 @@ WI.DOMManager = class DOMManager extends WI.Object
         this._frameTargetDOMData = new Map;
         this._unsplicedFrameDocuments = [];
         this._frameOwnerElementsByFrameKey = new Multimap;
+        this._pendingFrameNodeInspection = null;
         this._pendingInspectedFrameNode = null;
         this._frameOwnerRequestedDocuments = new WeakSet;
 
-        this._activeSearch = null;
+        this._activeSearches = new Map;
 
         WI.EventBreakpoint.addEventListener(WI.Breakpoint.Event.DisabledStateDidChange, this._handleEventBreakpointDisabledStateChanged, this);
         WI.EventBreakpoint.addEventListener(WI.Breakpoint.Event.ConditionDidChange, this._handleEventBreakpointEditablePropertyChanged, this);
@@ -75,6 +77,13 @@ WI.DOMManager = class DOMManager extends WI.Object
             return;
 
         if (target instanceof WI.FrameTarget) {
+            // A new target starts with $0 unset, so clear it like setInspectedNode() does for the other targets. Skip
+            // a destroyed node, as a navigation destroys the old nodes and resets $0 to undefined. This isn't done on
+            // a document update, which can arrive after that reset but before the old nodes are destroyed.
+            let inspectedNode = this._inspectedNode;
+            if (inspectedNode && !inspectedNode.destroyed && (inspectedNode.owningTarget || WI.assumingMainTarget()) !== target && target.hasCommand("DOM.clearInspectedNode"))
+                target.DOMAgent.clearInspectedNode();
+
             this._initializeFrameTarget(target);
             return;
         }
@@ -96,10 +105,11 @@ WI.DOMManager = class DOMManager extends WI.Object
     {
         console.assert(target instanceof WI.FrameTarget);
 
-        // FIXME: <https://webkit.org/b/323034> The main frame has a frame target too, so this builds a
-        // second tree for it that can never splice into the page tree. Nodes resolved through that tree
-        // report an `owningTarget`, so they are treated as cross-origin frame nodes and lose highlighting,
-        // layout overlays, and revealing in the Elements tab.
+        // The main frame and frames in its process also have frame targets, whose documents are already in the page
+        // tree, so this builds a duplicate tree that never splices in. pushNodeToFrontend() and Canvas resolve their
+        // nodes to the page tree's copy (see resolveNodeForIdInFrameTarget()). Other callers of
+        // nodeForIdInFrameTarget(), such as the Layout and Media timeline records, still keep nodes of this duplicate
+        // tree, which inspectElement() resolves to the page tree's copy when they are revealed.
 
         let data = {document: null, target: target, attributeLoadNodeIds: {}, loadNodeAttributesTimeout: 0};
         this._frameTargetDOMData.set(target, data);
@@ -113,7 +123,7 @@ WI.DOMManager = class DOMManager extends WI.Object
                 return;
 
             if (error) {
-                console.warn("FrameDOMAgent.getDocument failed:", error);
+                console.assert(target.isDestroyed, error);
                 return;
             }
 
@@ -147,7 +157,7 @@ WI.DOMManager = class DOMManager extends WI.Object
     }
 
     // The hosting process in a frame ID can be stale. The FrameIdentifier is globally unique.
-    static _frameKey(frameIdentifier)
+    static frameKeyForFrameIdentifier(frameIdentifier)
     {
         let match = /^frame-\d+\.(\d+)$/.exec(frameIdentifier);
         return match ? match[1] : frameIdentifier;
@@ -155,13 +165,13 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     _registerFrameOwnerElement(node)
     {
-        this._frameOwnerElementsByFrameKey.add(DOMManager._frameKey(node.contentFrameIdentifier), node);
+        this._frameOwnerElementsByFrameKey.add(DOMManager.frameKeyForFrameIdentifier(node.contentFrameIdentifier), node);
     }
 
     _unregisterFrameOwnerElement(node)
     {
         if (node.contentFrameIdentifier)
-            this._frameOwnerElementsByFrameKey.delete(DOMManager._frameKey(node.contentFrameIdentifier), node);
+            this._frameOwnerElementsByFrameKey.delete(DOMManager.frameKeyForFrameIdentifier(node.contentFrameIdentifier), node);
     }
 
     _willDestroyFrameOwnerElement(node)
@@ -175,7 +185,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     _trySpliceFrameDocumentIntoNode(frameDocument)
     {
-        let ownerElements = this._frameOwnerElementsByFrameKey.get(DOMManager._frameKey(frameDocument.frameIdentifier));
+        let ownerElements = this._frameOwnerElementsByFrameKey.get(DOMManager.frameKeyForFrameIdentifier(frameDocument.frameIdentifier));
         if (!ownerElements)
             return false;
 
@@ -248,6 +258,95 @@ WI.DOMManager = class DOMManager extends WI.Object
         return !!this._document && this._rootNodeOf(node) === this._document;
     }
 
+    async _pageTreeNodeForFrameTargetNode(node)
+    {
+        let target = node?.owningTarget;
+        let frameDocument = target ? this.frameTargetDocumentForTarget(target) : null;
+        if (!frameDocument || frameDocument.parentNode)
+            return null;
+
+        let frameTreePath = [];
+        for (let current = node; current !== frameDocument; current = current.parentNode) {
+            if (!current.parentNode)
+                return null;
+            frameTreePath.push(current);
+        }
+
+        let pageTreeNode = await this._pageTreeDocumentForFrameDocument(frameDocument);
+        while (pageTreeNode && frameTreePath.length)
+            pageTreeNode = await this._pageTreeChildMatchingFrameTreeNode(pageTreeNode, frameTreePath.pop());
+        return pageTreeNode;
+    }
+
+    async _pageTreeDocumentForFrameDocument(frameDocument)
+    {
+        let frameIdentifier = frameDocument.frameIdentifier;
+        let pageTarget = WI.pageTarget;
+        if (!frameIdentifier || !pageTarget?.hasDomain("DOM"))
+            return null;
+
+        let pageDocument = await this.requestDocument();
+        if (!pageDocument || frameDocument.destroyed || frameDocument.parentNode)
+            return null;
+
+        let frameKey = DOMManager.frameKeyForFrameIdentifier(frameIdentifier);
+        let mainFrameIdentifier = pageDocument.frameIdentifier || WI.networkManager.mainFrame?.id;
+        if (mainFrameIdentifier && DOMManager.frameKeyForFrameIdentifier(mainFrameIdentifier) === frameKey)
+            return pageDocument;
+
+        for (let ownerElement of this._frameOwnerElementsByFrameKey.get(frameKey) ?? []) {
+            if (!this._isInPageTree(ownerElement))
+                continue;
+            let contentDocument = ownerElement.contentDocument;
+            return contentDocument && !contentDocument.owningTarget ? contentDocument : null;
+        }
+
+        if (!pageTarget.hasCommand("DOM.requestFrameOwner") || pageTarget.isDestroyed)
+            return null;
+
+        let result = await pageTarget.DOMAgent.requestFrameOwner.invoke({frameId: frameIdentifier}).catch(() => null);
+        if (frameDocument.destroyed || frameDocument.parentNode)
+            return null;
+        let ownerElement = result ? this.nodeForId(result.nodeId) : null;
+        if (!ownerElement || !this._isInPageTree(ownerElement))
+            return null;
+
+        let contentDocument = ownerElement.contentDocument;
+        return contentDocument && !contentDocument.owningTarget ? contentDocument : null;
+    }
+
+    async _pageTreeChildMatchingFrameTreeNode(pageTreeParent, frameTreeNode)
+    {
+        let frameTreeParent = frameTreeNode.parentNode;
+        if (!frameTreeParent || frameTreeNode.destroyed || pageTreeParent.destroyed)
+            return null;
+
+        let pageTreeNode = null;
+        let shadowRootIndex = frameTreeParent.shadowRoots().indexOf(frameTreeNode);
+        if (shadowRootIndex !== -1)
+            pageTreeNode = pageTreeParent.shadowRoots()[shadowRootIndex];
+        else if (frameTreeNode === frameTreeParent.templateContent())
+            pageTreeNode = pageTreeParent.templateContent();
+        else if (frameTreeNode.isPseudoElement())
+            pageTreeNode = pageTreeParent.pseudoElements().get(frameTreeNode.pseudoType());
+        else if (frameTreeParent.children?.[frameTreeNode.index] === frameTreeNode) {
+            if (!pageTreeParent.children) {
+                let target = pageTreeParent.owningTarget || WI.assumingMainTarget();
+                if (!target || target.isDestroyed)
+                    return null;
+                await target.DOMAgent.requestChildNodes.invoke({nodeId: pageTreeParent.backendNodeId}).catch(() => {});
+            }
+
+            // Each tree is updated by its own agent, so one may not have seen a mutation yet.
+            if (!frameTreeNode.destroyed && frameTreeParent.children?.[frameTreeNode.index] === frameTreeNode && pageTreeParent.children?.length === frameTreeParent.children.length)
+                pageTreeNode = pageTreeParent.children[frameTreeNode.index];
+        }
+
+        if (!pageTreeNode || pageTreeNode.destroyed || pageTreeNode.nodeType() !== frameTreeNode.nodeType() || pageTreeNode.nodeName() !== frameTreeNode.nodeName())
+            return null;
+        return pageTreeNode;
+    }
+
     // A node inspected in a frame target can arrive before its frame document is spliced into the page tree.
     // Hold it until the owner elements above it have been requested, hop by hop, from the targets that
     // hold them; each owner that arrives splices the document below it and continues from there.
@@ -258,12 +357,16 @@ WI.DOMManager = class DOMManager extends WI.Object
             return;
 
         if (node.destroyed) {
+            this._pendingFrameNodeInspection = null;
             this._pendingInspectedFrameNode = null;
             return;
         }
 
         if (!this._document) {
+            let inspection = this._pendingFrameNodeInspection;
             this.requestDocument((document) => {
+                if (this._pendingFrameNodeInspection !== inspection)
+                    return;
                 // Without a page document there is no tree to connect the node to; reveal it as is.
                 if (document)
                     this._revealPendingInspectedFrameNode();
@@ -283,9 +386,14 @@ WI.DOMManager = class DOMManager extends WI.Object
     _dispatchPendingInspectedFrameNode()
     {
         let node = this._pendingInspectedFrameNode;
+        if (!node)
+            return;
+
+        let initiatorHint = this._pendingFrameNodeInspection?.initiatorHint;
+        this._pendingFrameNodeInspection = null;
         this._pendingInspectedFrameNode = null;
-        if (node && !node.destroyed)
-            this.dispatchEventToListeners(WI.DOMManager.Event.DOMNodeWasInspected, {node});
+        if (!node.destroyed)
+            this.dispatchEventToListeners(WI.DOMManager.Event.DOMNodeWasInspected, {node, initiatorHint});
     }
 
     _requestFrameOwner(frameDocument)
@@ -295,9 +403,9 @@ WI.DOMManager = class DOMManager extends WI.Object
         this._frameOwnerRequestedDocuments.add(frameDocument);
 
         // Without the owner the node cannot be connected to the page tree; reveal it as is.
-        let inspectedNode = this._pendingInspectedFrameNode;
+        let inspection = this._pendingFrameNodeInspection;
         let revealAsIs = () => {
-            if (this._pendingInspectedFrameNode === inspectedNode)
+            if (this._pendingFrameNodeInspection === inspection && this._pendingInspectedFrameNode)
                 this._dispatchPendingInspectedFrameNode();
         };
 
@@ -309,12 +417,12 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         // The owner's events arrive before this reply, so a splice below it has already happened.
         let didReceiveOwner = (target, ownerNodeId) => {
-            if (this._pendingInspectedFrameNode !== inspectedNode)
+            if (this._pendingFrameNodeInspection !== inspection || !this._pendingInspectedFrameNode)
                 return;
 
             // An owner that is already in the page tree would have connected the node when it arrived, so the
             // node is still pending only because the splice did not happen.
-            let owner = target instanceof WI.FrameTarget ? this.nodeForIdInFrameTarget(ownerNodeId, target) : this.nodeForId(ownerNodeId);
+            let owner = this.nodeForIdInTarget(ownerNodeId, target);
             if (!owner || this._isInPageTree(owner)) {
                 revealAsIs();
                 return;
@@ -449,6 +557,12 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         this._frameTargetDOMData.delete(target);
 
+        // The frame agent forgets its listener ids along with its document.
+        for (let breakpoint of this.eventListenerBreakpoints) {
+            if (breakpoint.eventListener.owningTarget === target)
+                this.removeBreakpointForEventListener(breakpoint.eventListener);
+        }
+
         this._trySpliceUnsplicedFrameDocuments();
     }
 
@@ -458,9 +572,46 @@ WI.DOMManager = class DOMManager extends WI.Object
         return data ? data.document : null;
     }
 
+    isNodeInFrameTargetDocument(node, target)
+    {
+        let frameDocument = this.frameTargetDocumentForTarget(target);
+        for (let ancestor = node; ancestor; ancestor = ancestor.parentNode) {
+            if (ancestor === frameDocument)
+                return true;
+            if (ancestor.nodeType() === Node.DOCUMENT_NODE || ancestor.parentNode?.templateContent() === ancestor)
+                return false;
+        }
+        return false;
+    }
+
     nodeForIdInFrameTarget(nodeId, target)
     {
         return this._idToDOMNode[DOMManager.keyForNodeId(nodeId, target)] || null;
+    }
+
+    nodeForIdInTarget(nodeId, target)
+    {
+        if (target instanceof WI.FrameTarget)
+            return this.nodeForIdInFrameTarget(nodeId, target);
+        return this.nodeForId(nodeId);
+    }
+
+    async resolveNodeForIdInFrameTarget(nodeId, target)
+    {
+        let node = this.nodeForIdInFrameTarget(nodeId, target);
+        try {
+            return (await this._pageTreeNodeForFrameTargetNode(node)) || node;
+        } catch (error) {
+            WI.reportInternalError(error);
+            return node;
+        }
+    }
+
+    async resolveNodeForIdInTarget(nodeId, target)
+    {
+        if (target instanceof WI.FrameTarget)
+            return this.resolveNodeForIdInFrameTarget(nodeId, target);
+        return this.nodeForId(nodeId);
     }
 
     _frameTargetSetChildNodes(target, parentId, payloads)
@@ -770,7 +921,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         return function(error, result) {
             if (error)
-                console.error("Error during DOMAgent operation: " + error);
+                WI.reportInternalError(error);
             callback(error ? null : result);
         };
     }
@@ -785,6 +936,33 @@ WI.DOMManager = class DOMManager extends WI.Object
     {
         // COMPATIBILITY (iOS 14): DOM.setBreakpointForEventListener did not have an "options" parameter yet.
         return InspectorBackend.hasCommand("DOM.setBreakpointForEventListener", "options");
+    }
+
+    static supportsBreakpointForEventListener(eventListener)
+    {
+        if (!DOMManager.supportsEventListenerBreakpoints())
+            return false;
+
+        let target = eventListener.owningTarget;
+        if (!target)
+            return true;
+
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): DOM.setBreakpointForEventListener was not supported on frame targets.
+        if (!target.hasCommand("DOM.setBreakpointForEventListener"))
+            return false;
+
+        // Matches FrameDOMAgent::setBreakpointForEventListener.
+        let node = eventListener.onWindow ? eventListener.windowNode : eventListener.node;
+        return !!node && WI.domManager.isNodeInFrameTargetDocument(node, target);
+    }
+
+    static scriptForEventListener(eventListener)
+    {
+        // Resolve a listener's script on its owning target, using the main-frame fallback for listeners
+        // delivered on the page target, as with stack traces delivered on that target.
+        // FIXME: <https://webkit.org/b/326433> Resolve handler scripts owned by frame targets of other processes.
+        let target = eventListener.owningTarget || WI.assumingMainTarget();
+        return WI.debuggerManager.scriptForStackTraceIdentifier(eventListener.location.scriptId, target, {deliveredOnTarget: true});
     }
 
     static supportsEditingUserAgentShadowTrees({frontendOnly, target} = {})
@@ -865,27 +1043,52 @@ WI.DOMManager = class DOMManager extends WI.Object
         target ||= WI.assumingMainTarget();
 
         // `DOM.requestNode` answers an id in the responding agent's own id space, but callers look the
-        // node up in the manager-wide map, so hand back the scoped key instead.
+        // node up in the manager-wide map, so hand back the id of the resolved node instead.
         if (callback) {
             let clientCallback = callback;
-            callback = (rawNodeId) => clientCallback(rawNodeId ? DOMManager.keyForNodeId(rawNodeId, target) : rawNodeId);
+            callback = (rawNodeId) => {
+                if (!rawNodeId || !(target instanceof WI.FrameTarget)) {
+                    clientCallback(rawNodeId);
+                    return;
+                }
+
+                this.resolveNodeForIdInFrameTarget(rawNodeId, target).then((node) => {
+                    clientCallback(node ? node.id : DOMManager.keyForNodeId(rawNodeId, target));
+                });
+            };
         }
 
         let callbackWrapper = DOMManager.wrapClientCallback(callback);
         let dispatch = () => target.DOMAgent.requestNode(objectId, callbackWrapper);
 
         if (target instanceof WI.FrameTarget) {
-            if (this._frameTargetDOMData.get(target)?.document) {
+            let frameData = this._frameTargetDOMData.get(target);
+            if (target.isDestroyed || !frameData) {
+                callback?.(0);
+                return;
+            }
+            if (frameData.document) {
                 dispatch();
                 return;
             }
-            let handler = (event) => {
+            let cleanup = () => {
+                this.removeEventListener(WI.DOMManager.Event.FrameDocumentAvailable, handleDocumentAvailable);
+                WI.targetManager.removeEventListener(WI.TargetManager.Event.TargetRemoved, handleTargetRemoved);
+            };
+            let handleDocumentAvailable = (event) => {
                 if (event.data.target !== target)
                     return;
-                this.removeEventListener(WI.DOMManager.Event.FrameDocumentAvailable, handler);
+                cleanup();
                 dispatch();
             };
-            this.addEventListener(WI.DOMManager.Event.FrameDocumentAvailable, handler);
+            let handleTargetRemoved = (event) => {
+                if (event.data.target !== target)
+                    return;
+                cleanup();
+                callback?.(0);
+            };
+            this.addEventListener(WI.DOMManager.Event.FrameDocumentAvailable, handleDocumentAvailable);
+            WI.targetManager.addEventListener(WI.TargetManager.Event.TargetRemoved, handleTargetRemoved);
             return;
         }
 
@@ -902,14 +1105,14 @@ WI.DOMManager = class DOMManager extends WI.Object
         }, callback);
     }
 
-    async performSearch(query, {caseSensitive} = {})
+    async performSearch(query, {caseSensitive, root, owner = null} = {})
     {
-        // Resolves to null if a newer search starts first.
-        this.discardSearchResults();
+        // Resolves to null if the same owner starts a newer search first. Searches of different owners are independent.
+        this.discardSearchResults(owner);
 
         let search = {sessions: []};
-        this._activeSearch = search;
-        let isActive = () => this._activeSearch === search;
+        this._activeSearches.set(owner, search);
+        let isActive = () => this._activeSearches.get(owner) === search;
 
         let pageTarget = WI.assumingMainTarget();
         if (pageTarget && !pageTarget.hasDomain("DOM"))
@@ -942,12 +1145,17 @@ WI.DOMManager = class DOMManager extends WI.Object
         let send = (target, promise) => Promise.race([promise.catch(() => null), targetRemovedPromises.get(target).promise]);
 
         let startSearch = async (target) => {
-            let result = await send(target, target.DOMAgent.performSearch.invoke({query, caseSensitive}));
-            if (!result?.resultCount)
+            let commandArguments = {query, caseSensitive};
+            if (target === pageTarget && root && !root.owningTarget)
+                commandArguments.nodeIds = [root.id];
+
+            let result = await send(target, target.DOMAgent.performSearch.invoke(commandArguments));
+            if (!result)
                 return null;
 
-            if (!isActive()) {
-                target.DOMAgent.discardSearchResults(result.searchId);
+            // The backend keeps an entry even for zero results.
+            if (!result.resultCount || !isActive()) {
+                target.DOMAgent.discardSearchResults(result.searchId).catch(() => {});
                 return null;
             }
 
@@ -958,6 +1166,37 @@ WI.DOMManager = class DOMManager extends WI.Object
         let fetchNodeIds = async (target, {searchId, resultCount}) => {
             let response = await send(target, target.DOMAgent.getSearchResults(searchId, 0, resultCount));
             return response?.nodeIds || [];
+        };
+
+        // A frame document is spliced into the page tree once its owner element is loaded. Load the owners
+        // above it hop by hop, like for an inspected node: an owner that sits in another unspliced frame
+        // document needs that document's owner next.
+        let requestFrameOwners = async (frameDocument) => {
+            let requestedDocuments = new Set;
+            let topDocument = this._rootNodeOf(frameDocument);
+            while (topDocument !== this._document) {
+                if (!isActive() || requestedDocuments.has(topDocument) || !topDocument.frameIdentifier)
+                    return;
+                requestedDocuments.add(topDocument);
+
+                // The owner's events arrive before the reply, so a splice below it has already happened.
+                let frameId = topDocument.frameIdentifier;
+                let owner = null;
+                if (pageTarget?.hasCommand("DOM.requestFrameOwner")) {
+                    let result = await send(pageTarget, pageTarget.DOMAgent.requestFrameOwner.invoke({frameId}));
+                    if (result)
+                        owner = this.nodeForId(result.nodeId);
+                }
+                if (!owner) {
+                    let result = await this._requestFrameOwnerFromFrameTargets(frameId);
+                    if (result)
+                        owner = this.nodeForIdInFrameTarget(result.ownerNodeId, result.target);
+                }
+                if (!owner)
+                    return;
+
+                topDocument = this._rootNodeOf(owner);
+            }
         };
 
         WI.targetManager.addEventListener(WI.TargetManager.Event.TargetRemoved, handleTargetRemoved, this);
@@ -1006,29 +1245,61 @@ WI.DOMManager = class DOMManager extends WI.Object
                     if (node && node.ownerDocument === frameDocument)
                         frameNodes.push(node);
                 }
+
+                if (root && frameNodes.length)
+                    await requestFrameOwners(frameDocument);
                 return frameNodes;
             }));
 
             if (!isActive())
                 return null;
 
-            return nodes.concat(...frameTargetNodeLists);
+            let frameTargetNodes = frameTargetNodeLists.flat();
+            if (!root)
+                return nodes.concat(frameTargetNodes);
+
+            return DOMManager._nodesUnderRootInTreeOrder(root, nodes.concat(frameTargetNodes));
         } finally {
             WI.targetManager.removeEventListener(WI.TargetManager.Event.TargetRemoved, handleTargetRemoved, this);
         }
     }
 
-    discardSearchResults()
+    discardSearchResults(owner = null)
     {
-        let search = this._activeSearch;
-        this._activeSearch = null;
+        let search = this._activeSearches.get(owner);
         if (!search)
             return;
 
+        this._activeSearches.delete(owner);
         for (let {target, searchId} of search.sessions) {
             if (!target.isDestroyed)
-                target.DOMAgent.discardSearchResults(searchId);
+                target.DOMAgent.discardSearchResults(searchId).catch(() => {});
         }
+    }
+
+    // A tree outline can only reveal nodes under its root, and frame documents that are not spliced into the page
+    // tree are under no root. Results from every target are sorted in the order the outline shows them.
+    static _nodesUnderRootInTreeOrder(root, nodes)
+    {
+        let paths = new Map;
+        for (let node of nodes) {
+            let path = [];
+            let ancestor = node;
+            for (; ancestor && ancestor !== root; ancestor = ancestor.parentNode)
+                path.push(ancestor.index ?? -1);
+            if (ancestor)
+                paths.set(node, path.reverse());
+        }
+
+        return Array.from(paths.keys()).sort((a, b) => {
+            let pathA = paths.get(a);
+            let pathB = paths.get(b);
+            for (let i = 0; i < pathA.length && i < pathB.length; ++i) {
+                if (pathA[i] !== pathB[i])
+                    return pathA[i] - pathB[i];
+            }
+            return pathA.length - pathB.length;
+        });
     }
 
     // DOMObserver
@@ -1061,18 +1332,18 @@ WI.DOMManager = class DOMManager extends WI.Object
         node.dispatchEventToListeners(WI.DOMNode.Event.EventListenersChanged);
     }
 
-    didFireEvent(nodeId, eventName, timestamp, data)
+    didFireEvent(nodeId, eventName, timestamp, data, target)
     {
-        let node = this._idToDOMNode[nodeId];
+        let node = target instanceof WI.FrameTarget ? this.nodeForIdInFrameTarget(nodeId, target) : this._idToDOMNode[nodeId];
         if (!node)
             return;
 
         node.didFireEvent(eventName, timestamp, data);
     }
 
-    powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient)
+    powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient, target)
     {
-        let node = this._idToDOMNode[nodeId];
+        let node = target instanceof WI.FrameTarget ? this.nodeForIdInFrameTarget(nodeId, target) : this._idToDOMNode[nodeId];
         if (!node)
             return;
 
@@ -1083,7 +1354,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     nodeLayoutFlagsChanged(nodeId, layoutFlags, target)
     {
-        let domNode = target instanceof WI.FrameTarget ? this.nodeForIdInFrameTarget(nodeId, target) : this._idToDOMNode[nodeId];
+        let domNode = this.nodeForIdInTarget(nodeId, target);
         console.assert(domNode instanceof WI.DOMNode, domNode, nodeId);
         if (!domNode)
             return;
@@ -1192,7 +1463,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         function callback(nodeId, error, attributes)
         {
             if (error) {
-                console.error("Error during DOMAgent operation: " + error);
+                WI.reportInternalError(error);
                 return;
             }
             var node = this._idToDOMNode[nodeId];
@@ -1229,6 +1500,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     _documentUpdated()
     {
+        this._pendingFrameNodeInspection = null;
         this._pendingInspectedFrameNode = null;
         this._setDocument(null);
     }
@@ -1245,9 +1517,12 @@ WI.DOMManager = class DOMManager extends WI.Object
             delete this._idToDOMNode[id];
         }
 
-        for (let breakpoint of this._breakpointsForEventListeners.values())
+        for (let [key, breakpoint] of this._breakpointsForEventListeners) {
+            if (breakpoint.eventListener.owningTarget)
+                continue;
+            this._breakpointsForEventListeners.delete(key);
             WI.domDebuggerManager.dispatchEventToListeners(WI.DOMDebuggerManager.Event.EventBreakpointRemoved, {breakpoint});
-        this._breakpointsForEventListeners.clear();
+        }
 
         let newDocument = null;
         if (payload && "nodeId" in payload)
@@ -1409,7 +1684,12 @@ WI.DOMManager = class DOMManager extends WI.Object
         // This code path is hit by "Reveal in DOM Tree" and clicking element links/console widgets.
         // Unless overridden by callers, assume that this is navigation is initiated by a Inspect mode.
         let initiatorHint = options.initiatorHint || WI.TabBrowser.TabNavigationInitiator.Inspect;
-        this.dispatchEventToListeners(WI.DOMManager.Event.DOMNodeWasInspected, {node, initiatorHint});
+
+        // A node of a frame target, such as the node of a Timeline record, may not be in the page tree.
+        if (node.owningTarget && !this._isInPageTree(node))
+            this._inspectFrameTargetNode(node, initiatorHint);
+        else
+            this._dispatchDOMNodeWasInspected(node, initiatorHint);
 
         this._didInspectNodeInTarget(WI.assumingMainTarget());
     }
@@ -1422,13 +1702,52 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         let node = this.nodeForIdInFrameTarget(nodeId, target);
         console.assert(node, "Missing node for inspected frame target node id", nodeId);
-        if (node) {
-            this._pendingInspectedFrameNode = node;
-            this._frameOwnerRequestedDocuments = new WeakSet;
-            this._revealPendingInspectedFrameNode();
-        }
+        if (node)
+            this._inspectFrameTargetNode(node);
 
         this._didInspectNodeInTarget(target);
+    }
+
+    async _inspectFrameTargetNode(node, initiatorHint)
+    {
+        // A later inspection replaces this one, even while this one is waiting.
+        let inspection = {node, initiatorHint};
+        this._pendingFrameNodeInspection = inspection;
+        this._pendingInspectedFrameNode = null;
+
+        // The main frame and the frames in its process also have frame targets, whose documents are already in the
+        // page tree and never splice in. Reveal the page tree's copy of their nodes.
+        if (!this._isInPageTree(node)) {
+            let pageTreeNode = await this._pageTreeNodeForFrameTargetNode(node).catch((error) => {
+                WI.reportInternalError(error);
+                return null;
+            });
+            if (this._pendingFrameNodeInspection !== inspection)
+                return;
+
+            if (node.destroyed) {
+                this._pendingFrameNodeInspection = null;
+                return;
+            }
+
+            if (pageTreeNode && !pageTreeNode.destroyed) {
+                this._dispatchDOMNodeWasInspected(pageTreeNode, initiatorHint);
+                return;
+            }
+        }
+
+        // The documents of other frames splice in once the owner elements above them arrive.
+        this._pendingInspectedFrameNode = node;
+        this._frameOwnerRequestedDocuments = new WeakSet;
+        this._revealPendingInspectedFrameNode();
+    }
+
+    _dispatchDOMNodeWasInspected(node, initiatorHint)
+    {
+        // This replaces any inspection of a frame target node that is still pending.
+        this._pendingFrameNodeInspection = null;
+        this._pendingInspectedFrameNode = null;
+        this.dispatchEventToListeners(WI.DOMManager.Event.DOMNodeWasInspected, {node, initiatorHint});
     }
 
     _didInspectNodeInTarget(inspectingTarget)
@@ -1454,28 +1773,35 @@ WI.DOMManager = class DOMManager extends WI.Object
         });
     }
 
-    inspectNodeObject(remoteObject)
+    async inspectNodeObject(remoteObject)
     {
         this._restoreSelectedNodeIsAllowed = false;
 
-        function nodeAvailable(nodeId)
-        {
-            remoteObject.release();
+        let nodeId = await new Promise((resolve) => {
+            remoteObject.pushNodeToFrontend(resolve);
+        });
+        console.assert(nodeId || remoteObject.target.isDestroyed);
+        if (!nodeId)
+            return;
 
-            console.assert(nodeId);
-            if (!nodeId)
-                return;
+        let domNode = this.nodeForId(nodeId);
+        if (!domNode)
+            return;
 
+        let isAttachedToInspectedTree = this._isInPageTree(domNode)
+            || (domNode.owningTarget instanceof WI.FrameTarget && this._rootNodeOf(domNode) === this.frameTargetDocumentForTarget(domNode.owningTarget));
+        if (!isAttachedToInspectedTree)
+            return;
+
+        if (domNode.owningTarget instanceof WI.FrameTarget)
+            this.inspectElementInFrameTarget(domNode.owningTarget, domNode.backendNodeId);
+        else
             this.inspectElement(nodeId);
 
-            // Re-resolve the node in the console's object group when adding to the console.
-            let domNode = this.nodeForId(nodeId);
-            WI.RemoteObject.resolveNode(domNode, WI.RuntimeManager.ConsoleObjectGroup).then((remoteObject) => {
-                WI.consoleLogViewController.appendImmediateExecutionWithResult(WI.UIString("Selected Element"), remoteObject, {addSpecialUserLogClass: true});
-            });
-        }
-
-        remoteObject.pushNodeToFrontend(nodeAvailable.bind(this));
+        // Re-resolve the node in the console's object group when adding to the console.
+        WI.RemoteObject.resolveNode(domNode, WI.RuntimeManager.ConsoleObjectGroup).then((resolvedRemoteObject) => {
+            WI.consoleLogViewController.appendImmediateExecutionWithResult(WI.UIString("Selected Element"), resolvedRemoteObject, {addSpecialUserLogClass: true});
+        });
     }
 
     highlightDOMNodeList(nodes, mode)
@@ -1511,21 +1837,33 @@ WI.DOMManager = class DOMManager extends WI.Object
         }
     }
 
-    highlightSelector(selectorString, frameId, mode)
+    highlightSelector(selectorString, node, mode)
     {
+        console.assert(node instanceof WI.DOMNode, node);
+        let target = node.owningTarget || WI.assumingMainTarget();
+        // A node of a same-process child frame whose document is not spliced in yet is owned by the parent's
+        // frame target, which would match the selector against the parent's document, so highlight only the node.
+        let inUnsplicedChildDocument = node.owningTarget && node.ownerDocument !== this.frameTargetDocumentForTarget(target);
+        if (!target.hasCommand("DOM.highlightSelector") || inUnsplicedChildDocument) {
+            node.highlight(mode);
+            return;
+        }
+
         this.cancelPendingHighlightHide();
 
-        let target = WI.assumingMainTarget();
+        this.hideDOMNodeHighlight({excludedTargets: new Set([target])});
+
         target.DOMAgent.highlightSelector.invoke({
             selectorString,
-            frameId,
+            // node.frame can fall back to the parent frame, which a frame target would reject.
+            frameId: node.owningTarget ? undefined : node.frame?.id,
             ...WI.DOMManager.buildHighlightConfigs(mode),
         });
     }
 
-    highlightRect(rect, usePageCoordinates)
+    highlightRect(rect, usePageCoordinates, target)
     {
-        let target = WI.assumingMainTarget();
+        target ||= WI.assumingMainTarget();
         target.DOMAgent.highlightRect.invoke({
             x: rect.x,
             y: rect.y,
@@ -1595,20 +1933,31 @@ WI.DOMManager = class DOMManager extends WI.Object
     setInspectedNode(node)
     {
         console.assert(node instanceof WI.DOMNode);
-        if (node === this._inspectedNode)
+        if (node === (this._pendingInspectedNode || this._inspectedNode))
             return;
 
         console.assert(!node.destroyed, node);
         if (node.destroyed)
             return;
 
+        // Targets in different processes can reply out of order, so only the latest request may update the inspected
+        // node and clear $0 in the other targets.
+        this._pendingInspectedNode = node;
+
         let callback = (error) => {
+            if (this._pendingInspectedNode !== node)
+                return;
+
+            this._pendingInspectedNode = null;
+
             console.assert(!error, error);
             if (error)
                 return;
 
             let lastInspectedNode = this._inspectedNode;
             this._inspectedNode = node;
+
+            this._clearInspectedNodeInOtherTargets(target);
 
             this.dispatchEventToListeners(WI.DOMManager.Event.InspectedNodeChanged, {lastInspectedNode});
         };
@@ -1630,13 +1979,17 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     setEventListenerDisabled(eventListener, disabled)
     {
-        let target = WI.assumingMainTarget();
+        let target = eventListener.owningTarget || WI.assumingMainTarget();
         target.DOMAgent.setEventListenerDisabled(eventListener.eventListenerId, disabled);
     }
 
     setBreakpointForEventListener(eventListener)
     {
-        let breakpoint = this._breakpointsForEventListeners.get(eventListener.eventListenerId);
+        if (!DOMManager.supportsBreakpointForEventListener(eventListener))
+            return;
+
+        let key = DOMManager._keyForEventListener(eventListener.eventListenerId, eventListener.owningTarget);
+        let breakpoint = this._breakpointsForEventListeners.get(key);
         if (breakpoint) {
             console.assert(breakpoint.disabled);
             breakpoint.disabled = false;
@@ -1646,14 +1999,10 @@ WI.DOMManager = class DOMManager extends WI.Object
         breakpoint = new WI.EventBreakpoint(WI.EventBreakpoint.Type.Listener, {eventName: eventListener.type, eventListener});
         console.assert(!breakpoint.disabled);
 
-        this._breakpointsForEventListeners.set(eventListener.eventListenerId, breakpoint);
+        this._breakpointsForEventListeners.set(key, breakpoint);
 
-        for (let target of WI.targets) {
-            if (target instanceof WI.FrameTarget)
-                continue;
-            if (target.hasDomain("DOM"))
-                this._setEventBreakpoint(breakpoint, target);
-        }
+        for (let target of this._targetsForEventListener(eventListener))
+            this._setEventBreakpoint(breakpoint, target);
 
         WI.debuggerManager.addProbesForBreakpoint(breakpoint);
 
@@ -1662,7 +2011,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
     removeBreakpointForEventListener(eventListener)
     {
-        let breakpoint = this._breakpointsForEventListeners.take(eventListener.eventListenerId);
+        let breakpoint = this._breakpointsForEventListeners.take(DOMManager._keyForEventListener(eventListener.eventListenerId, eventListener.owningTarget));
         if (!breakpoint)
             return;
 
@@ -1679,17 +2028,40 @@ WI.DOMManager = class DOMManager extends WI.Object
     {
         for (let breakpoint of Array.from(this._breakpointsForEventListeners.values())) {
             let eventListener = breakpoint.eventListener;
-            if (eventListener.nodeId === domNode.id)
+            if (eventListener.nodeId && DOMManager.keyForNodeId(eventListener.nodeId, eventListener.owningTarget) === domNode.id)
                 this.removeBreakpointForEventListener(eventListener);
         }
     }
 
-    breakpointForEventListenerId(eventListenerId)
+    breakpointForEventListenerId(eventListenerId, target)
     {
-        return this._breakpointsForEventListeners.get(eventListenerId) || null;
+        return this._breakpointsForEventListeners.get(DOMManager._keyForEventListener(eventListenerId, target)) || null;
     }
 
     // Private
+
+    static _keyForEventListener(eventListenerId, target)
+    {
+        return DOMManager.keyForNodeId(eventListenerId, target);
+    }
+
+    _clearInspectedNodeInOtherTargets(owningTarget)
+    {
+        // Under Site Isolation, only the targets in one process share $0. In the others, $0 should be null, as for
+        // a node of another origin without Site Isolation. The backend ignores the clear in targets that share $0
+        // with the owning target.
+        for (let target of WI.targets) {
+            if (target !== owningTarget && target.hasCommand("DOM.clearInspectedNode"))
+                target.DOMAgent.clearInspectedNode();
+        }
+    }
+
+    _targetsForEventListener(eventListener)
+    {
+        if (eventListener.owningTarget)
+            return this._frameTargetDOMData.has(eventListener.owningTarget) ? [eventListener.owningTarget] : [];
+        return WI.targets.filter((target) => !(target instanceof WI.FrameTarget) && target.hasDomain("DOM"));
+    }
 
     _setEventBreakpoint(breakpoint, target)
     {
@@ -1697,9 +2069,6 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         let eventListener = breakpoint.eventListener;
         console.assert(eventListener);
-
-            if (!WI.debuggerManager.breakpointsDisabledTemporarily)
-                WI.debuggerManager.breakpointsEnabled = true;
 
         target.DOMAgent.setBreakpointForEventListener.invoke({
             eventListenerId: eventListener.eventListenerId,
@@ -1723,12 +2092,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         if (!breakpoint.eventListener)
             return;
 
-        for (let target of WI.targets) {
-            if (target instanceof WI.FrameTarget)
-                continue;
-            if (!target.hasDomain("DOM"))
-                continue;
-
+        for (let target of this._targetsForEventListener(breakpoint.eventListener)) {
             if (breakpoint.disabled)
                 this._removeEventBreakpoint(breakpoint, target);
             else
@@ -1747,11 +2111,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         if (breakpoint.disabled)
             return;
 
-        for (let target of WI.targets) {
-            // FIXME: <https://webkit.org/b/298980> Add DOM support for FrameTarget.
-            if (target instanceof WI.FrameTarget)
-                continue;
-
+        for (let target of this._targetsForEventListener(breakpoint.eventListener)) {
             // Clear the old breakpoint from the backend before setting the new one.
             this._removeEventBreakpoint(breakpoint, target);
             this._setEventBreakpoint(breakpoint, target);

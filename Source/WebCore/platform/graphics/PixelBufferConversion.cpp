@@ -35,10 +35,12 @@
 #include <array>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
 #include <wtf/text/ParsingUtilities.h>
 #include <wtf/text/TextStream.h>
 
 #if USE(ACCELERATE) && USE(CG)
+#include "ColorSpaceCG.h"
 #include <Accelerate/Accelerate.h>
 #if CPU(ARM64)
 #include <arm_neon.h>
@@ -56,12 +58,12 @@ namespace {
 enum class AlphaFormat : uint8_t { Opaque, Unpremultiplied, Premultiplied };
 
 // Whether the color components already have the alpha applied to them.
-constexpr bool LEGACY_NODELETE isAlphaApplied(AlphaFormat alphaFormat)
+NODELETE constexpr bool isAlphaApplied(AlphaFormat alphaFormat)
 {
     return alphaFormat != AlphaFormat::Unpremultiplied;
 }
 
-constexpr AlphaFormat LEGACY_NODELETE toAlphaFormat(AlphaPremultiplication alphaFormat, PixelFormat pixelFormat)
+NODELETE constexpr AlphaFormat toAlphaFormat(AlphaPremultiplication alphaFormat, PixelFormat pixelFormat)
 {
     if (pixelFormatIsOpaque(pixelFormat))
         return AlphaFormat::Opaque;
@@ -72,7 +74,7 @@ constexpr AlphaFormat LEGACY_NODELETE toAlphaFormat(AlphaPremultiplication alpha
 
 }
 
-static bool LEGACY_NODELETE isSupportedConversionFormat(PixelFormat pixelFormat)
+NODELETE static bool isSupportedConversionFormat(PixelFormat pixelFormat)
 {
     switch (pixelFormat) {
     case PixelFormat::RGBX8:
@@ -155,7 +157,7 @@ static inline vImage_CGImageFormat makeVImageCGImageFormat(const PixelBufferForm
 }
 
 template<typename View>
-static vImage_Buffer LEGACY_NODELETE makeVImageBuffer(const View& view, const IntSize& size)
+NODELETE static vImage_Buffer makeVImageBuffer(const View& view, const IntSize& size)
 {
     vImage_Buffer result;
 
@@ -176,9 +178,19 @@ static bool convertImagePixelsAcceleratedAnyToAny(const ConstPixelBufferConversi
     auto destinationCGImageFormat = makeVImageCGImageFormat(destination.format);
 
     vImage_Error converterCreateError = kvImageNoError;
-    RetainPtr converter = adoptCF(vImageConverter_CreateWithCGImageFormat(&sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
+    RetainPtr<vImageConverterRef> converter;
+    // Let CoreGraphics build the color transform when there is one: it handles color spaces vImage's own transform
+    // does not (such as the ITU-R 2100 HLG and PQ ones), and it is much cheaper to create. CoreGraphics returns null
+    // when no color transform is needed, in which case vImage only converts the pixel format.
+    RetainPtr<CGColorConversionInfoRef> colorConversionInfo;
+    if (source.format.colorSpace != destination.format.colorSpace)
+        colorConversionInfo = adoptCF(CGColorConversionInfoCreate(protect(sourceCGImageFormat.colorSpace).get(), protect(destinationCGImageFormat.colorSpace).get()));
+    if (colorConversionInfo)
+        converter = adoptCF(vImageConverter_CreateWithCGColorConversionInfo(colorConversionInfo.get(), &sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
+    else
+        converter = adoptCF(vImageConverter_CreateWithCGImageFormat(&sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
     if (converterCreateError != kvImageNoError) {
-        RELEASE_LOG_ERROR(Images, "%s: vImageConverter_CreateWithCGImageFormat() failed with error: %zd", __FUNCTION__, converterCreateError);
+        RELEASE_LOG_ERROR(Images, "%s: creating the vImage converter failed with error: %zd", __FUNCTION__, converterCreateError);
         return false;
     }
 
@@ -324,11 +336,49 @@ static bool convertImagePixelsAcceleratedMatchingSize(const ConstPixelBufferConv
     return true;
 }
 
+#if ENABLE(PIXEL_FORMAT_RGBA16F) && ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+
+// vImageConvert_AnyToAny() converts a float16 buffer to an 8-bit one wrongly when the ITU-R 2100 PQ color space
+// is the source or the destination of the color conversion: every pixel comes out as the same gray. It converts
+// between float16 buffers correctly, and between 8-bit ones, so such a conversion goes through a float16 buffer
+// in the destination color space.
+static bool needsFloat16IntermediateConversion(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination)
+{
+    if (source.format.pixelFormat != PixelFormat::RGBA16F || destination.format.pixelFormat == PixelFormat::RGBA16F)
+        return false;
+    return source.format.colorSpace != destination.format.colorSpace
+        && (source.format.colorSpace == ColorSpace::Rec2100PQ() || destination.format.colorSpace == ColorSpace::Rec2100PQ());
+}
+
+static bool convertImagePixelsAcceleratedThroughFloat16(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination, const IntSize& destinationSize)
+{
+    CheckedSize intermediateBytesPerRow = CheckedSize { static_cast<size_t>(destinationSize.width()) } * PixelBuffer::bytesPerPixel(PixelFormat::RGBA16F);
+    CheckedSize intermediateByteCount = intermediateBytesPerRow * static_cast<size_t>(destinationSize.height());
+    if (intermediateByteCount.hasOverflowed() || intermediateBytesPerRow.value() > std::numeric_limits<unsigned>::max())
+        return false;
+
+    Vector<uint8_t> intermediate(intermediateByteCount.value());
+    PixelBufferFormat intermediateFormat { destination.format.alphaFormat, PixelFormat::RGBA16F, destination.format.colorSpace };
+    PixelBufferConversionView intermediateDestination { intermediateFormat, static_cast<unsigned>(intermediateBytesPerRow.value()), intermediate.mutableSpan() };
+    if (!convertImagePixelsAcceleratedAnyToAny(source, intermediateDestination, destinationSize))
+        return false;
+
+    ConstPixelBufferConversionView intermediateSource { intermediateFormat, intermediateDestination.bytesPerRow, intermediate.span() };
+    return convertImagePixelsAcceleratedAnyToAny(intermediateSource, destination, destinationSize);
+}
+
+#endif
+
 static bool platformConvertImagePixels(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination, const IntSize& destinationSize)
 {
     if (source.format.colorSpace == destination.format.colorSpace
         && PixelBuffer::bytesPerPixelComponent(source.format.pixelFormat) == PixelBuffer::bytesPerPixelComponent(destination.format.pixelFormat))
         return convertImagePixelsAcceleratedMatchingSize(source, destination, destinationSize);
+
+#if ENABLE(PIXEL_FORMAT_RGBA16F) && ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    if (needsFloat16IntermediateConversion(source, destination))
+        return convertImagePixelsAcceleratedThroughFloat16(source, destination, destinationSize);
+#endif
 
     return convertImagePixelsAcceleratedAnyToAny(source, destination, destinationSize);
 }
@@ -397,20 +447,20 @@ static bool convertImagePixelsSkia(const ConstPixelBufferConversionView& source,
 #error "PixelFormat::RGBA16 unimplemented."
 #endif
 
-static constexpr uint8_t LEGACY_NODELETE premultiply(uint8_t unpremultiplied, uint8_t alpha)
+NODELETE static constexpr uint8_t premultiply(uint8_t unpremultiplied, uint8_t alpha)
 {
     // Same as vImagePremultiplyData_ARGB8888: (src * alpha + 127) / 255
     return (unpremultiplied * alpha + 127) / 255;
 }
 
-static constexpr uint8_t LEGACY_NODELETE unpremultiply(uint8_t premultiplied, uint8_t alpha)
+NODELETE static constexpr uint8_t unpremultiply(uint8_t premultiplied, uint8_t alpha)
 {
     // Same as vImageUnpremultiplyData_RGBA8888: (MIN(src_color, alpha) * 255 + alpha/2) / alpha
     return (std::min(premultiplied, alpha) * 255 + alpha / 2) / alpha;
 }
 
 template <AlphaFormat sourceAlphaFormat, AlphaFormat destinationAlphaFormat, bool swapComponentOrder>
-static bool LEGACY_NODELETE convertImagePixelsUnacceleratedFunction(const ConstPixelBufferConversionView& sourceView, const PixelBufferConversionView& destinationView, const IntSize& destinationSize)
+NODELETE static bool convertImagePixelsUnacceleratedFunction(const ConstPixelBufferConversionView& sourceView, const PixelBufferConversionView& destinationView, const IntSize& destinationSize)
 {
     // The caller has established that both formats are 8 bits per component, 4 bytes per pixel, with
     // the alpha (or the ignored component that takes its place) in the last byte.
@@ -563,7 +613,7 @@ static bool platformConvertImagePixels(const ConstPixelBufferConversionView& sou
 
 // The rows the conversion reads and writes have to be inside the buffer the view describes.
 template<typename View>
-static bool LEGACY_NODELETE hasEnoughBytesForConversion(const View& view, const IntSize& destinationSize)
+NODELETE static bool hasEnoughBytesForConversion(const View& view, const IntSize& destinationSize)
 {
     if (destinationSize.width() <= 0 || destinationSize.height() <= 0)
         return true;

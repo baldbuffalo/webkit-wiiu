@@ -23,6 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#import <pal/cocoa/SPIConstants.h>
 #include <wtf/Assertions.h>
 #if ENABLE(WEB_AUTHN) && (HAVE(UNIFIED_ASC_AUTH_UI) || HAVE(WEB_AUTHN_AS_MODERN))
 
@@ -65,10 +66,21 @@
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/Base64.h>
+
+#if USE(APPLE_INTERNAL_SDK) && HAVE(CROSS_DEVICE_FALLBACK_URL_API) && __has_include(<WebKitAdditions/WebAuthenticatorCoordinatorProxyAdditions.h>)
+#import <WebKitAdditions/WebAuthenticatorCoordinatorProxyAdditions.h>
+#else
+#define AUTHENTICATOR_COORDINATOR_ADDITIONS
+#endif
+
 #import "AuthenticationServicesCoreSoftLink.h"
 #if HAVE(WEB_AUTHN_AS_MODERN)
 #import "AuthenticationServicesSoftLink.h"
 #import "WebKitSwiftSoftLink.h"
+
+@interface ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest (WebKitCredentialParameters)
+@property (nonatomic, copy) NSArray<ASAuthorizationPublicKeyCredentialParameters *> *credentialParameters;
+@end
 
 @interface CredentialUpdaterShim : NSObject
 + (void)signalUnknownCredentialWithRelyingPartyIdentifier:(NSString *)relyingPartyIdentifier credentialID:(NSData *)credentialID completionHandler:(void (^)(NSError *))completionHandler;
@@ -137,7 +149,7 @@ static inline RefPtr<ArrayBuffer> toArrayBufferNilIfEmpty(NSData *data)
     return ArrayBuffer::create(span(data));
 }
 
-static inline ExceptionCode LEGACY_NODELETE toExceptionCode(NSInteger nsErrorCode)
+NODELETE static inline ExceptionCode toExceptionCode(NSInteger nsErrorCode)
 {
     ExceptionCode exceptionCode = (ExceptionCode)nsErrorCode;
 
@@ -262,9 +274,9 @@ RetainPtr<ASAuthorizationController> WebAuthenticatorCoordinatorProxy::construct
 {
     RetainPtr<NSArray> requests;
     WTF::switchOn(requestData.options, [&](const PublicKeyCredentialCreationOptions &options) {
-        requests = requestsForRegistration(options, requestData.frameInfo ? requestData.frameInfo->securityOrigin : WebCore::SecurityOriginData { });
+        requests = requestsForRegistration(options, requestData.callerOrigin());
     }, [&](const PublicKeyCredentialRequestOptions &options) {
-        requests = requestsForAssertion(options, requestData.frameInfo ? requestData.frameInfo->securityOrigin : WebCore::SecurityOriginData { }, requestData.parentOrigin);
+        requests = requestsForAssertion(options, requestData.callerOrigin(), requestData.parentOrigin);
     });
     if (!requests || ![requests count])
         return nullptr;
@@ -314,12 +326,12 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForRegistration(con
 
     RetainPtr<NSMutableArray<ASAuthorizationPlatformPublicKeyCredentialDescriptor *>> platformExcludedCredentials = adoptNS([[NSMutableArray alloc] init]);
     RetainPtr<NSMutableArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptor *>> crossPlatformExcludedCredentials = adoptNS([[NSMutableArray alloc] init]);
-    for (auto credential : options.excludeCredentials) {
+    for (auto credential : borrow(options.excludeCredentials)) {
         if (credential.transports.contains(AuthenticatorTransport::Internal) || credential.transports.isEmpty())
             [platformExcludedCredentials addObject:adoptNS([allocASAuthorizationPlatformPublicKeyCredentialDescriptorInstance() initWithCredentialID:toNSData(credential.id).get()]).get()];
         if (credential.transports.isEmpty() || !credential.transports.contains(AuthenticatorTransport::Internal)) {
             RetainPtr<NSMutableArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport>> transports = adoptNS([[NSMutableArray alloc] init]);
-            for (auto transport : credential.transports) {
+            for (auto transport : borrow(credential.transports)) {
                 if (auto asTransport = toASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport(transport))
                     [transports addObject:asTransport.get()];
             }
@@ -327,11 +339,17 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForRegistration(con
         }
     }
 
+    RetainPtr<NSMutableArray<ASAuthorizationPublicKeyCredentialParameters *>> parameters = adoptNS([[NSMutableArray alloc] init]);
+    for (auto& parameter : borrow(options.pubKeyCredParams))
+        [parameters addObject:adoptNS([allocASAuthorizationPublicKeyCredentialParametersInstance() initWithAlgorithm:parameter.alg]).get()];
+
     RetainPtr<ASPublicKeyCredentialClientData> clientData = adoptNS([allocASPublicKeyCredentialClientDataInstance() initWithChallenge:toNSData(options.challenge).get() origin:callerOrigin.toString().createNSString().get()]);
     if (includePlatformRequest) {
         RetainPtr provider = adoptNS([allocASAuthorizationPlatformPublicKeyCredentialProviderInstance() initWithRelyingPartyIdentifier:options.rp.id.createNSString().get()]);
         // Despite the API naming, this returns an autoreleased value and there is no need to adopt.
         RetainPtr request = [provider createCredentialRegistrationRequestWithClientData:clientData.get() name:options.user.name.createNSString().get() userID:toNSData(options.user.id).get()];
+        if ([request respondsToSelector:@selector(setCredentialParameters:)])
+            request.get().credentialParameters = parameters.get();
 
         if (m_isConditionalMediation && [request respondsToSelector:@selector(setRequestStyle:)])
             request.get().requestStyle = ASAuthorizationPlatformPublicKeyCredentialRegistrationRequestStyleConditional;
@@ -379,9 +397,6 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForRegistration(con
         }
 #endif
         request.get().attestationPreference = toAttestationConveyancePreference(options.attestation).get();
-        RetainPtr<NSMutableArray<ASAuthorizationPublicKeyCredentialParameters *>> parameters = adoptNS([[NSMutableArray alloc] init]);
-        for (auto alg : options.pubKeyCredParams)
-            [parameters addObject:adoptNS([allocASAuthorizationPublicKeyCredentialParametersInstance() initWithAlgorithm:alg.alg]).get()];
         request.get().credentialParameters = parameters.get();
         if (options.authenticatorSelection) {
             request.get().userVerificationPreference = toASUserVerificationPreference(options.authenticatorSelection->userVerification).get();
@@ -422,12 +437,12 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForAssertion(const 
     RetainPtr<NSMutableArray<ASAuthorizationPlatformPublicKeyCredentialDescriptor *>> platformAllowedCredentials = adoptNS([[NSMutableArray alloc] init]);
     RetainPtr<NSMutableArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptor *>> crossPlatformAllowedCredentials = adoptNS([[NSMutableArray alloc] init]);
     bool allowHybrid = options.allowCredentials.isEmpty();
-    for (auto credential : options.allowCredentials) {
+    for (auto credential : borrow(options.allowCredentials)) {
         if (isPlatformRequest(credential.transports))
             [platformAllowedCredentials addObject:adoptNS([allocASAuthorizationPlatformPublicKeyCredentialDescriptorInstance() initWithCredentialID:toNSData(credential.id).get()]).get()];
         if (isCrossPlatformRequest(credential.transports)) {
             RetainPtr<NSMutableArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport>> transports = adoptNS([[NSMutableArray alloc] init]);
-            for (auto transport : credential.transports) {
+            for (auto transport : borrow(credential.transports)) {
                 if (auto asTransport = toASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport(transport))
                     [transports addObject:asTransport.get()];
             }
@@ -463,6 +478,8 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForAssertion(const 
 
         if (!allowHybrid)
             request.get().shouldShowHybridTransport = false;
+
+        AUTHENTICATOR_COORDINATOR_ADDITIONS
 
 #if HAVE(WEB_AUTHN_PRF_API)
         if (options.extensions && options.extensions->prf) {
@@ -571,18 +588,36 @@ void WebAuthenticatorCoordinatorProxy::makeActiveConditionalAssertion()
     unpauseConditionalAssertion();
 }
 
+void WebAuthenticatorCoordinatorProxy::cancelModalRequestIfViewLeftWindow()
+{
+    if (!m_controller || m_isConditionalMediation || m_paused)
+        return;
+
+    callOnMainRunLoop([weakThis = WeakPtr { *this }] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !protectedThis->m_controller || protectedThis->m_isConditionalMediation || protectedThis->m_paused)
+            return;
+
+        RefPtr webPageProxy = protectedThis->m_webPageProxy;
+        if (webPageProxy && webPageProxy->isInWindow())
+            return;
+
+        RELEASE_LOG(WebAuthn, "Cancelling modal request because the view left its window.");
+        [protectedThis->m_controller cancel];
+    });
+}
+
 inline static Vector<AuthenticatorTransport> toTransports(NSArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport> *asTransports)
 {
     Vector<AuthenticatorTransport> transports;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport asTransport : asTransports) {
+    for (ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport asTransport : asTransports) {
         if (auto transport = convertStringToAuthenticatorTransport(asTransport))
             transports.append(*transport);
     }
     return transports;
 }
 
-static inline AuthenticatorAttachment LEGACY_NODELETE fromASAuthorizationPublicKeyCredentialAttachment(ASAuthorizationPublicKeyCredentialAttachment attachment)
+NODELETE static inline AuthenticatorAttachment fromASAuthorizationPublicKeyCredentialAttachment(ASAuthorizationPublicKeyCredentialAttachment attachment)
 {
     if (attachment == ASAuthorizationPublicKeyCredentialAttachmentPlatform)
         return AuthenticatorAttachment::Platform;
@@ -616,16 +651,42 @@ void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestDa
         return;
     }
 
-    auto callerOrigin = requestData.frameInfo->securityOrigin;
-    if (relyingPartyIdentifier.isEmpty() || callerOrigin.securityOrigin()->isMatchingRegistrableDomainSuffix(relyingPartyIdentifier)) {
+    auto callerOrigin = requestData.callerOrigin();
+
+    std::optional<SecurityOriginData> fallbackOrigin;
+    if (auto* requestOptions = std::get_if<PublicKeyCredentialRequestOptions>(&requestData.options)) {
+        if (requestOptions->extensions && !requestOptions->extensions->crossDeviceFallbackURL.isNull()) {
+            if (!protect(webPageProxy->preferences())->webAuthenticationCrossDeviceFallbackURLEnabled())
+                requestOptions->extensions->crossDeviceFallbackURL = nullString();
+            else {
+                URL fallbackURL { requestOptions->extensions->crossDeviceFallbackURL.impl() };
+                if (auto error = WebCore::validateCrossDeviceFallbackURL(fallbackURL)) {
+                    RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, *error);
+                    handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, String { *error } });
+                    return;
+                }
+                fallbackOrigin = SecurityOriginData::fromURL(fallbackURL);
+            }
+        }
+    }
+
+    Vector<SecurityOriginData> originsToValidate;
+    if (!relyingPartyIdentifier.isEmpty() && !callerOrigin.securityOrigin()->isMatchingRegistrableDomainSuffix(relyingPartyIdentifier))
+        originsToValidate.append(callerOrigin);
+    if (fallbackOrigin && !fallbackOrigin->securityOrigin()->isMatchingRegistrableDomainSuffix(relyingPartyIdentifier))
+        originsToValidate.append(*fallbackOrigin);
+
+    if (originsToValidate.isEmpty()) {
         performRequestWithValidatedRelyingPartyIdentifier(WTF::move(requestData), WTF::move(handler));
         return;
     }
 
-    RelatedOriginsValidation::validate(*webPageProxy, callerOrigin, relyingPartyIdentifier, [weakThis = WeakPtr { *this }, requestData = WTF::move(requestData), handler = WTF::move(handler)](RelatedOriginsValidation::Result&& result) mutable {
+    bool isValidatingFallbackOrigin = !!fallbackOrigin;
+    RelatedOriginsValidation::validate(*webPageProxy, WTF::move(originsToValidate), relyingPartyIdentifier, [weakThis = WeakPtr { *this }, requestData = WTF::move(requestData), handler = WTF::move(handler), isValidatingFallbackOrigin](RelatedOriginsValidation::Result&& result) mutable {
         if (!result.isRelated) {
-            RELEASE_LOG_ERROR(WebAuthn, "The origin of the document is not authorized for the provided RP ID.");
-            handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, "The origin of the document is not authorized for the provided RP ID."_s });
+            auto message = isValidatingFallbackOrigin ? "The origin of the document and the cross-device fallback URL must both be authorized for the provided RP ID."_s : "The origin of the document is not authorized for the provided RP ID."_s;
+            RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, message);
+            handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, message });
             return;
         }
 
@@ -689,7 +750,7 @@ void WebAuthenticatorCoordinatorProxy::performRequestWithValidatedRelyingPartyId
                 switch (error.get().code) {
                 case ASAuthorizationErrorFailed: {
                     RetainPtr<NSError> underlyingError = retainPtr(error.get().userInfo[NSUnderlyingErrorKey]);
-                    if ([underlyingError.get().domain isEqualToString:ASCAuthorizationErrorDomain] && underlyingError.get().code == ASCAuthorizationErrorSecurityError)
+                    if ([underlyingError.get().domain isEqualToString:PAL::ASCAuthorizationErrorDomain] && underlyingError.get().code == ASCAuthorizationErrorSecurityError)
                         exceptionData = { ExceptionCode::SecurityError, dynamic_objc_cast<NSString>(underlyingError.get().userInfo[NSLocalizedFailureReasonErrorKey]) };
                     else if ([underlyingError.get().domain isEqualToString:WKErrorDomain])
                         exceptionData = { toExceptionCode(underlyingError.get().code), dynamic_objc_cast<NSString>(underlyingError.get().userInfo[NSLocalizedDescriptionKey]) };
@@ -698,6 +759,12 @@ void WebAuthenticatorCoordinatorProxy::performRequestWithValidatedRelyingPartyId
                 case ASAuthorizationErrorMatchedExcludedCredential:
                     exceptionData = { ExceptionCode::InvalidStateError, @"" };
                     break;
+#if HAVE(CROSS_DEVICE_FALLBACK_URL_API)
+                case ASAuthorizationErrorCrossDeviceFallback:
+                    response.operationError = WebAuthnOperationErrorCode::CrossDeviceFallback;
+                    exceptionData = { ExceptionCode::NotAllowedError, @"" };
+                    break;
+#endif
                 case ASAuthorizationErrorCanceled:
                     exceptionData = { ExceptionCode::NotAllowedError, @"" };
                     break;
@@ -901,7 +968,7 @@ static inline RetainPtr<ASCPublicKeyCredentialDescriptor> toASCDescriptor(Public
     if (transportCount) {
         transports = adoptNS([[NSMutableArray alloc] initWithCapacity:transportCount]);
 
-        for (AuthenticatorTransport transport : descriptor.transports) {
+        for (AuthenticatorTransport transport : borrow(descriptor.transports)) {
             NSString *transportString = nil;
             switch (transport) {
             case AuthenticatorTransport::Usb:
@@ -951,7 +1018,7 @@ static inline void setGlobalFrameIDForContext(RetainPtr<ASCCredentialRequestCont
     }
 }
 
-static inline ASPublicKeyCredentialResidentKeyPreference LEGACY_NODELETE toASCResidentKeyPreference(std::optional<ResidentKeyRequirement> requirement, bool requireResidentKey)
+NODELETE static inline ASPublicKeyCredentialResidentKeyPreference toASCResidentKeyPreference(std::optional<ResidentKeyRequirement> requirement, bool requireResidentKey)
 {
     if (!requirement)
         return requireResidentKey ? ASPublicKeyCredentialResidentKeyPreferenceRequired : ASPublicKeyCredentialResidentKeyPreferenceNotPresent;
@@ -1013,7 +1080,7 @@ static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContex
     [credentialCreationOptions setAttestationPreference:toNSString(options.attestation).get()];
 
     RetainPtr<NSMutableArray<NSNumber *>> supportedAlgorithmIdentifiers = adoptNS([[NSMutableArray alloc] initWithCapacity:options.pubKeyCredParams.size()]);
-    for (PublicKeyCredentialParameters algorithmParameter : options.pubKeyCredParams)
+    for (PublicKeyCredentialParameters algorithmParameter : borrow(options.pubKeyCredParams))
         [supportedAlgorithmIdentifiers addObject:RetainPtr { @(algorithmParameter.alg) }.get()];
 
     [credentialCreationOptions setSupportedAlgorithmIdentifiers:supportedAlgorithmIdentifiers.get()];
@@ -1022,7 +1089,7 @@ static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContex
     if (excludedCredentialCount) {
         RetainPtr<NSMutableArray<ASCPublicKeyCredentialDescriptor *>> excludedCredentials = adoptNS([[NSMutableArray alloc] initWithCapacity:excludedCredentialCount]);
 
-        for (PublicKeyCredentialDescriptor descriptor : options.excludeCredentials)
+        for (PublicKeyCredentialDescriptor descriptor : borrow(options.excludeCredentials))
             [excludedCredentials addObject:toASCDescriptor(descriptor).get()];
 
         [credentialCreationOptions setExcludedCredentials:excludedCredentials.get()];
@@ -1095,7 +1162,7 @@ static RetainPtr<ASCCredentialRequestContext> configurationAssertionRequestConte
     if (allowedCredentialCount) {
         allowedCredentials = adoptNS([[NSMutableArray alloc] initWithCapacity:allowedCredentialCount]);
 
-        for (PublicKeyCredentialDescriptor descriptor : options.allowCredentials)
+        for (PublicKeyCredentialDescriptor descriptor : borrow(options.allowCredentials))
             [allowedCredentials addObject:toASCDescriptor(descriptor).get()];
     }
 
@@ -1127,10 +1194,8 @@ static RetainPtr<ASCCredentialRequestContext> configurationAssertionRequestConte
 
 static Vector<WebCore::AuthenticatorTransport> toAuthenticatorTransports(NSArray<NSString *> *ascTransports)
 {
-    Vector<WebCore::AuthenticatorTransport> transports;
-    transports.reserveInitialCapacity(ascTransports.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *ascTransport : ascTransports) {
+    Vector<WebCore::AuthenticatorTransport> transports(ReserveCapacityTag { }, ascTransports.count);
+    for (NSString *ascTransport : ascTransports) {
         if ([ascTransport isEqualToString:@"usb"])
             transports.append(WebCore::AuthenticatorTransport::Usb);
         else if ([ascTransport isEqualToString:@"nfc"])
@@ -1168,9 +1233,9 @@ RetainPtr<ASCCredentialRequestContext> WebAuthenticatorCoordinatorProxy::context
 {
     RetainPtr<ASCCredentialRequestContext> result;
     WTF::switchOn(requestData.options, [&](const PublicKeyCredentialCreationOptions& options) {
-        result = configureRegistrationRequestContext(options, requestData.globalFrameID, requestData.mediation, requestData.frameInfo ? requestData.frameInfo->securityOrigin : WebCore::SecurityOriginData { });
+        result = configureRegistrationRequestContext(options, requestData.globalFrameID, requestData.mediation, requestData.callerOrigin());
     }, [&](const PublicKeyCredentialRequestOptions& options) {
-        result = configurationAssertionRequestContext(options, requestData.mediation, requestData.globalFrameID, requestData.parentOrigin, requestData.frameInfo ? requestData.frameInfo->securityOrigin : WebCore::SecurityOriginData { });
+        result = configurationAssertionRequestContext(options, requestData.mediation, requestData.globalFrameID, requestData.parentOrigin, requestData.callerOrigin());
     });
     return result;
 }
@@ -1238,7 +1303,7 @@ static inline void continueAfterRequest(RetainPtr<id <ASCCredentialProtocol>> cr
         } else {
             exceptionCode = ExceptionCode::NotAllowedError;
 
-            if ([error.get().domain isEqualToString:ASCAuthorizationErrorDomain] && error.get().code == ASCAuthorizationErrorUserCanceled) {
+            if ([error.get().domain isEqualToString:PAL::ASCAuthorizationErrorDomain] && error.get().code == ASCAuthorizationErrorUserCanceled) {
                 errorMessage = @"This request has been cancelled by the user.";
                 RELEASE_LOG_ERROR(WebAuthn, "Request cancelled after ASCAuthorizationErrorUserCanceled.");
             } else {
@@ -1404,8 +1469,7 @@ void WebAuthenticatorCoordinatorProxy::getClientCapabilities(IPC::Connection& co
 
     [getASCWebKitSPISupportClassSingleton() getClientCapabilitiesForRelyingParty:originData.securityOrigin()->domain().createNSString().get() withCompletionHandler:makeBlockPtr([handler = WTF::move(handler)](NSDictionary<NSString *, NSNumber *> *result) mutable {
         Vector<KeyValuePair<String, bool>> capabilities;
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSString *key in result)
+        for (NSString *key in result)
             capabilities.append({ key, result[key].boolValue });
         setRelatedOriginsCapability(capabilities);
         std::ranges::sort(capabilities, codePointCompareLessThan, &KeyValuePair<String, bool>::key);

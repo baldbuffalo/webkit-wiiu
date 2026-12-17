@@ -35,7 +35,7 @@
 #include "B3ValueInlines.h"
 #include <wtf/IndexSet.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -225,7 +225,7 @@ private:
         }
     }
 
-    bool LEGACY_NODELETE canBeTransformedToFloat(Value* value)
+    NODELETE bool canBeTransformedToFloat(Value* value)
     {
         if (value->opcode() == FloatToDouble)
             return true;
@@ -536,7 +536,7 @@ void reduceDoubleToFloat(Procedure& procedure)
     printGraphIfConverting(procedure);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

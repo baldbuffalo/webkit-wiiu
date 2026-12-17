@@ -30,7 +30,7 @@
 #include "B3FrequencyClass.h"
 #include <wtf/PrintStream.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 // A frequented block is a tuple of BasicBlock* and FrequencyClass. It's usually used as a
 // successor edge.
@@ -53,7 +53,7 @@ public:
     }
 
     BasicBlock* block() const { return m_block; }
-    BasicBlock*& block() { return m_block; }
+    BasicBlock*& block() LIFETIME_BOUND { return m_block; }
     FrequencyClass frequency() const { return m_frequency; }
     FrequencyClass& frequency() LIFETIME_BOUND { return m_frequency; }
 
@@ -71,6 +71,6 @@ private:
     FrequencyClass m_frequency;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

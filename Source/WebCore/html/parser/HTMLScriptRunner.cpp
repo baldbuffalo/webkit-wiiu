@@ -136,8 +136,9 @@ void HTMLScriptRunner::stopWatchingForLoad(PendingScript& pendingScript)
 
 // This function should match 10.2.5.11 "An end tag whose tag name is 'script'"
 // Script handling lives outside the tree builder to keep the each class simple.
-void HTMLScriptRunner::execute(Ref<ScriptElement>&& element, const TextPosition& scriptStartPosition)
+void HTMLScriptRunner::execute(Ref<ScriptElement>&& elementMoveIn, const TextPosition& scriptStartPosition)
 {
+    const Ref element = WTF::move(elementMoveIn);
     // FIXME: If scripting is disabled, always just return.
 
     bool hadPreloadScanner = m_host.hasPreloadScanner();
@@ -247,7 +248,7 @@ void HTMLScriptRunner::runScript(ScriptElement& scriptElement, const TextPositio
     // every script element, even if it's not ready to execute yet. There's
     // unfortunately no obvious way to tell if prepareScript is going to
     // execute the script before calling it.
-    if (RefPtr document = m_document.get(); document && !isExecutingScript())
+    if (RefPtr document = m_document; document && document->hasBrowsingContext() && !isExecutingScript())
         protect(document->eventLoop())->performMicrotaskCheckpoint(document->vm());
 
     InsertionPointRecord insertionPointRecord(m_host.inputStream());

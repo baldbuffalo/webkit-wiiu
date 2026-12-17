@@ -187,7 +187,7 @@ void WebExtensionContext::scriptingInsertCSS(const WebExtensionScriptInjectionPa
         auto injectedFrames = parameters.frameIdentifiers ? WebCore::UserContentInjectedFrames::InjectInTopFrameOnly : WebCore::UserContentInjectedFrames::InjectInAllFrames;
 
         auto styleSheetPairs = getSourcePairsForParameters(parameters, *this);
-        injectStyleSheets(styleSheetPairs, webView, Ref { *m_contentScriptWorld }, parameters.styleLevel, injectedFrames, *this);
+        injectStyleSheets(styleSheetPairs, webView, Ref { *m_contentScriptWorld }, parameters.styleLevel, injectedFrames, *tab, *this);
 
         completionHandler({ });
     });
@@ -252,6 +252,7 @@ void WebExtensionContext::scriptingRegisterContentScripts(const Vector<WebExtens
         }
 
         addInjectedContent(injectedContents);
+        addTemporaryInjectedContent(injectedContents);
 
         completionHandler({ });
     });
@@ -263,7 +264,7 @@ void WebExtensionContext::scriptingUpdateRegisteredScripts(const Vector<WebExten
 
     Vector<WebExtensionRegisteredScriptParameters> updatedParameters;
 
-    for (auto parameters : scripts) {
+    for (auto parameters : borrow(scripts)) {
         auto scriptID = parameters.identifier;
         RefPtr registeredScript = m_registeredScriptsMap.get(scriptID);
         if (!registeredScript) {
@@ -300,6 +301,7 @@ void WebExtensionContext::scriptingUpdateRegisteredScripts(const Vector<WebExten
 
             registeredScript->updateParameters(parameters);
             registeredScript->removeUserScriptsAndStyleSheets(scriptID);
+            removeTemporaryInjectedContent(scriptID);
 
             auto injectedContent = injectedContentsMap.get(scriptID);
             registeredScript->updateInjectedContent(injectedContent);
@@ -307,6 +309,7 @@ void WebExtensionContext::scriptingUpdateRegisteredScripts(const Vector<WebExten
         }
 
         addInjectedContent(injectedContents);
+        addTemporaryInjectedContent(injectedContents);
 
         completionHandler({ });
     });
@@ -318,7 +321,7 @@ void WebExtensionContext::scriptingGetRegisteredScripts(const Vector<String>& sc
 
     if (scriptIDs.isEmpty()) {
         // Return all registered scripts if no filter is specififed.
-        for (auto& entry : m_registeredScriptsMap)
+        for (auto& entry : borrow(m_registeredScriptsMap))
             scripts.append(protect(entry.value.get())->parameters());
     } else {
         for (auto& scriptID : borrow(scriptIDs)) {
@@ -356,6 +359,8 @@ void WebExtensionContext::scriptingUnregisterContentScripts(const Vector<String>
         for (auto& scriptID : borrow(ids)) {
             if (RefPtr registeredScript = m_registeredScriptsMap.take(scriptID))
                 registeredScript->removeUserScriptsAndStyleSheets(scriptID);
+
+            removeTemporaryInjectedContent(scriptID);
         }
 
         completionHandler({ });
@@ -404,7 +409,7 @@ void WebExtensionContext::clearRegisteredContentScripts()
 
     registeredContentScriptsStore()->deleteDatabase([](const String& errorMessage) {
         if (!errorMessage.isEmpty())
-            RELEASE_LOG_ERROR(Extensions, "Failed to delete registered content scripts database. Error: %s", errorMessage.utf8());
+            RELEASE_LOG_ERROR(Extensions, "Failed to delete registered content scripts database. Error: %s", errorMessage);
     });
 }
 

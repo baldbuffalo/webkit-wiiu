@@ -46,6 +46,10 @@ class ThreadSafeDisplayMtl : public ThreadSafeDisplayImpl
     ThreadSafeDisplayMtl()           = default;
     ~ThreadSafeDisplayMtl() override = default;
 
+    egl::Error makeCurrent(egl::Surface *drawSurface,
+                           egl::Surface *readSurface,
+                           gl::Context *context) override;
+
     EGLSyncImpl *createSync() override;
 
   private:
@@ -64,6 +68,8 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
 
     bool testDeviceLost() override;
     egl::Error restoreLostDevice(const egl::ThreadSafeDisplay *display) override;
+
+    egl::Error loseDevice() override;
 
     std::string getRendererDescription() override;
     std::string getVendorString() override;
@@ -100,9 +106,6 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
                                const gl::Context *shareContext,
                                const egl::AttributeMap &attribs) override;
 
-    StreamProducerImpl *createStreamProducerD3DTexture(egl::Stream::ConsumerType consumerType,
-                                                       const egl::AttributeMap &attribs) override;
-
     ShareGroupImpl *createShareGroup(const egl::ShareGroupState &state) override;
 
     ExternalImageSiblingImpl *createExternalImageSibling(const gl::Context *context,
@@ -111,11 +114,6 @@ class DisplayMtl : public DisplayImpl, public ThreadSafeDisplayMtl
                                                          const egl::AttributeMap &attribs) override;
     gl::Version getMaxSupportedESVersion() const override;
     gl::Version getMaxConformantESVersion() const override;
-
-    egl::Error makeCurrent(egl::Display *display,
-                           egl::Surface *drawSurface,
-                           egl::Surface *readSurface,
-                           gl::Context *context) override;
 
     void initializeFrontendFeatures(angle::FrontendFeatures *features) const override;
 

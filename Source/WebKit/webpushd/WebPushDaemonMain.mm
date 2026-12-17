@@ -109,7 +109,7 @@ static void applySandbox()
 #endif
     NSBundle *bundle = [NSBundle bundleForClass:NSClassFromString(@"WKWebView")];
     auto profilePath = makeString(String([bundle resourcePath]), profileName);
-    if (FileSystem::fileExists(profilePath)) {
+    if (FileSystem::fileExists(profilePath.impl())) {
         AuxiliaryProcess::applySandboxProfileForDaemon(profilePath, userDirectorySuffix);
         return;
     }
@@ -137,10 +137,10 @@ static String getWebPushDirectoryPathWithMigrationIfNecessary()
 
     String oldDatabasePath = FileSystem::pathByAppendingComponent(oldPath, "PushDatabase.db"_s);
     String newDatabasePath = FileSystem::pathByAppendingComponent(newPath, "PushDatabase.db"_s);
-    if (FileSystem::fileExists(oldDatabasePath) && !FileSystem::fileExists(newDatabasePath)) {
-        FileSystem::makeAllDirectories(newPath);
+    if (FileSystem::fileExists(oldDatabasePath.impl()) && !FileSystem::fileExists(newDatabasePath.impl())) {
+        FileSystem::makeAllDirectories(newPath.impl());
         bool migrated = WebCore::SQLiteFileSystem::moveDatabaseFile(oldDatabasePath, newDatabasePath);
-        RELEASE_LOG(Push, "Moved push database to new container path %" PUBLIC_LOG_STRING " with result: %d", newDatabasePath.utf8(), migrated);
+        RELEASE_LOG(Push, "Moved push database to new container path %" PUBLIC_LOG_STRING " with result: %d", newDatabasePath, migrated);
     }
 
     return newPath;
@@ -181,12 +181,17 @@ int WebPushDaemonMain(int argc, char** argv)
         static struct option options[] = {
             { "machServiceName", required_argument, 0, 'm' },
             { "incomingPushServiceName", required_argument, 0, 'p' },
-            { "useMockPushService", no_argument, 0, 'f' }
+            { "useMockPushService", no_argument, 0, 'f' },
+            { "builtInNotifications", no_argument, 0, 'b' },
+            { "enableWebCenterClickRelay", no_argument, 0, 'r' },
+            { 0, 0, 0, 0 }
         };
 
         const char* machServiceName = defaultMachServiceName;
         const char* incomingPushServiceName = defaultIncomingPushServiceName;
         bool useMockPushService = false;
+        bool builtInNotifications = false;
+        bool enableWebCenterClickRelay = false;
 
         int c;
         int optionIndex;
@@ -201,6 +206,12 @@ int WebPushDaemonMain(int argc, char** argv)
             case 'f':
                 useMockPushService = true;
                 break;
+            case 'b':
+                builtInNotifications = true;
+                break;
+            case 'r':
+                enableWebCenterClickRelay = true;
+                break;
             default:
                 fprintf(stderr, "Unknown option: %c\n", optopt);
                 exitProcess(1);
@@ -210,6 +221,8 @@ int WebPushDaemonMain(int argc, char** argv)
         WEB_PUSH_DAEMON_MAIN_ADDITIONS;
 
         WebKit::startListeningForMachServiceConnections(machServiceName, peerEntitlementName, connectionAdded, connectionRemoved, connectionEventHandler);
+
+        ::WebPushD::WebPushDaemon::singleton().setBuiltInNotificationsEnabled(builtInNotifications);
 
         if (useMockPushService)
             ::WebPushD::WebPushDaemon::singleton().startMockPushService();
@@ -224,6 +237,15 @@ int WebPushDaemonMain(int argc, char** argv)
             String webClipCachePath = FileSystem::pathByAppendingComponent(webPushDirectoryPath, "WebClipCache.plist"_s);
 
             ::WebPushD::WebPushDaemon::singleton().startPushService(String::fromLatin1(incomingPushServiceName), pushDatabasePath, webClipCachePath);
+
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+            // Off unless asked for: how webpushd observing its web centers interacts with SafariNotificationAgent
+            // hasn't been verified on a real system yet.
+            if (enableWebCenterClickRelay)
+                ::WebPushD::WebPushDaemon::singleton().startWebCenterClickRelay();
+#else
+            UNUSED_VARIABLE(enableWebCenterClickRelay);
+#endif
         }
     }
     CFRunLoopRun();

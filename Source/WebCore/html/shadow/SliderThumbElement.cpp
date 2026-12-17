@@ -78,10 +78,9 @@ inline static Decimal sliderPosition(HTMLInputElement& element)
     return stepRange.proportionFromValue(stepRange.clampValue(oldValue));
 }
 
-inline static bool LEGACY_NODELETE hasVerticalAppearance(HTMLInputElement& input)
+NODELETE inline static bool hasVerticalAppearance(const Style::ComputedStyle& inputStyle)
 {
-    ASSERT(input.renderer());
-    return !input.renderer()->isHorizontalWritingMode() || input.renderer()->style().usedAppearance() == StyleAppearance::SliderVertical;
+    return !inputStyle.writingMode().isHorizontal() || inputStyle.usedAppearance() == StyleAppearance::SliderVertical;
 }
 
 // --------------------------------
@@ -92,7 +91,7 @@ class RenderSliderContainer final : public RenderFlexibleBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderSliderContainer);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSliderContainer);
 public:
-    RenderSliderContainer(SliderContainerElement& element, Style::ComputedStyle&& style)
+    RenderSliderContainer(SliderContainerElement& element, UniqueRef<Style::ComputedStyle>&& style)
         : RenderFlexibleBox(Type::SliderContainer, element, WTF::move(style))
     {
     }
@@ -102,7 +101,7 @@ public:
 
 private:
     void layout() override;
-    bool LEGACY_NODELETE isFlexibleBoxImpl() const override { return true; }
+    NODELETE bool isFlexibleBoxImpl() const override { return true; }
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSliderContainer);
@@ -111,9 +110,10 @@ RenderBox::LogicalExtentComputedValues RenderSliderContainer::computeLogicalHeig
 {
     ASSERT(element()->shadowHost());
     Ref input = downcast<HTMLInputElement>(*element()->shadowHost());
-    bool isVertical = hasVerticalAppearance(input);
+    CheckedRef inputRenderer = *input->renderer();
+    bool isVertical = hasVerticalAppearance(inputRenderer->style());
 
-    if (input->renderer()->isRenderSlider() && !isVertical && input->hasDataList()) {
+    if (inputRenderer->isRenderSlider() && !isVertical && input->hasDataList()) {
         int offsetFromCenter = theme().sliderTickOffsetFromTrackCenter();
         LayoutUnit trackHeight;
         if (offsetFromCenter < 0)
@@ -137,27 +137,17 @@ void RenderSliderContainer::layout()
 {
     ASSERT(element()->shadowHost());
     Ref input = downcast<HTMLInputElement>(*element()->shadowHost());
-    bool isVertical = hasVerticalAppearance(input);
-    CheckedRef mutableStyle = this->mutableStyle();
-    mutableStyle->setFlexDirection(isVertical && writingMode().isHorizontal() ? FlexDirection::Column : FlexDirection::Row);
-    auto oldTextDirection = writingMode().computedTextDirection();
-    if (isVertical) {
-        // FIXME: Work around rounding issues in RTL vertical sliders. We want them to
-        // render identically to LTR vertical sliders. We can remove this work around when
-        // subpixel rendering is enabled on all ports.
-        mutableStyle->setDirection(TextDirection::LTR);
-    }
+    bool isVertical = hasVerticalAppearance(input->renderer()->style());
 
     CheckedPtr thumb = input->sliderThumbElement() ? input->sliderThumbElement()->renderBox() : nullptr;
     CheckedPtr track = input->sliderTrackElement() ? input->sliderTrackElement()->renderBox() : nullptr;
     // Force a layout to reset the position of the thumb so the code below doesn't move the thumb to the wrong place.
     // FIXME: Make a custom Render class for the track and move the thumb positioning code there.
     if (track)
-        track->setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
+        track->setChildNeedsLayout(MarkingBehavior::OnlyThis);
 
     RenderFlexibleBox::layout();
 
-    mutableStyle->setDirection(oldTextDirection);
     // These should always exist, unless someone mutates the shadow DOM (e.g., in the inspector).
     if (!thumb || !track)
         return;
@@ -252,7 +242,7 @@ void SliderThumbElement::setPositionFromPoint(const LayoutPoint& absolutePoint)
 
     // Do all the tracking math relative to the input's renderer's box.
 
-    bool isVertical = hasVerticalAppearance(*input);
+    bool isVertical = hasVerticalAppearance(inputRenderer->style());
     bool isInlineFlipped = thumbRenderer->writingMode().isInlineFlipped() || (isVertical && thumbRenderer->writingMode().isHorizontal());
 
     auto offset = inputRenderer->absoluteToLocal(absolutePoint, MapCoordinatesMode::UseTransforms);
@@ -414,7 +404,7 @@ void SliderThumbElement::clearExclusiveTouchIdentifier()
     m_exclusiveTouchIdentifier = NoIdentifier;
 }
 
-// FIXME: Share these functions with CheckboxInputType somehow?
+// FIXME: Share these functions with CheckboxSwitch somehow?
 static Touch* findTouchWithIdentifier(TouchList& list, unsigned identifier)
 {
     unsigned length = list.length();
@@ -621,9 +611,20 @@ Ref<SliderContainerElement> SliderContainerElement::create(Document& document)
     return element;
 }
 
-RenderPtr<RenderElement> SliderContainerElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+std::optional<Style::UnadjustedStyle> SliderContainerElement::resolveCustomStyle(const Style::ResolutionContext& resolutionContext, const Style::ComputedStyle* hostStyle)
+{
+    if (!hostStyle)
+        return std::nullopt;
+
+    auto elementStyle = resolveStyle(resolutionContext);
+    bool isVertical = hasVerticalAppearance(*hostStyle);
+    protect(elementStyle.style)->setFlexDirection(isVertical && elementStyle.style->writingMode().isHorizontal() ? FlexDirection::Column : FlexDirection::Row);
+    return elementStyle;
+}
+
+RenderPtr<RenderElement> SliderContainerElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return createRenderer<RenderSliderContainer>(*this, WTF::move(style));
 }
 
-}
+} // namespace WebCore

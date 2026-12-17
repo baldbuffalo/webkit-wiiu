@@ -26,10 +26,12 @@
 #include "config.h"
 #include "APINavigation.h"
 
+#include "APIFrameInfo.h"
 #include "BrowsingContextGroup.h"
 #include "BrowsingWarning.h"
 #include "WebBackForwardListFrameItem.h"
 #include "WebBackForwardListItem.h"
+#include "WebFrameProxy.h"
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
 #include <wtf/DebugUtilities.h>
@@ -46,6 +48,12 @@ SubstituteData::SubstituteData(Vector<uint8_t>&& content, const ResourceResponse
 {
 }
 
+
+uint64_t Navigation::generateSequenceNumber()
+{
+    static uint64_t lastSequenceNumber;
+    return ++lastSequenceNumber;
+}
 
 Navigation::Navigation(WebCore::ProcessIdentifier processID)
     : m_navigationID(WebCore::NavigationIdentifier::generate())
@@ -73,7 +81,7 @@ Navigation::Navigation(WebCore::ProcessIdentifier processID, WebCore::ResourceRe
 Navigation::Navigation(WebCore::ProcessIdentifier processID, Ref<WebBackForwardListFrameItem>&& targetFrameItem, RefPtr<WebBackForwardListItem>&& fromItem, FrameLoadType backForwardFrameLoadType, std::optional<WebCore::NavigationIdentifier> navigationID)
     : m_navigationID(navigationID ? *navigationID : WebCore::NavigationIdentifier::generate())
     , m_processID(processID)
-    , m_originalRequest(WTF::URL { targetFrameItem->mainFrame()->url() })
+    , m_originalRequest(WTF::URL { targetFrameItem->mainFrame()->url().impl() })
     , m_currentRequest(m_originalRequest)
     , m_targetFrameItem(WTF::move(targetFrameItem))
     , m_fromItem(WTF::move(fromItem))
@@ -96,6 +104,11 @@ Navigation::Navigation(WebCore::ProcessIdentifier processID, WebCore::ResourceRe
 }
 
 Navigation::~Navigation() = default;
+
+void Navigation::setOriginatingFrameInfo(Ref<FrameInfo>&& frameInfo)
+{
+    m_originatingFrameInfo = WTF::move(frameInfo);
+}
 
 void Navigation::setAgentClusterAssignment(const WebCore::SecurityOriginData& origin, const WebCore::AgentClusterAssignment& assignment, RefPtr<WebKit::AgentClusterKeyingReservation>&& reservation)
 {
@@ -164,6 +177,15 @@ WebCore::SecurityOriginData Navigation::requesterOrigin() const
     if (m_lastNavigationAction && m_lastNavigationAction->requester)
         return m_lastNavigationAction->requester->securityOrigin->data();
     return { };
+}
+
+WebCore::SecurityOriginData Navigation::originatingFrameSecurityOrigin() const
+{
+    if (RefPtr originatingFrameInfo = m_originatingFrameInfo) {
+        if (RefPtr originatingFrame = WebKit::WebFrameProxy::webFrame(originatingFrameInfo->frameInfoData().frameID))
+            return originatingFrame->documentSecurityOriginData();
+    }
+    return WebCore::SecurityOriginData::createOpaque();
 }
 
 void Navigation::setSafeBrowsingCheckOngoing(size_t index, bool ongoing)

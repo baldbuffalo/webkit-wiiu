@@ -29,13 +29,13 @@
 #include "APIInjectedBundleEditorClient.h"
 #include "APIInjectedBundleFormClient.h"
 #include "EditorState.h"
+#include "LoginDetectionMethod.h"
 #include "MessageSenderInlines.h"
 #include "SharedBufferReference.h"
 #include "UndoOrRedo.h"
 #include "WKBundlePageEditorClient.h"
 #include "WebFrame.h"
 #include "WebPage.h"
-#include "WebPageProxy.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
 #include "WebUndoStep.h"
@@ -483,8 +483,15 @@ void WebEditorClient::textDidChangeInTextField(Element& element)
     if (RefPtr page = m_page.get())
         page->injectedBundleFormClient().textDidChangeInTextField(page.get(), *inputElement, webFrame.get(), initiatedByUserTyping);
 
-    if (initiatedByUserTyping)
+    if (initiatedByUserTyping) {
         inputElement->dispatchUserTextInputEvent();
+        if (inputElement->hasEverBeenPasswordField()) [[unlikely]] {
+            if (RefPtr page = m_page; page && !inputElement->value()->isEmpty()) {
+                if (RefPtr frame = inputElement->document().frame())
+                    page->didDetectPossibleLogin(*frame, LoginDetectionMethod::Password);
+            }
+        }
+    }
 }
 
 void WebEditorClient::textDidChangeInTextArea(Element& element)
@@ -503,7 +510,21 @@ void WebEditorClient::textDidChangeInTextArea(Element& element)
         textAreaElement->dispatchUserTextInputEvent();
 }
 
-#if !PLATFORM(IOS_FAMILY)
+#if PLATFORM(COCOA)
+
+void WebEditorClient::overflowScrollPositionChanged()
+{
+    if (RefPtr page = m_page)
+        page->didScrollSelection();
+}
+
+void WebEditorClient::subFrameScrollPositionChanged()
+{
+    if (RefPtr page = m_page)
+        page->didScrollSelection();
+}
+
+#else
 
 void WebEditorClient::overflowScrollPositionChanged()
 {
@@ -554,7 +575,7 @@ static bool getActionTypeForKeyEvent(KeyboardEvent* event, WKInputFieldActionTyp
     return true;
 }
 
-static API::InjectedBundle::FormClient::InputFieldAction LEGACY_NODELETE toInputFieldAction(WKInputFieldActionType action)
+NODELETE static API::InjectedBundle::FormClient::InputFieldAction toInputFieldAction(WKInputFieldActionType action)
 {
     switch (action) {
     case WKInputFieldActionTypeMoveUp:

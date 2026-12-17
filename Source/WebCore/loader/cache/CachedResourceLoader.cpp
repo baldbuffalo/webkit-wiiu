@@ -47,6 +47,7 @@
 #include "ContentSecurityPolicy.h"
 #include "CookieJar.h"
 #include "CrossOriginAccessControl.h"
+#include "CrossOriginEmbedderPolicy.h"
 #include "CrossOriginMode.h"
 #include "CrossOriginOpenerPolicy.h"
 #include "CustomHeaderFields.h"
@@ -80,11 +81,11 @@
 #include "Page.h"
 #include "PingLoader.h"
 #include "PlatformStrategies.h"
+#include "RemoteFrame.h"
 #include "RenderElement.h"
 #include "ResourceLoadInfo.h"
 #include "ResourceTiming.h"
 #include "SVGElementTypeHelpers.h"
-#include "SVGImage.h"
 #include "ScriptController.h"
 #include "ScriptExecutionContext.h"
 #include "SecurityOrigin.h"
@@ -92,10 +93,12 @@
 #include "ServiceWorker.h"
 #include "Settings.h"
 #include "StyleSheetContents.h"
+#include "SubresourceIntegrity.h"
 #include "SubresourceLoader.h"
 #include "UserContentController.h"
 #include "UserStyleSheet.h"
 #include <pal/SessionID.h>
+#include <wtf/Borrow.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/Scope.h>
 #include <wtf/text/CString.h>
@@ -170,6 +173,7 @@ static Ref<CachedResource> createResource(CachedResource::Type type, CachedResou
     case CachedResource::Type::RawResource:
     case CachedResource::Type::Icon:
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return adoptRef(*new CachedRawResource(WTF::move(request), type, sessionID, cookieJar));
 #if ENABLE(XSLT)
     case CachedResource::Type::XSLStyleSheet:
@@ -212,6 +216,7 @@ static Ref<CachedResource> createResource(CachedResourceRequest&& request, Cache
     case CachedResource::Type::RawResource:
     case CachedResource::Type::Icon:
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
 #if ENABLE(MODEL_ELEMENT)
     case CachedResource::Type::EnvironmentMapResource:
     case CachedResource::Type::ModelResource:
@@ -269,7 +274,15 @@ CachedResource* CachedResourceLoader::cachedResource(const URL& url) const
     return m_documentResources.get(url.string()).get();
 }
 
-LocalFrame* LEGACY_NODELETE CachedResourceLoader::frame() const
+URL CachedResourceLoader::urlWithRequestedFragmentIdentifier(const CachedResource& resource) const
+{
+    URL url = resource.url();
+    if (auto fragmentIdentifier = m_documentResourceFragmentIdentifiers.get(url.string()); !fragmentIdentifier.isNull())
+        url.setFragmentIdentifier(fragmentIdentifier);
+    return url;
+}
+
+NODELETE LocalFrame* CachedResourceLoader::frame() const
 {
     return m_documentLoader ? m_documentLoader->frame() : nullptr;
 }
@@ -431,6 +444,11 @@ ResourceErrorOr<Ref<CachedRawResource>> CachedResourceLoader::requestMainResourc
     return castCachedResourceTo<CachedRawResource>(requestResource(CachedResource::Type::MainResource, WTF::move(request)));
 }
 
+ResourceErrorOr<Ref<CachedRawResource>> CachedResourceLoader::requestMainResourcePrefetch(CachedResourceRequest&& request)
+{
+    return castCachedResourceTo<CachedRawResource>(requestResource(CachedResource::Type::MainResourcePrefetch, WTF::move(request)));
+}
+
 #if ENABLE(APPLICATION_MANIFEST)
 ResourceErrorOr<Ref<CachedApplicationManifest>> CachedResourceLoader::requestApplicationManifest(CachedResourceRequest&& request)
 {
@@ -450,7 +468,7 @@ ResourceErrorOr<Ref<CachedRawResource>> CachedResourceLoader::requestModelResour
 }
 #endif
 
-static MixedContentChecker::IsUpgradable LEGACY_NODELETE isUpgradableTypeFromResourceType(CachedResource::Type type)
+NODELETE static MixedContentChecker::IsUpgradable isUpgradableTypeFromResourceType(CachedResource::Type type)
 {
     // https://www.w3.org/TR/mixed-content/#category-upgradeable
     // Editor’s Draft, 23 February 2023
@@ -502,6 +520,7 @@ bool CachedResourceLoader::checkInsecureContent(CachedResource::Type type, const
         break;
     }
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
     case CachedResource::Type::LinkPrefetch:
         // Prefetch cannot affect the current document.
 #if ENABLE(APPLICATION_MANIFEST)
@@ -585,6 +604,7 @@ bool CachedResourceLoader::allowedByContentSecurityPolicy(CachedResource::Type t
     case CachedResource::Type::Ping:
     case CachedResource::Type::RawResource:
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
 #if ENABLE(MODEL_ELEMENT)
     case CachedResource::Type::EnvironmentMapResource:
     case CachedResource::Type::ModelResource:
@@ -778,9 +798,9 @@ FetchMetadataSite CachedResourceLoader::computeFetchMetadataSite(const ResourceR
         && documentLoader->isContinuingLoadAfterProvisionalLoadStarted()
         && documentLoader->originalURL() != request.url()) {
         ResourceRequest originalRequest { URL { documentLoader->originalURL() } };
-        auto originalSite = computeFetchMetadataSiteInternal(originalRequest, type, mode, nullptr, &frame, FetchMetadataSite::SameOrigin, false);
+        auto originalSite = computeFetchMetadataSiteInternal(originalRequest, type, mode, nullptr, &frame, FetchMetadataSite::SameOrigin, isDirectlyUserInitiatedRequest);
         Ref originalOrigin = SecurityOrigin::create(documentLoader->originalURL());
-        site = computeFetchMetadataSiteAfterRedirection(request, type, mode, originalOrigin.get(), originalSite, false);
+        site = computeFetchMetadataSiteAfterRedirection(request, type, mode, originalOrigin.get(), originalSite, isDirectlyUserInitiatedRequest);
     }
 
     return site;
@@ -865,12 +885,27 @@ bool CachedResourceLoader::canRequestInContentDispositionAttachmentSandbox(Cache
 
     // FIXME: Do we want to expand this to all resource types that the mixed content checker would consider active content?
     switch (type) {
-    case CachedResource::Type::MainResource:
-        if (RefPtr ownerElement = frame() ? frame()->ownerElement() : nullptr) {
-            document = ownerElement->document();
+    case CachedResource::Type::MainResource: {
+        RefPtr frame = this->frame();
+        if (!frame)
+            return true;
+
+        RefPtr parentFrame = frame->tree().parent();
+        if (!parentFrame)
+            parentFrame = protect(frame->loader().client())->provisionalParentFrame();
+        if (!parentFrame)
+            return true;
+
+        if (RefPtr localParentFrame = dynamicDowncast<LocalFrame>(*parentFrame)) {
+            document = localParentFrame->document();
             break;
         }
-        return true;
+
+        if (!is<RemoteFrame>(*parentFrame))
+            return true;
+        auto securityPolicy = parentFrame->frameDocumentSecurityPolicy();
+        return !securityPolicy || !securityPolicy->isContentDispositionAttachmentSandboxed;
+    }
     case CachedResource::Type::CSSStyleSheet:
         document = m_document.get();
         break;
@@ -895,7 +930,11 @@ bool CachedResourceLoader::shouldContinueAfterNotifyingLoadedFromMemoryCache(con
     if (!frame() || resource.status() != CachedResource::Cached)
         return true;
 
-    ResourceRequest newRequest = ResourceRequest(URL { resource.url() });
+    URL url = resource.url();
+    if (auto& fragmentIdentifier = request.fragmentIdentifier(); !fragmentIdentifier.isNull())
+        url.setFragmentIdentifier(fragmentIdentifier);
+
+    ResourceRequest newRequest = ResourceRequest(WTF::move(url));
     newRequest.setRequester(request.resourceRequest().requester());
     newRequest.setInitiatorIdentifier(request.resourceRequest().initiatorIdentifier());
     if (auto inspectorInitiatorNodeIdentifier = request.resourceRequest().inspectorInitiatorNodeIdentifier())
@@ -907,6 +946,41 @@ bool CachedResourceLoader::shouldContinueAfterNotifyingLoadedFromMemoryCache(con
     // FIXME <http://webkit.org/b/113251>: If the delegate modifies the request's
     // URL, it is no longer appropriate to use this CachedResource.
     return !newRequest.isNull();
+}
+
+void CachedResourceLoader::notifyInspectorOfFragmentIdentifier(CachedResource& resource, const String& fragmentIdentifier)
+{
+    if (!InspectorInstrumentation::hasFrontends()) [[likely]]
+        return;
+    if (!resource.shouldSendResourceLoadCallbacks())
+        return;
+
+    URL url = resource.url();
+    url.setFragmentIdentifier(fragmentIdentifier);
+
+    if (resource.status() == CachedResource::Cached) {
+        RefPtr frame = this->frame();
+        RefPtr documentLoader = m_documentLoader;
+        if (frame && documentLoader && documentLoader->haveToldClientAboutLoad(resource.url().string()))
+            InspectorInstrumentation::didLoadResourceFromMemoryCache(*frame, documentLoader.get(), &resource, url);
+        return;
+    }
+
+    if (!resource.isLoading() || !resource.loader())
+        return;
+
+    resource.whenLoaded([weakThis = WeakPtr { *this }, protectedResource = Ref { resource }, url = WTF::move(url)] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || protectedResource->errorOccurred() || protectedResource->loadFailedOrCanceled() || protectedResource->response().isNull())
+            return;
+
+        RefPtr frame = protectedThis->frame();
+        RefPtr documentLoader = protectedThis->m_documentLoader;
+        if (!frame || !documentLoader || frame->loader().documentLoader() != documentLoader)
+            return;
+
+        InspectorInstrumentation::didLoadResourceFromMemoryCache(*frame, documentLoader.get(), protectedResource.ptr(), url);
+    });
 }
 
 bool CachedResourceLoader::shouldUpdateCachedResourceWithCurrentRequest(const CachedResource& resource, const CachedResourceRequest& request)
@@ -929,15 +1003,13 @@ bool CachedResourceLoader::shouldUpdateCachedResourceWithCurrentRequest(const Ca
     case CachedResource::Type::SVGDocumentResource:
         return false;
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return false;
     case CachedResource::Type::LinkPrefetch:
         return false;
     default:
         break;
     }
-
-    if (resource.options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch)
-        return false;
 
     if (resource.options().mode != request.options().mode || !serializedOriginsMatch(protect(request.origin()), protect(resource.origin())))
         return true;
@@ -948,7 +1020,7 @@ bool CachedResourceLoader::shouldUpdateCachedResourceWithCurrentRequest(const Ca
     return false;
 }
 
-static inline bool LEGACY_NODELETE isResourceSuitableForDirectReuse(const CachedResource& resource, const CachedResourceRequest& request)
+NODELETE static inline bool isResourceSuitableForDirectReuse(const CachedResource& resource, const CachedResourceRequest& request)
 {
     // FIXME: For being loaded requests, the response tainting may not be correctly computed if the fetch mode is not the same.
     // Even if the fetch mode is the same, we are not sure that the resource can be reused (Vary: Origin header for instance).
@@ -966,13 +1038,21 @@ static inline bool LEGACY_NODELETE isResourceSuitableForDirectReuse(const Cached
         return false;
 
     // FIXME: Implement reuse of cached raw resources.
-    if ((resource.type() == CachedResource::Type::RawResource || resource.type() == CachedResource::Type::MediaResource) && resource.options().cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch)
+    if (resource.type() == CachedResource::Type::RawResource || resource.type() == CachedResource::Type::MediaResource)
         return false;
 
     if (resource.type() == CachedResource::Type::Beacon || resource.type() == CachedResource::Type::Ping)
         return false;
 
     return true;
+}
+
+NODELETE static bool requiresCORP(const Document& document)
+{
+    auto& embedderPolicy = document.crossOriginEmbedderPolicy();
+    auto& documentIsolationPolicy = document.documentIsolationPolicy();
+    return embedderPolicy.value != CrossOriginEmbedderPolicyValue::UnsafeNone || embedderPolicy.reportOnlyValue != CrossOriginEmbedderPolicyValue::UnsafeNone
+        || documentIsolationPolicy.value != DocumentIsolationPolicyValue::None || documentIsolationPolicy.reportOnlyValue != DocumentIsolationPolicyValue::None;
 }
 
 Ref<CachedResource> CachedResourceLoader::updateCachedResourceWithCurrentRequest(const CachedResource& resource, CachedResourceRequest&& request, PAL::SessionID sessionID, const CookieJar& cookieJar, const Settings& settings)
@@ -982,9 +1062,6 @@ Ref<CachedResource> CachedResourceLoader::updateCachedResourceWithCurrentRequest
         return loadResource(resource.type(), sessionID, WTF::move(request), cookieJar, settings, MayAddToMemoryCache::Yes);
     }
 
-    // TODO: we're using the caching policy as a flag to signal that this is a prefetch match. We'd be better off with an explicit prefetch match flag.
-    if (resource.options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch)
-        request.setCachingPolicy(CachingPolicy::AllowCachingMainResourcePrefetch);
     Ref resourceHandle = createResource(resource.type(), WTF::move(request), sessionID, &cookieJar, settings, protect(document()).get());
     resourceHandle->loadFrom(resource);
     return resourceHandle;
@@ -1005,6 +1082,15 @@ void CachedResourceLoader::prepareFetch(CachedResource::Type type, CachedResourc
 
     // Accept-Language value is handled in underlying port-specific code.
     // FIXME: Decide whether to support client hints
+}
+
+// https://fetch.spec.whatwg.org/#main-fetch, step 12.
+static ResourceResponse::Tainting responseTainting(const CachedResourceRequest& request, const SecurityOrigin& origin)
+{
+    auto& url = request.resourceRequest().url();
+    if (origin.canRequest(url, OriginAccessPatternsForWebProcess::singleton()) || url.protocolIsData() || request.options().mode == FetchOptions::Mode::Navigate)
+        return ResourceResponse::Tainting::Basic;
+    return request.options().mode == FetchOptions::Mode::Cors ? ResourceResponse::Tainting::Cors : ResourceResponse::Tainting::Opaque;
 }
 
 static bool shouldReuseExistingFetchMetadata(const LocalFrame& frame, const ResourceRequest& request, CachedResource::Type type, FetchOptions::Mode mode)
@@ -1032,13 +1118,83 @@ static bool shouldUpdateFetchMetadata(const LocalFrame& frame, const ResourceReq
         && !shouldReuseExistingFetchMetadata(frame, request, type, mode);
 }
 
-void CachedResourceLoader::updateHTTPRequestHeaders(FrameLoader& frameLoader, CachedResource::Type type, CachedResourceRequest& request)
+// https://fetch.spec.whatwg.org/#cross-origin-embedder-policy-allows-credentials
+// https://wicg.github.io/document-isolation-policy/#document-isolation-policy-allows-credentials
+static bool crossOriginEmbedderPolicyAllowsCredentials(const Document& document, const CachedResourceRequest& request)
 {
-    // Implementing steps 11 to 19 of https://fetch.spec.whatwg.org/#http-network-or-cache-fetch as of 22 Feb 2022.
+    if (request.options().mode != FetchOptions::Mode::NoCors)
+        return true;
+    auto embedderPolicyValue = request.options().crossOriginEmbedderPolicy.value_or(document.crossOriginEmbedderPolicy()).value;
+    if (embedderPolicyValue != CrossOriginEmbedderPolicyValue::Credentialless && document.documentIsolationPolicy().value != DocumentIsolationPolicyValue::IsolateAndCredentialless)
+        return true;
+    return request.origin() && protect(request.origin())->canRequest(request.resourceRequest().url(), OriginAccessPatternsForWebProcess::singleton());
+}
+
+void CachedResourceLoader::prepareHTTPNetworkOrCacheFetch(FrameLoader& frameLoader, CachedResource::Type type, CachedResourceRequest& request)
+{
+    // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
+    //
+    // This implements the parts of step 8 that happen before the request is handed to the network layer. Comments that
+    // begin with a step number quote the spec; "[...]" marks text left out.
+
+    // 8.1. If request's traversable for user prompts is "no-traversable" and request's redirect mode is "error", then
+    //      set httpFetchParams to fetchParams and httpRequest to request.
+    // 8.2. Otherwise: [...] Set httpRequest to a clone of request.
+    //
+    // `request` is used as httpRequest.
+
+    // 8.3. Let includeCredentials be true if one of
+    //       - request's credentials mode is "include"
+    //       - request's credentials mode is "same-origin" and request's response tainting is "basic"
+    //      is true; otherwise false.
+    // 8.4. If Cross-Origin-Embedder-Policy allows credentials with request returns false, then set includeCredentials
+    //      to false.
+    //
+    // includeCredentials only ever restricts the stored credentials policy the caller chose.
+    RefPtr origin = request.origin();
+    auto tainting = origin ? responseTainting(request, *origin) : ResourceResponse::Tainting::Basic;
+    if (origin && request.options().storedCredentialsPolicy == StoredCredentialsPolicy::Use) {
+        if (storedCredentialsPolicyForCredentialsMode(request.options().credentials, tainting) == StoredCredentialsPolicy::DoNotUse) {
+            auto options = request.options();
+            options.storedCredentialsPolicy = StoredCredentialsPolicy::DoNotUse;
+            request.setOptions(options);
+            request.resourceRequest().setAllowCookies(false);
+        }
+    }
+
+    // The network process decides step 8.4 again for each redirect. Deciding here too keeps the memory cache from using
+    // a response to a request with credentials.
+    if (RefPtr document = this->document(); document && !crossOriginEmbedderPolicyAllowsCredentials(*document, request))
+        request.resourceRequest().setAllowCookies(false);
+
+    // 8.5. Let contentLength be httpRequest's body's length, if httpRequest's body is non-null; otherwise null.
+    // [...]
+    // 8.9. If contentLengthHeaderValue is non-null, then append (`Content-Length`, contentLengthHeaderValue) to
+    //      httpRequest's header list.
+    //
+    // The network layer adds `Content-Length`.
+
+    // 8.10. If contentLength is non-null and httpRequest's keepalive is true, then: [...]
+    //
+    // KeepaliveRequestTracker enforces the keepalive limit.
+
+    // 8.11. If httpRequest's referrer is a URL, then: [...] Append (`Referer`, referrerValue) to httpRequest's header
+    //       list.
+    // 8.12. Append a request `Origin` header for httpRequest.
+    //
+    // From https://fetch.spec.whatwg.org/#append-a-request-origin-header:
+    //
+    // 3. If request's response tainting is "cors" or request's mode is either "websocket" or "webtransport", then
+    //    append (`Origin`, serializedOrigin) to request's header list.
+    if (origin && tainting == ResourceResponse::Tainting::Cors && request.resourceRequest().httpOrigin().isEmpty())
+        request.resourceRequest().setHTTPOrigin(origin->toString());
 
     // FIXME: We should reconcile handling of MainResource with other resources.
-    if (type != CachedResource::Type::MainResource && request.options().cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch)
+    if (type != CachedResource::Type::MainResource && type != CachedResource::Type::MainResourcePrefetch)
         request.updateReferrerAndOriginHeaders(frameLoader);
+
+    // 8.13. Append the Fetch metadata headers for httpRequest.
+    //
     // FetchMetadata depends on PSL to determine same-site relationships and without this
     // ability it is best to not set any FetchMetadata headers as sites generally expect
     // all of them or none.
@@ -1047,18 +1203,47 @@ void CachedResourceLoader::updateHTTPRequestHeaders(FrameLoader& frameLoader, Ca
         auto site = computeFetchMetadataSite(request.resourceRequest(), type, request.options().mode, frame, frame->isMainFrame() && m_documentLoader && m_documentLoader->isRequestFromClientOrUserInput(), protect(m_documentLoader));
         updateRequestFetchMetadataHeaders(request.resourceRequest(), request.options(), site);
     }
+
+    // 8.14. If httpRequest's initiator is "prefetch", then set a structured field value given (`Sec-Purpose`, the
+    //       token prefetch) in httpRequest's header list.
+    //
+    // CachedResource sets `Sec-Purpose` for link prefetches.
+
+    // 8.15. If httpRequest's header list does not contain `User-Agent`, then user agents should: [...] Append
+    //       (`User-Agent`, userAgent) to httpRequest's header list.
     request.updateUserAgentHeader(frameLoader);
 
+    // 8.16. If httpRequest's cache mode is "default" and httpRequest's header list contains `If-Modified-Since`,
+    //       `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or `If-Range`, then set httpRequest's cache mode to
+    //       "no-store".
+    // 8.17. If httpRequest's cache mode is "no-cache", httpRequest's prevent no-cache cache-control header modification
+    //       flag is unset, and httpRequest's header list does not contain `Cache-Control`, then append
+    //       (`Cache-Control`, `max-age=0`) to httpRequest's header list.
+    // 8.18. If httpRequest's cache mode is "no-store" or "reload", then: [...] append (`Pragma`, `no-cache`) [...]
+    //       append (`Cache-Control`, `no-cache`) to httpRequest's header list.
     if (frame->loader().loadType() == FrameLoadType::ReloadFromOrigin)
         request.updateCacheModeIfNeeded(cachePolicy(type, request.resourceRequest().url()));
     request.updateAccordingCacheMode();
+
+    // 8.19. If httpRequest's header list contains `Range`, then append (`Accept-Encoding`, `identity`) to httpRequest's
+    //       header list.
     request.updateAcceptEncodingHeader();
+
+    // 8.20. Modify httpRequest's header list per HTTP. [...]
+    // 8.21. If includeCredentials is true, then: [...] Append a request `Cookie` header for httpRequest. [...]
+    // 8.22. If there's a proxy-authentication entry, use it as appropriate.
+    // 8.23. Run the WebDriver BiDi before request sent steps with request.
+    // 8.24. Set httpCache to the result of determining the HTTP cache partition, given httpRequest.
+    // [...]
+    //
+    // The network layer does these, using the stored credentials policy and allowCookies set for step 8.3.
 }
 
-static FetchOptions::Destination LEGACY_NODELETE destinationForType(CachedResource::Type type, LocalFrame& frame)
+NODELETE static FetchOptions::Destination destinationForType(CachedResource::Type type, LocalFrame& frame)
 {
     switch (type) {
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return frame.isMainFrame() ? FetchOptions::Destination::Document : FetchOptions::Destination::Iframe;
     case CachedResource::Type::SVGDocumentResource:
         return FetchOptions::Destination::Document;
@@ -1104,19 +1289,7 @@ static FetchOptions::Destination LEGACY_NODELETE destinationForType(CachedResour
     return FetchOptions::Destination::EmptyString;
 }
 
-static inline bool isSVGImageCachedResource(const CachedResource* resource)
-{
-    auto* cachedImage = dynamicDowncast<CachedImage>(resource);
-    return cachedImage && is<SVGImage>(cachedImage->image());
-}
-
-static inline SVGImage* cachedResourceSVGImage(CachedResource* resource)
-{
-    auto* cachedImage = dynamicDowncast<CachedImage>(resource);
-    return cachedImage ? dynamicDowncast<SVGImage>(cachedImage->image()) : nullptr;
-}
-
-static bool LEGACY_NODELETE computeMayAddToMemoryCache(const CachedResourceRequest& newRequest, const CachedResource* existingResource)
+NODELETE static bool computeMayAddToMemoryCache(const CachedResourceRequest& newRequest, const CachedResource* existingResource)
 {
     return !existingResource || !existingResource->isPreloaded() || newRequest.options().serviceWorkersMode != ServiceWorkersMode::None || existingResource->options().serviceWorkersMode == ServiceWorkersMode::None;
 }
@@ -1125,7 +1298,7 @@ static bool LEGACY_NODELETE computeMayAddToMemoryCache(const CachedResourceReque
 static Vector<String> blockingContentRuleListIdentifiers(const ContentRuleListResults& results)
 {
     Vector<String> identifiers;
-    for (auto& pair : results.results) {
+    for (auto& pair : borrow(results.results)) {
         if (pair.second.blockedLoad)
             identifiers.append(pair.first);
     }
@@ -1155,9 +1328,16 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
         return makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, url, "URL is invalid"_s });
     }
 
-    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", url.stringCenterEllipsizedToLength().utf8(), request.charset().utf8(), request.priority() ? static_cast<int>(request.priority().value()) : -1, forPreload == ForPreload::Yes);
+    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", url.stringCenterEllipsizedToLength(), request.charset(), request.internalPriority() ? static_cast<int>(request.internalPriority().value()) : -1, forPreload == ForPreload::Yes);
 
     request.setDestinationIfNotSet(destinationForType(type, frame));
+
+    // The loader checks integrity metadata against the fully read body (step 23 of https://fetch.spec.whatwg.org/#main-fetch).
+    if (!request.options().integrity.isEmpty() && request.options().dataBufferingPolicy == DataBufferingPolicy::DoNotBufferData) {
+        auto options = request.options();
+        options.dataBufferingPolicy = DataBufferingPolicy::BufferData;
+        request.setOptions(options);
+    }
 
     // Entry point to https://fetch.spec.whatwg.org/#main-fetch.
     std::unique_ptr<ResourceRequest> originalRequest;
@@ -1226,7 +1406,13 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
             RegistrableDomain originalDomain { resourceRequest.url() };
             const URL& redirectFromURL = (documentLoader->isContinuingLoadAfterNavigationPolicyDecision() && documentLoader->originalRequest().url() != resourceRequest.url()) ? documentLoader->originalRequest().url() : URL { };
             auto resourceType = ContentExtensions::toResourceType(type, request.resourceRequest().requester(), frame->isMainFrame());
-            auto results = userContentProvider->processContentRuleListsForLoad(page, resourceRequest.url(), resourceType, *documentLoader, redirectFromURL);
+
+            // CachedResourceRequest splits the fragment off the request URL, but content rule lists match against it.
+            URL urlToMatch = resourceRequest.url();
+            if (request.hasFragmentIdentifier())
+                urlToMatch.setFragmentIdentifier(request.fragmentIdentifier());
+
+            auto results = userContentProvider->processContentRuleListsForLoad(page, urlToMatch, resourceType, *documentLoader, redirectFromURL);
             madeHTTPS = results.summary.madeHTTPS;
             bool shouldBlock = results.shouldBlock();
             Vector<String> blockingIdentifiers = shouldBlock ? blockingContentRuleListIdentifiers(results) : Vector<String> { };
@@ -1286,7 +1472,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
             }
             for (auto& fields : m_documentLoader->customHeaderFields()) {
                 if (sameOriginRequest || fields.thirdPartyDomainsMatch(url)) {
-                    for (auto& field : fields.fields)
+                    for (auto& field : borrow(fields.fields))
                         request.resourceRequest().setHTTPHeaderField(field.name(), field.value());
                 }
             }
@@ -1298,12 +1484,14 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
     InitiatorContext initiatorContext = request.options().initiatorContext;
 
     if (request.resourceRequest().url().protocolIsInHTTPFamily())
-        updateHTTPRequestHeaders(frame->loader(), type, request);
+        prepareHTTPNetworkOrCacheFetch(frame->loader(), type, request);
     request.disableCachingIfNeeded();
 
     Ref memoryCache = MemoryCache::singleton();
-    if (request.allowsCaching() && memoryCache->disabled())
+    if (request.allowsCaching() && memoryCache->disabled()) {
         m_documentResources.remove(url.string());
+        m_documentResourceFragmentIdentifiers.remove(url.string());
+    }
 
     // See if we can use an existing resource from the cache.
     RefPtr<CachedResource> resource;
@@ -1325,6 +1513,8 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
     FrameLoader::addSameSiteInfoToRequestIfNeeded(request.resourceRequest(), document.get());
 
     bool ignoreForRequestCount = request.ignoreForRequestCount();
+    String fragmentIdentifier = request.fragmentIdentifier();
+    bool hiddenFromInspector = request.resourceRequest().hiddenFromInspector();
     auto mayAddToMemoryCache = computeMayAddToMemoryCache(request, resource.get()) ? MayAddToMemoryCache::Yes : MayAddToMemoryCache::No;
     RevalidationPolicy policy = determineRevalidationPolicy(type, request, resource.get(), forPreload, imageLoading);
     switch (policy) {
@@ -1343,27 +1533,45 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
     case Use:
         ASSERT(resource);
         if (request.options().mode == FetchOptions::Mode::Navigate && !frame->isMainFrame()) {
-            RefPtr localParentFrame = dynamicDowncast<LocalFrame>(frame->tree().parent());
-            if (RefPtr parentDocument = localParentFrame ? localParentFrame->document() : nullptr) {
-                auto coep = parentDocument->crossOriginEmbedderPolicy().value;
-                if (auto error = validateCrossOriginResourcePolicy(coep, DocumentIsolationPolicyValue::None, protect(parentDocument->securityOrigin()), request.resourceRequest().url(), resource->response(), ForNavigation::Yes, OriginAccessPatternsForWebProcess::singleton()))
+            RefPtr parentFrame = frame->parent();
+            if (!parentFrame) {
+                if (RefPtr frameBeingReplaced = frame->frameBeingReplaced())
+                    parentFrame = frameBeingReplaced->parent();
+            }
+
+            auto parentSecurityPolicy = parentFrame ? parentFrame->frameDocumentSecurityPolicy() : std::nullopt;
+            RefPtr parentOrigin = parentFrame ? parentFrame->frameDocumentSecurityOrigin() : nullptr;
+            if (parentSecurityPolicy && parentOrigin) {
+                auto coep = parentSecurityPolicy->crossOriginEmbedderPolicy.value;
+                if (auto error = validateCrossOriginResourcePolicy(coep, DocumentIsolationPolicyValue::None, *parentOrigin, request.resourceRequest().url(), resource->response(), IPAddressSpace::Public, ForNavigation::Yes, OriginAccessPatternsForWebProcess::singleton()))
                     return makeUnexpected(WTF::move(*error));
             }
         }
+        bool shouldUpdate = shouldUpdateCachedResourceWithCurrentRequest(*resource, request);
         // Per the Fetch specification, the "cross-origin resource policy check" should only occur in the HTTP Fetch case (https://fetch.spec.whatwg.org/#concept-http-fetch).
         // However, per https://fetch.spec.whatwg.org/#main-fetch, if the request URL's protocol is "data:", then we should perform a scheme fetch which would end up
         // returning a response WITHOUT performing an HTTP fetch (and thus no CORP check).
-        if (request.options().mode == FetchOptions::Mode::NoCors && !url.protocolIsData()) {
-            auto coep = document ? document->crossOriginEmbedderPolicy().value : CrossOriginEmbedderPolicyValue::UnsafeNone;
-            auto documentIsolationPolicy = document ? document->documentIsolationPolicy().value : DocumentIsolationPolicyValue::None;
-            if (auto error = validateCrossOriginResourcePolicy(coep, documentIsolationPolicy, *protect(request.origin()), request.resourceRequest().url(), resource->response(), ForNavigation::No, OriginAccessPatternsForWebProcess::singleton()))
+        // If the request loads the resource again below, that load does the check.
+        if (request.options().mode == FetchOptions::Mode::NoCors && !url.protocolIsData() && (!shouldUpdate || isResourceSuitableForDirectReuse(*resource, request))) {
+            std::optional<ResourceError> error;
+            if (document && requiresCORP(*document)) {
+                CORPViolationReportContext reportContext { *document, document->url(), request.options().destination, request.resourceRequest().url() };
+                // The specification doesn't fetch again for an image the document already uses, or a preload it consumes, with the same mode and origin, so neither reports again.
+                bool alreadyReported = !shouldUpdate && m_documentResources.get(resource->url().string()).get() == resource.get()
+                    && (resource->type() == CachedResource::Type::ImageResource || (resource->isPreloaded() && resource->preloadResult() == CachedResource::PreloadResult::PreloadNotReferenced));
+                // FIXME: Report the violations of a worker's loads to the worker.
+                bool shouldReport = initiatorContext == InitiatorContext::Document && !alreadyReported;
+                error = performCrossOriginResourcePolicyCheck(document->crossOriginEmbedderPolicy(), document->documentIsolationPolicy(), *protect(request.origin()), request.resourceRequest().url(), resource->response(), document->ipAddressSpace(), ForNavigation::No, OriginAccessPatternsForWebProcess::singleton(), shouldReport ? &reportContext : nullptr);
+            } else
+                error = performCrossOriginResourcePolicyCheck({ }, { }, *protect(request.origin()), request.resourceRequest().url(), resource->response(), IPAddressSpace::Public, ForNavigation::No, OriginAccessPatternsForWebProcess::singleton(), nullptr);
+            if (error)
                 return makeUnexpected(WTF::move(*error));
         }
         if (request.options().mode == FetchOptions::Mode::NoCors) {
             if (auto error = validateRangeRequestedFlag(request.resourceRequest(), resource->response()))
                 return makeUnexpected(WTF::move(*error));
         }
-        if (shouldUpdateCachedResourceWithCurrentRequest(*resource, request)) {
+        if (shouldUpdate) {
             resource = updateCachedResourceWithCurrentRequest(*resource, WTF::move(request), page->sessionID(), cookieJar, page->settings());
             if (resource->status() != CachedResource::Status::Cached)
                 policy = Load;
@@ -1393,7 +1601,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
             }
 
             if (forPreload == ForPreload::No)
-                resource->setLoadPriority(request.priority(), request.fetchPriority());
+                resource->setLoadPriority(request.internalPriority(), request.priority());
         }
         break;
     }
@@ -1444,7 +1652,12 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
         m_validatedURLs.add(resource->resourceRequest().url());
 
     ASSERT(resource->url() == url.string());
-    m_documentResources.set(resource->url().string(), CachedResourceHandle { *resource });
+    bool isNewDocumentResource = m_documentResources.set(resource->url().string(), CachedResourceHandle { *resource }).isNewEntry;
+    if (!fragmentIdentifier.isEmpty()) {
+        bool isFirstFragmentIdentifier = m_documentResourceFragmentIdentifiers.add(resource->url().string(), fragmentIdentifier).isNewEntry;
+        if (isFirstFragmentIdentifier && !isNewDocumentResource && policy == Use && !hiddenFromInspector)
+            notifyInspectorOfFragmentIdentifier(*resource, fragmentIdentifier);
+    }
     frame->loader().client().didLoadFromRegistrableDomain(RegistrableDomain(resource->resourceRequest().url()));
     return resource.releaseNonNull();
 }
@@ -1455,7 +1668,7 @@ void CachedResourceLoader::documentDidFinishLoadEvent()
 
     // If m_preloads is not empty here, it's full of link preloads,
     // as speculative preloads were cleared at DCL.
-    if (m_preloads && !m_preloads->isEmpty() && !m_unusedPreloadsTimer.isActive())
+    if (!m_preloads.isEmpty() && !m_unusedPreloadsTimer.isActive())
         m_unusedPreloadsTimer.startOneShot(unusedPreloadTimeout);
 }
 
@@ -1504,7 +1717,7 @@ Ref<CachedResource> CachedResourceLoader::loadResource(CachedResource::Type type
     return resource;
 }
 
-static inline bool LEGACY_NODELETE mustReloadFromServiceWorkerOptions(const ResourceLoaderOptions& options, const ResourceLoaderOptions& cachedOptions)
+NODELETE static inline bool mustReloadFromServiceWorkerOptions(const ResourceLoaderOptions& options, const ResourceLoaderOptions& cachedOptions)
 {
     if (cachedOptions.cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch)
         return false;
@@ -1526,6 +1739,11 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
     if (!existingResource)
         return Load;
 
+    if (type == CachedResource::Type::MainResource && platformStrategies()->loaderStrategy()->hasExistingNetworkLoadToResume()) {
+        LOG(ResourceLoading, "CachedResourceLoader::determineRevalidationPolicy reloading because the navigation continues a network load from another process.");
+        return Reload;
+    }
+
     if (request.cachePolicy() == ResourceRequestCachePolicy::DoNotUseAnyCache || request.cachePolicy() == ResourceRequestCachePolicy::ReloadIgnoringCacheData)
         return Load;
 
@@ -1534,8 +1752,7 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
 
     // A navigation served from a prefetch stays in this process, so a document with a Document-Isolation-Policy can only use a
     // prefetch once its response shows the same policy (see DocumentPrefetcher::canServeNavigations()).
-    // FIXME: A document without a policy can still join a prefetch whose response turns out to have one.
-    if (type == CachedResource::Type::MainResource && existingResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch && existingResource->response().isNull()) {
+    if (type == CachedResource::Type::MainResource && existingResource->type() == CachedResource::Type::MainResourcePrefetch && existingResource->response().isNull()) {
         if (RefPtr document = frame() ? frame()->document() : nullptr; document && document->documentIsolationPolicy().value != DocumentIsolationPolicyValue::None)
             return Reload;
     }
@@ -1555,7 +1772,7 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
         return Use;
 
     // If the same URL has been loaded as a different type, we need to reload.
-    if (existingResource->type() != type && existingResource->options().cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch) {
+    if (existingResource->type() != type && !(type == CachedResource::Type::MainResource && existingResource->type() == CachedResource::Type::MainResourcePrefetch)) {
         LOG(ResourceLoading, "CachedResourceLoader::determineRevalidationPolicy reloading due to type mismatch.");
         return Reload;
     }
@@ -1563,8 +1780,17 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
     if (!existingResource->varyHeaderValuesMatch(request))
         return Reload;
 
+    // A resource is only checked against the integrity metadata of the request that loaded it, so reusing it
+    // for a request with other metadata needs its bytes to match that metadata too.
+    if (auto& integrity = cachedResourceRequest.options().integrity; !integrity.isEmpty() && integrity != existingResource->options().integrity) {
+        if (existingResource->isLoading() || !matchIntegrityMetadataWithoutReportingHashes(*existingResource, integrity)) {
+            LOG(ResourceLoading, "CachedResourceLoader::determineRevalidationPolicy reloading due to integrity metadata mismatch.");
+            return Reload;
+        }
+    }
+
     RefPtr textDecoder = existingResource->textResourceDecoder();
-    if (textDecoder && !textDecoder->hasEqualEncodingForCharset(cachedResourceRequest.charset())) {
+    if (textDecoder && textDecoder->charsetWouldChangeEncoding(cachedResourceRequest.charset())) {
         if (!existingResource->hasUnknownEncoding())
             return Reload;
         existingResource->setHasUnknownEncoding(false);
@@ -1608,7 +1834,7 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
     auto cachePolicy = this->cachePolicy(type, request.url());
 
     // Validate the redirect chain.
-    bool cachePolicyIsHistoryBuffer = cachePolicy == CachePolicy::HistoryBuffer || existingResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch;
+    bool cachePolicyIsHistoryBuffer = cachePolicy == CachePolicy::HistoryBuffer || existingResource->type() == CachedResource::Type::MainResourcePrefetch;
     if (!existingResource->redirectChainAllowsReuse(cachePolicyIsHistoryBuffer ? ReuseExpiredRedirection : DoNotReuseExpiredRedirection)) {
         LOG(ResourceLoading, "CachedResourceLoader::determineRevalidationPolicy reloading due to not cached or expired redirections.");
         return Reload;
@@ -1623,7 +1849,7 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
     }
 
     // Don't reuse resources with Cache-control: no-store.
-    if (existingResource->response().cacheControlContainsNoStore() && existingResource->options().cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch) {
+    if (existingResource->response().cacheControlContainsNoStore() && existingResource->type() != CachedResource::Type::MainResourcePrefetch) {
         LOG(ResourceLoading, "CachedResourceLoader::determineRevalidationPolicy reloading due to Cache-control: no-store.");
         return Reload;
     }
@@ -1669,7 +1895,7 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
     auto revalidationDecision = existingResource->makeRevalidationDecision(cachePolicy);
 
     // Check if the cache headers requires us to revalidate (cache expiration for example).
-    if (revalidationDecision != CachedResource::RevalidationDecision::No && existingResource->options().cachingPolicy != CachingPolicy::AllowCachingMainResourcePrefetch) {
+    if (revalidationDecision != CachedResource::RevalidationDecision::No && existingResource->type() != CachedResource::Type::MainResourcePrefetch) {
         // See if the resource has usable ETag or Last-modified headers.
         if (existingResource->canUseCacheValidator()) {
             // Revalidating will mean exposing headers to the service worker, let's reload given the service worker already handled it.
@@ -1678,13 +1904,13 @@ CachedResourceLoader::RevalidationPolicy CachedResourceLoader::determineRevalida
             // Do not revalidate responses with the COOP header since they may cause a process-swap
             // and we could not make the swap work if the server responded with a 304.
             if (cachedResourceRequest.options().mode == FetchOptions::Mode::Navigate
-                && obtainCrossOriginOpenerPolicy(existingResource->response()).value != CrossOriginOpenerPolicyValue::UnsafeNone) {
+                && obtainCrossOriginOpenerPolicy(existingResource->response(), CredentiallessSupport::No).value != CrossOriginOpenerPolicyValue::UnsafeNone) {
                 return Reload;
             }
             // The same goes for navigations that may move to or from a process for documents with a Document-Isolation-Policy.
             if (cachedResourceRequest.options().mode == FetchOptions::Mode::Navigate && frame()
                 && frame()->settings().documentIsolationPolicyEnabled() && frame()->settings().siteIsolationEnabled()
-                && (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated || obtainDocumentIsolationPolicy(existingResource->response(), IsSecureContext::Yes).value != DocumentIsolationPolicyValue::None)) {
+                && (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated || obtainDocumentIsolationPolicy(existingResource->response(), IsSecureContext::Yes, credentiallessSupport(frame()->settings().values())).value != DocumentIsolationPolicyValue::None)) {
                 return Reload;
             }
             return Revalidate;
@@ -1766,11 +1992,14 @@ bool CachedResourceLoader::shouldDeferImageLoad(const URL& url) const
 
 void CachedResourceLoader::reloadImagesIfNotDeferred()
 {
-    for (auto& resource : m_documentResources.values()) {
+    Vector<Ref<CachedImage>> imagesToLoad;
+    for (auto& resource : borrow(m_documentResources).values()) {
         RefPtr image = dynamicDowncast<CachedImage>(*resource);
         if (image && protect(resource)->stillNeedsLoad() && clientDefersImage(protect(resource)->url()) == ImageLoading::Immediate)
-            image->load(*this);
+            imagesToLoad.append(image.releaseNonNull());
     }
+    for (auto& image : borrow(imagesToLoad))
+        image->load(*this);
 }
 
 CachePolicy CachedResourceLoader::cachePolicy(CachedResource::Type type, const URL& url) const
@@ -1783,7 +2012,7 @@ CachePolicy CachedResourceLoader::cachePolicy(CachedResource::Type type, const U
         return frame->loader().subresourceCachePolicy(url);
 
     if (auto* page = frame->page()) {
-        if (page->isResourceCachingDisabledByWebInspector())
+        if (page->isResourceCachingDisabledByDeveloperTools())
             return CachePolicy::Reload;
     }
 
@@ -1841,6 +2070,7 @@ void CachedResourceLoader::garbageCollectDocumentResources()
         bool resourceHasExternalUsers = resource->refCount() > (resource->inCache() ? 3u : 2u);
         if (!resourceHasExternalUsers && !resource->loader() && !resource->isPreloaded()) {
             m_resourceTimingInfo.removeResourceTiming(resource);
+            m_documentResourceFragmentIdentifiers.remove(resourceEntry.key);
             return true;
         }
         return false;
@@ -1871,23 +2101,20 @@ void CachedResourceLoader::decrementRequestCount(const CachedResource& resource)
     ASSERT(m_requestCount > -1);
 }
 
-void CachedResourceLoader::notifyFinished(const CachedResource& resource)
+void CachedResourceLoader::scheduleRenderingUpdateForImage(CachedImage& cachedImage)
 {
-    if (isSVGImageCachedResource(&resource))
-        m_cachedSVGImagesURLs.add(resource.url());
+    RefPtr page = m_document ? m_document->page() : nullptr;
+    if (!page)
+        return;
+
+    m_imagesNeedingRenderingUpdate.add(cachedImage);
+    page->scheduleRenderingUpdate(RenderingUpdateStep::Images);
 }
 
-Vector<Ref<SVGImage>> CachedResourceLoader::allCachedSVGImages() const
+void CachedResourceLoader::updateRenderingOfImages()
 {
-    Vector<Ref<SVGImage>> allCachedSVGImages;
-
-    for (auto& cachedSVGImageURL : m_cachedSVGImagesURLs) {
-        RefPtr resource = cachedResource(cachedSVGImageURL);
-        if (RefPtr image = cachedResourceSVGImage(resource.get()))
-            allCachedSVGImages.append(image.releaseNonNull());
-    }
-        
-    return allCachedSVGImages;
+    for (Ref cachedImage : copyToVectorOf<Ref<CachedImage>>(std::exchange(m_imagesNeedingRenderingUpdate, { })))
+        protect(cachedImage->image())->updateRendering();
 }
 
 ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::preload(CachedResource::Type type, CachedResourceRequest&& request)
@@ -1901,33 +2128,31 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::preload(CachedResourc
         request.setCharset(document->charset());
 
     auto resource = requestResource(type, WTF::move(request), ForPreload::Yes);
-    if (resource && (!m_preloads || !m_preloads->contains(resource.value().ptr()))) {
+    if (resource && !m_preloads.contains(resource.value())) {
         auto& resourceValue = resource.value();
         // Fonts need special treatment since just creating the resource doesn't trigger a load.
         if (RefPtr cachedFont = dynamicDowncast<CachedFont>(resourceValue.get()))
             cachedFont->beginLoadIfNeeded(*this);
         resourceValue->setIsPreloaded(true);
 
-        if (!m_preloads)
-            m_preloads = makeUnique<ListHashSet<RefPtr<CachedResource>>>();
-        m_preloads->add(resourceValue.ptr());
+        m_preloads.add(resourceValue);
     }
     return resource;
 }
 
 void CachedResourceLoader::warnUnusedPreloads()
 {
-    if (!m_preloads)
+    if (m_preloads.isEmpty())
         return;
 
     RefPtr document = this->document();
     if (!document)
         return;
 
-    for (const auto& resource : *m_preloads) {
+    for (const auto& resource : m_preloads) {
         if (resource->isLinkPreload() && resource->preloadResult() == CachedResource::PreloadResult::PreloadNotReferenced) {
-            document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning,
-                makeString("The resource "_s, resource->url().string(),
+            document->addConsoleMessage(MessageSource::Network, MessageLevel::Warning,
+                makeString("The resource "_s, protect(resource->url().string()),
                 " was preloaded using link preload but not used within a few seconds from the window's load event. Please make sure it wasn't preloaded for nothing."_s));
         }
     }
@@ -1942,10 +2167,10 @@ bool CachedResourceLoader::isPreloaded(const String& urlString) const
 
     const URL& url = document->encodingParseURL(urlString);
 
-    if (!m_preloads)
+    if (m_preloads.isEmpty())
         return false;
 
-    for (auto& resource : *m_preloads) {
+    for (auto& resource : m_preloads) {
         if (resource->url() == url)
             return true;
     }
@@ -1954,22 +2179,19 @@ bool CachedResourceLoader::isPreloaded(const String& urlString) const
 
 void CachedResourceLoader::clearPreloads(ClearPreloadsMode mode)
 {
-    if (!m_preloads)
+    if (m_preloads.isEmpty())
         return;
 
-    std::unique_ptr<ListHashSet<RefPtr<CachedResource>>> remainingLinkPreloads;
-    for (auto& resource : *m_preloads) {
+    auto preloads = std::exchange(m_preloads, { });
+    for (auto& resource : preloads) {
         if (mode == ClearPreloadsMode::ClearSpeculativePreloads && resource->isLinkPreload()) {
-            if (!remainingLinkPreloads)
-                remainingLinkPreloads = makeUnique<ListHashSet<RefPtr<CachedResource>>>();
-            remainingLinkPreloads->add(resource);
+            m_preloads.add(resource);
             continue;
         }
         resource->setIsPreloaded(false);
         if (resource->preloadResult() == CachedResource::PreloadResult::PreloadNotReferenced)
-            MemoryCache::singleton().remove(*resource);
+            MemoryCache::singleton().remove(resource);
     }
-    m_preloads = WTF::move(remainingLinkPreloads);
 }
 
 Vector<CachedResourceHandle<CachedResource>> CachedResourceLoader::visibleResourcesToPrioritize()
@@ -1979,7 +2201,7 @@ Vector<CachedResourceHandle<CachedResource>> CachedResourceLoader::visibleResour
 
     Vector<CachedResourceHandle<CachedResource>> toPrioritize;
 
-    for (auto& resource : m_documentResources.values()) {
+    for (auto& resource : borrow(m_documentResources).values()) {
         RefPtr cachedImage = dynamicDowncast<CachedImage>(*resource);
         if (!cachedImage)
             continue;

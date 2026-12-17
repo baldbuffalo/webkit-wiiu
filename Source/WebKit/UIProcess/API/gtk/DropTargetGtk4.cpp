@@ -28,6 +28,7 @@
 
 #if ENABLE(DRAG_SUPPORT) && USE(GTK4)
 
+#include "DragSource.h"
 #include "GtkUtilities.h"
 #include "SandboxExtension.h"
 #include "WebKitWebViewBasePrivate.h"
@@ -193,13 +194,13 @@ void DropTarget::accept(GdkDrop* drop, std::optional<WebCore::IntPoint> position
                 auto markup = span(data);
                 if (!markup.empty()) {
                     // A byte order mark selects UTF-16 or UTF-8, otherwise the data is UTF-8. Decode as plain text to skip charset sniffing.
-                    m_selectionData->setMarkup(TextResourceDecoder::create("text/plain"_s, PAL::UTF8Encoding())->decodeAndFlush(markup));
+                    m_selectionData->setMarkup(TextResourceDecoder::create(TextResourceDecoder::ContentType::PlainText, PAL::UTF8Encoding())->decodeAndFlush(markup));
                 }
             } else if (mimeType == "_NETSCAPE_URL"_s) {
                 auto urlData = span(data);
                 if (urlData.size()) {
                     Vector<String> tokens = String::fromUTF8(urlData).split('\n');
-                    URL url({ }, tokens[0]);
+                    URL url({ }, tokens[0].impl());
                     if (url.isValid())
                         m_selectionData->setURL(url, tokens.size() > 1 ? tokens[1] : String());
                 }
@@ -215,10 +216,10 @@ void DropTarget::accept(GdkDrop* drop, std::optional<WebCore::IntPoint> position
                             continue;
 
                         // If we have file transfers from the portal, ignore file:// URIs.
-                        URL url { line };
+                        URL url { line.impl() };
                         if (transferredFilesFromPortal && url.isValid()) {
                             GUniqueOutPtr<GError> error;
-                            GUniquePtr<gchar> filename(g_filename_from_uri(line.utf8().legacyCStringPointer(), 0, &error.outPtr()));
+                            GUniquePtr<gchar> filename(g_filename_from_uri(makeUTF8CString(line).legacyCStringPointer(), 0, &error.outPtr()));
                             if (!error && filename)
                                 continue;
                         }
@@ -314,6 +315,9 @@ void DropTarget::didLoadData()
         m_selectionData->setURIList(m_uriListBuilder.toString());
         m_uriListBuilder.clear();
     }
+
+    if (DragSource::isWebViewDrag(gdk_drop_get_drag(m_drop.get())))
+        m_selectionData->clearFilenames();
 
     m_cancellable = nullptr;
 

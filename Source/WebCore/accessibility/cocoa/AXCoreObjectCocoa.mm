@@ -35,27 +35,8 @@
 #import "WebAccessibilityObjectWrapperBase.h"
 #import "Widget.h"
 
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
-
-#if PLATFORM(IOS_FAMILY)
-#import <wtf/SoftLinking.h>
-
-SOFT_LINK_PRIVATE_FRAMEWORK(AXRuntime);
-
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontName, NSString *);
-#define AccessibilityTokenFontName getUIAccessibilityTokenFontNameSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontFamily, NSString *);
-#define AccessibilityTokenFontFamily getUIAccessibilityTokenFontFamilySingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontSize, NSString *);
-#define AccessibilityTokenFontSize getUIAccessibilityTokenFontSizeSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenBold, NSString *);
-#define AccessibilityTokenBold getUIAccessibilityTokenBoldSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenItalic, NSString *);
-#define AccessibilityTokenItalic getUIAccessibilityTokenItalicSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenAttachment, NSString *);
-#define AccessibilityTokenAttachment getUIAccessibilityTokenAttachmentSingleton()
-
-#endif // PLATFORM(IOS_FAMILY)
 
 #if PLATFORM(MAC)
 #import "WebAccessibilityObjectWrapperMac.h"
@@ -145,16 +126,16 @@ void attributedStringSetFont(NSMutableAttributedString *attributedString, CTFont
 #if PLATFORM(IOS_FAMILY)
     auto fullName = adoptCF(CTFontCopyFullName(font));
     if (fullName)
-        [fontAttributes setValue:bridge_cast(fullName.get()) forKey:AccessibilityTokenFontName];
+        [fontAttributes setValue:bridge_cast(fullName.get()) forKey:PAL::UIAccessibilityTokenFontName];
     if (familyName)
-        [fontAttributes setValue:bridge_cast(familyName.get()) forKey:AccessibilityTokenFontFamily];
+        [fontAttributes setValue:bridge_cast(familyName.get()) forKey:PAL::UIAccessibilityTokenFontFamily];
     if ([size boolValue])
-        [fontAttributes setValue:size forKey:AccessibilityTokenFontSize];
+        [fontAttributes setValue:size forKey:PAL::UIAccessibilityTokenFontSize];
     auto traits = CTFontGetSymbolicTraits(font);
     if (traits & kCTFontTraitBold)
-        [fontAttributes setValue:@YES forKey:AccessibilityTokenBold];
+        [fontAttributes setValue:@YES forKey:PAL::UIAccessibilityTokenBold];
     if (traits & kCTFontTraitItalic)
-        [fontAttributes setValue:@YES forKey:AccessibilityTokenItalic];
+        [fontAttributes setValue:@YES forKey:PAL::UIAccessibilityTokenItalic];
 
     [attributedString addAttributes:fontAttributes.get() range:range];
 #endif // PLATFORM(IOS_FAMILY)
@@ -266,7 +247,7 @@ RetainPtr<NSMutableAttributedString> AXCoreObject::createAttributedString(String
 #if PLATFORM(MAC)
             [string.get() addAttribute:NSAccessibilityAttachmentTextAttribute value:(__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() range:range];
 #else
-            [string.get() addAttribute:AccessibilityTokenAttachment value:wrapper range:range];
+            [string.get() addAttribute:PAL::UIAccessibilityTokenAttachment value:wrapper range:range];
 #endif // PLATFORM(MAC)
         }
         return string;
@@ -371,9 +352,6 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     RetainPtr axRole = rolePlatformString().createNSString();
 
     if ([axRole isEqualToString:NSAccessibilityGroupRole]) {
-        if (isOutput())
-            return AXOutputText();
-
         String ariaLandmarkRoleDescription = this->ariaLandmarkRoleDescription();
         if (!ariaLandmarkRoleDescription.isEmpty())
             return ariaLandmarkRoleDescription;
@@ -521,6 +499,10 @@ bool AXCoreObject::isEmptyGroup()
     if (isRemoteFrame()) [[unlikely]]
         return false;
 
+    // The controls of an audio or video element may not be built yet, which must not make it an empty group.
+    if (role() == AccessibilityRole::Video || role() == AccessibilityRole::Audio)
+        return false;
+
     return [rolePlatformString().createNSString() isEqual:NSAccessibilityGroupRole]
         && !hasUnignoredChild()
         && ![protect(renderWidgetChildren(*this)) count];
@@ -541,51 +523,41 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameSortedDescenda
     return results;
 }
 
-// Walk from the AX tree root to `marker`, counting characters. Works on
-// either the main thread (via SimpleRange) or the secondary AX thread (via
-// the isolated tree's character walk).
-static unsigned offsetFromRootForMarker(const AXTextMarker& marker)
-{
-    if (!marker.isValid())
-        return 0;
-
-    if (!isMainThread())
-        return marker.offsetFromRoot();
-    return makeNSRange(AXTextMarkerRange { marker, marker }.simpleRange()).location;
-}
-
 std::optional<unsigned> AXCoreObject::relativeIndexForTextMarker(const AXTextMarker& target)
 {
-    if (!target.isValid())
-        return std::nullopt;
-
-    auto range = textMarkerRange();
-    if (!range)
+    auto textTarget = target.toTextRunMarker();
+    if (!textTarget.isValid())
         return std::nullopt;
 
     // Fast path: when `target` is anchored to this object and this object
     // carries text runs, the marker's own offset is already relative to this.
     // O(1) — no walk.
-    if (target.objectID() == objectID() && target.treeID() == treeID() && hasTextRuns())
-        return target.offset();
+    if (textTarget.objectID() == objectID() && textTarget.treeID() == treeID() && hasTextRuns())
+        return textTarget.offset();
 
-    // Fallback: subtract this object's range start offset from target's offset.
-    // Both are computed relative to the AX tree root, so the result is the
-    // object's relative offset. Each offsetFromRoot is O(document length).
-    // Defer the range.end() walk until we know target is at or after
-    // range.start(), and skip it altogether if target precedes this.
-    unsigned startFromRoot = offsetFromRootForMarker(range.start());
-    unsigned targetFromRoot = offsetFromRootForMarker(target);
-    if (targetFromRoot < startFromRoot)
+    auto start = textMarkerRange().start();
+    if (!start.isValid())
         return std::nullopt;
 
-    // FIXME: walking from range.start() to range.end() instead of from root
-    // would make the upper-bound check O(receiver length) rather than
-    // O(document length). Change once we have a cross-thread primitive for it.
-    unsigned endFromRoot = offsetFromRootForMarker(range.end());
-    if (targetFromRoot > endFromRoot)
+    if (!(start <= textTarget))
         return std::nullopt;
-    return targetFromRoot - startFromRoot;
+
+    if (!isMainThread()) {
+        // With two text marker we could use AXTextMarkerRange::length, however
+        // unlike AXIndexForTextMarker, it doesn't consider the value from text
+        // controls in its result. Therefore, we use offsetFromTextMarker instead,
+        // which is what AXIndexForTextMarker uses (on the AX thread) internally.
+        return textTarget.offsetFromTextMarker(start);
+    }
+
+    std::optional<BoundaryPoint> startPoint = start.boundaryPoint();
+    std::optional<BoundaryPoint> targetPoint = target.boundaryPoint();
+    if (!startPoint || !targetPoint)
+        return std::nullopt;
+
+    // AXIndexForTextMarker directly uses characterCount to compute the offset
+    // therefore, using it here to match the returned count.
+    return characterCount({ *startPoint, *targetPoint });
 }
 
 namespace Accessibility {

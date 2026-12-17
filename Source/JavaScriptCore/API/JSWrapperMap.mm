@@ -41,6 +41,7 @@
 #import "WeakGCMapInlines.h"
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/Vector.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(COCOA)
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -115,7 +116,7 @@ static bool constructorHasInstance(JSContextRef ctx, JSObjectRef constructorRef,
 
     JSC::JSObject* constructor = toJS(constructorRef);
     JSC::JSValue instance = toJS(globalObject, possibleInstance);
-    return JSC::JSObject::defaultHasInstance(globalObject, instance, constructor->get(globalObject, vm.propertyNames->prototype));
+    return JSC::JSObject::defaultHasInstance(globalObject, instance, constructor->get(globalObject, JSC::Identifiers::prototypeAtom()));
 }
 
 static JSC::JSObject* makeWrapper(JSContextRef ctx, JSClassRef jsClass, id wrappedObject)
@@ -396,6 +397,7 @@ static void copyPrototypeProperties(JSContext *context, Class objcClass, Protoco
 - (JSC::JSObject *)wrapperForObject:(id)object inContext:(JSContext *)context;
 - (JSC::JSObject *)constructorInContext:(JSContext *)context;
 - (JSC::JSObject *)prototypeInContext:(JSContext *)context;
+- (void)invalidate;
 
 @end
 
@@ -424,13 +426,22 @@ static void copyPrototypeProperties(JSContext *context, Class objcClass, Protoco
     [super dealloc];
 }
 
+// JSObjCClassInfo is refcounted, which can keep it alive past the VM's lastChanceToFinalize,
+// so we need to drop VM-derived pointers eagerly.
+- (void)invalidate
+{
+    m_prototype.clear();
+    m_constructor.clear();
+    m_structure.clear();
+}
+
 static JSC::JSObject* allocateConstructorForCustomClass(JSContext *context, const char* className, Class cls)
 {
     if (!supportsInitMethodConstructors())
         return constructorWithCustomBrand(context, [NSString stringWithFormat:@"%sConstructor", className], cls);
 
     // For each protocol that the class implements, gather all of the init family methods into a hash table.
-    __block UncheckedKeyHashMap<String, CFTypeRef> initTable;
+    __block HashMap<String, CFTypeRef> initTable;
     RetainPtr exportProtocol = getJSExportProtocol();
     for (RetainPtr currentClass = cls; currentClass; currentClass = class_getSuperclass(currentClass.get())) {
         forEachProtocolImplementingProtocol(currentClass.get(), exportProtocol.get(), ^(Protocol *protocol, bool&) {
@@ -609,6 +620,16 @@ typedef std::pair<JSC::JSObject*, JSC::JSObject*> ConstructorPrototypePair;
     return self;
 }
 
+// JSWrapperMap is refcounted, which can keep it alive past the VM's lastChanceToFinalize,
+// so we need to drop VM-derived pointers eagerly.
+- (void)invalidate
+{
+    for (id classInfo in [m_classMap.get() objectEnumerator])
+        [checked_objc_cast<JSObjCClassInfo>(classInfo) invalidate];
+    m_classMap = nullptr;
+    m_cachedJSWrappers = nullptr;
+}
+
 - (JSObjCClassInfo*)classInfoForClass:(Class)cls
 {
     if (!cls)
@@ -669,6 +690,11 @@ typedef std::pair<JSC::JSObject*, JSC::JSObject*> ConstructorPrototypePair;
 
 @end
 
+void invalidateWrapperMap(JSWrapperMap *wrapperMap)
+{
+    [wrapperMap invalidate];
+}
+
 id tryUnwrapObjcObject(JSGlobalContextRef context, JSValueRef value)
 {
     if (!JSValueIsObject(context, value))
@@ -696,18 +722,15 @@ bool supportsInitMethodConstructors()
     // There are no old clients on Apple TV, so there's no need for backwards compatibility.
     return true;
 #else
-    static bool supportsInitMethodConstructors;
-    static std::once_flag once;
-    std::call_once(once, [] {
+    static bool supportsInitMethodConstructors = [] {
         // First check to see the version of JavaScriptCore we directly linked against.
         int32_t versionOfLinkTimeJavaScriptCore = NSVersionOfLinkTimeLibrary("JavaScriptCore");
 
         // Only do the link time version comparison if we linked directly with JavaScriptCore
         if (versionOfLinkTimeJavaScriptCore != -1)
-            supportsInitMethodConstructors = versionOfLinkTimeJavaScriptCore >= firstJavaScriptCoreVersionWithInitConstructorSupport;
-        else
-            supportsInitMethodConstructors = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::SupportsInitConstructors);
-    });
+            return versionOfLinkTimeJavaScriptCore >= firstJavaScriptCoreVersionWithInitConstructorSupport;
+        return linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::SupportsInitConstructors);
+    }();
     return supportsInitMethodConstructors;
 #endif
 }

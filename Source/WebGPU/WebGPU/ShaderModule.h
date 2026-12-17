@@ -25,14 +25,20 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "ASTInterpolateAttribute.h"
 #import "CallGraph.h"
+#import "Device.h"
 #import "WGSL.h"
 #import <WebGPU/WebGPUCpp.h>
 #import <variant>
 #import <wtf/CompletionHandler.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/Ref.h>
+#import <wtf/RefPtr.h>
 #import <wtf/TZoneMalloc.h>
 #import <wtf/text/StringHash.h>
 #import <wtf/text/WTFString.h>
@@ -54,11 +60,23 @@ class PipelineLayout;
 class ShaderModule final : public WebGPU::ShaderModule {
     WTF_MAKE_TZONE_ALLOCATED(ShaderModule);
 
-    using CheckResult = Variant<WGSL::SuccessfulCheck, WGSL::FailedCheck, std::monostate>;
+    // The AST of a valid module lives in m_ast, which can be released and rebuilt from m_source.
+    struct ValidCheck {
+        Vector<WGSL::Warning> warnings;
+    };
+    using CheckResult = Variant<ValidCheck, WGSL::FailedCheck, std::monostate>;
 public:
-    static Ref<ShaderModule> create(Variant<WGSL::SuccessfulCheck, WGSL::FailedCheck>&& checkResult, HashMap<String, Ref<PipelineLayout>>&& pipelineLayoutHints, HashMap<String, WGSL::Reflection::EntryPointInformation>&& entryPointInformation, id<MTLLibrary> library, Device& device)
+    struct PendingCheck;
+    struct PendingValidationState;
+    static Ref<ShaderModule> create(WGSL::SuccessfulCheck&& successfulCheck, String&& source, WGSL::Configuration&& configuration, HashMap<String, Ref<PipelineLayout>>&& pipelineLayoutHints, HashMap<String, WGSL::Reflection::EntryPointInformation>&& entryPointInformation, id<MTLLibrary> library, Device& device)
     {
-        return adoptRef(*new ShaderModule(WTF::move(checkResult), WTF::move(pipelineLayoutHints), WTF::move(entryPointInformation), library, device));
+        Ref shaderModule = adoptRef(*new ShaderModule(WTF::move(successfulCheck), WTF::move(source), WTF::move(configuration), WTF::move(pipelineLayoutHints), WTF::move(entryPointInformation), library, device));
+        shaderModule->retainASTRecently();
+        return shaderModule;
+    }
+    static Ref<ShaderModule> createPending(String&& source, WGSL::Configuration&& configuration, Ref<PendingCheck>&& pendingCheck, std::unique_ptr<PendingValidationState>&& pendingValidationState, Device& device)
+    {
+        return adoptRef(*new ShaderModule(WTF::move(source), WTF::move(configuration), WTF::move(pendingCheck), WTF::move(pendingValidationState), device));
     }
     static Ref<ShaderModule> createInvalid(Device& device, CheckResult&& checkResult = std::monostate { })
     {
@@ -70,31 +88,57 @@ public:
     void compilationInfo(CompletionHandler<void(WebGPU::CompilationInfo&&)>&&) final;
     void setLabel(String&&) final;
 
-    bool isValid() const final { return std::holds_alternative<WGSL::SuccessfulCheck>(m_checkResult); }
+    bool isValid() const final;
+    void ensureCompiled() const;
+    NODELETE bool hasCompletedPendingCheck() const;
 
     static WGSL::PipelineLayout convertPipelineLayout(const PipelineLayout&);
     static id<MTLLibrary> createLibrary(id<MTLDevice>, const String& msl, String&& label, NSError **, WGSL::DeviceState&&);
     static id<MTLLibrary> createLibrary(id<MTLDevice>, NSString *msl, NSString *label, NSError **, const WGSL::DeviceState&);
     static void createLibraryAsync(id<MTLDevice>, NSString *msl, NSString *label, const WGSL::DeviceState&, CompletionHandler<void(id<MTLLibrary>, NSError *)>&&);
 
-    WGSL::ShaderModule* ast() const;
+    class ASTHandle {
+        WTF_MAKE_NONCOPYABLE(ASTHandle);
+    public:
+        ASTHandle() = default;
+        ASTHandle(ASTHandle&&);
+        ASTHandle& operator=(ASTHandle&&);
+        ~ASTHandle();
+
+        WGSL::ShaderModule* get() const { return m_ast; }
+        WGSL::ShaderModule& operator*() const { ASSERT(m_ast); return *m_ast; }
+        WGSL::ShaderModule* operator->() const { ASSERT(m_ast); return m_ast; }
+        explicit operator bool() const { return !!m_ast; }
+
+    private:
+        friend class ShaderModule;
+        enum AdoptIncrementedCountTag { AdoptIncrementedCount };
+        ASTHandle(const ShaderModule&, WGSL::ShaderModule&, AdoptIncrementedCountTag);
+
+        RefPtr<const ShaderModule> m_shaderModule;
+        WGSL::ShaderModule* m_ast { nullptr };
+    };
+
+    ASTHandle ast() const;
+    void evictAST() const;
+    static void purgeAllCachedASTs();
 
     const PipelineLayout* pipelineLayoutHint(const String&) const;
     const WGSL::Reflection::EntryPointInformation* entryPointInformation(const String&) const;
     id<MTLLibrary> library() const { return m_library; }
 
-    Device& device() const { return m_device; }
-    const String& LEGACY_NODELETE defaultVertexEntryPoint() const;
-    const String& LEGACY_NODELETE defaultFragmentEntryPoint() const;
-    const String& LEGACY_NODELETE defaultComputeEntryPoint() const;
+    NODELETE Device& device() const final { return m_device; }
+    NODELETE const String& defaultVertexEntryPoint() const;
+    NODELETE const String& defaultFragmentEntryPoint() const;
+    NODELETE const String& defaultComputeEntryPoint() const;
 
-    using VertexStageIn = HashMap<uint32_t, WebGPU::VertexFormat, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
-    using FragmentOutputs = HashMap<uint32_t, MTLDataType, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using VertexStageIn = HashMap<uint32_t, WebGPU::VertexFormat>;
+    using FragmentOutputs = HashMap<uint32_t, MTLDataType>;
     struct VertexOutputFragmentInput {
         MTLDataType dataType { MTLDataTypeNone };
         std::optional<WGSL::AST::Interpolation> interpolation { std::nullopt };
     };
-    using VertexOutputs = HashMap<uint32_t, VertexOutputFragmentInput, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using VertexOutputs = HashMap<uint32_t, VertexOutputFragmentInput>;
     using FragmentInputs = VertexOutputs;
     const FragmentOutputs* fragmentReturnTypeForEntryPoint(const String&) const;
     const FragmentInputs* fragmentInputsForEntryPoint(const String&) const;
@@ -105,18 +149,36 @@ public:
     bool usesSampleMaskInInput(const String&) const;
     bool usesSampleMaskInOutput(const String&) const;
     bool usesFragDepth(const String&) const;
+    bool usesDualSourceBlending(const String&) const;
     bool usesPrimitiveIndexInInput(const String&) const;
     bool usesSubgroupInvocationIdInInput(const String&) const;
     bool usesSubgroupSizeInInput(const String&) const;
     uint32_t clipDistancesCount(const String&) const;
 
 private:
-    ShaderModule(Variant<WGSL::SuccessfulCheck, WGSL::FailedCheck>&&, HashMap<String, Ref<PipelineLayout>>&&, HashMap<String, WGSL::Reflection::EntryPointInformation>&&, id<MTLLibrary>, Device&);
+    ShaderModule(WGSL::SuccessfulCheck&&, String&& source, WGSL::Configuration&&, HashMap<String, Ref<PipelineLayout>>&&, HashMap<String, WGSL::Reflection::EntryPointInformation>&&, id<MTLLibrary>, Device&);
+    ShaderModule(String&& source, WGSL::Configuration&&, Ref<PendingCheck>&&, std::unique_ptr<PendingValidationState>&&, Device&);
     ShaderModule(Device&, CheckResult&&);
 
-    CheckResult convertCheckResult(Variant<WGSL::SuccessfulCheck, WGSL::FailedCheck>&&);
+    friend struct ASTCacheState;
+    void populateEntryPointMetadata();
+    void finalizePendingCheck();
+    void retainASTRecently() const;
 
-    const CheckResult m_checkResult;
+    CheckResult m_checkResult { std::monostate { } };
+    // AST is many times the size of its source, so retained ASTs are bounded by a byte budget.
+    const String m_source;
+    const std::optional<WGSL::Configuration> m_configuration;
+    RefPtr<PendingCheck> m_pendingCheck;
+    std::unique_ptr<PendingValidationState> m_pendingValidationState;
+    Vector<CompletionHandler<void(WebGPU::CompilationInfo&&)>> m_pendingCompilationInfoCallbacks;
+    mutable std::unique_ptr<WGSL::ShaderModule> m_ast;
+    mutable size_t m_astFootprint { 0 };
+    SUPPRESS_UNCOUNTED_MEMBER mutable const ShaderModule* m_prevCachedAST { nullptr };
+    SUPPRESS_UNCOUNTED_MEMBER mutable const ShaderModule* m_nextCachedAST { nullptr };
+    mutable unsigned m_astHandleCount { 0 };
+    mutable bool m_astEvicted { false };
+    mutable bool m_inASTCache { false };
     const HashMap<String, Ref<PipelineLayout>> m_pipelineLayoutHints;
     const HashMap<String, WGSL::Reflection::EntryPointInformation> m_entryPointInformation;
     const id<MTLLibrary> m_library { nil }; // This is only non-null if we could compile the module early.
@@ -124,7 +186,7 @@ private:
     FragmentInputs parseFragmentInputs(const WGSL::AST::Function&, const String& entryPointName);
     void populateOutputState(const String&, WGSL::Builtin);
 
-    ShaderModule::FragmentOutputs parseFragmentReturnType(const WGSL::Type&, const WGSL::CallGraph::EntryPoint&);
+    ShaderModule::FragmentOutputs parseFragmentReturnType(const WGSL::Type&, const WGSL::CallGraph::EntryPoint&, const String& entryPointName);
 
     const Ref<Device> m_device;
     HashMap<String, FragmentOutputs> m_fragmentReturnTypeForEntryPoint;
@@ -142,6 +204,7 @@ private:
         bool usesSampleMaskInInput { false };
         bool usesSampleMaskInOutput { false };
         bool usesFragDepth { false };
+        bool usesDualSourceBlending { false };
         bool usesPrimitiveIndexInInput { false };
         bool usesSubgroupInvocationIdInInput { false };
         bool usesSubgroupSizeInInput { false };

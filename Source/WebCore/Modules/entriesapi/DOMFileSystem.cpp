@@ -33,6 +33,7 @@
 #include "FileSystemFileEntry.h"
 #include "ScriptExecutionContext.h"
 #include "ScriptWrappableInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/FileSystem.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -54,19 +55,19 @@ struct ListedChild {
 
 static std::optional<FileSystem::FileType> fileTypeIgnoringHiddenFiles(const String& fullPath)
 {
-    if (FileSystem::isHiddenFile(fullPath))
+    if (FileSystem::isHiddenFile(fullPath.impl()))
         return std::nullopt;
-    return FileSystem::fileType(fullPath);
+    return FileSystem::fileType(fullPath.impl());
 }
 
 static ExceptionOr<Vector<ListedChild>> listDirectoryWithMetadata(const String& fullPath)
 {
     ASSERT(!isMainThread());
-    if (FileSystem::fileType(fullPath) != FileSystem::FileType::Directory)
+    if (FileSystem::fileType(fullPath.impl()) != FileSystem::FileType::Directory)
         return Exception { ExceptionCode::NotFoundError, "Path no longer exists or is no longer a directory"_s };
 
     Vector<ListedChild> result;
-    FileSystem::traverseDirectory(fullPath, [&](const String& childName, FileSystem::FileType type) {
+    FileSystem::traverseDirectory(fullPath.impl(), [&](const String& childName, FileSystem::FileType type) {
         auto childPath = FileSystem::pathByAppendingComponent(fullPath, childName);
         if (!FileSystem::isHiddenFile(childPath))
             result.append(ListedChild { childName, type });
@@ -76,7 +77,7 @@ static ExceptionOr<Vector<ListedChild>> listDirectoryWithMetadata(const String& 
 
 static ExceptionOr<Vector<Ref<FileSystemEntry>>> toFileSystemEntries(ScriptExecutionContext& context, DOMFileSystem& fileSystem, ExceptionOr<Vector<ListedChild>>&& listedChildren, const String& parentVirtualPath)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (listedChildren.hasException())
         return listedChildren.releaseException();
 
@@ -95,7 +96,7 @@ static ExceptionOr<Vector<Ref<FileSystemEntry>>> toFileSystemEntries(ScriptExecu
 }
 
 // https://wicg.github.io/entries-api/#name
-static bool LEGACY_NODELETE isValidPathNameCharacter(char16_t c)
+NODELETE static bool isValidPathNameCharacter(char16_t c)
 {
     return c != '\0' && c != '/' && c != '\\';
 }
@@ -150,7 +151,7 @@ static bool isValidVirtualPath(StringView virtualPath)
 DOMFileSystem::DOMFileSystem(Ref<File>&& file)
     : m_name(createVersion4UUIDString())
     , m_file(WTF::move(file))
-    , m_rootPath(FileSystem::parentPath(m_file->path()))
+    , m_rootPath(FileSystem::parentPath(m_file->path().impl()))
     , m_workQueue(WorkQueue::create("DOMFileSystem work queue"_s))
 {
     ASSERT(!m_rootPath.endsWith('/'));
@@ -211,7 +212,7 @@ static String resolveRelativeVirtualPath(StringView baseVirtualPath, StringView 
         return "/"_s;
 
     StringBuilder builder;
-    for (auto& segment : virtualPathSegments)
+    for (auto& segment : borrow(virtualPathSegments))
         builder.append('/', segment);
     return builder.toString();
 }
@@ -233,7 +234,7 @@ String DOMFileSystem::evaluatePath(StringView virtualPath)
         resolvedComponents.append(component);
     }
 
-    return FileSystem::pathByAppendingComponents(m_rootPath, resolvedComponents);
+    return FileSystem::pathByAppendingComponents(m_rootPath, borrow(resolvedComponents)->span());
 }
 
 void DOMFileSystem::listDirectory(ScriptExecutionContext& context, FileSystemDirectoryEntry& directory, DirectoryListingCallback&& completionHandler)

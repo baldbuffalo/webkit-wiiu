@@ -26,6 +26,11 @@
 #pragma once
 
 #include <WebCore/DisplayList.h>
+#include <WebCore/Element.h>
+#include <WebCore/FloatSize.h>
+#include <WebCore/ScriptWrappable.h>
+#include <wtf/TZoneMalloc.h>
+#include <wtf/WeakPtr.h>
 
 namespace WebCore {
 
@@ -36,22 +41,22 @@ struct CanvasElementSnapshot {
     FloatSize size;
 };
 
-class CanvasElementImage : public RefCounted<CanvasElementImage> {
+class CanvasElementImage final : public ScriptWrappable, public RefCounted<CanvasElementImage> {
+    WTF_MAKE_TZONE_ALLOCATED(CanvasElementImage);
 public:
-    static Ref<CanvasElementImage> LEGACY_NODELETE create(CanvasElementSnapshot&&);
+    NODELETE static Ref<CanvasElementImage> create(CanvasElementSnapshot&&, Element&);
 
-    double width() const { return size().width(); }
-    double height() const { return size().height(); }
-    void LEGACY_NODELETE close();
+    const std::optional<CanvasElementSnapshot>& snapshot() const LIFETIME_BOUND { return m_snapshot; }
+    FloatSize size() const { return m_snapshot ? m_snapshot->size : FloatSize(); }
+    RefPtr<Element> element() const;
 
-    const CanvasElementSnapshot& snapshot() const { return m_snapshot; }
-    const DisplayList::DisplayList& displayList() const { return m_snapshot.displayList; }
-    FloatSize size() const { return m_snapshot.size; }
+    void close();
 
 private:
-    CanvasElementImage(CanvasElementSnapshot&&);
+    CanvasElementImage(CanvasElementSnapshot&&, Element&);
 
-    CanvasElementSnapshot m_snapshot;
+    std::optional<CanvasElementSnapshot> m_snapshot;
+    WeakPtr<Element, WeakPtrImplWithEventTargetData> m_element;
 };
 
 using CanvasElementImageSource = Variant<Ref<Element>, Ref<CanvasElementImage>>;

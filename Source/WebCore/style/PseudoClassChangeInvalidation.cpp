@@ -30,8 +30,7 @@
 #include "ElementRareData.h"
 #include "StyleInvalidationFunctions.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Vector<PseudoClassInvalidationKey, 4> makePseudoClassInvalidationKeys(CSSSelector::PseudoClass pseudoClass, const Element& element)
 {
@@ -60,31 +59,37 @@ Vector<PseudoClassInvalidationKey, 4> makePseudoClassInvalidationKeys(CSSSelecto
     return keys;
 };
 
-void PseudoClassChangeInvalidation::computeInvalidation(CSSSelector::PseudoClass pseudoClass, Value value, InvalidationScope invalidationScope)
+void PseudoClassChangeInvalidation::computeInvalidation(CSSSelector::PseudoClass pseudoClass, Invalidator::MatchChange matchChange, InvalidationScope invalidationScope, std::span<const AtomString> customStates)
 {
     bool shouldInvalidateCurrent = false;
     bool mayAffectStyleInShadowTree = false;
 
-    traverseRuleFeatures(protect(m_element), [&] (const RuleFeatureSet& features, bool mayAffectShadowTree) {
+    traverseRuleFeatures(*m_element, [&] (const RuleFeatureSet& features, bool mayAffectShadowTree) {
         if (mayAffectShadowTree && features.pseudoClasses.contains(pseudoClass))
             mayAffectStyleInShadowTree = true;
-        if (m_element.shadowRoot() && features.pseudoClassesAffectingHost.contains(pseudoClass))
+        if (m_element->shadowRoot() && features.pseudoClassesAffectingHost.contains(pseudoClass))
             shouldInvalidateCurrent = true;
     });
 
     if (mayAffectStyleInShadowTree) {
         // FIXME: We should do fine-grained invalidation for shadow tree.
-        protect(m_element)->invalidateStyleForSubtree();
+        m_element->invalidateStyleForSubtree();
     }
 
     if (shouldInvalidateCurrent)
-        protect(m_element)->invalidateStyle();
+        m_element->invalidateStyle();
 
-    for (auto& key : makePseudoClassInvalidationKeys(pseudoClass, protect(m_element)))
-        collectRuleSets(key, value, invalidationScope);
+    if (pseudoClass == CSSSelector::PseudoClass::State) {
+        for (auto& customState : customStates)
+            collectRuleSets(makePseudoClassInvalidationKey(pseudoClass, InvalidationKeyType::Argument, customState), matchChange, invalidationScope);
+        return;
+    }
+
+    for (auto& key : makePseudoClassInvalidationKeys(pseudoClass, *m_element))
+        collectRuleSets(key, matchChange, invalidationScope);
 }
 
-void PseudoClassChangeInvalidation::collectRuleSets(const PseudoClassInvalidationKey& key, Value value, InvalidationScope invalidationScope)
+void PseudoClassChangeInvalidation::collectRuleSets(const PseudoClassInvalidationKey& key, Invalidator::MatchChange matchChange, InvalidationScope invalidationScope)
 {
     auto collect = [&](auto& ruleSets, std::optional<MatchElement::Relation> onlyRelation = { }) {
         auto* invalidationRuleSets = ruleSets.pseudoClassInvalidationRuleSets(key);
@@ -112,36 +117,24 @@ void PseudoClassChangeInvalidation::collectRuleSets(const PseudoClassInvalidatio
             if (!shouldInvalidate)
                 continue;
 
-            if (value == Value::Any) {
-                Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, invalidationRuleSet);
-                Invalidator::addToMatchElementRuleSets(m_afterChangeRuleSets, invalidationRuleSet);
-                continue;
-            }
-
-            bool invalidateBeforeChange = invalidationRuleSet.isNegation == IsNegation::Yes ? value == Value::True : value == Value::False;
-            if (invalidateBeforeChange)
-                Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, invalidationRuleSet);
-            else
-                Invalidator::addToMatchElementRuleSets(m_afterChangeRuleSets, invalidationRuleSet);
+            Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, m_afterChangeRuleSets, invalidationRuleSet, matchChange);
         }
     };
 
-    collect(protect(m_element)->styleResolver().ruleSets());
+    collect(m_element->styleResolver().ruleSets());
 
-    if (RefPtr shadowRoot = m_element.shadowRoot())
-        collect(shadowRoot->styleScope().resolver().ruleSets(), MatchElement::Relation::Host);
+    if (RefPtr shadowRoot = m_element->shadowRoot())
+        collect(protect(shadowRoot->styleScope())->resolver().ruleSets(), MatchElement::Relation::Host);
 }
 
 void PseudoClassChangeInvalidation::invalidateBeforeChange()
 {
-    Invalidator::invalidateWithMatchElementRuleSets(protect(m_element), m_beforeChangeRuleSets);
+    Invalidator::invalidateWithMatchElementRuleSets(*m_element, m_beforeChangeRuleSets);
 }
 
 void PseudoClassChangeInvalidation::invalidateAfterChange()
 {
-    Invalidator::invalidateWithMatchElementRuleSets(protect(m_element), m_afterChangeRuleSets);
+    Invalidator::invalidateWithMatchElementRuleSets(*m_element, m_afterChangeRuleSets);
 }
 
-
-}
 }

@@ -59,6 +59,18 @@ header: <WebKit/ModelTypes.h>
     int64_t hashValue;
 };
 
+#if ENABLE(SPATIAL_PORTAL)
+header: <WebKit/ModelTypes.h>
+[AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct WebModel::PortalContentSource {
+    std::optional<WebKit::ImageBufferSetIdentifier> bufferSet;
+#if ENABLE(VIDEO)
+    std::optional<WebCore::MediaPlayerIdentifier> mediaPlayerIdentifier;
+#endif
+    WebModel::TypedResourceId textureIdentifier;
+    bool isOpaque;
+};
+#endif
+
 header: <WebKit/ModelTypes.h>
 [AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct WebModel::TextureLevelInfo {
     long dataOffset;
@@ -78,6 +90,9 @@ header: <WebKit/ModelTypes.h>
 [AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct WebModel::UpdateMaterialDescriptor {
     WebModel::MaterialGraph materialGraph;
     WebModel::TypedResourceId identifier;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<WebModel::TypedResourceId> portalContentTextureIdentifier;
+#endif
 };
 
 header: <WebKit/ModelTypes.h>

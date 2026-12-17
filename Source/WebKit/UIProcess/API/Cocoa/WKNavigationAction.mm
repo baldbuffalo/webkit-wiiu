@@ -30,12 +30,12 @@
 #import "NavigationActionData.h"
 #import "WKFrameInfoInternal.h"
 #import "WKNavigationInternal.h"
+#import "WKObject.h"
 #import "WebEventFactory.h"
 #import "WebsiteDataStore.h"
 #import "_WKHitTestResultInternal.h"
 #import "_WKUserInitiatedActionInternal.h"
 #import <WebCore/FloatPoint.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/RetainPtr.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -44,7 +44,7 @@
 
 @implementation WKNavigationAction
 
-static WKNavigationType LEGACY_NODELETE toWKNavigationType(WebCore::NavigationType navigationType)
+NODELETE static WKNavigationType toWKNavigationType(WebCore::NavigationType navigationType)
 {
     switch (navigationType) {
     case WebCore::NavigationType::LinkClicked:
@@ -81,11 +81,10 @@ static WKSyntheticClickType toWKSyntheticClickType(WebKit::WebMouseEventSyntheti
 }
 #endif
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKNavigationAction);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKNavigationAction.class, self))
-        return;
-
     SUPPRESS_UNCOUNTED_ARG _navigationAction->~NavigationAction();
 
     [super dealloc];
@@ -122,7 +121,7 @@ static WKSyntheticClickType toWKSyntheticClickType(WebKit::WebMouseEventSyntheti
 {
     if (RetainPtr request = _navigationAction->request().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody))
         return request.autorelease();
-    return [NSURLRequest requestWithURL:bridge_cast(URL::createCFURL(_navigationAction->data().invalidURLString).get())];
+    return [NSURLRequest requestWithURL:bridge_cast(URL::createCFURL(_navigationAction->data().invalidURLString.impl()).get())];
 }
 
 - (BOOL)shouldPerformDownload
@@ -264,6 +263,8 @@ static WKSyntheticClickType toWKSyntheticClickType(WebKit::WebMouseEventSyntheti
 - (WKHitTestResult *)hitTestResult
 {
 #if PLATFORM(MAC) || HAVE(UIKIT_WITH_MOUSE_SUPPORT)
+    if (!_navigationAction->hitTestJSHandle())
+        return nil;
     return self._hitTestResult;
 #else
     return nil;

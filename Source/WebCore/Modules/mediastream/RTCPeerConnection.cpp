@@ -72,6 +72,7 @@
 #include <JavaScriptCore/StrongInlines.h>
 #include <JavaScriptCore/Uint8Array.h>
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -139,8 +140,9 @@ RTCPeerConnection::~RTCPeerConnection()
     stop();
 }
 
-ExceptionOr<Ref<RTCRtpSender>> RTCPeerConnection::addTrack(Ref<MediaStreamTrack>&& track, const FixedVector<std::reference_wrapper<MediaStream>>& streams)
+ExceptionOr<Ref<RTCRtpSender>> RTCPeerConnection::addTrack(Ref<MediaStreamTrack>&& trackMoveIn, const FixedVector<std::reference_wrapper<MediaStream>>& streams)
 {
+    const Ref track = WTF::move(trackMoveIn);
     INFO_LOG(LOGIDENTIFIER);
 
     if (isClosed())
@@ -198,7 +200,7 @@ static std::optional<Exception> validateSendEncodings(Vector<RTCRtpEncodingParam
 {
     size_t encodingIndex = 0;
     bool hasAnyScaleResolutionDownBy = !isAudio && std::ranges::any_of(encodings, [](auto& encoding) { return !!encoding.scaleResolutionDownBy; });
-    for (auto& encoding: encodings) {
+    for (auto& encoding : borrow(encodings)) {
         if (encoding.rid.length() > 16)
             return Exception { ExceptionCode::TypeError, "Rid is too long"_s };
         bool hasInvalidCharacter = encoding.rid.find([](auto character) {
@@ -210,6 +212,7 @@ static std::optional<Exception> validateSendEncodings(Vector<RTCRtpEncodingParam
         if (isAudio) {
             encoding.scaleResolutionDownBy = { };
             encoding.maxFramerate = { };
+            encoding.scalabilityMode = { };
             continue;
         }
         if (encoding.scaleResolutionDownBy && *encoding.scaleResolutionDownBy < 1)
@@ -279,8 +282,9 @@ ExceptionOr<Ref<RTCRtpTransceiver>> RTCPeerConnection::addReceiveOnlyTransceiver
     return protect(*m_backend)->addTransceiver(kind, init, PeerConnectionBackend::IgnoreNegotiationNeededFlag::Yes);
 }
 
-void RTCPeerConnection::createOffer(RTCOfferOptions&& options, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::createOffer(RTCOfferOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER);
     if (isClosed()) {
         promise->reject(ExceptionCode::InvalidStateError);
@@ -336,7 +340,8 @@ void RTCPeerConnection::createOffer(RTCOfferOptions&& options, Ref<DeferredPromi
         }
     }
 
-    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, options = WTF::move(options)](Ref<DeferredPromise>&& promise) mutable {
+    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, options = WTF::move(options)](Ref<DeferredPromise>&& promiseMoveIn) mutable {
+        Ref promise = WTF::move(promiseMoveIn);
         RefPtr protectedThis = weakThis;
         if (!protectedThis)
             return;
@@ -359,15 +364,17 @@ void RTCPeerConnection::createOffer(RTCOfferOptions&& options, Ref<DeferredPromi
     });
 }
 
-void RTCPeerConnection::createAnswer(RTCAnswerOptions&& options, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::createAnswer(RTCAnswerOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER);
     if (isClosed()) {
         promise->reject(ExceptionCode::InvalidStateError);
         return;
     }
 
-    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, options = WTF::move(options)](Ref<DeferredPromise>&& promise) mutable {
+    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, options = WTF::move(options)](Ref<DeferredPromise>&& promiseMoveIn) mutable {
+        Ref promise = WTF::move(promiseMoveIn);
         RefPtr protectedThis = weakThis;
         if (!protectedThis)
             return;
@@ -390,7 +397,7 @@ void RTCPeerConnection::createAnswer(RTCAnswerOptions&& options, Ref<DeferredPro
     });
 }
 
-static RTCSdpType LEGACY_NODELETE typeForSetLocalDescription(std::optional<RTCSdpType> descriptionType, RTCSignalingState signalingState)
+NODELETE static RTCSdpType typeForSetLocalDescription(std::optional<RTCSdpType> descriptionType, RTCSignalingState signalingState)
 {
     // https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription step 4.1.
     if (!descriptionType) {
@@ -428,8 +435,9 @@ static bool isSdpFingerprintValid(const String& oldSdp, const String& newSdp)
     return StringView(oldSdp).substring(oldFingerprintPosition, oldLength) == StringView(newSdp).substring(newFingerprintPosition, newLength);
 }
 
-void RTCPeerConnection::setLocalDescription(RTCLocalSessionDescriptionInit&& localDescription, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::setLocalDescription(RTCLocalSessionDescriptionInit&& localDescription, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (isClosed()) {
         promise->reject(ExceptionCode::InvalidStateError);
         return;
@@ -437,10 +445,11 @@ void RTCPeerConnection::setLocalDescription(RTCLocalSessionDescriptionInit&& loc
 
 #if !RELEASE_LOG_DISABLED
     logger().toObservers(LogWebRTC, WTFLogLevel::Always, { }, LOGIDENTIFIER, "Setting local description to:\n", localDescription.sdp);
-    RELEASE_LOG_FORWARDABLE(WebRTC, RtcPeerConnectionSetLocalDescription, logIdentifier(), localDescription.sdp.utf8());
+    RELEASE_LOG_FORWARDABLE(WebRTC, RtcPeerConnectionSetLocalDescription, logIdentifier(), makeUTF8CString(localDescription.sdp));
 #endif
 
-    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, localDescription = WTF::move(localDescription)](Ref<DeferredPromise>&& promise) mutable {
+    chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, localDescription = WTF::move(localDescription)](Ref<DeferredPromise>&& promiseMoveIn) mutable {
+        Ref promise = WTF::move(promiseMoveIn);
         RefPtr protectedThis = weakThis;
         if (!protectedThis)
             return;
@@ -481,8 +490,9 @@ void RTCPeerConnection::setLocalDescription(RTCLocalSessionDescriptionInit&& loc
     });
 }
 
-void RTCPeerConnection::setRemoteDescription(RTCSessionDescriptionInit&& remoteDescription, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::setRemoteDescription(RTCSessionDescriptionInit&& remoteDescription, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (isClosed()) {
         promise->reject(ExceptionCode::InvalidStateError);
         return;
@@ -490,7 +500,7 @@ void RTCPeerConnection::setRemoteDescription(RTCSessionDescriptionInit&& remoteD
 
 #if !RELEASE_LOG_DISABLED
     logger().toObservers(LogWebRTC, WTFLogLevel::Always, { }, LOGIDENTIFIER, "Setting remote description to:\n", remoteDescription.sdp);
-    RELEASE_LOG_FORWARDABLE(WebRTC, RtcPeerConnectionSetRemoteDescription, logIdentifier(), remoteDescription.sdp.utf8());
+    RELEASE_LOG_FORWARDABLE(WebRTC, RtcPeerConnectionSetRemoteDescription, logIdentifier(), makeUTF8CString(remoteDescription.sdp));
 #endif
 
     chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, remoteDescription = WTF::move(remoteDescription)](Ref<DeferredPromise>&& promise) mutable {
@@ -517,8 +527,9 @@ void RTCPeerConnection::setRemoteDescription(RTCSessionDescriptionInit&& remoteD
     });
 }
 
-void RTCPeerConnection::addIceCandidate(Candidate&& rtcCandidate, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::addIceCandidate(Candidate&& rtcCandidate, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     std::optional<Exception> exception;
     RefPtr candidate = WTF::switchOn(WTF::move(rtcCandidate),
         [&exception](RTCIceCandidateInit&& init) -> RefPtr<RTCIceCandidate> {
@@ -580,9 +591,8 @@ ExceptionOr<Vector<MediaEndpointConfiguration::IceServerInfo>> RTCPeerConnection
     if (existingConfiguration && newConfiguration.iceCandidatePoolSize != existingConfiguration->iceCandidatePoolSize && isLocalDescriptionSet)
         return Exception { ExceptionCode::InvalidModificationError, "IceTransportPolicy pool size does not match existing pool size"_s };
 
-    Vector<MediaEndpointConfiguration::IceServerInfo> servers;
-    servers.reserveInitialCapacity(newConfiguration.iceServers.size());
-    for (auto& server : newConfiguration.iceServers) {
+    Vector<MediaEndpointConfiguration::IceServerInfo> servers(ReserveCapacityTag { }, newConfiguration.iceServers.size());
+    for (auto& server : borrow(newConfiguration.iceServers)) {
         Vector<String> urls;
         WTF::switchOn(server.urls, [&urls] (String& url) {
             urls = { WTF::move(url) };
@@ -591,7 +601,7 @@ ExceptionOr<Vector<MediaEndpointConfiguration::IceServerInfo>> RTCPeerConnection
         });
 
         urls.removeAllMatching([&](auto& urlString) {
-            URL url { URL { }, urlString };
+            URL url { URL { }, urlString.impl() };
             if (url.path().endsWithIgnoringASCIICase(".local"_s) || !portAllowed(url) || isIPAddressDisallowed(url)) {
                 queueTaskToDispatchEvent(*this, TaskSource::MediaElement, RTCPeerConnectionIceErrorEvent::create(Event::CanBubble::No, Event::IsCancelable::No, { }, { }, WTF::move(urlString), 701, "URL is not allowed"_s));
                 return true;
@@ -603,11 +613,11 @@ ExceptionOr<Vector<MediaEndpointConfiguration::IceServerInfo>> RTCPeerConnection
             return Exception { ExceptionCode::SyntaxError, "Empty ICE servers list"_s };
 
         auto serverURLs = WTF::map(urls, [](auto& url) -> URL {
-            return { URL { }, url };
+            return { URL { }, url.impl() };
         });
         server.urls = WTF::move(urls);
 
-        for (auto& serverURL : serverURLs) {
+        for (auto& serverURL : borrow(serverURLs)) {
             if (serverURL.isNull())
                 return Exception { ExceptionCode::TypeError, "Bad ICE server URL"_s };
             if (!serverURL.hasOpaquePath())
@@ -623,7 +633,7 @@ ExceptionOr<Vector<MediaEndpointConfiguration::IceServerInfo>> RTCPeerConnection
                 // https://tools.ietf.org/html/rfc8489#section-14.3
                 if (server.credential.length() > 64 || server.username.length() > 64) {
                     constexpr size_t MaxTurnUsernameLength = 509;
-                    if (server.credential.utf8().length() > MaxTurnUsernameLength || server.username.utf8().length() > MaxTurnUsernameLength)
+                    if (utf8Length(server.credential) > MaxTurnUsernameLength || utf8Length(server.username) > MaxTurnUsernameLength)
                         return Exception { ExceptionCode::InvalidAccessError, "TURN/TURNS username and/or credential are too long"_s };
                 }
             } else if (!serverURL.protocolIs("stun"_s) && !serverURL.protocolIs("stuns"_s))
@@ -642,9 +652,8 @@ ExceptionOr<Vector<MediaEndpointConfiguration::CertificatePEM>> RTCPeerConnectio
     auto currentMilliSeconds = WallTime::now().secondsSinceEpoch().milliseconds();
     Ref origin = protect(document())->securityOrigin();
 
-    Vector<MediaEndpointConfiguration::CertificatePEM> certificates;
-    certificates.reserveInitialCapacity(configuration.certificates.size());
-    for (auto& certificate : configuration.certificates) {
+    Vector<MediaEndpointConfiguration::CertificatePEM> certificates(ReserveCapacityTag { }, configuration.certificates.size());
+    for (auto& certificate : borrow(configuration.certificates)) {
         if (!origin->isSameOriginAs(certificate->origin()))
             return Exception { ExceptionCode::InvalidAccessError, "Certificate does not have a valid origin"_s };
 
@@ -699,7 +708,7 @@ ExceptionOr<void> RTCPeerConnection::setConfiguration(RTCConfiguration&& configu
         if (configuration.certificates.size() != m_configuration.certificates.size())
             return Exception { ExceptionCode::InvalidModificationError, "Certificates parameters are different"_s };
 
-        for (auto& certificate : configuration.certificates) {
+        for (auto& certificate : borrow(configuration.certificates)) {
             bool isThere = m_configuration.certificates.findIf([&certificate](const auto& item) {
                 return item == certificate;
             }) != notFound;
@@ -718,8 +727,9 @@ ExceptionOr<void> RTCPeerConnection::setConfiguration(RTCConfiguration&& configu
     return { };
 }
 
-void RTCPeerConnection::getStats(MediaStreamTrack* selector, Ref<DeferredPromise>&& promise)
+void RTCPeerConnection::getStats(MediaStreamTrack* selector, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (selector) {
         auto invalidSelectorCall = [&] {
             promise->reject(Exception { ExceptionCode::InvalidAccessError, "Selector is invalid"_s });
@@ -770,10 +780,10 @@ ExceptionOr<Ref<RTCDataChannel>> RTCPeerConnection::createDataChannel(String&& l
     if (isClosed())
         return Exception { ExceptionCode::InvalidStateError };
 
-    if (label.utf8().length() > 65535)
+    if (utf8Length(label) > 65535)
         return Exception { ExceptionCode::TypeError, "label is too long"_s };
 
-    if (options.protocol.utf8().length() > 65535)
+    if (utf8Length(options.protocol) > 65535)
         return Exception { ExceptionCode::TypeError, "protocol is too long"_s };
 
     if (!options.negotiated)
@@ -893,8 +903,9 @@ bool RTCPeerConnection::virtualHasPendingActivity() const
     return hasEventListeners();
 }
 
-void RTCPeerConnection::addInternalTransceiver(Ref<RTCRtpTransceiver>&& transceiver)
+void RTCPeerConnection::addInternalTransceiver(Ref<RTCRtpTransceiver>&& transceiverMoveIn)
 {
+    Ref transceiver = WTF::move(transceiverMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER, "Adding internal transceiver with mid "_s, transceiver->mid());
     transceiver->setConnection(*this);
     m_transceiverSet.append(WTF::move(transceiver));
@@ -944,7 +955,7 @@ void RTCPeerConnection::updateIceConnectionState(RTCIceConnectionState)
     });
 }
 
-static bool LEGACY_NODELETE isIceTransportUsedByTransceiver(const RTCIceTransport& iceTransport, RTCRtpTransceiver& transceiver)
+NODELETE static bool isIceTransportUsedByTransceiver(const RTCIceTransport& iceTransport, RTCRtpTransceiver& transceiver)
 {
     auto* dtlsTransport = transceiver.sender().transport();
     return dtlsTransport && &dtlsTransport->iceTransport() == &iceTransport;
@@ -1201,8 +1212,9 @@ const Vector<Ref<RTCRtpTransceiver>>& RTCPeerConnection::getTransceivers() const
     return m_transceiverSet.list();
 }
 
-void RTCPeerConnection::chainOperation(Ref<DeferredPromise>&& promise, Function<void(Ref<DeferredPromise>&&)>&& operation)
+void RTCPeerConnection::chainOperation(Ref<DeferredPromise>&& promiseMoveIn, Function<void(Ref<DeferredPromise>&&)>&& operation)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (isClosed()) {
         promise->reject(ExceptionCode::InvalidStateError, "RTCPeerConnection is closed"_s);
         return;

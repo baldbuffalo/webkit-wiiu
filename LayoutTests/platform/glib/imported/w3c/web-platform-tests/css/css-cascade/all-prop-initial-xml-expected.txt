@@ -75,6 +75,7 @@ PASS border-left-width
 PASS border-right-color
 PASS border-right-style
 PASS border-right-width
+PASS border-shape
 PASS border-start-end-radius
 PASS border-start-start-radius
 PASS border-top-color
@@ -134,6 +135,7 @@ PASS cy
 PASS d
 PASS direction
 PASS display
+PASS display-visibility
 PASS dominant-baseline
 PASS dynamic-range-limit
 PASS empty-cells
@@ -283,6 +285,7 @@ PASS padding-inline-start
 PASS padding-left
 PASS padding-right
 PASS padding-top
+PASS page
 PASS paint-order
 PASS perspective
 PASS perspective-origin
@@ -408,6 +411,7 @@ PASS view-timeline-inset
 PASS view-timeline-name
 PASS view-transition-class
 PASS view-transition-name
+PASS view-transition-scope
 PASS visibility
 PASS white-space-collapse
 PASS white-space-trim

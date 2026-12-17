@@ -134,7 +134,7 @@ LayoutUnit MathOperator::stretchSize() const
 
 bool MathOperator::getGlyph(const Style::ComputedStyle& style, char32_t character, GlyphData& glyph) const
 {
-    glyph = protect(style.fontCascade())->glyphDataForCharacter(character, style.writingMode().isBidiRTL());
+    glyph = style.fontCascade().glyphDataForCharacter(character, style.writingMode().isBidiRTL());
     if (!glyph.font)
         return false;
 
@@ -145,10 +145,10 @@ bool MathOperator::getGlyph(const Style::ComputedStyle& style, char32_t characte
     if (m_operatorType == Type::NormalOperator)
         return true;
 
-    return glyph.font == &protect(style.fontCascade())->primaryFont();
+    return glyph.font == &style.fontCascade().primaryFont();
 }
 
-bool MathOperator::getBaseGlyph(const Style::ComputedStyle& style, GlyphData& glyph)
+bool MathOperator::getBaseGlyph(const Style::ComputedStyle& style, GlyphData& glyph) const
 {
     bool isPrimary = getGlyph(style, m_baseCharacter, glyph);
     if (isPrimary && style.writingMode().isBidiRTL()) {
@@ -176,13 +176,13 @@ void MathOperator::setSizeVariant(const GlyphData& sizeVariant)
 static GlyphData glyphDataForCodePointOrFallbackGlyph(const Style::ComputedStyle& style, char32_t codePoint, Glyph fallbackGlyph)
 {
     if (codePoint)
-        return protect(style.fontCascade())->glyphDataForCharacter(codePoint, false);
+        return style.fontCascade().glyphDataForCharacter(codePoint, false);
     
     GlyphData fallback;
     
     if (fallbackGlyph) {
         fallback.glyph = fallbackGlyph;
-        fallback.font = &protect(style.fontCascade())->primaryFont();
+        fallback.font = &style.fontCascade().primaryFont();
     }
     
     return fallback;
@@ -507,7 +507,7 @@ void MathOperator::stretchTo(const Style::ComputedStyle& style, LayoutUnit targe
     }
 }
 
-LayoutRect MathOperator::paintGlyph(const Style::ComputedStyle& style, PaintInfo& info, const GlyphData& data, const LayoutPoint& origin, GlyphPaintTrimming trim)
+LayoutRect MathOperator::paintGlyph(const Style::ComputedStyle& style, PaintInfo& info, const GlyphData& data, const LayoutPoint& origin, GlyphPaintTrimming trim) const
 {
     FloatRect glyphBounds = boundsForGlyph(data);
 
@@ -559,7 +559,7 @@ LayoutRect MathOperator::paintGlyph(const Style::ComputedStyle& style, PaintInfo
     return glyphPaintRect;
 }
 
-void MathOperator::fillWithVerticalExtensionGlyph(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& from, const LayoutPoint& to)
+void MathOperator::fillWithVerticalExtensionGlyph(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& from, const LayoutPoint& to) const
 {
     ASSERT(m_operatorType == Type::VerticalOperator);
     ASSERT(m_stretchType == StretchType::GlyphAssembly);
@@ -601,7 +601,7 @@ void MathOperator::fillWithVerticalExtensionGlyph(const Style::ComputedStyle& st
     }
 }
 
-void MathOperator::fillWithHorizontalExtensionGlyph(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& from, const LayoutPoint& to)
+void MathOperator::fillWithHorizontalExtensionGlyph(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& from, const LayoutPoint& to) const
 {
     ASSERT(m_operatorType == Type::HorizontalOperator);
     ASSERT(m_stretchType == StretchType::GlyphAssembly);
@@ -642,7 +642,7 @@ void MathOperator::fillWithHorizontalExtensionGlyph(const Style::ComputedStyle& 
     }
 }
 
-void MathOperator::paintVerticalGlyphAssembly(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& paintOffset)
+void MathOperator::paintVerticalGlyphAssembly(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& paintOffset) const
 {
     ASSERT(m_operatorType == Type::VerticalOperator);
     ASSERT(m_stretchType == StretchType::GlyphAssembly);
@@ -683,7 +683,7 @@ void MathOperator::paintVerticalGlyphAssembly(const Style::ComputedStyle& style,
         fillWithVerticalExtensionGlyph(style, info, topGlyphPaintRect.minXMaxYCorner(), bottomGlyphPaintRect.minXMinYCorner());
 }
 
-void MathOperator::paintHorizontalGlyphAssembly(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& paintOffset)
+void MathOperator::paintHorizontalGlyphAssembly(const Style::ComputedStyle& style, PaintInfo& info, const LayoutPoint& paintOffset) const
 {
     ASSERT(m_operatorType == Type::HorizontalOperator);
     ASSERT(m_stretchType == StretchType::GlyphAssembly);
@@ -721,7 +721,7 @@ void MathOperator::paintHorizontalGlyphAssembly(const Style::ComputedStyle& styl
         fillWithHorizontalExtensionGlyph(style, info, LayoutPoint(leftGlyphPaintRect.maxX(), baselineY), LayoutPoint(rightGlyphPaintRect.x(), baselineY));
 }
 
-void MathOperator::paint(const UsedStyle& usedStyle, PaintInfo& info, const LayoutPoint& paintOffset, float deviceScaleFactor)
+void MathOperator::paint(const UsedStyle& usedStyle, PaintInfo& info, const LayoutPoint& paintOffset, float deviceScaleFactor) const
 {
     if (info.context().paintingDisabled() || info.phase != PaintPhase::Foreground || usedStyle.visibility() != UsedVisibility::Visible)
         return;

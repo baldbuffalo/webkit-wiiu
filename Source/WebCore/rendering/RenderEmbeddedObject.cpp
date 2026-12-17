@@ -86,7 +86,7 @@ static constexpr auto replacementTextRoundedRectColor = SRGBA<uint8_t> { 125, 12
 static constexpr auto replacementTextColor = SRGBA<uint8_t> { 240, 240, 240 };
 static constexpr auto unavailablePluginBorderColor = Color::white.colorWithAlphaByte(216);
 
-RenderEmbeddedObject::RenderEmbeddedObject(HTMLFrameOwnerElement& element, Style::ComputedStyle&& style)
+RenderEmbeddedObject::RenderEmbeddedObject(HTMLFrameOwnerElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderWidget(Type::EmbeddedObject, element, WTF::move(style))
 {
     ASSERT(isRenderEmbeddedObject());
@@ -97,7 +97,7 @@ RenderEmbeddedObject::~RenderEmbeddedObject() = default;
 
 void RenderEmbeddedObject::willBeDestroyed()
 {
-    protect(view())->frameView().removeEmbeddedObjectToUpdate(*this);
+    protect(view().frameView())->removeEmbeddedObjectToUpdate(*this);
     RenderWidget::willBeDestroyed();
 }
 
@@ -114,15 +114,15 @@ bool RenderEmbeddedObject::requiresAcceleratedCompositing() const
 
 static RefPtr<SVGSVGElement> embeddedSVGElement(const RenderWidget& renderer)
 {
-    RefPtr frameView = dynamicDowncast<LocalFrameView>(renderer.widget());
+    auto* frameView = dynamicDowncast<LocalFrameView>(renderer.widget());
     if (!frameView)
         return nullptr;
-    CheckedPtr svgRoot = frameView->embeddedSVGRoot();
+    auto* svgRoot = frameView->embeddedSVGRoot();
     if (!svgRoot)
         return nullptr;
-    if (CheckedPtr modernRoot = dynamicDowncast<RenderSVGRoot>(svgRoot.get()))
+    if (auto* modernRoot = dynamicDowncast<RenderSVGRoot>(svgRoot))
         return &modernRoot->svgSVGElement();
-    if (CheckedPtr legacyRoot = dynamicDowncast<LegacyRenderSVGRoot>(svgRoot.get()))
+    if (auto* legacyRoot = dynamicDowncast<LegacyRenderSVGRoot>(svgRoot))
         return &legacyRoot->svgSVGElement();
     return nullptr;
 }
@@ -223,24 +223,6 @@ void RenderEmbeddedObject::setUnavailablePluginIndicatorIsPressed(bool pressed)
     repaint();
 }
 
-void RenderEmbeddedObject::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    // The relevant repainted object heuristic is not tuned for plugin documents.
-    bool countsTowardsRelevantObjects = !document().isPluginDocument() && paintInfo.phase == PaintPhase::Foreground;
-
-    if (isPluginUnavailable()) {
-        if (countsTowardsRelevantObjects)
-            protect(page())->addRelevantUnpaintedObject(*this, visualOverflowRect());
-        RenderReplaced::paint(paintInfo, paintOffset);
-        return;
-    }
-
-    if (countsTowardsRelevantObjects)
-        protect(page())->addRelevantRepaintedObject(*this, visualOverflowRect());
-
-    RenderWidget::paint(paintInfo, paintOffset);
-}
-
 static void drawReplacementArrow(GraphicsContext& context, const FloatRect& insideRect)
 {
     GraphicsContextStateSaver stateSaver(context);
@@ -264,7 +246,7 @@ static void drawReplacementArrow(GraphicsContext& context, const FloatRect& insi
     context.strokePath(path);
 }
 
-void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -308,7 +290,7 @@ void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint
     float labelX = roundf(replacementTextRect.location().x() + replacementTextRoundedRectLeftTextMargin);
     float labelY = roundf(replacementTextRect.location().y() + (replacementTextRect.size().height() - fontMetrics.intHeight()) / 2 + fontMetrics.intAscent() + replacementTextRoundedRectTopTextMargin);
     context.setFillColor(replacementTextColor);
-    context.drawBidiText(font, run, FloatPoint(labelX, labelY));
+    font.drawBidiText(context, run, FloatPoint(labelX, labelY));
 
     if (shouldUnavailablePluginMessageBeButton(protect(page()), m_pluginUnavailabilityReason)) {
         arrowRect.inflate(-replacementArrowCirclePadding);
@@ -386,40 +368,12 @@ void RenderEmbeddedObject::layout()
     updateLayerTransform();
 
     if (!widget())
-        protect(view())->frameView().addEmbeddedObjectToUpdate(*this);
+        protect(view().frameView())->addEmbeddedObjectToUpdate(*this);
 
     clearNeedsLayout();
 
     if (m_hasShadowContent)
         layoutShadowContent(oldSize);
-}
-
-bool RenderEmbeddedObject::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    if (!RenderWidget::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
-        return false;
-
-    if (!is<PluginViewBase>(widget()))
-        return true;
-
-    Ref view = downcast<PluginViewBase>(*widget());
-    IntPoint roundedPoint = locationInContainer.roundedPoint();
-
-    if (RefPtr horizontalScrollbar = view->horizontalScrollbar()) {
-        if (horizontalScrollbar->shouldParticipateInHitTesting() && horizontalScrollbar->frameRect().contains(roundedPoint)) {
-            result.setScrollbar(WTF::move(horizontalScrollbar));
-            return true;
-        }
-    }
-
-    if (RefPtr verticalScrollbar = view->verticalScrollbar()) {
-        if (verticalScrollbar->shouldParticipateInHitTesting() && verticalScrollbar->frameRect().contains(roundedPoint)) {
-            result.setScrollbar(WTF::move(verticalScrollbar));
-            return true;
-        }
-    }
-
-    return true;
 }
 
 bool RenderEmbeddedObject::scroll(ScrollDirection direction, ScrollGranularity granularity, unsigned, Element**, RenderBox*, const IntPoint&)
@@ -485,11 +439,11 @@ CursorDirective RenderEmbeddedObject::getCursor(const LayoutPoint& point, Cursor
 {
     if (isPluginUnavailable() && shouldUnavailablePluginMessageBeButton(protect(page()), m_pluginUnavailabilityReason) && isInUnavailablePluginIndicator(point)) {
         cursor = handCursor();
-        return CursorDirective::SetCursor;
+        return CursorDirective::Set;
     }
     if (widget() && protect(widget())->isPluginViewBase()) {
         // A plug-in is responsible for setting the cursor when the pointer is over it.
-        return CursorDirective::DoNotSetCursor;
+        return CursorDirective::DoNotSet;
     }
     return RenderWidget::getCursor(point, cursor);
 }

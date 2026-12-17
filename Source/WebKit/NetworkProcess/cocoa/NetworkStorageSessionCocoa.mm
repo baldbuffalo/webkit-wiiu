@@ -32,6 +32,7 @@
 #import <WebCore/CookieJar.h>
 #import <WebCore/CookieStoreGetOptions.h>
 #import <WebCore/HTTPCookieAcceptPolicyCocoa.h>
+#import <WebCore/Quirks.h>
 #import <WebCore/ResourceRequest.h>
 #import <WebCore/SameSiteInfo.h>
 #import <algorithm>
@@ -39,6 +40,7 @@
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/URL.h>
@@ -106,8 +108,7 @@ void NetworkStorageSession::hasCookies(const RegistrableDomain& domain, Completi
 
     bool hasCookieForDomain = false;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *nsCookie in [nsCookieStorage() cookies]) {
+    for (NSHTTPCookie *nsCookie in [nsCookieStorage() cookies]) {
         if (RegistrableDomain::uncheckedCreateFromHost(nsCookie.domain) == domain) {
             hasCookieForDomain = true;
             break;
@@ -121,12 +122,6 @@ void NetworkStorageSession::hasCookies(const RegistrableDomain& domain, Completi
     completionHandler(hasCookieForDomain);
 }
 
-static bool isAllowlistedCookieName(const String& name)
-{
-    // To be implemented.
-    return false;
-}
-
 void NetworkStorageSession::setAllCookiesToSameSiteStrict(const RegistrableDomain& domain, CompletionHandler<void()>&& completionHandler)
 {
     ASSERT(hasProcessPrivilege(ProcessPrivilege::CanAccessRawCookies));
@@ -134,8 +129,7 @@ void NetworkStorageSession::setAllCookiesToSameSiteStrict(const RegistrableDomai
     RetainPtr<NSMutableArray<NSHTTPCookie *>> oldCookiesToDelete = adoptNS([[NSMutableArray alloc] init]);
     RetainPtr<NSMutableArray<NSHTTPCookie *>> newCookiesToAdd = adoptNS([[NSMutableArray alloc] init]);
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *nsCookie in [nsCookieStorage() cookies]) {
+    for (NSHTTPCookie *nsCookie in [nsCookieStorage() cookies]) {
         if (RegistrableDomain::uncheckedCreateFromHost(nsCookie.domain) == domain && nsCookie.sameSitePolicy != NSHTTPCookieSameSiteStrict) {
             [oldCookiesToDelete addObject:nsCookie];
             RetainPtr<NSMutableDictionary<NSHTTPCookiePropertyKey, id>> mutableProperties = adoptNS([[nsCookie properties] mutableCopy]);
@@ -147,21 +141,19 @@ void NetworkStorageSession::setAllCookiesToSameSiteStrict(const RegistrableDomai
 
     auto aggregator = CallbackAggregator::create([completionHandler = WTF::move(completionHandler), newCookiesToAdd = WTF::move(newCookiesToAdd), cookieStorage = RetainPtr { nsCookieStorage() }] () mutable {
         BEGIN_BLOCK_OBJC_EXCEPTIONS
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *newCookie in newCookiesToAdd.get())
+        for (NSHTTPCookie *newCookie in newCookiesToAdd.get())
             [cookieStorage setCookie:newCookie];
         END_BLOCK_OBJC_EXCEPTIONS
         completionHandler();
     });
 
     BEGIN_BLOCK_OBJC_EXCEPTIONS
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *oldCookie in oldCookiesToDelete.get())
+    for (NSHTTPCookie *oldCookie in oldCookiesToDelete.get())
         deleteHTTPCookie(cookieStorage().get(), oldCookie, [aggregator] { });
     END_BLOCK_OBJC_EXCEPTIONS
 }
 
-CookieStorageObserver& NetworkStorageSession::cookieStorageObserver() const
+CookieStorageObserver& NetworkStorageSession::cookieStorageObserver() const LIFETIME_BOUND
 {
     if (!m_cookieStorageObserver)
         m_cookieStorageObserver = makeUnique<CookieStorageObserver>(nsCookieStorage().get());
@@ -291,8 +283,7 @@ void NetworkStorageSession::getHostnamesWithCookies(HashSet<String>& hostnames)
 
     RetainPtr<NSArray> cookies = httpCookies(cookieStorage().get());
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie* cookie in cookies.get()) {
+    for (NSHTTPCookie* cookie in cookies.get()) {
         RetainPtr<NSString> domain = [cookie domain];
         if (!domain) {
             ASSERT_NOT_REACHED();
@@ -322,8 +313,7 @@ void NetworkStorageSession::deleteCookiesMatching(NOESCAPE const Function<bool(N
     if (!cookies)
         return;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *cookie in cookies.get()) {
+    for (NSHTTPCookie *cookie in cookies.get()) {
         @autoreleasepool {
             if (matches(cookie))
                 deleteHTTPCookie(cookieStorage.get(), cookie, [aggregator] { });
@@ -358,7 +348,7 @@ void NetworkStorageSession::deleteCookiesForHostnames(std::span<const String> ho
         if (!cookie.domain || (includeHttpOnlyCookies == IncludeHttpOnlyCookies::No && cookie.isHTTPOnly))
             return false;
         if (exemptAllowlistedCookies == ExemptAllowlistedCookies::Yes && m_exemptAllowlistedCookiesFromITP) {
-            if (isAllowlistedCookieName(cookie.name))
+            if (Quirks::shouldExemptCookieFromITPDataRemoval(cookie.name))
                 return false;
         }
 #if ENABLE(JS_COOKIE_CHECKING)
@@ -415,8 +405,7 @@ Vector<Cookie> NetworkStorageSession::domCookiesForHost(const URL& firstParty)
             wasCompletionHandlerCalled = true;
 
             RetainPtr registrableDomain = RegistrableDomain { firstParty }.string().createNSString();
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSHTTPCookie *nsCookie in cookies) {
+            for (NSHTTPCookie *nsCookie in cookies) {
                 if (![nsCookie.domain hasSuffix:registrableDomain.get()])
                     continue;
                 if (![host hasSuffix:nsCookie.domain])
@@ -466,8 +455,9 @@ void NetworkStorageSession::registerCookieChangeListenersIfNecessary()
         if (!checkedThis)
             return;
         String host = domainForChangedCookie;
-        auto it = checkedThis->m_cookieChangeObservers.find(host);
-        if (it == checkedThis->m_cookieChangeObservers.end())
+        Borrow cookieChangeObservers { checkedThis->m_cookieChangeObservers };
+        auto it = cookieChangeObservers->find(host);
+        if (it == cookieChangeObservers->end())
             return;
         auto cookies = nsCookiesToCookieVector(addedCookies, [](NSHTTPCookie *cookie) {
             return !cookie.HTTPOnly;
@@ -483,7 +473,7 @@ void NetworkStorageSession::registerCookieChangeListenersIfNecessary()
         if (!checkedThis)
             return;
         if (removeAllCookies) {
-            for (auto& observers : checkedThis->m_cookieChangeObservers.values()) {
+            for (auto& observers : borrow(checkedThis->m_cookieChangeObservers).values()) {
                 for (Ref observer : observers)
                     observer->allCookiesDeleted();
             }
@@ -491,8 +481,9 @@ void NetworkStorageSession::registerCookieChangeListenersIfNecessary()
         }
 
         String host = domainForRemovedCookies;
-        auto it = checkedThis->m_cookieChangeObservers.find(host);
-        if (it == checkedThis->m_cookieChangeObservers.end())
+        Borrow cookieChangeObservers { checkedThis->m_cookieChangeObservers };
+        auto it = cookieChangeObservers->find(host);
+        if (it == cookieChangeObservers->end())
             return;
 
         auto cookies = nsCookiesToCookieVector(removedCookies, [](NSHTTPCookie *cookie) {
@@ -553,7 +544,7 @@ void NetworkStorageSession::stopListeningForCookieChangeNotifications(CookieChan
         auto& observers = it->value;
         ASSERT(observers.contains(observer));
         observers.remove(observer);
-        if (observers.isEmptyIgnoringNullReferences()) {
+        if (observers.computeIsEmpty()) {
             m_cookieChangeObservers.remove(it);
             ASSERT([m_subscribedDomainsForCookieChanges containsObject:host.createNSString().get()]);
             [m_subscribedDomainsForCookieChanges removeObject:host.createNSString().get()];

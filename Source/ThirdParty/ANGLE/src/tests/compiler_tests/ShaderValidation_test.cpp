@@ -8,6 +8,8 @@
 //
 
 #include <array>
+#include <sstream>
+#include <string>
 
 #include "GLSLANG/ShaderLang.h"
 #include "common/unsafe_buffers.h"

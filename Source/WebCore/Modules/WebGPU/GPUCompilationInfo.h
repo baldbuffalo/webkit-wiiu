@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "GPUCompilationMessage.h"
 #include <WebCore/WebGPUCppAPI.h>
 #include <wtf/Ref.h>
@@ -41,7 +43,7 @@ public:
 
     Vector<Ref<GPUCompilationMessage>> messages() const;
 
-    const ::WebGPU::CompilationInfo& backing() const { return m_backing; }
+    const ::WebGPU::CompilationInfo& backing() const LIFETIME_BOUND { return m_backing; }
 
 private:
     GPUCompilationInfo(::WebGPU::CompilationInfo&& backing)
@@ -53,3 +55,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

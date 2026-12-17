@@ -24,7 +24,7 @@
  */
 
 #include "config.h"
-#include "RuntimeQuirkTable.h"
+#include "QuirkTable.h"
 
 #include "WebCoreBundleWin.h"
 #include <wtf/FileSystem.h>
@@ -37,7 +37,7 @@ String loadQuirkTableJSON()
     if (path.isNull())
         return { };
 
-    auto contents = FileSystem::readEntireFile(path);
+    auto contents = FileSystem::readEntireFile(path.impl());
     if (!contents)
         return { };
 

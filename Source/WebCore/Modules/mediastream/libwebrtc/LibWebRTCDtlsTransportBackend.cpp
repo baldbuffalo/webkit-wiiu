@@ -29,12 +29,17 @@
 
 #include "LibWebRTCIceTransportBackend.h"
 #include "LibWebRTCProvider.h"
+#include "LibWebRTCUtils.h"
 #include <JavaScriptCore/ArrayBuffer.h>
 #include <wtf/TZoneMallocInlines.h>
 
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <webrtc/api/crypto/crypto_options.h>
+WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+
 namespace WebCore {
 
-static inline RTCDtlsTransportState LEGACY_NODELETE toRTCDtlsTransportState(webrtc::DtlsTransportState state)
+NODELETE static inline RTCDtlsTransportState toRTCDtlsTransportState(webrtc::DtlsTransportState state)
 {
     switch (state) {
     case webrtc::DtlsTransportState::kNew:
@@ -57,7 +62,7 @@ static inline RTCDtlsTransportState LEGACY_NODELETE toRTCDtlsTransportState(webr
 
 class LibWebRTCDtlsTransportBackendObserver final : public ThreadSafeRefCounted<LibWebRTCDtlsTransportBackendObserver>, public webrtc::DtlsTransportObserverInterface {
 public:
-    static Ref<LibWebRTCDtlsTransportBackendObserver> LEGACY_NODELETE create(RTCDtlsTransportBackendClient& client, Ref<webrtc::DtlsTransportInterface>&& backend) { return adoptRef(*new LibWebRTCDtlsTransportBackendObserver(client, WTF::move(backend))); }
+    NODELETE static Ref<LibWebRTCDtlsTransportBackendObserver> create(RTCDtlsTransportBackendClient& client, Ref<webrtc::DtlsTransportInterface>&& backend) { return adoptRef(*new LibWebRTCDtlsTransportBackendObserver(client, WTF::move(backend))); }
 
     void start();
     void stop();
@@ -161,6 +166,15 @@ void LibWebRTCDtlsTransportBackend::unregisterClient()
 {
     ASSERT(m_observer);
     m_observer->stop();
+}
+
+String LibWebRTCDtlsTransportBackend::keyExchangeGroupForTesting() const
+{
+    auto groupId = m_backend->Information().ssl_group_id();
+    if (!groupId)
+        return { };
+
+    return String::number(*groupId);
 }
 
 } // namespace WebCore

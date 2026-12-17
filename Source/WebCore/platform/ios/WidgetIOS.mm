@@ -30,7 +30,6 @@
 
 #import "Cursor.h"
 #import "Document.h"
-#import "FontCascade.h"
 #import "GraphicsContext.h"
 #import "HostWindow.h"
 #import "LocalFrame.h"
@@ -116,7 +115,7 @@ void Widget::setFrameRect(const IntRect &rect)
     BEGIN_BLOCK_OBJC_EXCEPTIONS
     RetainPtr v = outerView();
     NSRect f = rect;
-    if (!NSEqualRects(f, [v frame])) {
+    if (!CGRectEqualToRect(f, [v frame])) {
         [v setFrame:f];
         [v setNeedsDisplay: NO];
     }

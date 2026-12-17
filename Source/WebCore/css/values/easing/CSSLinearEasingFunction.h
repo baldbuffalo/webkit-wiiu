@@ -26,8 +26,7 @@
 
 #include "CSSPrimitiveNumericTypes.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <linear()> = linear( [ <number> && <percentage>{0,2} ]# )
 // https://drafts.csswg.org/css-easing-2/#funcdef-linear
@@ -54,7 +53,7 @@ using LinearEasingFunction = FunctionNotation<CSSValueID::Linear, LinearEasingPa
 
 DEFINE_TYPE_WRAPPER_GET(LinearEasingParameters, stops);
 
-template<size_t I> const auto& get(const LinearEasingParameters::Stop& value)
+template<size_t I> const auto& get(const LinearEasingParameters::Stop& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.output;
@@ -62,7 +61,7 @@ template<size_t I> const auto& get(const LinearEasingParameters::Stop& value)
         return value.input;
 }
 
-template<size_t I> const auto& get(const LinearEasingParameters::Stop::Length& value)
+template<size_t I> const auto& get(const LinearEasingParameters::Stop::Length& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.input;
@@ -70,8 +69,7 @@ template<size_t I> const auto& get(const LinearEasingParameters::Stop::Length& v
         return value.extra;
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::LinearEasingParameters, 1)
 DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::LinearEasingParameters::Stop, 2)

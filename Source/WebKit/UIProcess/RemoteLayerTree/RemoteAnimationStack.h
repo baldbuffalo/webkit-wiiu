@@ -59,14 +59,29 @@ public:
 
 #if PLATFORM(MAC)
     void initEffectsFromMainThread(PlatformLayer*);
-    void applyEffects() const;
+    // Returns whether any animated value changed since the last time effects were applied.
+    enum class ValuesChanged : bool { No, Yes };
+    ValuesChanged applyEffects();
 #endif
 
     void applyEffectsFromMainThread(PlatformLayer*, bool backdropRootIsOpaque) const;
 
     bool isDependentOnScrollingNodeWithID(WebCore::ScrollingNodeID) const;
     bool hasTimeBasedAnimations() const { return m_hasTimeBasedAnimations; }
+    bool hasTimeBasedTransformAnimations() const { return m_hasTimeBasedTransformAnimations; }
     bool hasProgressBasedAnimations() const { return m_hasProgressBasedAnimations; }
+    bool affectsTransform() const { return m_affectedLayerProperties.contains(LayerProperty::Transform); }
+
+    // How time-based animations currently change the transform of this stack's layer. The anchor
+    // point, about which the transform is applied, is in the layer's coordinate space.
+    struct TimeBasedTransformMotion {
+        // The speed at which animations changing values continuously move the corners of the layer,
+        // in units of the layer's superlayer coordinate space per second.
+        double speed { 0 };
+        // The highest number of steps per second among animations changing values in discrete steps.
+        double stepsPerSecond { 0 };
+    };
+    std::optional<TimeBasedTransformMotion> timeBasedTransformMotion(const WebCore::FloatPoint& anchorPoint) const;
 
     void clear(PlatformLayer*);
 
@@ -98,10 +113,15 @@ private:
     RetainPtr<CAPresentationModifier> m_opacityPresentationModifier;
     RetainPtr<CAPresentationModifier> m_transformPresentationModifier;
     Vector<WebCore::TypedFilterPresentationModifier> m_filterPresentationModifiers;
+    std::optional<float> m_lastAppliedOpacity;
+    std::optional<WebCore::TransformationMatrix> m_lastAppliedTransform;
+    std::optional<WebCore::FilterOperations> m_lastAppliedFilter;
 #endif
 
     bool m_hasProgressBasedAnimations { false };
     bool m_hasTimeBasedAnimations { false };
+    bool m_hasTimeBasedTransformAnimations { false };
+    bool m_filtersAffectBackdrop { false };
 };
 
 } // namespace WebKit

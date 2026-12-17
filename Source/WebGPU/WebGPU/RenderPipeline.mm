@@ -35,18 +35,18 @@
 #import "RenderBundleEncoder.h"
 #import "TextureOrTextureView.h"
 #import "WGSLShaderModule.h"
+#import <atomic>
+#import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/IndexedRange.h>
 #import <wtf/Scope.h>
 #import <wtf/TZoneMallocInlines.h>
-
-// FIXME: remove after radar://104903411 or after we place the mask into the last buffer
-@interface NSObject ()
-- (void)setSampleMask:(NSUInteger)mask;
-@end
+#import <wtf/text/MakeString.h>
+#import <wtf/threads/BinarySemaphore.h>
 
 namespace WebGPU::Metal {
 
-static MTLBlendOperation LEGACY_NODELETE blendOperation(WebGPU::BlendOperation operation)
+NODELETE static MTLBlendOperation blendOperation(WebGPU::BlendOperation operation)
 {
     switch (operation) {
     case WebGPU::BlendOperation::Add:
@@ -62,7 +62,7 @@ static MTLBlendOperation LEGACY_NODELETE blendOperation(WebGPU::BlendOperation o
     }
 }
 
-static MTLBlendFactor LEGACY_NODELETE blendFactor(WebGPU::BlendFactor factor)
+NODELETE static MTLBlendFactor blendFactor(WebGPU::BlendFactor factor)
 {
     switch (factor) {
     case WebGPU::BlendFactor::Constant:
@@ -91,10 +91,36 @@ static MTLBlendFactor LEGACY_NODELETE blendFactor(WebGPU::BlendFactor factor)
         return MTLBlendFactorSourceAlpha;
     case WebGPU::BlendFactor::SrcAlphaSaturated:
         return MTLBlendFactorSourceAlphaSaturated;
+    case WebGPU::BlendFactor::Src1:
+        return MTLBlendFactorSource1Color;
+    case WebGPU::BlendFactor::OneMinusSrc1:
+        return MTLBlendFactorOneMinusSource1Color;
+    case WebGPU::BlendFactor::Src1Alpha:
+        return MTLBlendFactorSource1Alpha;
+    case WebGPU::BlendFactor::OneMinusSrc1Alpha:
+        return MTLBlendFactorOneMinusSource1Alpha;
     }
 }
 
-static MTLColorWriteMask LEGACY_NODELETE colorWriteMask(OptionSet<WebGPU::ColorWrite> mask)
+static bool usesSecondBlendSource(WebGPU::BlendFactor factor)
+{
+    switch (factor) {
+    case WebGPU::BlendFactor::Src1:
+    case WebGPU::BlendFactor::OneMinusSrc1:
+    case WebGPU::BlendFactor::Src1Alpha:
+    case WebGPU::BlendFactor::OneMinusSrc1Alpha:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool usesSecondBlendSource(const WebGPU::BlendComponent& component)
+{
+    return usesSecondBlendSource(component.srcFactor) || usesSecondBlendSource(component.dstFactor);
+}
+
+NODELETE static MTLColorWriteMask colorWriteMask(OptionSet<WebGPU::ColorWrite> mask)
 {
     MTLColorWriteMask mtlMask = MTLColorWriteMaskNone;
 
@@ -110,7 +136,7 @@ static MTLColorWriteMask LEGACY_NODELETE colorWriteMask(OptionSet<WebGPU::ColorW
     return mtlMask;
 }
 
-static MTLWinding LEGACY_NODELETE frontFace(WebGPU::FrontFace frontFace)
+NODELETE static MTLWinding frontFace(WebGPU::FrontFace frontFace)
 {
     switch (frontFace) {
     case WebGPU::FrontFace::CW:
@@ -120,7 +146,7 @@ static MTLWinding LEGACY_NODELETE frontFace(WebGPU::FrontFace frontFace)
     }
 }
 
-static MTLCullMode LEGACY_NODELETE cullMode(WebGPU::CullMode cullMode)
+NODELETE static MTLCullMode cullMode(WebGPU::CullMode cullMode)
 {
     switch (cullMode) {
     case WebGPU::CullMode::None:
@@ -132,7 +158,7 @@ static MTLCullMode LEGACY_NODELETE cullMode(WebGPU::CullMode cullMode)
     }
 }
 
-static MTLPrimitiveType LEGACY_NODELETE primitiveType(WebGPU::PrimitiveTopology topology)
+NODELETE static MTLPrimitiveType primitiveType(WebGPU::PrimitiveTopology topology)
 {
     switch (topology) {
     case WebGPU::PrimitiveTopology::PointList:
@@ -148,7 +174,7 @@ static MTLPrimitiveType LEGACY_NODELETE primitiveType(WebGPU::PrimitiveTopology 
     }
 }
 
-static MTLPrimitiveTopologyClass LEGACY_NODELETE topologyType(WebGPU::PrimitiveTopology topology)
+NODELETE static MTLPrimitiveTopologyClass topologyType(WebGPU::PrimitiveTopology topology)
 {
     switch (topology) {
     case WebGPU::PrimitiveTopology::PointList:
@@ -162,7 +188,7 @@ static MTLPrimitiveTopologyClass LEGACY_NODELETE topologyType(WebGPU::PrimitiveT
     }
 }
 
-static std::optional<MTLIndexType> LEGACY_NODELETE indexType(WebGPU::IndexFormat format)
+NODELETE static std::optional<MTLIndexType> indexType(WebGPU::IndexFormat format)
 {
     switch (format) {
     case WebGPU::IndexFormat::Uint16:
@@ -187,7 +213,7 @@ bool Device::validateRenderPipeline(const WebGPU::RenderPipelineDescriptor& desc
     return true;
 }
 
-static MTLStencilOperation LEGACY_NODELETE convertToMTLStencilOperation(WebGPU::StencilOperation operation)
+NODELETE static MTLStencilOperation convertToMTLStencilOperation(WebGPU::StencilOperation operation)
 {
     switch (operation) {
     case WebGPU::StencilOperation::Keep:
@@ -209,7 +235,7 @@ static MTLStencilOperation LEGACY_NODELETE convertToMTLStencilOperation(WebGPU::
     }
 }
 
-static MTLCompareFunction LEGACY_NODELETE convertToMTLCompare(WebGPU::CompareFunction comparison)
+NODELETE static MTLCompareFunction convertToMTLCompare(WebGPU::CompareFunction comparison)
 {
     switch (comparison) {
     case WebGPU::CompareFunction::Never:
@@ -231,7 +257,7 @@ static MTLCompareFunction LEGACY_NODELETE convertToMTLCompare(WebGPU::CompareFun
     }
 }
 
-static MTLVertexFormat LEGACY_NODELETE vertexFormat(WebGPU::VertexFormat vertexFormat)
+NODELETE static MTLVertexFormat vertexFormat(WebGPU::VertexFormat vertexFormat)
 {
     switch (vertexFormat) {
     case WebGPU::VertexFormat::Uint8:
@@ -321,7 +347,7 @@ static MTLVertexFormat LEGACY_NODELETE vertexFormat(WebGPU::VertexFormat vertexF
     }
 }
 
-static size_t LEGACY_NODELETE vertexFormatSize(WebGPU::VertexFormat vertexFormat)
+NODELETE static size_t vertexFormatSize(WebGPU::VertexFormat vertexFormat)
 {
     switch (vertexFormat) {
     case WebGPU::VertexFormat::Uint8:
@@ -410,7 +436,7 @@ static size_t LEGACY_NODELETE vertexFormatSize(WebGPU::VertexFormat vertexFormat
     }
 }
 
-static MTLVertexStepFunction LEGACY_NODELETE stepFunction(WebGPU::VertexStepMode stepMode, auto arrayStride)
+NODELETE static MTLVertexStepFunction stepFunction(WebGPU::VertexStepMode stepMode, auto arrayStride)
 {
     if (!arrayStride)
         return MTLVertexStepFunctionConstant;
@@ -520,7 +546,7 @@ enum class VertexFormatType {
     Float
 };
 
-static constexpr VertexFormatType LEGACY_NODELETE formatType(WebGPU::VertexFormat format)
+NODELETE static constexpr VertexFormatType formatType(WebGPU::VertexFormat format)
 {
     switch (format) {
     case WebGPU::VertexFormat::Uint8:
@@ -574,7 +600,7 @@ static constexpr VertexFormatType LEGACY_NODELETE formatType(WebGPU::VertexForma
     }
 }
 
-static bool LEGACY_NODELETE matchesFormat(const ShaderModule::VertexStageIn& stageIn, uint32_t shaderLocation, WebGPU::VertexFormat format)
+NODELETE static bool matchesFormat(const ShaderModule::VertexStageIn& stageIn, uint32_t shaderLocation, WebGPU::VertexFormat format)
 {
     auto it = stageIn.find(shaderLocation);
     if (it == stageIn.end())
@@ -586,7 +612,7 @@ static bool LEGACY_NODELETE matchesFormat(const ShaderModule::VertexStageIn& sta
 static MTLVertexDescriptor *createVertexDescriptor(const WebGPU::VertexState& vertexState, const Limits& limits, const ShaderModule::VertexStageIn& stageIn, RenderPipeline::RequiredBufferIndicesContainer& requiredBufferIndices, NSString** error, ShaderModule::VertexStageIn& outShaderLocations)
 {
     MTLVertexDescriptor *vertexDescriptor = [MTLVertexDescriptor new];
-    Checked<uint32_t> totalAttributeCount = 0;
+    CheckedUint32 totalAttributeCount = 0;
     ASSERT(error);
 
     if (vertexState.buffers.size() > limits.maxVertexBuffers) {
@@ -685,11 +711,7 @@ static MTLVertexDescriptor *createVertexDescriptor(const WebGPU::VertexState& ve
         *error = @"totalAttributeCount > limits.maxVertexAttributes";
         return nil;
     }
-#if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
-    outShaderLocations = shaderLocations;
-#else
-    UNUSED_PARAM(outShaderLocations);
-#endif
+    outShaderLocations = WTF::move(shaderLocations);
 
     return vertexDescriptor;
 }
@@ -704,7 +726,7 @@ static void populateStencilOperation(MTLStencilDescriptor *mtlStencil, const Web
     mtlStencil.readMask = stencilReadMask;
 }
 
-static BindGroupLayout::BufferBindingType LEGACY_NODELETE convertBindingType(WGSL::BufferBindingType bindingType)
+NODELETE static BindGroupLayout::BufferBindingType convertBindingType(WGSL::BufferBindingType bindingType)
 {
     switch (bindingType) {
     case WGSL::BufferBindingType::Uniform:
@@ -716,7 +738,7 @@ static BindGroupLayout::BufferBindingType LEGACY_NODELETE convertBindingType(WGS
     }
 }
 
-static WebGPU::SamplerBindingType LEGACY_NODELETE convertSamplerBindingType(WGSL::SamplerBindingType samplerType)
+NODELETE static WebGPU::SamplerBindingType convertSamplerBindingType(WGSL::SamplerBindingType samplerType)
 {
     switch (samplerType) {
     case WGSL::SamplerBindingType::Filtering:
@@ -728,7 +750,7 @@ static WebGPU::SamplerBindingType LEGACY_NODELETE convertSamplerBindingType(WGSL
     }
 }
 
-static OptionSet<WebGPU::ShaderStage> LEGACY_NODELETE convertVisibility(const OptionSet<WGSL::ShaderStage>& visibility)
+NODELETE static OptionSet<WebGPU::ShaderStage> convertVisibility(const OptionSet<WGSL::ShaderStage>& visibility)
 {
     OptionSet<WebGPU::ShaderStage> flags;
     if (visibility & WGSL::ShaderStage::Vertex)
@@ -741,7 +763,7 @@ static OptionSet<WebGPU::ShaderStage> LEGACY_NODELETE convertVisibility(const Op
     return flags;
 }
 
-static WebGPU::TextureSampleType LEGACY_NODELETE convertSampleType(WGSL::TextureSampleType sampleType)
+NODELETE static WebGPU::TextureSampleType convertSampleType(WGSL::TextureSampleType sampleType)
 {
     switch (sampleType) {
     case WGSL::TextureSampleType::Float:
@@ -757,7 +779,7 @@ static WebGPU::TextureSampleType LEGACY_NODELETE convertSampleType(WGSL::Texture
     }
 }
 
-static WebGPU::TextureViewDimension LEGACY_NODELETE convertViewDimension(WGSL::TextureViewDimension viewDimension)
+NODELETE static WebGPU::TextureViewDimension convertViewDimension(WGSL::TextureViewDimension viewDimension)
 {
     switch (viewDimension) {
     case WGSL::TextureViewDimension::OneDimensional:
@@ -775,7 +797,7 @@ static WebGPU::TextureViewDimension LEGACY_NODELETE convertViewDimension(WGSL::T
     }
 }
 
-static WebGPU::StorageTextureAccess LEGACY_NODELETE convertAccess(WGSL::StorageTextureAccess access)
+NODELETE static WebGPU::StorageTextureAccess convertAccess(WGSL::StorageTextureAccess access)
 {
     switch (access) {
     case WGSL::StorageTextureAccess::WriteOnly:
@@ -787,7 +809,7 @@ static WebGPU::StorageTextureAccess LEGACY_NODELETE convertAccess(WGSL::StorageT
     }
 }
 
-static WebGPU::TextureFormat LEGACY_NODELETE convertFormat(WGSL::TexelFormat format)
+NODELETE static WebGPU::TextureFormat convertFormat(WGSL::TexelFormat format)
 {
     switch (format) {
     case WGSL::TexelFormat::BGRA8unorm:
@@ -922,58 +944,50 @@ NSString* Device::addPipelineLayouts(Vector<Vector<ResolvedBindGroupLayoutEntry>
     if (pipelineEntries.size() < bindGroupLayoutCount)
         pipelineEntries.grow(bindGroupLayoutCount);
 
-    for (auto& bindGroupLayout : pipelineLayout.bindGroupLayouts) {
+    for (auto& bindGroupLayout : borrow(pipelineLayout.bindGroupLayouts)) {
         auto& entries = pipelineEntries[bindGroupLayout.group];
         HashMap<String, uint64_t> entryMap;
-        // Wrapping the bump would let the array-length entry alias a user binding and defeat the bounds check.
-        auto bumpForArrayLength = [&](uint32_t webBinding) -> std::optional<uint32_t> {
-            auto checked = checkedSum<uint32_t>(webBinding, limits().maxBindingsPerBindGroup);
-            if (checked.hasOverflowed())
-                return std::nullopt;
-            return checked.value();
-        };
-        for (auto& entry : bindGroupLayout.entries) {
+        for (auto& entry : borrow(bindGroupLayout.entries)) {
             auto visibility = convertVisibility(entry.visibility);
             // The entries of a shader have the visibility of its stage.
             auto stage = static_cast<size_t>(shaderStage(visibility));
             ResolvedBindGroupLayoutEntry newEntry;
             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=265204 - use a set instead
-            bool isArrayLength = false;
+            bool isArrayLength = entry.name.length() && entry.name.endsWith("_ArrayLength"_s);
             uint32_t webBinding = entry.webBinding;
-            if (auto& entryName = entry.name; entryName.length()) {
-                if (entryName.endsWith("_ArrayLength"_s)) {
-                    auto bumped = bumpForArrayLength(webBinding);
-                    if (!bumped)
-                        return @"Binding index overflow in auto-generated layouts";
-                    webBinding = *bumped;
-                    isArrayLength = true;
-                }
-            }
-
-            if (auto existingBindingIndex = entries.findIf([&](const ResolvedBindGroupLayoutEntry& e) {
-                return e.binding == webBinding;
-            }); existingBindingIndex != notFound) {
-                entries[existingBindingIndex].visibility |= visibility;
-                std::span(entries[existingBindingIndex].metalBinding)[stage] = entry.binding;
-                if (!BindGroupLayout::equalBindingEntries(entries[existingBindingIndex].bindingLayout, makeBindingLayout(entry.bindingMember)))
-                    return @"Binding mismatch in auto-generated layouts";
-                entryMap.set(entry.name, webBinding);
-                continue;
-            }
             uint64_t bufferSizeForBinding = 0;
             std::optional<BindGroupLayout::BufferBindingType> bufferTypeOverride;
-            if (auto& entryName = entry.name; entryName.length()) {
-                if (isArrayLength) {
-                    auto bumped = bumpForArrayLength(webBinding);
-                    if (!bumped)
-                        return @"Binding index overflow in auto-generated layouts";
-                    webBinding = *bumped;
-                    bufferTypeOverride = BindGroupLayout::BufferBindingType::ArrayLength;
-                    auto shortName = entryName.substring(2, entryName.length() - (sizeof("_ArrayLength") + 1));
-                    if (auto it = entryMap.find(shortName); it != entryMap.end())
-                        bufferSizeForBinding = it->value;
-                } else
-                    entryMap.set(entryName, webBinding);
+
+            if (isArrayLength) {
+                auto checked = checkedSum<uint32_t>(webBinding, deviceLimits.maxBindingsPerBindGroup);
+                if (checked.hasOverflowed())
+                    return @"Binding index overflow in auto-generated layouts";
+                webBinding = checked.value();
+                bufferTypeOverride = BindGroupLayout::BufferBindingType::ArrayLength;
+                auto shortName = entry.name.substring(2, entry.name.length() - (sizeof("_ArrayLength") + 1));
+                if (auto it = entryMap.find(shortName); it != entryMap.end())
+                    bufferSizeForBinding = it->value;
+            } else {
+                if (auto existingBindingIndex = entries.findIf([&](const ResolvedBindGroupLayoutEntry& e) {
+                    auto* bufferLayout = std::get_if<BindGroupLayout::BufferBindingLayout>(&e.bindingLayout);
+                    return e.binding == webBinding && !(bufferLayout && bufferLayout->type == BindGroupLayout::BufferBindingType::ArrayLength);
+                }); existingBindingIndex != notFound) {
+                    entries[existingBindingIndex].visibility |= visibility;
+                    std::span(entries[existingBindingIndex].metalBinding)[stage] = entry.binding;
+                    auto incomingLayout = makeBindingLayout(entry.bindingMember);
+                    auto* existingBufferLayout = std::get_if<BindGroupLayout::BufferBindingLayout>(&entries[existingBindingIndex].bindingLayout);
+                    auto* incomingBufferLayout = std::get_if<BindGroupLayout::BufferBindingLayout>(&incomingLayout);
+                    if (existingBufferLayout && incomingBufferLayout) {
+                        if (existingBufferLayout->type != incomingBufferLayout->type || existingBufferLayout->hasDynamicOffset != incomingBufferLayout->hasDynamicOffset)
+                            return @"Binding mismatch in auto-generated layouts";
+                        existingBufferLayout->minBindingSize = std::max(existingBufferLayout->minBindingSize, incomingBufferLayout->minBindingSize);
+                    } else if (!BindGroupLayout::equalBindingEntries(entries[existingBindingIndex].bindingLayout, incomingLayout))
+                        return @"Binding mismatch in auto-generated layouts";
+                    entryMap.set(entry.name, webBinding);
+                    continue;
+                }
+                if (entry.name.length())
+                    entryMap.set(entry.name, webBinding);
             }
 
             newEntry.binding = webBinding;
@@ -988,11 +1002,10 @@ NSString* Device::addPipelineLayouts(Vector<Vector<ResolvedBindGroupLayoutEntry>
     return nil;
 }
 
-Ref<PipelineLayout> Device::generatePipelineLayout(const Vector<Vector<ResolvedBindGroupLayoutEntry>>& bindGroupEntries)
+Ref<PipelineLayout> Device::generatePipelineLayout(const Vector<Vector<ResolvedBindGroupLayoutEntry>>& bindGroupEntries, uint32_t immediateSize)
 {
-    Vector<Ref<WebGPU::BindGroupLayout>> bindGroupLayouts;
-    bindGroupLayouts.reserveInitialCapacity(bindGroupEntries.size());
-    for (auto& entries : bindGroupEntries) {
+    Vector<Ref<WebGPU::BindGroupLayout>> bindGroupLayouts(ReserveCapacityTag { }, bindGroupEntries.size());
+    for (auto& entries : borrow(bindGroupEntries)) {
         auto layoutEntries = entries;
         auto bindGroupLayout = createBindGroupLayout("getBindGroup() generated layout"_s, WTF::move(layoutEntries), true);
         if (!bindGroupLayout->isValid())
@@ -1003,6 +1016,8 @@ Ref<PipelineLayout> Device::generatePipelineLayout(const Vector<Vector<ResolvedB
     auto generatedPipelineLayout = createPipelineLayout(WebGPU::PipelineLayoutDescriptor {
         .label = "generated pipeline layout"_s,
         .bindGroupLayouts = bindGroupLayouts.span(),
+        .isAutogenerated = true,
+        .immediateSize = immediateSize,
     }, true);
 
     return generatedPipelineLayout;
@@ -1110,7 +1125,7 @@ static NSString* errorValidatingDepthStencilState(const WebGPU::DepthStencilStat
     return nil;
 }
 
-static bool LEGACY_NODELETE hasAlphaChannel(WebGPU::TextureFormat format)
+NODELETE static bool hasAlphaChannel(WebGPU::TextureFormat format)
 {
     switch (format) {
     case WebGPU::TextureFormat::R8unorm:
@@ -1228,7 +1243,7 @@ static bool LEGACY_NODELETE hasAlphaChannel(WebGPU::TextureFormat format)
     }
 }
 
-static bool LEGACY_NODELETE textureFormatAllowedForRetunType(WebGPU::TextureFormat format, MTLDataType dataType, bool readsAlpha)
+NODELETE static bool textureFormatAllowedForRetunType(WebGPU::TextureFormat format, MTLDataType dataType, bool readsAlpha)
 {
     if (dataType == MTLDataTypeNone)
         return true;
@@ -1303,7 +1318,7 @@ static bool LEGACY_NODELETE textureFormatAllowedForRetunType(WebGPU::TextureForm
     }
 }
 
-static uint32_t LEGACY_NODELETE componentsForDataType(MTLDataType dataType)
+NODELETE static uint32_t componentsForDataType(MTLDataType dataType)
 {
     switch (dataType) {
     case MTLDataTypeBool:
@@ -1445,7 +1460,7 @@ static NSString* errorValidatingVertexStageIn(const ShaderModule::VertexStageIn*
         return nil;
 
     auto maxVertexAttributeLocation = device.limits().maxVertexAttributes;
-    HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> shaderLocations;
+    HashSet<uint32_t> shaderLocations;
     for (auto shaderLocation : stageIn->keys()) {
         if (shaderLocation >= maxVertexAttributeLocation)
             return [NSString stringWithFormat:@"Shader location %u exceeds the maximum allowed value of %u", shaderLocation, maxVertexAttributeLocation];
@@ -1505,12 +1520,15 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
     uint32_t vertexClipDistancesCount = 0;
     BufferBindingSizesForPipeline minimumBufferSizes;
     uint32_t vertexShaderBindingCount = 0;
+    ShaderModule::ASTHandle vertexAST;
+    ShaderModule::ASTHandle fragmentAST;
     std::optional<PreparedLibrary> preparedVertexLibrary;
     std::optional<PreparedLibrary> preparedFragmentLibrary;
     ShaderModule::VertexStageIn shaderLocations;
     {
         Ref vertexModule = metal(descriptor.vertex.stage.module.get());
-        if (!vertexModule->isValid() || !vertexModule->ast())
+        vertexAST = vertexModule->ast();
+        if (!vertexModule->isValid() || !vertexAST)
             return callback(returnInvalidRenderPipeline(*this, isAsync, "Vertex module is not valid"_s));
         if (&vertexModule->device() != this)
             return callback(returnInvalidRenderPipeline(*this, isAsync, "Vertex module was created with a different device"_s));
@@ -1525,6 +1543,8 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
             return callback(returnInvalidRenderPipeline(*this, isAsync, error.localizedDescription ?: @"Vertex library failed creation"));
 
         const auto& entryPointInformation = preparedVertexLibrary->entryPointInformation;
+        if (!std::holds_alternative<WGSL::Reflection::Vertex>(entryPointInformation.typedEntryPoint))
+            return callback(returnInvalidRenderPipeline(*this, isAsync, "Vertex entry point is not a vertex shader"_s));
         vertexShaderBindingCount = std::min<uint32_t>(entryPointInformation.bindingCount, std::numeric_limits<uint32_t>::max());
         if (!pipelineLayout) {
             if (NSString* error = addPipelineLayouts(bindGroupEntries, entryPointInformation.defaultLayout))
@@ -1538,6 +1558,7 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
 
     bool usesFragDepth = false;
     bool usesSampleMask = false;
+    bool usesDualSourceBlending = false;
     bool hasAtLeastOneColorTarget = false;
     const ShaderModule::FragmentOutputs* fragmentReturnTypes { nullptr };
     const ShaderModule::FragmentInputs* fragmentInputs { nullptr };
@@ -1547,17 +1568,17 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
         const auto& fragmentDescriptor = *descriptor.fragment;
 
         fragmentModule = &metal(fragmentDescriptor.stage.module.get());
-        if (!fragmentModule->isValid() || !fragmentModule->ast())
+        fragmentAST = fragmentModule->ast();
+        if (!fragmentModule->isValid() || !fragmentAST)
             return callback(returnInvalidRenderPipeline(*this, isAsync, "Fragment module is invalid"_s));
 
         if (&fragmentModule->device() != this)
             return callback(returnInvalidRenderPipeline(*this, isAsync, "Fragment module was created with a different device"_s));
 
-        auto fragmentShaderModule = fragmentModule->ast();
-        RELEASE_ASSERT(fragmentShaderModule);
         const auto& fragmentEntryPoint = fragmentDescriptor.stage.entryPoint.isNull() ? fragmentModule->defaultFragmentEntryPoint() : fragmentDescriptor.stage.entryPoint;
         usesFragDepth = fragmentModule->usesFragDepth(fragmentEntryPoint);
         usesSampleMask = fragmentModule->usesSampleMaskInOutput(fragmentEntryPoint);
+        usesDualSourceBlending = fragmentModule->usesDualSourceBlending(fragmentEntryPoint);
 
         fragmentInputs = fragmentModule->fragmentInputsForEntryPoint(fragmentEntryPoint);
         fragmentReturnTypes = fragmentModule->fragmentReturnTypeForEntryPoint(fragmentEntryPoint);
@@ -1566,6 +1587,10 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
 
     if (NSString* error = errorValidatingInterstageShaderInterfaces(*this, descriptor, vertexOutputs, vertexClipDistancesCount, fragmentInputs, fragmentReturnTypes, fragmentModule.get(), descriptor.fragment ? &*descriptor.fragment : nullptr))
         return callback(returnInvalidRenderPipeline(*this, isAsync, error));
+
+    uint32_t sampleCount = descriptor.multisample.count;
+    uint32_t allSamplesMask = (sampleCount == 1 || sampleCount == 4) ? ((1u << sampleCount) - 1) : RenderBundleEncoder::defaultSampleMask;
+    bool needsSampleMask = (descriptor.multisample.mask & allSamplesMask) != allSamplesMask;
 
     if (descriptor.fragment) {
         uint32_t bytesPerSample = 0;
@@ -1612,6 +1637,14 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
                 };
                 if (!validateBlend(alphaBlend) || !validateBlend(colorBlend))
                     return callback(returnInvalidRenderPipeline(*this, isAsync, "Blend states are not valid"_s));
+                if (usesSecondBlendSource(alphaBlend) || usesSecondBlendSource(colorBlend)) {
+                    if (!hasFeature(WebGPU::FeatureName::DualSourceBlending))
+                        return callback(returnInvalidRenderPipeline(*this, isAsync, "Blend factor uses the second blend source but the dual-source-blending feature is not enabled"_s));
+                    if (fragmentDescriptor.targets.size() != 1)
+                        return callback(returnInvalidRenderPipeline(*this, isAsync, "Blend factor uses the second blend source but there is more than one color target"_s));
+                    if (!usesDualSourceBlending)
+                        return callback(returnInvalidRenderPipeline(*this, isAsync, "Blend factor uses the second blend source but the fragment shader does not use @blend_src"_s));
+                }
                 mtlColorAttachment.alphaBlendOperation = blendOperation(alphaBlend.operation);
                 mtlColorAttachment.sourceAlphaBlendFactor = blendFactor(alphaBlend.srcFactor);
                 mtlColorAttachment.destinationAlphaBlendFactor = blendFactor(alphaBlend.dstFactor);
@@ -1620,7 +1653,8 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
                 mtlColorAttachment.sourceRGBBlendFactor = blendFactor(colorBlend.srcFactor);
                 mtlColorAttachment.destinationRGBBlendFactor = blendFactor(colorBlend.dstFactor);
                 auto readsAlphaFactor = [](WebGPU::BlendFactor factor) {
-                    return factor == WebGPU::BlendFactor::SrcAlpha || factor == WebGPU::BlendFactor::OneMinusSrcAlpha || factor == WebGPU::BlendFactor::SrcAlphaSaturated;
+                    return factor == WebGPU::BlendFactor::SrcAlpha || factor == WebGPU::BlendFactor::OneMinusSrcAlpha || factor == WebGPU::BlendFactor::SrcAlphaSaturated
+                        || factor == WebGPU::BlendFactor::Src1Alpha || factor == WebGPU::BlendFactor::OneMinusSrc1Alpha;
                 };
                 readsAlpha = readsAlphaFactor(colorBlend.srcFactor) || readsAlphaFactor(colorBlend.dstFactor);
             } else
@@ -1635,11 +1669,13 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
 
         NSError *error = nil;
         const auto& fragmentEntryPoint = fragmentDescriptor.stage.entryPoint.isNull() ? fragmentModule->defaultFragmentEntryPoint() : fragmentDescriptor.stage.entryPoint;
-        preparedFragmentLibrary = prepareLibrary(*fragmentModule, pipelineLayout.get(), fragmentEntryPoint, label.get(), fragmentDescriptor.stage.constants, minimumBufferSizes, &error);
+        preparedFragmentLibrary = prepareLibrary(*fragmentModule, pipelineLayout.get(), fragmentEntryPoint, label.get(), fragmentDescriptor.stage.constants, minimumBufferSizes, &error, needsSampleMask ? ApplySampleMask::Yes : ApplySampleMask::No);
         if (!preparedFragmentLibrary)
             return callback(returnInvalidRenderPipeline(*this, isAsync, error.localizedDescription ?: @"Fragment library could not be created"));
 
         const auto& entryPointInformation = preparedFragmentLibrary->entryPointInformation;
+        if (!std::holds_alternative<WGSL::Reflection::Fragment>(entryPointInformation.typedEntryPoint))
+            return callback(returnInvalidRenderPipeline(*this, isAsync, "Fragment entry point is not a fragment shader"_s));
         if (!pipelineLayout) {
             if (NSString* error = addPipelineLayouts(bindGroupEntries, entryPointInformation.defaultLayout))
                 return callback(returnInvalidRenderPipeline(*this, isAsync, error));
@@ -1702,13 +1738,7 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
             return callback(returnInvalidRenderPipeline(*this, isAsync, "Using alphaToCoverage requires multisampling"_s));
     }
 
-    RELEASE_ASSERT([mtlRenderPipelineDescriptor respondsToSelector:@selector(setSampleMask:)]);
-    uint32_t sampleMask = RenderBundleEncoder::defaultSampleMask;
-    if (auto mask = descriptor.multisample.mask; mask != sampleMask) {
-        if (!usesSampleMask)
-            [mtlRenderPipelineDescriptor setSampleMask:mask];
-        sampleMask = mask;
-    }
+    uint32_t sampleMask = needsSampleMask ? descriptor.multisample.mask : RenderBundleEncoder::defaultSampleMask;
 
     RenderPipeline::RequiredBufferIndicesContainer requiredBufferIndices;
     if (auto buffers = descriptor.vertex.buffers; !buffers.empty()) {
@@ -1754,37 +1784,254 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
         return callback(returnInvalidRenderPipeline(*this, isAsync, @"too many render pipelines"));
     }
 
-    Ref<PipelineLayout> finalPipelineLayout = pipelineLayout ? Ref { *pipelineLayout } : generatePipelineLayout(bindGroupEntries);
+    bool autoImmediateSize = !pipelineToReplace && (!descriptor.layout || metal(*descriptor.layout).isAutoImmediateSize());
+    uint32_t allowedImmediateSize = autoImmediateSize ? deviceLimits.maxImmediateSize : (pipelineLayout ? pipelineLayout->immediateSize() : 0);
+    uint32_t vertexImmediateSize = preparedVertexLibrary->entryPointInformation.immediateSize;
+    uint32_t fragmentImmediateSize = preparedFragmentLibrary ? preparedFragmentLibrary->entryPointInformation.immediateSize : 0;
+    if (vertexImmediateSize > allowedImmediateSize || fragmentImmediateSize > allowedImmediateSize)
+        return callback(returnInvalidRenderPipeline(*this, isAsync, "Render shader immediate data size exceeds layout or device limit"_s));
+
+    uint32_t autoLayoutImmediateSize = WTF::roundUpToMultipleOf<uint32_t>(4, std::max(vertexImmediateSize, fragmentImmediateSize));
+    Ref<PipelineLayout> finalPipelineLayout = pipelineLayout ? Ref { *pipelineLayout } : generatePipelineLayout(bindGroupEntries, autoLayoutImmediateSize);
     if (!pipelineLayout && !finalPipelineLayout->isValid())
         return callback(returnInvalidRenderPipeline(*this, isAsync, "Generated pipeline layout is not valid"_s));
+
+    RenderPSODescriptorSignature psoSignature;
+    if (descriptor.fragment) {
+        size_t targetCount = std::min<size_t>(8, descriptor.fragment->targets.size());
+        for (size_t i = 0; i < targetCount; ++i) {
+            if (!descriptor.fragment->targets[i])
+                continue;
+            MTLRenderPipelineColorAttachmentDescriptor *ca = mtlRenderPipelineDescriptor.colorAttachments[i];
+            uint64_t word = static_cast<uint64_t>(ca.pixelFormat)
+                | (static_cast<uint64_t>(ca.writeMask & 0xF) << 16)
+                | (ca.blendingEnabled ? (1ull << 20) : 0ull);
+            if (ca.blendingEnabled) {
+                word |= (static_cast<uint64_t>(ca.alphaBlendOperation) << 21)
+                    | (static_cast<uint64_t>(ca.sourceAlphaBlendFactor) << 25)
+                    | (static_cast<uint64_t>(ca.destinationAlphaBlendFactor) << 31)
+                    | (static_cast<uint64_t>(ca.rgbBlendOperation) << 37)
+                    | (static_cast<uint64_t>(ca.sourceRGBBlendFactor) << 41)
+                    | (static_cast<uint64_t>(ca.destinationRGBBlendFactor) << 47);
+            }
+            psoSignature.words.append((static_cast<uint64_t>(i) << 56) | word);
+        }
+    }
+    psoSignature.depthFormat = static_cast<uint16_t>(mtlRenderPipelineDescriptor.depthAttachmentPixelFormat);
+    psoSignature.stencilFormat = static_cast<uint16_t>(mtlRenderPipelineDescriptor.stencilAttachmentPixelFormat);
+    psoSignature.rasterSampleCount = static_cast<uint8_t>(mtlRenderPipelineDescriptor.rasterSampleCount);
+    psoSignature.topologyAndFlags = static_cast<uint8_t>((static_cast<uint32_t>(mtlRenderPipelineDescriptor.inputPrimitiveTopology) & 0x3)
+        | (mtlRenderPipelineDescriptor.alphaToCoverageEnabled ? 4u : 0u)
+        | ((static_cast<uint32_t>(shaderValidationState()) & 0x7) << 3));
+    if (MTLVertexDescriptor *vd = mtlRenderPipelineDescriptor.vertexDescriptor) {
+        for (uint32_t b = 0; b < deviceLimits.maxVertexBuffers; ++b) {
+            if (!requiredBufferIndices.contains(b))
+                continue;
+            MTLVertexBufferLayoutDescriptor *layoutDesc = vd.layouts[b];
+            psoSignature.words.append((1ull << 62)
+                | (static_cast<uint64_t>(b) << 48)
+                | (static_cast<uint64_t>(layoutDesc.stepFunction) << 40)
+                | (static_cast<uint64_t>(layoutDesc.stepRate) << 32)
+                | static_cast<uint64_t>(layoutDesc.stride));
+        }
+        for (uint32_t loc = 0; loc < deviceLimits.maxVertexAttributes; ++loc) {
+            if (!shaderLocations.contains(loc))
+                continue;
+            MTLVertexAttributeDescriptor *attrDesc = vd.attributes[loc];
+            psoSignature.words.append((2ull << 62)
+                | (static_cast<uint64_t>(loc) << 48)
+                | (static_cast<uint64_t>(attrDesc.bufferIndex) << 40)
+                | (static_cast<uint64_t>(attrDesc.format) << 32)
+                | static_cast<uint64_t>(attrDesc.offset));
+        }
+    }
 
     // The pipeline is created before its shaders have been compiled: it only holds on to
     // mtlRenderPipelineDescriptor, and its MTLRenderPipelineState is installed (or, for the
     // synchronous path, left to be compiled on demand) once Metal is done with the MSL. Everything
     // which reads `descriptor` has to happen here, before that.
     Ref pipeline = RenderPipeline::create(mtlPrimitiveType, mtlIndexType, mtlFrontFace, mtlCullMode, mtlDepthClipMode, depthStencilDescriptor, WTF::move(finalPipelineLayout), depthBias, depthBiasSlopeScale, depthBiasClamp, sampleMask, mtlRenderPipelineDescriptor, colorAttachmentCount, primitiveTopology, stripIndexFormat, descriptor.multisample.count, !!descriptor.fragment, colorTargetFormats(descriptor), descriptor.depthStencil ? std::optional { descriptor.depthStencil->format } : std::nullopt, writesStencil(descriptor), WTF::move(requiredBufferIndices), WTF::move(minimumBufferSizes), ++m_pipelineId, vertexShaderBindingCount, *this);
+    uint64_t requiredImmediateSlots = preparedVertexLibrary->entryPointInformation.requiredImmediateSlots | (preparedFragmentLibrary ? preparedFragmentLibrary->entryPointInformation.requiredImmediateSlots : 0);
+    pipeline->setImmediateInfo(requiredImmediateSlots, vertexImmediateSize > 0, fragmentImmediateSize > 0);
 
     auto vertexCompileRequest = libraryCompileRequest(*preparedVertexLibrary);
     std::optional<LibraryCompileRequest> fragmentCompileRequest;
-    if (preparedFragmentLibrary)
+    String vertexMangledName = preparedVertexLibrary->entryPointInformation.mangledName.isolatedCopy();
+    String fragmentMangledName;
+    if (preparedFragmentLibrary) {
         fragmentCompileRequest = libraryCompileRequest(*preparedFragmentLibrary);
+        fragmentMangledName = preparedFragmentLibrary->entryPointInformation.mangledName.isolatedCopy();
+    } else if (needsSampleMask) {
+        fragmentMangledName = "__wgslSampleMaskFragment"_s;
+        fragmentCompileRequest = LibraryCompileRequest {
+            nil,
+            makeString(
+                "#include <metal_stdlib>\n"
+                "using namespace metal;\n"
+                "struct __wgslSampleMaskFragmentOutput {\n"
+                "    unsigned __wgslSampleMask [[sample_mask]];\n"
+                "};\n"
+                "[[fragment]] __wgslSampleMaskFragmentOutput __wgslSampleMaskFragment(const constant unsigned* __DynamicOffsets [[buffer("_s,
+                maxBuffersForFragmentStage(),
+                ")]])\n"
+                "{\n"
+                "    return __wgslSampleMaskFragmentOutput { __DynamicOffsets[2] };\n"
+                "}\n"_s),
+            label ? String(label.get()) : String { },
+            WGSL::DeviceState {
+                .appleGPUFamily = appleGPUFamily(),
+                .shaderValidationEnabled = isShaderValidationEnabled()
+            }
+        };
+    }
+    bool hasFragmentStage = fragmentCompileRequest.has_value();
 
-    CompletionHandler<void(id<MTLLibrary>, id<MTLLibrary>, NSError *)> finishCreation = [protectedThis = protect(*this), isAsync, suppressErrors = m_supressAllErrors, libraryCompilation, label = WTF::move(label), renderPipelineDescriptor = RetainPtr { mtlRenderPipelineDescriptor }, pipeline = WTF::move(pipeline), vertexLibraryInfo = WTF::move(*preparedVertexLibrary), fragmentLibraryInfo = WTF::move(preparedFragmentLibrary), shaderLocations = WTF::move(shaderLocations), callback = WTF::move(callback)](id<MTLLibrary> vertexLibrary, id<MTLLibrary> fragmentLibrary, NSError *libraryError) mutable {
+    if (id<MTLLibrary> cachedVertexLib = lookupCachedLibrary(m_device, vertexCompileRequest)) {
+        id<MTLLibrary> cachedFragmentLib = hasFragmentStage ? lookupCachedLibrary(m_device, *fragmentCompileRequest) : nil;
+        if (!hasFragmentStage || cachedFragmentLib) {
+            if (auto cachedRenderPSO = lookupCachedRenderPipelineState(cachedVertexLib, cachedFragmentLib, vertexMangledName, fragmentMangledName, psoSignature)) {
+                mtlRenderPipelineDescriptor.vertexFunction = cachedRenderPSO->vertexFunction.get();
+                if (cachedRenderPSO->fragmentFunction)
+                    mtlRenderPipelineDescriptor.fragmentFunction = cachedRenderPSO->fragmentFunction.get();
+                pipeline->setPrecompiledRenderPipelineState(cachedRenderPSO->pso.get());
+                return callback(std::make_pair(WTF::move(pipeline), nil));
+            }
+        }
+    }
+
+    if (!isAsync && libraryCompilation == LibraryCompilation::Synchronous && deferredCompilationEnabled() && asynchronousIfPossible() == LibraryCompilation::Asynchronous && m_device) {
+        if (RefPtr inst = weakInstance(); inst && inst->hasExternalWorkScheduler()) {
+            auto pending = std::make_shared<PendingRenderPipelineCompilation>();
+            auto pendingErrorState = reservePendingPipelineErrorState();
+            pipeline->setPendingCompilation(std::shared_ptr { pending }, WTF::move(pendingErrorState));
+            registerPendingRenderPipeline(pipeline);
+
+            ThreadSafeWeakPtr<Device> weakDevice { *this };
+            ThreadSafeWeakPtr<RenderPipeline> weakPipeline { pipeline };
+            struct StageJoinState {
+                std::atomic<uint32_t> remaining { 0 };
+                WTF::Lock lock;
+                RetainPtr<id<MTLLibrary>> vertexLibrary;
+                RetainPtr<id<MTLLibrary>> fragmentLibrary;
+                RetainPtr<NSError> error;
+                std::shared_ptr<PendingRenderPipelineCompilation> pending;
+                RetainPtr<id<MTLDevice>> device;
+                RetainPtr<NSString> label;
+                RetainPtr<MTLRenderPipelineDescriptor> descriptor;
+                String vertexMangledName;
+                String fragmentMangledName;
+                RenderPSODescriptorSignature psoSignature;
+                Function<void()> notifyWebGPUThread;
+                bool hasFragmentStage { false };
+
+                void finalize()
+                {
+                    id<MTLLibrary> vLib = vertexLibrary.get();
+                    id<MTLLibrary> fLib = fragmentLibrary.get();
+                    if (!vLib || (hasFragmentStage && !fLib)) {
+                        pending->hadLibraryError = true;
+                        pending->errorMessage = error.get().localizedDescription ?: @"Render library failed creation";
+                        pending->complete();
+                        notifyWebGPUThread();
+                        return;
+                    }
+                    auto pendingCopy = pending;
+                    compileOrCoalesceRenderPSOAsync(device.get(), vLib, fLib, vertexMangledName, fragmentMangledName, psoSignature, descriptor.get(), label.get(), [pending = WTF::move(pendingCopy), notifyWebGPUThread = WTF::move(notifyWebGPUThread)](id<MTLFunction> vFunc, id<MTLFunction> fFunc, id<MTLRenderPipelineState> pso, NSString *funcErr) mutable {
+                        if (funcErr) {
+                            pending->hadLibraryError = true;
+                            pending->errorMessage = funcErr;
+                            pending->complete();
+                            notifyWebGPUThread();
+                            return;
+                        }
+                        pending->vertexFunction = vFunc;
+                        pending->fragmentFunction = fFunc;
+                        pending->renderPipelineState = pso;
+                        pending->complete();
+                        notifyWebGPUThread();
+                    });
+                }
+            };
+            auto joinState = std::make_shared<StageJoinState>();
+            joinState->pending = pending;
+            joinState->device = m_device;
+            joinState->label = label;
+            joinState->descriptor = adoptNS([mtlRenderPipelineDescriptor copy]);
+            joinState->vertexMangledName = WTF::move(vertexMangledName);
+            joinState->fragmentMangledName = WTF::move(fragmentMangledName);
+            joinState->psoSignature = WTF::move(psoSignature);
+            joinState->notifyWebGPUThread = [asyncCompileInstance = AsyncCompileInstance { *inst }, weakDevice = WTF::move(weakDevice), weakPipeline = WTF::move(weakPipeline)] mutable {
+                auto localInstance = WTF::move(asyncCompileInstance);
+                if (RefPtr instance = localInstance.take()) {
+                    instance->scheduleWork([weakDevice = WTF::move(weakDevice), weakPipeline = WTF::move(weakPipeline)] {
+                        if (RefPtr device = weakDevice)
+                            device->completeReadyPendingPipelines();
+                        else if (RefPtr resolvedPipeline = weakPipeline)
+                            resolvedPipeline->ensureCompiled();
+                    });
+                }
+            };
+            joinState->hasFragmentStage = hasFragmentStage;
+            joinState->remaining.store(1 + 1 + (hasFragmentStage ? 1 : 0), std::memory_order_relaxed);
+
+            compileOrCoalesceLibraryAsync(m_device, vertexCompileRequest, [joinState](id<MTLLibrary> lib, NSError *err) mutable {
+                {
+                    Locker locker { joinState->lock };
+                    joinState->vertexLibrary = lib;
+                    if (err && !joinState->error)
+                        joinState->error = err;
+                }
+                if (joinState->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    joinState->finalize();
+            });
+            if (hasFragmentStage) {
+                compileOrCoalesceLibraryAsync(m_device, *fragmentCompileRequest, [joinState](id<MTLLibrary> lib, NSError *err) mutable {
+                    {
+                        Locker locker { joinState->lock };
+                        joinState->fragmentLibrary = lib;
+                        if (err && !joinState->error)
+                            joinState->error = err;
+                    }
+                    if (joinState->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                        joinState->finalize();
+                });
+            }
+            if (joinState->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                joinState->finalize();
+
+            return callback(std::make_pair(WTF::move(pipeline), nil));
+        }
+    }
+
+    String vertexMSL;
+    String fragmentMSL;
+#if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
+    vertexMSL = preparedVertexLibrary->msl.isolatedCopy();
+    fragmentMSL = fragmentCompileRequest ? fragmentCompileRequest->mslKey.isolatedCopy() : String { };
+#endif
+
+    CompletionHandler<void(id<MTLLibrary>, id<MTLLibrary>, NSError *)> finishCreation = [protectedThis = protect(*this), isAsync, suppressErrors = m_supressAllErrors, libraryCompilation, label = WTF::move(label), renderPipelineDescriptor = RetainPtr { mtlRenderPipelineDescriptor }, pipeline = WTF::move(pipeline), vertexMangledName = WTF::move(vertexMangledName), fragmentMangledName = WTF::move(fragmentMangledName), psoSignature = WTF::move(psoSignature), hasFragmentStage, vertexMSL = WTF::move(vertexMSL), fragmentMSL = WTF::move(fragmentMSL), shaderLocations = WTF::move(shaderLocations), callback = WTF::move(callback)](id<MTLLibrary> vertexLibrary, id<MTLLibrary> fragmentLibrary, NSError *libraryError) mutable {
         auto errorReporting = scopedErrorReporting(protectedThis, suppressErrors);
 
-        if (!vertexLibrary)
-            return callback(returnInvalidRenderPipeline(protectedThis, isAsync, libraryError.localizedDescription ?: @"Vertex library failed creation"));
+        if (!vertexLibrary || (hasFragmentStage && !fragmentLibrary))
+            return callback(returnInvalidRenderPipeline(protectedThis, isAsync, libraryError.localizedDescription ?: @"Render library failed creation"));
 
-        auto vertexFunction = createFunction(vertexLibrary, vertexLibraryInfo.entryPointInformation, label.get());
+        if (auto cachedRenderPSO = lookupCachedRenderPipelineState(vertexLibrary, fragmentLibrary, vertexMangledName, fragmentMangledName, psoSignature)) {
+            renderPipelineDescriptor.get().vertexFunction = cachedRenderPSO->vertexFunction.get();
+            if (cachedRenderPSO->fragmentFunction)
+                renderPipelineDescriptor.get().fragmentFunction = cachedRenderPSO->fragmentFunction.get();
+            pipeline->setPrecompiledRenderPipelineState(cachedRenderPSO->pso.get());
+            return callback(std::make_pair(WTF::move(pipeline), nil));
+        }
+
+        auto vertexFunction = createFunction(vertexLibrary, vertexMangledName.createNSString().get(), label.get());
         if (!vertexFunction || vertexFunction.functionType != MTLFunctionTypeVertex)
             return callback(returnInvalidRenderPipeline(protectedThis, isAsync, "Vertex function could not be created"_s));
         renderPipelineDescriptor.get().vertexFunction = vertexFunction;
 
-        if (fragmentLibraryInfo) {
-            if (!fragmentLibrary)
-                return callback(returnInvalidRenderPipeline(protectedThis, isAsync, libraryError.localizedDescription ?: @"Fragment library could not be created"));
-
-            auto fragmentFunction = createFunction(fragmentLibrary, fragmentLibraryInfo->entryPointInformation, label.get());
+        id<MTLFunction> fragmentFunction = nil;
+        if (hasFragmentStage) {
+            fragmentFunction = createFunction(fragmentLibrary, fragmentMangledName.createNSString().get(), label.get());
             if (!fragmentFunction || fragmentFunction.functionType != MTLFunctionTypeFragment)
                 return callback(returnInvalidRenderPipeline(protectedThis, isAsync, "Fragment function failed creation"_s));
             renderPipelineDescriptor.get().fragmentFunction = fragmentFunction;
@@ -1792,37 +2039,85 @@ void Device::createRenderPipeline(const WebGPU::RenderPipelineDescriptor& descri
 
         NSError *error = nil;
 #if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
-        if (dumpMetalReproCaseRenderPSO(WTF::move(vertexLibraryInfo.msl), renderPipelineDescriptor.get().vertexFunction.name, fragmentLibraryInfo ? WTF::move(fragmentLibraryInfo->msl) : String { }, renderPipelineDescriptor.get().fragmentFunction.name, renderPipelineDescriptor.get(), shaderLocations, protectedThis)) {
+        if (dumpMetalReproCaseRenderPSO(WTF::move(vertexMSL), renderPipelineDescriptor.get().vertexFunction.name, WTF::move(fragmentMSL), renderPipelineDescriptor.get().fragmentFunction.name, renderPipelineDescriptor.get(), shaderLocations, protectedThis)) {
             renderPipelineDescriptor.get().supportIndirectCommandBuffers = YES;
             id<MTLRenderPipelineState> renderPipelineState = [protectedThis->m_device newRenderPipelineStateWithDescriptor:renderPipelineDescriptor.get() error:&error];
             UNUSED_PARAM(renderPipelineState);
             clearMetalPSORepro();
         }
 #else
+        UNUSED_PARAM(vertexMSL);
+        UNUSED_PARAM(fragmentMSL);
         UNUSED_PARAM(shaderLocations);
 #endif
         if (error)
             return callback(returnInvalidRenderPipeline(protectedThis, isAsync, error.localizedDescription));
 
-        RefPtr protectedInstance = protectedThis->instance();
+        RefPtr protectedInstance = protectedThis->weakInstance();
         if (libraryCompilation == LibraryCompilation::Synchronous || !protectedInstance)
             return callback(std::make_pair(WTF::move(pipeline), nil));
 
         // Compile the pipeline state now rather than leaving it to the first draw. This is only an
         // optimization: nothing here can invalidate the pipeline, and if the compile fails the lazy
         // renderPipelineState() path still runs, and reports the failure, at first use.
-        createRenderPipelineStateAsync(protectedThis->m_device, *protectedInstance, renderPipelineDescriptor.get(), [pipeline = WTF::move(pipeline), callback = WTF::move(callback)](id<MTLRenderPipelineState> renderPipelineState, NSError *) mutable {
-            if (renderPipelineState)
-                pipeline->setPrecompiledRenderPipelineState(renderPipelineState);
-            callback(std::make_pair(WTF::move(pipeline), nil));
+        using AsyncFinishCallback = CompletionHandler<void(std::pair<Ref<RenderPipeline>, NSString*>&&)>;
+        auto* ownedCallback = new AsyncFinishCallback(WTF::move(callback));
+        compileOrCoalesceRenderPSOAsync(protectedThis->m_device, vertexLibrary, fragmentLibrary, vertexMangledName, fragmentMangledName, psoSignature, renderPipelineDescriptor.get(), label.get(), [asyncCompileInstance = AsyncCompileInstance { *protectedInstance }, renderPipelineDescriptor, pipeline = WTF::move(pipeline), ownedCallback](id<MTLFunction> vFunc, id<MTLFunction> fFunc, id<MTLRenderPipelineState> renderPipelineState, NSString *) mutable {
+            RetainPtr<id<MTLFunction>> retainedVFunc = vFunc;
+            RetainPtr<id<MTLFunction>> retainedFFunc = fFunc;
+            RetainPtr<id<MTLRenderPipelineState>> retainedPSO = renderPipelineState;
+            auto localInstance = WTF::move(asyncCompileInstance);
+            if (RefPtr instance = localInstance.take()) {
+                instance->scheduleWork([renderPipelineDescriptor = WTF::move(renderPipelineDescriptor), pipeline = WTF::move(pipeline), retainedVFunc = WTF::move(retainedVFunc), retainedFFunc = WTF::move(retainedFFunc), retainedPSO = WTF::move(retainedPSO), ownedCallback] mutable {
+                    std::unique_ptr<AsyncFinishCallback> finish(ownedCallback);
+                    if (retainedVFunc)
+                        renderPipelineDescriptor.get().vertexFunction = retainedVFunc.get();
+                    if (retainedFFunc)
+                        renderPipelineDescriptor.get().fragmentFunction = retainedFFunc.get();
+                    if (retainedPSO)
+                        pipeline->setPrecompiledRenderPipelineState(retainedPSO.get());
+                    (*finish)(std::make_pair(WTF::move(pipeline), nil));
+                });
+            }
         });
     };
 
-    // Compile the fragment MSL once the vertex MSL is done. The two stages of one pipeline are
-    // serialized, but independent pipelines still compile concurrently, which is the point.
-    compileLibrary(vertexCompileRequest, libraryCompilation, [protectedThis = protect(*this), libraryCompilation, fragmentCompileRequest = WTF::move(fragmentCompileRequest), finishCreation = WTF::move(finishCreation)](id<MTLLibrary> vertexLibrary, NSError *vertexError) mutable {
-        if (!vertexLibrary || !fragmentCompileRequest) {
+    if (!fragmentCompileRequest) {
+        compileLibrary(vertexCompileRequest, libraryCompilation, [finishCreation = WTF::move(finishCreation)](id<MTLLibrary> vertexLibrary, NSError *vertexError) mutable {
             finishCreation(vertexLibrary, nil, vertexError);
+        });
+        return;
+    }
+
+    if (libraryCompilation == LibraryCompilation::Asynchronous) {
+        struct AsyncDualStageJoin {
+            uint32_t remaining { 2 };
+            RetainPtr<id<MTLLibrary>> vertexLibrary { };
+            RetainPtr<id<MTLLibrary>> fragmentLibrary { };
+            RetainPtr<NSError> error { };
+            CompletionHandler<void(id<MTLLibrary>, id<MTLLibrary>, NSError *)> finishCreation { };
+        };
+        auto dualJoin = std::make_shared<AsyncDualStageJoin>(AsyncDualStageJoin { .finishCreation = WTF::move(finishCreation) });
+        compileLibrary(vertexCompileRequest, libraryCompilation, [dualJoin](id<MTLLibrary> vertexLibrary, NSError *vertexError) mutable {
+            dualJoin->vertexLibrary = vertexLibrary;
+            if (vertexError && !dualJoin->error)
+                dualJoin->error = vertexError;
+            if (!--dualJoin->remaining)
+                dualJoin->finishCreation(dualJoin->vertexLibrary.get(), dualJoin->fragmentLibrary.get(), dualJoin->error.get());
+        });
+        compileLibrary(*fragmentCompileRequest, libraryCompilation, [dualJoin](id<MTLLibrary> fragmentLibrary, NSError *fragmentError) mutable {
+            dualJoin->fragmentLibrary = fragmentLibrary;
+            if (fragmentError && !dualJoin->error)
+                dualJoin->error = fragmentError;
+            if (!--dualJoin->remaining)
+                dualJoin->finishCreation(dualJoin->vertexLibrary.get(), dualJoin->fragmentLibrary.get(), dualJoin->error.get());
+        });
+        return;
+    }
+
+    compileLibrary(vertexCompileRequest, libraryCompilation, [protectedThis = protect(*this), libraryCompilation, fragmentCompileRequest = WTF::move(fragmentCompileRequest), finishCreation = WTF::move(finishCreation)](id<MTLLibrary> vertexLibrary, NSError *vertexError) mutable {
+        if (!vertexLibrary) {
+            finishCreation(nil, nil, vertexError);
             return;
         }
 
@@ -1843,7 +2138,7 @@ static CompletionHandler<void(std::pair<Ref<RenderPipeline>, NSString*>&&)> asyn
         };
 
         // Resolve on a later turn of the WebGPU thread, never re-entrantly from the caller.
-        if (RefPtr protectedInstance = protectedDevice->instance()) {
+        if (RefPtr protectedInstance = protectedDevice->weakInstance()) {
             protectedInstance->scheduleWork(WTF::move(reportResult));
             return;
         }
@@ -1902,7 +2197,10 @@ RenderPipeline::RenderPipeline(Device& device)
 {
 }
 
-RenderPipeline::~RenderPipeline() = default;
+RenderPipeline::~RenderPipeline()
+{
+    waitForPendingCompilation();
+}
 
 Ref<WebGPU::BindGroupLayout> RenderPipeline::getBindGroupLayout(uint32_t groupIndex)
 {
@@ -2035,11 +2333,58 @@ const BufferBindingSizesForBindGroup* RenderPipeline::minimumBufferSizes(uint32_
     return it == m_minimumBufferSizes.end() ? nullptr : &it->value;
 }
 
+MTLRenderPipelineDescriptor* RenderPipeline::renderPipelineDescriptor() const
+{
+    waitForPendingCompilation();
+    return m_renderPipelineDescriptor;
+}
+
+void RenderPipeline::setPendingCompilation(std::shared_ptr<PendingRenderPipelineCompilation>&& pendingCompilation, std::unique_ptr<PendingPipelineErrorState>&& pendingErrorState)
+{
+    m_pendingCompilation = WTF::move(pendingCompilation);
+    m_pendingErrorState = WTF::move(pendingErrorState);
+}
+
+void RenderPipeline::waitForPendingCompilation() const
+{
+    if (!m_pendingCompilation)
+        return;
+
+    auto pending = std::exchange(m_pendingCompilation, nullptr);
+    auto errorState = std::exchange(m_pendingErrorState, nullptr);
+    pending->wait();
+    if (pending->hadLibraryError) {
+        m_isValid = false;
+        m_psoCompilationFailed = true;
+        String message = String { pending->errorMessage.get() ?: @"Render library failed creation" };
+        if (errorState)
+            m_device->resolvePendingPipelineErrorState(WTF::move(errorState), WTF::move(message), std::nullopt);
+        else
+            m_device->generateAValidationError(WTF::move(message));
+        return;
+    }
+    m_renderPipelineDescriptor.vertexFunction = pending->vertexFunction.get();
+    if (pending->fragmentFunction)
+        m_renderPipelineDescriptor.fragmentFunction = pending->fragmentFunction.get();
+    if (pending->renderPipelineState) {
+        m_renderPipelineState = pending->renderPipelineState.get();
+        m_device->resolvePendingPipelineErrorState(WTF::move(errorState), std::nullopt, std::nullopt);
+    } else {
+        m_psoCompilationFailed = true;
+        String oomMessage = "Render pipeline failed compilation likely due to being too complex, please reduce its size"_s;
+        if (errorState)
+            m_device->resolvePendingPipelineErrorState(WTF::move(errorState), std::nullopt, WTF::move(oomMessage));
+        else
+            m_device->generateAnOutOfMemoryError(WTF::move(oomMessage));
+    }
+}
+
 RefPtr<RenderPipeline> RenderPipeline::recomputeLastStrideAsStride() const
 {
     if (m_lastStrideAsStridePipeline)
         return m_lastStrideAsStridePipeline;
 
+    waitForPendingCompilation();
     MTLRenderPipelineDescriptor* clonedRenderPipelineDescriptor = [m_renderPipelineDescriptor copy];
 
     auto requiredBufferIndices = m_requiredBufferIndices;
@@ -2052,14 +2397,19 @@ RefPtr<RenderPipeline> RenderPipeline::recomputeLastStrideAsStride() const
 
     auto minimumBufferSizes = m_minimumBufferSizes;
     m_lastStrideAsStridePipeline = RenderPipeline::create(m_primitiveType, m_indexType, m_frontFace, m_cullMode, m_clipMode, m_depthStencilDescriptor, m_pipelineLayout.copyRef(), m_depthBias, m_depthBiasSlopeScale, m_depthBiasClamp, m_sampleMask, clonedRenderPipelineDescriptor, m_colorAttachmentCount, m_primitiveTopology, m_stripIndexFormat, m_sampleCount, m_hasFragment, Vector { m_colorTargetFormats }, m_depthStencilFormat, m_writesStencil, WTF::move(requiredBufferIndices), WTF::move(minimumBufferSizes), m_uniqueId, m_vertexShaderBindingCount, m_device);
+    m_lastStrideAsStridePipeline->setImmediateInfo(m_requiredImmediateSlots, m_usesVertexImmediates, m_usesFragmentImmediates);
 
     return m_lastStrideAsStridePipeline;
 }
 
 id<MTLRenderPipelineState> RenderPipeline::renderPipelineState() const
 {
+    waitForPendingCompilation();
     if (m_renderPipelineState)
         return m_renderPipelineState;
+
+    if (!m_renderPipelineDescriptor.vertexFunction || m_psoCompilationFailed)
+        return nil;
 
     m_renderPipelineState = [m_device->device() newRenderPipelineStateWithDescriptor:m_renderPipelineDescriptor error:nil];
     if (!m_renderPipelineState)
@@ -2076,8 +2426,12 @@ void RenderPipeline::setPrecompiledRenderPipelineState(id<MTLRenderPipelineState
 
 id<MTLRenderPipelineState> RenderPipeline::icbRenderPipelineState() const
 {
+    waitForPendingCompilation();
     if (m_renderPipelineState && m_renderPipelineDescriptor.supportIndirectCommandBuffers)
         return m_renderPipelineState;
+
+    if (!m_renderPipelineDescriptor.vertexFunction)
+        return nil;
 
     m_renderPipelineDescriptor.supportIndirectCommandBuffers = YES;
     m_renderPipelineState = [m_device->device() newRenderPipelineStateWithDescriptor:m_renderPipelineDescriptor error:nil];
@@ -2088,27 +2442,3 @@ id<MTLRenderPipelineState> RenderPipeline::icbRenderPipelineState() const
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-void LEGACY_NODELETE wgpuRenderPipelineAddRef(WGPURenderPipeline renderPipeline)
-{
-    WebGPU::Metal::fromAPI(renderPipeline).ref();
-}
-
-void wgpuRenderPipelineRelease(WGPURenderPipeline renderPipeline)
-{
-    WebGPU::Metal::fromAPI(renderPipeline).deref();
-}
-
-WGPUBindGroupLayout wgpuRenderPipelineGetBindGroupLayout(WGPURenderPipeline renderPipeline, uint32_t groupIndex)
-{
-    // Every WebGPU::BindGroupLayout that a WebGPU::Metal::RenderPipeline returns is a WebGPU::Metal::BindGroupLayout.
-    Ref bindGroupLayout = downcast<WebGPU::Metal::BindGroupLayout>(protect(WebGPU::Metal::fromAPI(renderPipeline))->getBindGroupLayout(groupIndex).get());
-    return WebGPU::Metal::releaseToAPI(WTF::move(bindGroupLayout));
-}
-
-void wgpuRenderPipelineSetLabel(WGPURenderPipeline renderPipeline, WGPUStringView label)
-{
-    WebGPU::Metal::fromAPI(renderPipeline).setLabel(WebGPU::Metal::fromAPI(label));
-}

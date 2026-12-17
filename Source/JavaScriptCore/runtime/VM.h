@@ -42,6 +42,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/JSDateMath.h>
 #include <JavaScriptCore/KeyAtomStringCache.h>
 #include <JavaScriptCore/NativeFunction.h>
+#include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
@@ -58,7 +59,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/Lock.h>
 #include <wtf/MallocPtr.h>
 #include <wtf/ObjectIdentifier.h>
+#include <wtf/RobinHoodHashSet.h>
 #include <wtf/ThreadSafeRefCountedWithSuppressingSaferCPPChecking.h>
+#include <wtf/WeakRandom.h>
 #include <wtf/text/AdaptiveStringSearcher.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -84,6 +87,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #endif
 
 namespace WTF {
+class PrivateSymbolImpl;
 class RunLoop;
 class SimpleStats;
 class StackTrace;
@@ -91,6 +95,7 @@ class Stopwatch;
 class SymbolImpl;
 class UniquedStringImpl;
 } // namespace WTF
+using WTF::PrivateSymbolImpl;
 using WTF::SimpleStats;
 using WTF::StackTrace;
 
@@ -101,12 +106,11 @@ class BuiltinExecutables;
 class BytecodeIntrinsicRegistry;
 class CallFrame;
 enum class CallMode;
-enum class CommonJITThunkID : uint8_t;
+enum class CommonJITThunkID : uint16_t;
 struct CheckpointOSRExitSideState;
 class CodeBlock;
 class CodeCache;
 enum class CodeSpecializationKind : uint8_t;
-class CommonIdentifiers;
 class CompactTDZEnvironmentMap;
 class ConservativeRoots;
 class ControlFlowProfiler;
@@ -238,10 +242,6 @@ using VMIdentifier = AtomicObjectIdentifier<VMIdentifierType>;
 class VM : public ThreadSafeRefCountedWithSuppressingSaferCPPChecking<VM> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(VM, VM);
 public:
-    // WebCore has a one-to-one mapping of threads to VMs;
-    // create() should only be called once
-    // on a thread, this is the 'default' VM (it uses the
-    // thread's default string uniquing table from Thread::currentSingleton()).
     enum class VMType { Default, APIContextGroup };
 
     struct ClientData {
@@ -272,13 +272,16 @@ public:
 
     WTF::AdaptiveStringSearcherTables& adaptiveStringSearcherTables() { return m_stringSearcherTables.get(*this); }
 
+    uint64_t& recentLatin1JSONStringifyLengths() LIFETIME_BOUND { return m_recentLatin1JSONStringifyLengths; }
+    uint64_t& recentUTF16JSONStringifyLengths() LIFETIME_BOUND { return m_recentUTF16JSONStringifyLengths; }
+
     bool isAnalyzingHeap() const { return m_activeHeapAnalyzer; }
     HeapAnalyzer* activeHeapAnalyzer() const { return m_activeHeapAnalyzer; }
     void setActiveHeapAnalyzer(HeapAnalyzer* analyzer) { m_activeHeapAnalyzer = analyzer; }
 
 #if ENABLE(SAMPLING_PROFILER)
-    SamplingProfiler* samplingProfiler() { return m_samplingProfiler.get(); }
-    JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&);
+    SamplingProfiler* samplingProfiler() LIFETIME_BOUND { return m_samplingProfiler.get(); }
+    JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&) LIFETIME_BOUND;
 
     JS_EXPORT_PRIVATE void enableSamplingProfiler();
     JS_EXPORT_PRIVATE void disableSamplingProfiler();
@@ -291,10 +294,14 @@ public:
     VMIdentifier identifier() const { return m_identifier; }
     bool isEntered() const { return !!entryScope; }
 
+    // Changes whenever the VM is entered while not already entered. If the VM was not entered at two moments and this
+    // count is the same at both, no JavaScript ran between them.
+    uint64_t outermostEntryCount() const { return m_outermostEntryCount; }
+
     inline CallFrame* topJSCallFrame() const;
 
     // Global object in which execution began.
-    JS_EXPORT_PRIVATE JSGlobalObject* LEGACY_NODELETE deprecatedVMEntryGlobalObject(JSGlobalObject*) const;
+    NODELETE JS_EXPORT_PRIVATE JSGlobalObject* deprecatedVMEntryGlobalObject(JSGlobalObject*) const;
 
     WeakRandom& random() LIFETIME_BOUND { return m_random; }
     WeakRandom& heapRandom() LIFETIME_BOUND { return m_heapRandom; }
@@ -309,7 +316,7 @@ public:
         m_hasTerminationRequest = false;
         clearEntryScopeService(ConcurrentEntryScopeService::ResetTerminationRequest);
     }
-    void LEGACY_NODELETE setHasTerminationRequest();
+    NODELETE void setHasTerminationRequest();
 
     bool executionForbidden() const { return m_executionForbidden; }
     void setExecutionForbidden() { m_executionForbidden = true; }
@@ -460,7 +467,7 @@ private:
         concurrentEntryScopeServices().remove(service);
     }
 
-    WriteBarrier<Structure>& rawImmutableButterflyStructure(IndexingType indexingType) { return cellButterflyStructures[arrayIndexFromIndexingType(indexingType) - NumberOfIndexingShapes]; }
+    WriteBarrier<Structure>& rawImmutableButterflyStructure(IndexingType indexingType) LIFETIME_BOUND { return cellButterflyStructures[arrayIndexFromIndexingType(indexingType) - NumberOfIndexingShapes]; }
 
 public:
     Heap heap;
@@ -475,10 +482,10 @@ public:
     std::unique_ptr<JITSizeStatistics> jitSizeStatistics;
 #endif
     
-    ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() { return heap.primitiveGigacageAuxiliarySpace; }
-    ALWAYS_INLINE CompleteSubspace& auxiliarySpace() { return heap.auxiliarySpace; }
+    ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() LIFETIME_BOUND { return heap.primitiveGigacageAuxiliarySpace; }
+    ALWAYS_INLINE CompleteSubspace& auxiliarySpace() LIFETIME_BOUND { return heap.auxiliarySpace; }
     ALWAYS_INLINE CompleteSubspace& immutableButterflyAuxiliarySpace() { return heap.immutableButterflyAuxiliarySpace; }
-    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind) { return heap.gigacageAuxiliarySpace(kind); }
+    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind) LIFETIME_BOUND { return heap.gigacageAuxiliarySpace(kind); }
     ALWAYS_INLINE CompleteSubspace& cellSpace() { return heap.cellSpace; }
     ALWAYS_INLINE CompleteSubspace& destructibleObjectSpace() { return heap.destructibleObjectSpace; }
 #if ENABLE(WEBASSEMBLY)
@@ -515,7 +522,7 @@ public:
 
     VMType vmType;
     bool m_mightBeExecutingTaintedCode { false };
-    bool m_mightHavePrevalentDomainTaintedCode { false };
+    bool m_mightHaveThirdPartyTaintedCode { false };
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
     Wasm::Context wasmContext;
@@ -590,6 +597,7 @@ public:
     WriteBarrier<NativeExecutable> m_promiseAllSettledSlowRejectFunctionExecutable;
     WriteBarrier<NativeExecutable> m_promiseAnyRejectFunctionExecutable;
     WriteBarrier<NativeExecutable> m_promiseAnySlowRejectFunctionExecutable;
+    WriteBarrier<NativeExecutable> m_proxyRevokeExecutable;
 
     WriteBarrier<JSCell> m_orderedHashTableDeletedValue;
     WriteBarrier<JSCell> m_orderedHashTableSentinel;
@@ -617,10 +625,15 @@ public:
     JSCell* currentlyDestructingCallbackObject { nullptr };
     const ClassInfo* currentlyDestructingCallbackObjectClassInfo { nullptr };
 
-    AtomStringTable* m_atomStringTable;
-    const UniqueRef<WTF::SymbolRegistry> m_symbolRegistry;
-    const UniqueRef<WTF::SymbolRegistry> m_privateSymbolRegistry;
-    CommonIdentifiers* propertyNames { nullptr };
+    // The set must outlive this VM.
+    void setExternalPrivateNameSet(const MemoryCompactLookupOnlyRobinHoodHashSet<String>& set)
+    {
+        ASSERT(!m_externalPrivateNameSet);
+        m_externalPrivateNameSet = &set;
+    }
+    PrivateSymbolImpl* lookUpPrivateName(const String&) const;
+    PrivateSymbolImpl* lookUpPrivateName(std::span<const Latin1Character>) const;
+    PrivateSymbolImpl* lookUpPrivateName(std::span<const char16_t>) const;
     const ArgList* emptyList;
     SmallStrings smallStrings;
     NumericStrings numericStrings;
@@ -629,20 +642,17 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+    NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     Vector<unsigned> stringSplitIndice;
     StringReplaceCache stringReplaceCache;
-    UncheckedKeyHashMap<JSCellButterfly*, JSString*> immutableButterflyToStringCache;
+    HashMap<JSCellButterfly*, JSString*> immutableButterflyToStringCache;
 
     bool mightBeExecutingTaintedCode() const { return m_mightBeExecutingTaintedCode; }
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }
 
-    bool mightHavePrevalentDomainTaintedCode() const { return m_mightHavePrevalentDomainTaintedCode; }
-    void setMightHavePrevalentDomainTaintedCode() { m_mightHavePrevalentDomainTaintedCode = true; }
-
-    AtomStringTable* atomStringTable() const { return m_atomStringTable; }
-    WTF::SymbolRegistry& symbolRegistry() { return m_symbolRegistry.get(); }
-    WTF::SymbolRegistry& privateSymbolRegistry() { return m_privateSymbolRegistry.get(); }
+    bool mightHaveThirdPartyTaintedCode() const { return m_mightHaveThirdPartyTaintedCode; }
+    void setMightHaveThirdPartyTaintedCode() { m_mightHaveThirdPartyTaintedCode = true; }
 
     WriteBarrier<JSBigInt> heapBigIntConstantOne;
     WriteBarrier<JSBigInt> heapBigIntConstantZero;
@@ -694,6 +704,7 @@ public:
     inline NativeExecutable* promiseAllSettledSlowRejectFunctionExecutable();
     inline NativeExecutable* promiseAnyRejectFunctionExecutable();
     inline NativeExecutable* promiseAnySlowRejectFunctionExecutable();
+    inline NativeExecutable* proxyRevokeExecutable();
 
     WeakGCMap<WTF::SymbolImpl*, Symbol, PtrHash<WTF::SymbolImpl*>> symbolImplToSymbolMap;
     WeakGCMap<StringImpl*, JSString, PtrHash<StringImpl*>> atomStringToJSStringMap;
@@ -749,7 +760,7 @@ public:
     SourceProviderCache* addSourceProviderCache(SourceProvider*);
     void pruneUnusedSourceProviderCaches();
 
-    typedef UncheckedKeyHashMap<RefPtr<SourceProvider>, RefPtr<SourceProviderCache>> SourceProviderCacheMap;
+    typedef HashMap<RefPtr<SourceProvider>, RefPtr<SourceProviderCache>> SourceProviderCacheMap;
     SourceProviderCacheMap sourceProviderCacheMap;
 #if ENABLE(JIT)
     std::unique_ptr<JITThunks> jitStubs;
@@ -829,7 +840,7 @@ public:
 
     void clearLastException() { m_lastException = nullptr; }
 
-    CallFrame** addressOfCallFrameForCatch() { return &callFrameForCatch; }
+    CallFrame** addressOfCallFrameForCatch() LIFETIME_BOUND { return &callFrameForCatch; }
 
     JSCell** addressOfException() { return reinterpret_cast<JSCell**>(&m_exception); }
 
@@ -868,7 +879,7 @@ public:
     }
 
     void* lastStackTop() { return m_lastStackTop; }
-    void LEGACY_NODELETE setLastStackTop(const Thread&);
+    NODELETE void setLastStackTop(const Thread&);
     
 #if ENABLE(C_LOOP)
     ALWAYS_INLINE CLoopStack& cloopStack() { return traps().cloopStack(); }
@@ -908,14 +919,14 @@ public:
         return m_exceptionFuzzBuffer.get();
     }
 
-    void gatherScratchBufferRoots(ConservativeRoots&);
+    void gatherScratchBufferRoots(ConservativeRoots&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     static constexpr unsigned expectedMaxActiveSideStateCount = 4;
     void pushCheckpointOSRSideState(std::unique_ptr<CheckpointOSRExitSideState>&&);
     std::unique_ptr<CheckpointOSRExitSideState> popCheckpointOSRSideState(CallFrame* expectedFrame);
     void popAllCheckpointOSRSideStateUntil(CallFrame* targetFrame);
     bool hasCheckpointOSRSideState() const { return m_checkpointSideState.size(); }
-    void scanSideState(ConservativeRoots&) const;
+    void scanSideState(ConservativeRoots&) const WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     Interpreter interpreter;
     VMEntryScope* entryScope { nullptr };
@@ -945,10 +956,10 @@ public:
     StringSplitCache& ensureStringSplitCache() { return m_stringSplitCache.get(*this); }
 
     const UniqueRef<JSONCache> m_jsonCache;
-    JSONCache& jsonCache() { return m_jsonCache.get(); }
+    JSONCache& jsonCache() LIFETIME_BOUND { return m_jsonCache.get(); }
 
     const UniqueRef<MicrotaskCallCache> m_syncResumeCallCache;
-    MicrotaskCallCache& syncResumeCallCache() { return m_syncResumeCallCache.get(); }
+    MicrotaskCallCache& syncResumeCallCache() LIFETIME_BOUND { return m_syncResumeCallCache.get(); }
     void clearMicrotaskCallCaches();
 
     enum class StructureChainIntegrityEvent : uint8_t {
@@ -993,7 +1004,6 @@ public:
 
     WatchpointSet* ensureWatchpointSetForImpureProperty(UniquedStringImpl*);
     
-    // FIXME: Use AtomString once it got merged with Identifier.
     JS_EXPORT_PRIVATE void addImpureProperty(UniquedStringImpl*);
     
     InlineWatchpointSet& primitiveGigacageEnabled() LIFETIME_BOUND { return m_primitiveGigacageEnabled; }
@@ -1023,7 +1033,7 @@ public:
         DrainMicrotaskDelayScope& operator=(const DrainMicrotaskDelayScope&);
 
     private:
-        void LEGACY_NODELETE increment();
+        NODELETE void increment();
         void decrement();
 
         RefPtr<VM> m_vm;
@@ -1033,11 +1043,15 @@ public:
 
     DrainMicrotaskDelayScope drainMicrotaskDelayScope() { return DrainMicrotaskDelayScope { *this }; }
     JS_EXPORT_PRIVATE void drainMicrotasks();
-    void setOnEachMicrotaskTick(WTF::Function<void(VM&)>&& func) { m_onEachMicrotaskTick = WTF::move(func); }
-    void callOnEachMicrotaskTick()
+    void setMicrotaskTickCallback(WTF::Function<void(VM&)>&& func) { m_microtaskTickCallback = WTF::move(func); }
+    CONCURRENT_SAFE void requestMicrotaskTickCallback() { m_isMicrotaskTickCallbackRequested.store(true, std::memory_order_release); }
+    bool isMicrotaskTickCallbackRequested() const { return m_isMicrotaskTickCallbackRequested.load(std::memory_order_relaxed); }
+    void callMicrotaskTickCallback()
     {
-        if (m_onEachMicrotaskTick)
-            m_onEachMicrotaskTick(*this);
+        if (!m_isMicrotaskTickCallbackRequested.exchange(false, std::memory_order_acquire))
+            return;
+        if (m_microtaskTickCallback)
+            m_microtaskTickCallback(*this);
     }
     void finalizeSynchronousJSExecution()
     {
@@ -1067,8 +1081,8 @@ public:
     inline std::optional<RefPtr<Thread>> ownerThread() const; // Defined in VMInlines.h
     inline std::optional<uint64_t> ownerThreadUID() const; // Defined in VMInlines.h
 
-    ALWAYS_INLINE VMTraps& traps() { return m_threadContext.traps(); }
-    ALWAYS_INLINE const VMTraps& traps() const { return m_threadContext.traps(); }
+    ALWAYS_INLINE VMTraps& traps() LIFETIME_BOUND { return m_threadContext.traps(); }
+    ALWAYS_INLINE const VMTraps& traps() const LIFETIME_BOUND { return m_threadContext.traps(); }
 
     JS_EXPORT_PRIVATE bool hasExceptionsAfterHandlingTraps();
 
@@ -1096,9 +1110,9 @@ public:
     bool needExceptionCheck() const { return m_needExceptionCheck; }
 #endif
 
-    WTF::RunLoop& runLoop() const { return m_runLoop; }
+    WTF::RunLoop& runLoop() const LIFETIME_BOUND { return m_runLoop; }
 
-    static void LEGACY_NODELETE setCrashOnVMCreation(bool);
+    NODELETE static void setCrashOnVMCreation(bool);
 
     void addLoopHintExecutionCounter(const JSInstruction*);
     uintptr_t* getLoopHintExecutionCounter(const JSInstruction*);
@@ -1127,8 +1141,8 @@ public:
     void reconcileWeakReferencesAtGCEnd();
     DECLARE_VISIT_AGGREGATE;
 
-    void LEGACY_NODELETE addDebugger(Debugger&);
-    void LEGACY_NODELETE removeDebugger(Debugger&);
+    NODELETE void addDebugger(Debugger&);
+    NODELETE void removeDebugger(Debugger&);
     template<typename Func>
     void forEachDebugger(NOESCAPE const Func&);
 
@@ -1139,7 +1153,15 @@ public:
 
     int64_t numberOfActiveJITPlans() const { return m_numberOfActiveJITPlans.load(std::memory_order_relaxed); }
 
-    Ref<Waiter> LEGACY_NODELETE syncWaiter();
+    void changeNumberOfReadyJITPlans(int64_t value)
+    {
+        int64_t previous = m_numberOfReadyJITPlans.fetch_add(value, std::memory_order_relaxed);
+        ASSERT_UNUSED(previous, previous + value >= 0);
+    }
+
+    int64_t numberOfReadyJITPlans() const { return m_numberOfReadyJITPlans.load(std::memory_order_relaxed); }
+
+    NODELETE Ref<Waiter> syncWaiter();
 
     void notifyDebuggerHookInjected() { m_isDebuggerHookInjected = true; }
     bool isDebuggerHookInjected() const { return m_isDebuggerHookInjected; }
@@ -1147,7 +1169,7 @@ public:
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     Wasm::DebugState* debugStateIfExists() { return m_debugState.get(); }
-    JS_EXPORT_PRIVATE Wasm::DebugState* LEGACY_NODELETE debugState();
+    NODELETE JS_EXPORT_PRIVATE Wasm::DebugState* debugState();
 #endif
 
 private:
@@ -1171,6 +1193,7 @@ private:
     NativeExecutable* promiseAllSettledSlowRejectFunctionExecutableSlow();
     NativeExecutable* promiseAnyRejectFunctionExecutableSlow();
     NativeExecutable* promiseAnySlowRejectFunctionExecutableSlow();
+    NativeExecutable* proxyRevokeExecutableSlow();
 
     void updateStackLimits();
 
@@ -1247,7 +1270,7 @@ private:
     std::unique_ptr<CodeCache> m_codeCache;
     std::unique_ptr<IntlCache> m_intlCache;
     std::unique_ptr<BuiltinExecutables> m_builtinExecutables;
-    UncheckedKeyHashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
+    HashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
     std::unique_ptr<TypeProfiler> m_typeProfiler;
     std::unique_ptr<TypeProfilerLog> m_typeProfilerLog;
     unsigned m_typeProfilerEnabledCount { 0 };
@@ -1270,11 +1293,14 @@ private:
     LazyUniqueRef<VM, ShadowChicken> m_shadowChicken;
     std::unique_ptr<BytecodeIntrinsicRegistry> m_bytecodeIntrinsicRegistry;
     uint64_t m_drainMicrotaskDelayScopeCount { 0 };
+    uint64_t m_recentLatin1JSONStringifyLengths { 0 };
+    uint64_t m_recentUTF16JSONStringifyLengths { 0 };
 
     // FIXME: We should remove handled promises from this list at GC flip. <https://webkit.org/b/201005>
     Vector<Strong<JSPromise>> m_aboutToBeNotifiedRejectedPromises;
 
-    WTF::Function<void(VM&)> m_onEachMicrotaskTick;
+    WTF::Function<void(VM&)> m_microtaskTickCallback;
+    std::atomic<bool> m_isMicrotaskTickCallbackRequested { false };
     uintptr_t m_currentWeakRefVersion { 0 };
 
     int64_t m_moduleAsyncEvaluationCount { 0 };
@@ -1290,20 +1316,24 @@ private:
 #endif
 
     Lock m_loopHintExecutionCountLock;
-    UncheckedKeyHashMap<const JSInstruction*, std::pair<unsigned, std::unique_ptr<uintptr_t>>> m_loopHintExecutionCounts;
+    HashMap<const JSInstruction*, std::pair<unsigned, std::unique_ptr<uintptr_t>>> m_loopHintExecutionCounts;
 
     const Ref<MicrotaskQueue> m_defaultMicrotaskQueue;
     const Ref<Waiter> m_syncWaiter;
 
     std::atomic<int64_t> m_numberOfActiveJITPlans { 0 };
+    std::atomic<int64_t> m_numberOfReadyJITPlans { 0 };
 
     Vector<Function<void()>> m_didPopListeners;
+
+    uint64_t m_outermostEntryCount { 0 };
 
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;
 #endif
 
     DoublyLinkedList<Debugger> m_debuggers;
+    const MemoryCompactLookupOnlyRobinHoodHashSet<String>* m_externalPrivateNameSet { nullptr };
 
     friend class Heap;
     friend class ExceptionScope; // Friend for exception checking purpose only.
@@ -1313,6 +1343,7 @@ private:
     friend class LLIntOffsetsExtractor;
     friend class SuspendExceptionScope;
     friend class VMTraps;
+    friend class VMEntryScope;
 };
 
 static_assert(OBJECT_OFFSETOF(VM, topEntryFrame) == OBJECT_OFFSETOF(VM, topCallFrame) + sizeof(void*), "We load/store these using a pair instruction");

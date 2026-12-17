@@ -25,6 +25,9 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
+#include "BufferSource.h"
 #include "EventTarget.h"
 #include "GPUIndexFormat.h"
 #include "GPUIntegralTypes.h"
@@ -54,7 +57,7 @@ public:
         return adoptRef(*new GPURenderBundleEncoder(WTF::move(backing), WTF::move(label), device));
     }
 
-    String LEGACY_NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
 
     void setPipeline(const GPURenderPipeline&);
@@ -80,16 +83,18 @@ public:
         GPUSize64 dynamicOffsetsDataStart,
         GPUSize32 dynamicOffsetsDataLength);
 
+    ExceptionOr<void> setImmediates(GPUSize32 rangeOffset, BufferSource&& data, GPUSize64 dataOffset, std::optional<GPUSize64>);
+
     void pushDebugGroup(String&& groupLabel);
     void popDebugGroup();
     void insertDebugMarker(String&& markerLabel);
 
     ExceptionOr<Ref<GPURenderBundle>> finish(const std::optional<GPURenderBundleDescriptor>&);
 
-    ::WebGPU::RenderBundleEncoder& backing() { return m_backing; }
-    const ::WebGPU::RenderBundleEncoder& backing() const { return m_backing; }
+    ::WebGPU::RenderBundleEncoder& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::RenderBundleEncoder& backing() const LIFETIME_BOUND { return m_backing; }
 
-    GPUDevice* LEGACY_NODELETE device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 
@@ -103,3 +108,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

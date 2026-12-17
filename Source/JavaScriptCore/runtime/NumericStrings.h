@@ -72,6 +72,10 @@ public:
 
     ALWAYS_INLINE const String& add(double d)
     {
+        // Integral doubles format faster as integers, and share the integer caches. ToString(-0) is "0".
+        int32_t i = truncateDoubleToInt32(d);
+        if (i == d)
+            return add(i);
         if (!m_doubleCache) [[unlikely]]
             initializeDoubleCache();
         auto& entry = lookup(d);
@@ -151,9 +155,9 @@ private:
         uint32_t hash = static_cast<uint32_t>(bits) ^ static_cast<uint32_t>(bits >> 32);
         return m_doubleCache->m_doubleCache[hash & (doubleCacheSize - 1)];
     }
-    CacheEntryWithJSString<int>& lookup(int i) { return m_intCache[WTF::IntHash<int>::hash(i) & (cacheSize - 1)]; }
-    CacheEntry<unsigned>& lookup(unsigned i) { return m_unsignedCache[WTF::IntHash<unsigned>::hash(i) & (cacheSize - 1)]; }
-    ALWAYS_INLINE StringWithJSString& lookupSmallString(unsigned i)
+    CacheEntryWithJSString<int>& lookup(int i) LIFETIME_BOUND { return m_intCache[WTF::IntHash<int>::hash(i) & (cacheSize - 1)]; }
+    CacheEntry<unsigned>& lookup(unsigned i) LIFETIME_BOUND { return m_unsignedCache[WTF::IntHash<unsigned>::hash(i) & (cacheSize - 1)]; }
+    ALWAYS_INLINE StringWithJSString& lookupSmallString(unsigned i) LIFETIME_BOUND
     {
         ASSERT(i < cacheSize);
         if (m_smallIntCache[i].value.isNull())

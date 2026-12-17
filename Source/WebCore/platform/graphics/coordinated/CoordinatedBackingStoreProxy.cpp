@@ -20,7 +20,7 @@
 #include "config.h"
 #include "CoordinatedBackingStoreProxy.h"
 
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
 #include "CoordinatedAnimatedBackingStoreClient.h"
 #include "CoordinatedPlatformLayer.h"
 #include "CoordinatedTileBuffer.h"
@@ -28,16 +28,13 @@
 #include "GraphicsLayerCoordinated.h"
 #include "PlatformDisplay.h"
 #include "ProcessCapabilities.h"
+#include "SkiaRecordingResult.h"
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MathExtras.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringToIntegerConversion.h>
-
-#if USE(SKIA)
-#include "SkiaRecordingResult.h"
-#endif
 
 namespace WebCore {
 
@@ -52,46 +49,79 @@ static uint32_t generateTileID()
     return ++id;
 }
 
+CoordinatedBackingStoreProxy::Update::Update(Vector<uint32_t>&& tilesToCreate, Vector<TileUpdate>&& tilesToUpdate, Vector<uint32_t>&& tilesToRemove, HashMap<uint32_t, bool>&& tilesToUpdateVisibility)
+    : m_tilesToCreate(WTF::move(tilesToCreate))
+    , m_tilesToUpdate(WTF::move(tilesToUpdate))
+    , m_tilesToRemove(WTF::move(tilesToRemove))
+    , m_tilesToUpdateVisibility(WTF::move(tilesToUpdateVisibility))
+{
+}
+
 CoordinatedBackingStoreProxy::Update::~Update() = default;
 
-void CoordinatedBackingStoreProxy::Update::appendUpdate(Vector<uint32_t>&& tilesToCreate, Vector<TileUpdate>&& tilesToUpdate, Vector<uint32_t>&& tilesToRemove)
+void CoordinatedBackingStoreProxy::Update::merge(Update&& other)
 {
     // Remove any creations or updates previously registered for tiles that are going to be removed now.
-    if (!tilesToRemove.isEmpty() && (!m_tilesToCreate.isEmpty() || !m_tilesToUpdate.isEmpty())) {
+    if (!other.m_tilesToRemove.isEmpty() && (!m_tilesToCreate.isEmpty() || !m_tilesToUpdate.isEmpty() || !m_tilesToUpdateVisibility.isEmpty())) {
         Vector<uint32_t, 8> createdTilesRemoved;
-        for (const auto& tileID : tilesToRemove) {
+        for (const auto& tileID : other.m_tilesToRemove) {
             if (m_tilesToCreate.removeAll(tileID))
                 createdTilesRemoved.append(tileID);
             m_tilesToUpdate.removeAllMatching([tileID](auto& update) {
                 return update.tileID == tileID;
             });
+            m_tilesToUpdateVisibility.remove(tileID);
         }
 
         // Remove the removals of tiles also registered to be created.
         for (const auto& tileID : createdTilesRemoved)
-            tilesToRemove.removeFirst(tileID);
+            other.m_tilesToRemove.removeFirst(tileID);
     }
 
     if (m_tilesToCreate.isEmpty())
-        m_tilesToCreate = WTF::move(tilesToCreate);
+        m_tilesToCreate = WTF::move(other.m_tilesToCreate);
     else
-        m_tilesToCreate.appendVector(WTF::move(tilesToCreate));
+        m_tilesToCreate.appendVector(WTF::move(other.m_tilesToCreate));
 
     if (m_tilesToUpdate.isEmpty())
-        m_tilesToUpdate = WTF::move(tilesToUpdate);
+        m_tilesToUpdate = WTF::move(other.m_tilesToUpdate);
     else
-        m_tilesToUpdate.appendVector(WTF::move(tilesToUpdate));
+        m_tilesToUpdate.appendVector(WTF::move(other.m_tilesToUpdate));
 
     if (m_tilesToRemove.isEmpty())
-        m_tilesToRemove = WTF::move(tilesToRemove);
+        m_tilesToRemove = WTF::move(other.m_tilesToRemove);
     else
-        m_tilesToRemove.appendVector(WTF::move(tilesToRemove));
+        m_tilesToRemove.appendVector(WTF::move(other.m_tilesToRemove));
+
+    if (m_tilesToUpdateVisibility.isEmpty())
+        m_tilesToUpdateVisibility = WTF::move(other.m_tilesToUpdateVisibility);
+    else {
+        for (const auto& item : other.m_tilesToUpdateVisibility)
+            m_tilesToUpdateVisibility.set(item.key, item.value);
+    }
 }
 
-void CoordinatedBackingStoreProxy::Update::waitUntilPaintingComplete()
+CoordinatedBackingStoreProxy::Tile::Tile(uint32_t id, IntRect&& tileRect)
+    : id(id)
+    , rect(WTF::move(tileRect))
 {
-    for (auto& update : m_tilesToUpdate)
-        update.buffer->waitUntilPaintingComplete();
+    markDirty();
+}
+
+CoordinatedBackingStoreProxy::Tile::~Tile() = default;
+
+void CoordinatedBackingStoreProxy::Tile::cancelActiveBuffers(CoordinatedPlatformLayer& layer, std::optional<uint64_t> renderingUpdateID)
+{
+    if (activeBuffers.isEmpty())
+        return;
+
+    for (auto& buffer : activeBuffers) {
+        if (auto tileRenderingUpdateID = buffer->cancelPainting(renderingUpdateID))
+            layer.didPaintTile(*tileRenderingUpdateID);
+    }
+
+    activeBuffers.clear();
+    layer.tileManager().didChangePaintingTaskPriorities();
 }
 
 Ref<CoordinatedBackingStoreProxy> CoordinatedBackingStoreProxy::create()
@@ -104,9 +134,12 @@ CoordinatedBackingStoreProxy::~CoordinatedBackingStoreProxy()
     ASSERT(!m_animatedBackingStoreClient);
 }
 
-void CoordinatedBackingStoreProxy::invalidate()
+void CoordinatedBackingStoreProxy::invalidate(CoordinatedPlatformLayer& layer, std::optional<uint64_t> renderingUpdateID)
 {
     setAffectedByTransformAnimation(false);
+
+    for (auto& tile : m_tiles.values())
+        tile.cancelActiveBuffers(layer, renderingUpdateID);
 }
 
 void CoordinatedBackingStoreProxy::setAffectedByTransformAnimation(bool affectedByTransformAnimation)
@@ -119,14 +152,14 @@ void CoordinatedBackingStoreProxy::setAffectedByTransformAnimation(bool affected
     }
 }
 
-OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStoreProxy::updateIfNeeded(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>& dirtyRegion, Damage& damage, CoordinatedPlatformLayer& layer)
+std::optional<CoordinatedBackingStoreProxy::Update> CoordinatedBackingStoreProxy::updateIfNeeded(const IntRect& unscaledVisibleRect, const IntRect& unscaledCoverageRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, const IntSize& scrollDirection, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>& dirtyRegion, CoordinatedPlatformLayer& layer)
 {
     assertIsMainThread();
     ASSERT(layer.owner());
     Vector<uint32_t> tilesToCreate;
     Vector<uint32_t> tilesToRemove;
     if (shouldCreateAndDestroyTiles)
-        createOrDestroyTiles(unscaledVisibleRect, IntRect { { }, IntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), damage, tilesToCreate, tilesToRemove);
+        createOrDestroyTiles(layer, unscaledVisibleRect, unscaledCoverageRect, IntRect { { }, IntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, scrollDirection, layer.maxTextureSize(), tilesToCreate, tilesToRemove);
 
     if (m_animatedBackingStoreClient)
         m_animatedBackingStoreClient->update(layer.owner(), unscaledViewportRect, m_coverRect, unscaledSize, contentsScale);
@@ -134,31 +167,73 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
     if (!m_tiles.isEmpty())
         invalidateRegion(dirtyRegion);
 
-    OptionSet<UpdateResult> result;
-    if (m_pendingTileCreation)
-        result.add(UpdateResult::TilesPending);
-
     auto& tileManager = layer.tileManager();
 
-    // Update the dirty tiles.
     IntRect tileDirtyRectUnion;
     unsigned dirtyTilesCount = 0;
-    for (const auto& tile : m_tiles.values()) {
-        if (!tile.isDirty())
-            continue;
+    HashMap<uint32_t, bool> tilesToUpdateVisibility;
+    for (auto& tile : m_tiles.values()) {
+        const bool priorityChanged = std::exchange(tile.priorityChanged, false);
+        if (priorityChanged) {
+            bool isVisible = !tile.distance;
+            if (isVisible != tile.isVisible) {
+                tile.isVisible = isVisible;
+                tilesToUpdateVisibility.set(tile.id, tile.isVisible);
+            }
+        }
 
-        tileDirtyRectUnion.unite(tile.dirtyRect);
-        ++dirtyTilesCount;
+        tile.activeBuffers.removeAllMatching([&](auto& buffer) {
+            auto paintingState = buffer->paintingState();
+            if (paintingState == CoordinatedTileBuffer::PaintingState::Complete || paintingState == CoordinatedTileBuffer::PaintingState::Cancelled)
+                return true;
+
+            if (!priorityChanged)
+                return false;
+
+            auto tileRenderingUpdateID = buffer->updatePriority(tile.distance,
+                tile.isInScrollDirection ? CoordinatedTileBuffer::IsInScrollDirection::Yes : CoordinatedTileBuffer::IsInScrollDirection::No,
+                tileManager.currentRenderingUpdate());
+            if (tileRenderingUpdateID) {
+                if (tile.distance) {
+                    // Became hidden.
+                    layer.didPaintTile(*tileRenderingUpdateID);
+                } else {
+                    // Became Visible.
+                    layer.willPaintTile(*tileRenderingUpdateID);
+                }
+            }
+
+            tileManager.didChangePaintingTaskPriorities();
+            return false;
+        });
+
+        if (tile.isDirty()) {
+            // If a pre-rendered tile has pending buffers, cancel the previous tasks if possible and
+            // schedule a single new task damaging the whole tile.
+            if (tile.distance && !tile.activeBuffers.isEmpty()) {
+                auto cancelledCount = tile.activeBuffers.removeAllMatching([&](auto& buffer) {
+                    if (auto tileRenderingUpdateID = buffer->cancelPainting(tileManager.currentRenderingUpdate()))
+                        layer.didPaintTile(*tileRenderingUpdateID);
+
+                    return buffer->paintingState() == CoordinatedTileBuffer::PaintingState::Cancelled;
+                });
+                if (cancelledCount) {
+                    tile.markDirty();
+                    tileManager.didChangePaintingTaskPriorities();
+                }
+            }
+
+            tileDirtyRectUnion.unite(tile.dirtyRect);
+            ++dirtyTilesCount;
+        }
     }
 
     Vector<Update::TileUpdate> tilesToUpdate;
     if (dirtyTilesCount) {
         WTFBeginSignpost(this, UpdateTiles, "dirty tiles: %u", dirtyTilesCount);
 
-#if USE(SKIA)
         // Record only once the whole layer.
         auto recording = tileManager.record(*layer.owner(), tileDirtyRectUnion, contentsOpaque, contentsScale, dirtyTilesCount);
-#endif
 
         unsigned dirtyTileIndex = 0;
         for (auto& tile : m_tiles.values()) {
@@ -168,41 +243,32 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
             WTFBeginSignpost(this, UpdateTile, "%u/%u, id: %d, rect: %ix%i+%i+%i, dirty: %ix%i+%i+%i", ++dirtyTileIndex, dirtyTilesCount, tile.id,
                 tile.rect.x(), tile.rect.y(), tile.rect.width(), tile.rect.height(), tile.dirtyRect.x(), tile.dirtyRect.y(), tile.dirtyRect.width(), tile.dirtyRect.height());
 
-#if USE(SKIA)
-            auto buffer = tileManager.scheduleReplay(*layer.owner(), recording, tile.rect, tile.dirtyRect);
-#else
-            auto buffer = tileManager.schedulePaint(*layer.owner(), tile.dirtyRect, contentsOpaque, contentsScale);
-#endif
+            auto buffer = tileManager.scheduleReplay(*layer.owner(), recording, tile.rect, tile.dirtyRect, tile.distance, tile.isInScrollDirection);
+            tile.activeBuffers.append(buffer);
 
             IntRect updateRect(tile.dirtyRect);
             updateRect.move(-tile.rect.x(), -tile.rect.y());
-            tilesToUpdate.append({ tile.id, tile.rect, WTF::move(updateRect), WTF::move(buffer) });
+            tilesToUpdate.append({ tile.id, tile.rect, WTF::move(updateRect), WTF::move(tile.damageRects), WTF::move(buffer) });
             tile.markClean();
-            result.add(UpdateResult::BuffersChanged);
 
             WTFEndSignpost(this, UpdateTile);
         }
 
-#if !HAVE(OS_SIGNPOST) && !USE(SYSPROF_CAPTURE)
+#if !HAVE(OS_SIGNPOST) && !USE(SYSPROF_CAPTURE) && !USE(ATRACE_CAPTURE)
         UNUSED_VARIABLE(dirtyTileIndex);
 #endif
 
         WTFEndSignpost(this, UpdateTiles);
     }
 
-#if !HAVE(OS_SIGNPOST) && !USE(SYSPROF_CAPTURE)
+#if !HAVE(OS_SIGNPOST) && !USE(SYSPROF_CAPTURE) && !USE(ATRACE_CAPTURE)
     UNUSED_VARIABLE(dirtyTilesCount);
 #endif
 
-    if (tilesToCreate.isEmpty() && tilesToUpdate.isEmpty() && tilesToRemove.isEmpty())
-        return result;
+    if (tilesToCreate.isEmpty() && tilesToUpdate.isEmpty() && tilesToRemove.isEmpty() && tilesToUpdateVisibility.isEmpty())
+        return std::nullopt;
 
-    result.add(UpdateResult::TilesChanged);
-    {
-        Locker locker { m_update.lock };
-        m_update.pending.appendUpdate(WTF::move(tilesToCreate), WTF::move(tilesToUpdate), WTF::move(tilesToRemove));
-    }
-    return result;
+    return Update(WTF::move(tilesToCreate), WTF::move(tilesToUpdate), WTF::move(tilesToRemove), WTF::move(tilesToUpdateVisibility));
 }
 
 void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& dirtyRegion)
@@ -228,23 +294,30 @@ void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& di
     }
 }
 
-void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
+void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer& layer, const IntRect& unscaledVisibleRect, const IntRect& unscaledCoverageRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, const IntSize& scrollDirection, int maxTextureSize, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
 {
-    float coverAreaMultiplier = MemoryPressureHandler::singleton().isUnderMemoryPressure() ? 1.0f : 2.0f;
     bool contentsScaleChanged = m_contentsScale != contentsScale;
     m_contentsScale = contentsScale;
 
     IntRect contentsRect = mapFromContents(unscaledContentsRect);
     IntRect visibleRect = mapFromContents(unscaledVisibleRect);
+    IntRect coverRect = unionRect(visibleRect, mapFromContents(unscaledCoverageRect));
+    coverRect.intersect(contentsRect);
     bool contentsRectChanged = contentsScaleChanged || m_contentsRect != contentsRect;
-    bool geometryChanged = contentsRectChanged || m_visibleRect != visibleRect || m_coverAreaMultiplier != coverAreaMultiplier;
-    if (!geometryChanged && !m_pendingTileCreation)
+    bool geometryChanged = contentsRectChanged || m_visibleRect != visibleRect || m_coverRect != coverRect || m_scrollDirection != scrollDirection;
+    if (!geometryChanged)
         return;
+
+    auto removeTile = [&](Tile& tile) {
+        tile.cancelActiveBuffers(layer, layer.tileManager().currentRenderingUpdate());
+        tilesToRemove.append(tile.id);
+    };
 
     if (geometryChanged) {
         m_contentsRect = contentsRect;
         m_visibleRect = visibleRect;
-        m_coverAreaMultiplier = coverAreaMultiplier;
+        m_coverRect = coverRect;
+        m_scrollDirection = scrollDirection;
 
         bool tileSizeChanged = false;
         if (!m_contentsRect.isEmpty()) {
@@ -254,11 +327,10 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
         }
 
         if (tileSizeChanged || contentsScaleChanged || m_contentsRect.isEmpty()) {
-            m_coverRect = { };
             m_keepRect = { };
             if (!m_tiles.isEmpty()) {
-                for (const auto& tile : m_tiles.values())
-                    tilesToRemove.append(tile.id);
+                for (auto& tile : m_tiles.values())
+                    removeTile(tile);
                 m_tiles.clear();
             }
 
@@ -267,40 +339,40 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
         }
     }
 
-    /* We must compute cover and keep rects using the visibleRect, instead of the rect intersecting the visibleRect with m_contentsRect,
-     * because TBS can be used as a backing store of GraphicsLayer and the visible rect usually does not intersect with m_contentsRect.
-     * In the below case, the intersecting rect is an empty.
-     *
-     *  +----------------+
-     *  |                |
-     *  | m_contentsRect |
-     *  |       +--------|----------------------+
-     *  |       | HERE   |  cover or keep       |
-     *  +----------------+      rect            |
-     *          |         +---------+           |
-     *          |         | visible |           |
-     *          |         |  rect   |           |
-     *          |         +---------+           |
-     *          |                               |
-     *          |                               |
-     *          +-------------------------------+
-     *
-     * We must create or keep the tiles in the HERE region.
-     */
-
-    auto [coverRect, keepRect] = computeCoverAndKeepRect();
-    m_coverRect = WTF::move(coverRect);
-    m_keepRect = WTF::move(keepRect);
+    // Keep painted tiles behind the scroll direction as if the coverage were centered.
+    m_keepRect = m_coverRect;
+    auto center = m_visibleRect.center();
+    m_keepRect.unite(IntRect(IntPoint(2 * center.x() - m_coverRect.maxX(), 2 * center.y() - m_coverRect.maxY()), m_coverRect.size()));
+    m_keepRect.inflateX(m_tileSize.width() / 2);
+    m_keepRect.inflateY(m_tileSize.height() / 2);
+    m_keepRect.intersect(m_contentsRect);
 
     // Drop tiles outside the new keepRect.
     m_tiles.removeIf([&](auto& iter) {
         auto& tile = iter.value;
         if (!tile.rect.intersects(m_keepRect)) {
-            tilesToRemove.append(tile.id);
+            removeTile(tile);
             return true;
         }
         return false;
     });
+
+    IntPoint visibleCenterPosition = tilePositionForPoint(m_visibleRect.center());
+    auto tilePriority = [&](const IntPoint& tilePosition) -> std::pair<unsigned, bool> {
+        bool isInScrollDirection = false;
+        if (m_visibleRect.intersects(tileRectForPosition(tilePosition)))
+            return { 0, isInScrollDirection };
+
+        unsigned distance = std::max(1, std::max(std::abs(visibleCenterPosition.y() - tilePosition.y()), std::abs(visibleCenterPosition.x() - tilePosition.x())));
+        IntSize delta = { tilePosition.x() - visibleCenterPosition.x(), tilePosition.y() - visibleCenterPosition.y() };
+        isInScrollDirection = delta.width() * m_scrollDirection.width() + delta.height() * m_scrollDirection.height() > 0;
+        return { distance, isInScrollDirection };
+    };
+
+    for (auto& [position, tile] : m_tiles) {
+        auto [distance, isInScrollDirection] = tilePriority(position);
+        tile.setPriority(distance, isInScrollDirection);
+    }
 
     if (m_coverRect.isEmpty())
         return;
@@ -312,7 +384,7 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
             auto& tile = iter.value;
             auto expectedTileRect = tileRectForPosition(iter.key);
             if (expectedTileRect.isEmpty()) {
-                tilesToRemove.append(tile.id);
+                removeTile(tile);
                 return true;
             }
 
@@ -323,56 +395,19 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
     }
 
     // Search for the tile position closest to the viewport center that does not yet contain a tile.
-    // Which position is considered the closest depends on the tileDistance function.
-    double shortestDistance = std::numeric_limits<double>::infinity();
-    IntPoint visibleCenterPosition = tilePositionForPoint(m_visibleRect.center());
-    auto tileDistance = [&] (const IntPoint& tilePosition) -> double {
-        if (m_visibleRect.intersects(tileRectForPosition(tilePosition)))
-            return 0;
-
-        return std::max(std::abs(visibleCenterPosition.y() - tilePosition.y()), std::abs(visibleCenterPosition.x() - tilePosition.x()));
-    };
-
-    // Cover areas (in tiles) with minimum distance from the visible rect. If the visible rect is
-    // not covered already it will be covered first in one go, due to the distance being 0 for tiles
-    // inside the visible rect.
-    Vector<IntPoint> tilePositionsToCreate;
-    unsigned requiredTileCount = 0;
+    // Which position is considered the closest depends on the tilePriority function.
     forEachTilePositionInRect(m_coverRect, [&](IntPoint&& position) {
         if (m_tiles.contains(position))
             return;
 
-        ++requiredTileCount;
-        double distance = tileDistance(position);
-        if (distance > shortestDistance)
-            return;
+        auto tile = Tile(generateTileID(), tileRectForPosition(position));
 
-        if (distance < shortestDistance) {
-            tilePositionsToCreate.clear();
-            shortestDistance = distance;
-        }
-        tilePositionsToCreate.append(position);
+        auto [distance, isInScrollDirection] = tilePriority(position);
+        tile.setPriority(distance, isInScrollDirection);
+
+        tilesToCreate.append(tile.id);
+        m_tiles.add(WTF::move(position), WTF::move(tile));
     });
-
-    if (requiredTileCount) {
-        requiredTileCount -= tilePositionsToCreate.size();
-
-        for (const auto& position : tilePositionsToCreate) {
-            auto tile = Tile(generateTileID(), tileRectForPosition(position));
-#if ENABLE(DAMAGE_TRACKING)
-            IntRect unscaledDirtyRect = tile.dirtyRect;
-            unscaledDirtyRect.scale(1 / contentsScale);
-            damage.add(unscaledDirtyRect);
-#else
-            UNUSED_PARAM(damage);
-#endif
-            tilesToCreate.append(tile.id);
-            m_tiles.add(position, WTF::move(tile));
-        }
-    }
-
-    // Re-call createTiles on a timer to cover the visible area with the newest shortest distance.
-    m_pendingTileCreation = requiredTileCount;
 }
 
 // This is based on the same heuristics used by chromium to compute the tile size.
@@ -398,12 +433,12 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
         return overridenTileSize;
 
     IntSize tileSize;
-#if USE(SKIA)
     if (ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext()) {
-#else
-    if (ProcessCapabilities::canUseAcceleratedBuffers()) {
-#endif
         static constexpr int minGPUTileHeight = 256;
+        // GPU drivers round texture allocations up to blocks or pages of their own, so a tile slightly taller
+        // than a multiple of 256 pixels wastes memory. For instance, a 1920x270 tile, a quarter of a 1080
+        // pixels high viewport, can take as much memory as a 1920x512 one.
+        static constexpr int gpuTileHeightAlignment = 256;
 
         auto gpuTileSize = [&](const IntSize& baseSize) -> IntSize {
             int width = baseSize.width();
@@ -413,6 +448,7 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
             if (m_contentsRect.width() <= baseSize.width() / 4)
                 divisor = 1;
             int height = roundUpToMultipleOfNonPowerOfTwo(divisor, baseSize.height()) / divisor;
+            height = (height / gpuTileHeightAlignment) * gpuTileHeightAlignment;
             return { width, std::max(height, minGPUTileHeight) };
         };
 
@@ -444,80 +480,6 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
         tileSize.clampToMaximumSize({ maxTextureSize, maxTextureSize });
 
     return tileSize;
-}
-
-void CoordinatedBackingStoreProxy::adjustForContentsRect(IntRect& rect) const
-{
-    IntRect bounds = m_contentsRect;
-    IntSize candidateSize = rect.size();
-
-    rect.intersect(bounds);
-
-    if (rect.size() == candidateSize)
-        return;
-
-    /*
-     * In the following case, there is no intersection of the contents rect and the cover rect.
-     * Thus the latter should not be inflated.
-     *
-     *  +----------------+
-     *  | m_contentsRect |
-     *  +----------------+
-     *
-     *          +-------------------------------+
-     *          |          cover rect           |
-     *          |         +---------+           |
-     *          |         | visible |           |
-     *          |         |  rect   |           |
-     *          |         +---------+           |
-     *          +-------------------------------+
-     */
-    if (rect.isEmpty())
-        return;
-
-    // Try to create a cover rect of the same size as the candidate, but within content bounds.
-    int pixelsCovered = 0;
-    if (!WTF::safeMultiply(candidateSize.width(), candidateSize.height(), pixelsCovered))
-        pixelsCovered = std::numeric_limits<int>::max();
-
-    if (rect.width() < candidateSize.width())
-        rect.inflateY(((pixelsCovered / rect.width()) - rect.height()) / 2);
-    if (rect.height() < candidateSize.height())
-        rect.inflateX(((pixelsCovered / rect.height()) - rect.width()) / 2);
-
-    rect.intersect(bounds);
-}
-
-std::pair<IntRect, IntRect> CoordinatedBackingStoreProxy::computeCoverAndKeepRect() const
-{
-    IntRect coverRect = m_visibleRect;
-    IntRect keepRect = m_visibleRect;
-
-    // If we cover more that the actual viewport we can be smart about which tiles we choose to render.
-    if (m_coverAreaMultiplier > 1) {
-        // The initial cover area covers equally in each direction, according to the coverAreaMultiplier.
-        coverRect.inflateX(m_visibleRect.width() * (m_coverAreaMultiplier - 1) / 2);
-        coverRect.inflateY(m_visibleRect.height() * (m_coverAreaMultiplier - 1) / 2);
-        keepRect = coverRect;
-        ASSERT(keepRect.contains(coverRect));
-    }
-
-    adjustForContentsRect(coverRect);
-
-    // The keep rect is an inflated version of the cover rect, inflated in tile dimensions.
-    keepRect.unite(coverRect);
-    keepRect.inflateX(m_tileSize.width() / 2);
-    keepRect.inflateY(m_tileSize.height() / 2);
-    keepRect.intersect(m_contentsRect);
-
-    ASSERT(coverRect.isEmpty() || keepRect.contains(coverRect));
-    return { WTF::move(coverRect), WTF::move(keepRect) };
-}
-
-CoordinatedBackingStoreProxy::Update CoordinatedBackingStoreProxy::takePendingUpdate()
-{
-    Locker locker { m_update.lock };
-    return WTF::move(m_update.pending);
 }
 
 IntRect CoordinatedBackingStoreProxy::mapToContents(const IntRect& rect) const
@@ -564,12 +526,14 @@ void CoordinatedBackingStoreProxy::forEachTilePositionInRect(const IntRect& rect
     }
 }
 
-void CoordinatedBackingStoreProxy::waitUntilPaintingComplete()
+void CoordinatedBackingStoreProxy::waitUntilPaintingFinished()
 {
-    Locker locker { m_update.lock };
-    m_update.pending.waitUntilPaintingComplete();
+    for (const auto& tile : m_tiles.values()) {
+        for (auto& buffer : tile.activeBuffers)
+            buffer->waitUntilPaintingFinished();
+    }
 }
 
 } // namespace WebCore
 
-#endif // USE(COORDINATED_GRAPHICS)
+#endif // USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)

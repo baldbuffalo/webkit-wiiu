@@ -96,6 +96,22 @@ ALWAYS_INLINE std::tuple<unsigned, unsigned> extractTrimOffsets(StringView view)
     return { left, right };
 }
 
+template<TrimKind trimKind>
+ALWAYS_INLINE JSString* stringTrim(JSGlobalObject* globalObject, JSString* string)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto view = string->view(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+
+    auto [left, right] = extractTrimOffsets<trimKind>(view);
+
+    if (!left && right == view->length())
+        return string;
+    RELEASE_AND_RETURN(scope, jsSubstring(globalObject, vm, string, left, right - left));
+}
+
 template<typename T> concept Arithmetic = std::is_arithmetic_v<T>;
 
 template<Arithmetic NumberType>
@@ -497,7 +513,7 @@ ALWAYS_INLINE JSString* stringReplaceAllStringString(JSGlobalObject* globalObjec
         return nullptr;
     }
 
-    return jsString(vm, resultBuilder.toString());
+    return jsString(vm, WTF::move(resultBuilder).toString());
 }
 
 enum class StringReplaceMode : bool { Single, Global };
@@ -685,6 +701,26 @@ static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject, 
         return nullptr; \
     } while (false)
 
+// Records the last match the generic global loop would: the empty match at the end for \s*, and the
+// trailing (or else the leading) run for \s+, which leaves the RegExp statics untouched when nothing matches.
+static NEVER_INLINE JSString* removeLeadingOrTrailingSpaces(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
+{
+    unsigned sourceLen = source.length();
+    auto [left, right] = extractTrimOffsets<TrimKind::TrimBoth>(source);
+    bool nothingToRemove = !left && right == sourceLen;
+
+    MatchResult lastMatch { sourceLen, sourceLen };
+    if (regExp->specificPattern() == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus) {
+        if (nothingToRemove)
+            return string;
+        lastMatch = right < sourceLen ? MatchResult { right, sourceLen } : MatchResult { 0, left };
+    }
+    globalObject->regExpGlobalData().resetResultFromCache(globalObject, regExp, string, lastMatch, { });
+    if (nothingToRemove)
+        return string;
+    return jsSubstringOfResolved(vm, string, left, right - left);
+}
+
 static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -701,17 +737,16 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
         if (pattern.size() == 1) {
             size_t lastFound = notFound;
             auto patternCharacter = pattern[0];
-            for (size_t i = 0; i < input.size(); ++i) {
-                if (input[i] != patternCharacter)
-                    continue;
-                if (startIndex < i) {
-                    if (!sourceRanges.tryConstructAndAppend(startIndex, i)) [[unlikely]] {
+            size_t found;
+            while ((found = WTF::find(input, patternCharacter, startIndex)) != notFound) {
+                if (startIndex < found) {
+                    if (!sourceRanges.tryConstructAndAppend(startIndex, found)) [[unlikely]] {
                         throwOutOfMemoryError(globalObject, scope);
                         return notFound;
                     }
                 }
-                lastFound = i;
-                startIndex = i + 1;
+                lastFound = found;
+                startIndex = found + 1;
             }
             if (lastFound == notFound)
                 return lastFound;
@@ -751,6 +786,10 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
         }
         return lastFound;
     };
+
+    auto specificPattern = regExp->specificPattern();
+    if (specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesStar || specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus)
+        RELEASE_AND_RETURN(scope, removeLeadingOrTrailingSpaces(vm, globalObject, string, source, regExp));
 
     if (regExp->hasValidAtom()) {
         const String& pattern = regExp->atom();
@@ -954,7 +993,7 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearchThreeArgument
             bufferPos += substring.length();
 
             auto replacement = asString(slot)->value(globalObject);
-            StringView { replacement }.getCharacters8(buffer.subspan(bufferPos));
+            StringView { replacement }.getCharacters(buffer.subspan(bufferPos));
             bufferPos += replacement->length();
 
             ++index;
@@ -1232,6 +1271,8 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
     }
     case Yarr::SpecificPattern::TrailingSpacesStar:
     case Yarr::SpecificPattern::LeadingSpacesStar:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesStar:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus:
     case Yarr::SpecificPattern::Atom:
     case Yarr::SpecificPattern::Newlines:
     case Yarr::SpecificPattern::OptionalCRThenLF:
@@ -1528,7 +1569,7 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
         resultBuilder.append(StringView { source }.substring(lastIndex));
     if (resultBuilder.hasOverflowed()) [[unlikely]]
         OUT_OF_MEMORY(globalObject, scope);
-    RELEASE_AND_RETURN(scope, jsString(vm, resultBuilder.toString()));
+    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(resultBuilder).toString()));
 }
 
 ALWAYS_INLINE JSString* replaceOneWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp, const String& replacementString)

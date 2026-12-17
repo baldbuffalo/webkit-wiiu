@@ -39,6 +39,7 @@
 #include "LocalFrameLoaderClient.h"
 #include "Logging.h"
 #include "Page.h"
+#include "RemoteFrame.h"
 #include "ResourceMonitorChecker.h"
 #include <wtf/StdLibExtras.h>
 
@@ -76,7 +77,7 @@ void ResourceMonitor::setEligibility(Eligibility eligibility)
     m_eligibility = eligibility;
 
     if (isEligible()) {
-        RESOURCEMONITOR_RELEASE_LOG("Frame (%" SENSITIVE_LOG_STRING ") was set as eligible.", m_frameURL.string().utf8());
+        RESOURCEMONITOR_RELEASE_LOG("Frame (%" SENSITIVE_LOG_STRING ") was set as eligible.", m_frameURL);
 
         if (RefPtr resourceMonitor = parentResourceMonitorIfExists(); !resourceMonitor || !resourceMonitor->isEligible())
             checkNetworkUsageExcessIfNecessary();
@@ -101,7 +102,7 @@ void ResourceMonitor::setDocumentURL(URL&& url)
 
 void ResourceMonitor::didReceiveResponse(const URL& url, OptionSet<ContentExtensions::ResourceType> resourceType)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (m_eligibility == Eligibility::Eligible)
         return;
@@ -139,10 +140,10 @@ void ResourceMonitor::continueAfterDidReceiveEligibility(Eligibility eligibility
         return;
 
     RESOURCEMONITOR_RELEASE_LOG("resourceURL %" SENSITIVE_LOG_STRING " mainDocumentURL %" SENSITIVE_LOG_STRING " frameURL %" SENSITIVE_LOG_STRING " (%" PUBLIC_LOG_STRING ") is set as %" PUBLIC_LOG_STRING ".",
-        url.string().utf8(),
-        page->mainFrameURL().string().utf8(),
-        m_frameURL.string().utf8(),
-        ContentExtensions::resourceTypeToString(resourceType).characters(),
+        url,
+        page->mainFrameURL(),
+        m_frameURL,
+        ContentExtensions::resourceTypeToString(resourceType),
         eligibilityToString(eligibility).characters()
     );
 #if RELEASE_LOG_DISABLED
@@ -152,6 +153,26 @@ void ResourceMonitor::continueAfterDidReceiveEligibility(Eligibility eligibility
     setEligibility(eligibility);
 }
 
+bool ResourceMonitor::addNetworkUsageToParent(size_t bytes)
+{
+    RefPtr frame = m_frame;
+    RefPtr parentFrame = frame ? frame->tree().parent() : nullptr;
+    if (!parentFrame)
+        return false;
+
+    if (RefPtr parentMonitor = parentResourceMonitorIfExists()) {
+        parentMonitor->addNetworkUsage(bytes);
+        return true;
+    }
+
+    if (is<RemoteFrame>(*parentFrame) && !parentFrame->isMainFrame()) {
+        protect(frame->loader().client())->addNetworkUsageToParentFrameResourceMonitor(bytes);
+        return true;
+    }
+
+    return false;
+}
+
 void ResourceMonitor::addNetworkUsage(size_t bytes)
 {
     if (m_networkUsageExceed)
@@ -159,9 +180,10 @@ void ResourceMonitor::addNetworkUsage(size_t bytes)
 
     m_networkUsage += bytes;
 
-    if (RefPtr parentMonitor = parentResourceMonitorIfExists())
-        parentMonitor->addNetworkUsage(bytes);
-    else if (isEligible())
+    if (addNetworkUsageToParent(bytes))
+        return;
+
+    if (isEligible())
         checkNetworkUsageExcessIfNecessary();
 }
 

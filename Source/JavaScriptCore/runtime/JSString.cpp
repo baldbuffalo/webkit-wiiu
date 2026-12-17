@@ -161,7 +161,7 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobal
         scope.release();
         constexpr bool reportAllocation = true;
         return convertToAtomString(resolveRopeWithFunction<reportAllocation>(globalObject, [&] (Ref<StringImpl>&& newImpl) {
-            return AtomStringImpl::add(newImpl.ptr());
+            return AtomStringImpl::add(Ref { WTF::move(newImpl) }.ptr());
         }));
     }
 
@@ -195,7 +195,8 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
     if (length() > maxLengthForOnStackResolve) {
         RefPtr<AtomStringImpl> existingAtomString;
         constexpr bool reportAllocation = true;
-        resolveRopeWithFunction<reportAllocation>(globalObject, [&] (Ref<StringImpl>&& newImpl) -> Ref<StringImpl> {
+        resolveRopeWithFunction<reportAllocation>(globalObject, [&](Ref<StringImpl>&& newImplMoveIn) -> Ref<StringImpl> {
+            Ref newImpl = WTF::move(newImplMoveIn);
             existingAtomString = AtomStringImpl::lookUp(newImpl.ptr());
             if (existingAtomString)
                 return Ref { *existingAtomString };
@@ -328,8 +329,7 @@ JSObject* JSString::toObject(JSGlobalObject* globalObject) const
 
 bool JSString::getStringPropertyDescriptor(JSGlobalObject* globalObject, PropertyName propertyName, PropertyDescriptor& descriptor)
 {
-    VM& vm = globalObject->vm();
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         descriptor.setDescriptor(jsNumber(length()), PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
         return true;
     }
@@ -357,6 +357,17 @@ JSString* jsStringWithCacheSlowCase(VM& vm, StringImpl& stringImpl)
     ASSERT(stringImpl.length() > 1 || (stringImpl.length() == 1 && stringImpl[0] > maxSingleCharacterString));
     JSString* string = JSString::create(vm, stringImpl);
     vm.lastCachedString.setWithoutWriteBarrier(string);
+    return string;
+}
+
+JSString* NonLatin1SingleCharacterStringCache::make(VM& vm, GCDeferralContext* deferralContext, char16_t c)
+{
+    ASSERT(c > maxSingleCharacterString);
+    auto& entry = m_cache[c % capacity];
+    if (entry.character == c)
+        return entry.string;
+    JSString* string = JSString::create(vm, deferralContext, StringImpl::create(std::span { &c, 1 }));
+    entry = { string, c };
     return string;
 }
 

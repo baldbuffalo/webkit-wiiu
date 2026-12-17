@@ -24,9 +24,9 @@
 
 #pragma once
 
-#include "RenderImageResource.h"
 #include "RenderSVGModelObject.h"
 #include "SVGBoundingBoxComputation.h"
+#include "StyleImage.h"
 
 namespace WebCore {
 
@@ -36,13 +36,15 @@ class RenderSVGImage final : public RenderSVGModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGImage);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGImage);
 public:
-    RenderSVGImage(SVGImageElement&, Style::ComputedStyle&&);
+    RenderSVGImage(SVGImageElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGImage();
 
-    SVGImageElement& LEGACY_NODELETE imageElement() const;
+    NODELETE SVGImageElement& imageElement() const;
 
-    RenderImageResource& imageResource() { return m_imageResource; }
-    const RenderImageResource& imageResource() const { return m_imageResource; }
+    Style::Image* styleImage() LIFETIME_BOUND { return m_styleImage.get(); }
+    const Style::Image* styleImage() const LIFETIME_BOUND { return m_styleImage.get(); }
+    void setImage(RefPtr<Style::Image>&& image) { setLoadedImage(m_styleImage, WTF::move(image)); }
+    void resetImageAnimation() { resetLoadedImageAnimation(m_styleImage.get()); }
 
     bool updateImageViewport();
 
@@ -64,7 +66,8 @@ private:
     FloatRect repaintRectInLocalCoordinates(RepaintRectCalculation = RepaintRectCalculation::Fast) const final { return SVGBoundingBoxComputation::computeRepaintBoundingBox(*this); }
     FloatRect decoratedBoundingBox() const final { return m_objectBoundingBox; }
 
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) final;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override final;
+    void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
     void layout() final;
     void paint(PaintInfo&, const LayoutPoint&) final;
@@ -75,17 +78,17 @@ private:
     bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) final;
 
     void repaintOrMarkForLayout(const IntRect* = nullptr);
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
+    void imageFinishedLoading(const Style::Image&) override final;
     bool bufferForeground(PaintInfo&, const LayoutPoint&);
 
     bool needsHasSVGTransformFlags() const final;
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const final;
 
-    CachedImage* cachedImage() const { return imageResource().cachedImage(); }
+    CachedImage* cachedImage() const { return m_styleImage ? m_styleImage->cachedImage() : nullptr; }
 
     FloatRect m_objectBoundingBox;
-    const UniqueRef<RenderImageResource> m_imageResource;
+    RefPtr<Style::Image> m_styleImage;
     RefPtr<ImageBuffer> m_bufferedForeground;
     FloatSize m_bufferedForegroundSize;
     IntSize m_bufferedForegroundScaledSize;

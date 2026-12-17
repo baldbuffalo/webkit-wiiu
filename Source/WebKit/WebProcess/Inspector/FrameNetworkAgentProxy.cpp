@@ -32,7 +32,9 @@
 #include "config.h"
 #include "FrameNetworkAgentProxy.h"
 
+#include "NetworkInterceptionSink.h"
 #include "ProxyingNetworkAgentMessages.h"
+#include "WebFrame.h"
 #include "WebPage.h"
 #include "WebProcess.h"
 #include <JavaScriptCore/ContentSearchUtilities.h>
@@ -43,21 +45,25 @@
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameLoader.h>
 #include <WebCore/HTTPHeaderMap.h>
+#include <WebCore/HTTPStatusCodes.h>
 #include <WebCore/InspectorIdentifierRegistry.h>
 #include <WebCore/InspectorResourceType.h>
 #include <WebCore/InspectorResourceUtilities.h>
 #include <WebCore/InstrumentingAgents.h>
 #include <WebCore/LoaderStrategy.h>
 #include <WebCore/LocalFrameInlines.h>
+#include <WebCore/NetworkInterception.h>
 #include <WebCore/NetworkLoadMetrics.h>
 #include <WebCore/Page.h>
 #include <WebCore/PageInspectorController.h>
 #include <WebCore/PlatformStrategies.h>
+#include <WebCore/ProcessIdentifier.h>
 #include <WebCore/ProcessQualified.h>
 #include <WebCore/ResourceLoadTiming.h>
 #include <WebCore/ResourceLoader.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/WebSocketFrame.h>
 #include <optional>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Function.h>
@@ -66,6 +72,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
 #include <wtf/WallTime.h>
+#include <wtf/text/Base64.h>
 
 namespace WebKit {
 
@@ -79,14 +86,16 @@ static ScopedResourceLoaderIdentifier qualifyResourceID(ResourceLoaderIdentifier
     return { resourceID, Process::identifier() };
 }
 
-FrameNetworkAgentProxy::FrameNetworkAgentProxy(WebAgentContext& context, WebPage& page, BackendResourceDataStore& store, const HTTPHeaderMap& extraRequestHeaders)
+FrameNetworkAgentProxy::FrameNetworkAgentProxy(WebAgentContext& context, WebPage& page, FrameIdentifier frameID, BackendResourceDataStore& store, const HTTPHeaderMap& extraRequestHeaders)
     : NetworkAgentInstrumentation(context)
     , m_page(page)
+    , m_frameID(frameID)
     , m_resourcesData(store)
     , m_extraRequestHeaders(extraRequestHeaders)
 {
 }
 
+// FIXME: A socket still open when this proxy is destroyed (its frame was removed) is never reported closed, because the UI process stops listening for this process before the close arrives. The UI process should track open sockets and report them closed. https://bugs.webkit.org/show_bug.cgi?id=332479
 FrameNetworkAgentProxy::~FrameNetworkAgentProxy()
 {
     std::ignore = disable();
@@ -176,8 +185,11 @@ static ResourceType resourceTypeForRequest(const ResourceRequest& request, Docum
 
 void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, ResourceRequest& request, const ResourceResponse& redirectResponse, const CachedResource* cachedResource, ResourceLoader* resourceLoader)
 {
-    if (request.hiddenFromInspector())
+    // A redirect hop can lose the hidden bit, so a load stays hidden by identifier.
+    if (request.hiddenFromInspector() || m_hiddenRequestIdentifiers.contains(resourceID)) {
+        m_hiddenRequestIdentifiers.add(resourceID);
         return;
+    }
 
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
@@ -199,7 +211,7 @@ void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
     std::optional<ResourceResponse> optionalRedirectResponse;
     if (!redirectResponse.isNull())
         optionalRedirectResponse = redirectResponse;
@@ -219,6 +231,11 @@ void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID
 
 void FrameNetworkAgentProxy::willSendRequestOfType(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, ResourceRequest& request, Inspector::UncachedLoadType)
 {
+    if (request.hiddenFromInspector() || m_hiddenRequestIdentifiers.contains(resourceID)) {
+        m_hiddenRequestIdentifiers.add(resourceID);
+        return;
+    }
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -240,7 +257,7 @@ void FrameNetworkAgentProxy::willSendRequestOfType(ResourceLoaderIdentifier reso
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
 
     RefPtr frame = protectedLoader->frame();
     RefPtr document = frame->document();
@@ -256,6 +273,9 @@ void FrameNetworkAgentProxy::willSendRequestOfType(ResourceLoaderIdentifier reso
 
 void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, const ResourceResponse& response, ResourceLoader* resourceLoader)
 {
+    if (m_hiddenRequestIdentifiers.contains(resourceID))
+        return;
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -271,6 +291,27 @@ void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourc
     // Look up the ResourceType cached from willSendRequest, falling back to Other.
     auto* resourceData = m_resourcesData->data(resourceID);
     auto resourceType = resourceData ? resourceData->type() : ResourceType::Other;
+
+    // FIXME: <webkit.org/b/216125> 304 Not Modified responses for XHR/Fetch do not have all their information from the cache.
+    std::optional<ResourceResponse> responseFromPreviousLoad;
+    if (response.httpStatusCode() == httpStatus304NotModified && (resourceType == ResourceType::XHR || resourceType == ResourceType::Fetch)) {
+        RefPtr frame = protectedLoader->frame();
+        RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), response.url());
+        if (!cachedResource || !cachedResource->encodedSize()) {
+            if (auto* previousResourceData = m_resourcesData->dataForURL(response.url().string()); previousResourceData && previousResourceData->hasContent()) {
+                responseFromPreviousLoad = response;
+                responseFromPreviousLoad->setMimeType(String { previousResourceData->mimeType() });
+                responseFromPreviousLoad->setHTTPStatusCode(previousResourceData->httpStatusCode());
+                responseFromPreviousLoad->setHTTPStatusText(String { previousResourceData->httpStatusText() });
+                responseFromPreviousLoad->setSource(ResourceResponse::Source::DiskCache);
+
+                // Copy the content first because making room for it can evict `previousResourceData`.
+                String content = previousResourceData->content();
+                m_resourcesData->setResourceContent(resourceID, content, previousResourceData->base64Encoded());
+            }
+        }
+    }
+
     m_resourcesData->responseReceived(resourceID, response, resourceType);
 
     // The rest of the phase breakdown travels inside the response's own NetworkLoadMetrics; only the
@@ -281,12 +322,15 @@ void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourc
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::ResponseReceived(
-            qualifyResourceID(resourceID), *frameID, loaderId, response, resourceType, timestamp, resourceLoadStartTime),
+            qualifyResourceID(resourceID), *frameID, loaderId, responseFromPreviousLoad ? *responseFromPreviousLoad : response, resourceType, timestamp, resourceLoadStartTime),
         page->identifier());
 }
 
 void FrameNetworkAgentProxy::didReceiveData(ResourceLoaderIdentifier resourceID, const SharedBuffer* data, int dataLength, int encodedDataLength)
 {
+    if (m_hiddenRequestIdentifiers.contains(resourceID))
+        return;
+
     if (data)
         m_resourcesData->maybeAddResourceData(resourceID, *data);
 
@@ -299,6 +343,11 @@ void FrameNetworkAgentProxy::didReceiveData(ResourceLoaderIdentifier resourceID,
 
 void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, const NetworkLoadMetrics& networkLoadMetrics, ResourceLoader*)
 {
+    if (m_hiddenRequestIdentifiers.remove(resourceID))
+        return;
+
+    m_resourcesData->loadingFinished(resourceID);
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -313,15 +362,13 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
         }
     }
 
-    m_resourcesData->maybeDecodeDataToContent(resourceID);
-
     // A memory cache hit synthesizes the loader callbacks with a null buffer
     // (FrameLoader::loadedResourceFromMemoryCache), so no body ever reached didReceiveData. The
     // store keeps no CachedResource references, so copy the body out here, while the cache entry
     // that served this load is still alive. The resource is found by URL because this path has no
     // ResourceLoader to ask for it.
     if (auto* resourceData = m_resourcesData->data(resourceID); resourceData && resourceData->receivedNoContent()) {
-        if (RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), URL { resourceData->url() })) {
+        if (RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), URL { resourceData->url().impl() })) {
             String content;
             bool base64Encoded;
             if (ResourceUtilities::cachedResourceContent(*cachedResource, &content, &base64Encoded))
@@ -367,8 +414,15 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
         page->identifier());
 }
 
-void FrameNetworkAgentProxy::didFailLoading(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, const ResourceError& error)
+void FrameNetworkAgentProxy::didFailLoading(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, const ResourceError& error, LoadWillContinueInAnotherProcess)
 {
+    protect(m_page)->networkInterceptionSink().removeInspectorPause(resourceID);
+
+    if (m_hiddenRequestIdentifiers.remove(resourceID))
+        return;
+
+    m_resourcesData->loadingFailed(resourceID);
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -379,7 +433,7 @@ void FrameNetworkAgentProxy::didFailLoading(ResourceLoaderIdentifier resourceID,
         protect(m_page)->identifier());
 }
 
-void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* loader, CachedResource& cachedResource)
+void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* loader, CachedResource& cachedResource, const URL& url)
 {
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
@@ -410,7 +464,7 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
     auto bodySize = cachedResource.encodedSize();
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
 
     RefPtr frame = protectedLoader->frame();
     RefPtr document = frame->document();
@@ -419,7 +473,7 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::RequestServedFromMemoryCache(
-            qualifyResourceID(resourceID), *frameID, loaderId, documentURL,
+            qualifyResourceID(resourceID), *frameID, loaderId, documentURL, url,
             cachedResource.response(), resourceType, sourceMapURL, bodySize, timestamp, WTF::move(initiator)),
         page->identifier());
 }
@@ -447,30 +501,189 @@ void FrameNetworkAgentProxy::mainFrameNavigated(DocumentLoader&)
     m_resourcesData->clear();
 }
 
-bool FrameNetworkAgentProxy::willIntercept(const ResourceRequest&)
+// Must match the requestId that ProxyingNetworkAgent mints from qualifyResourceID() for this load's events.
+String FrameNetworkAgentProxy::requestIdentifier(ResourceLoaderIdentifier resourceID) const
 {
-    return false;
+    return IdentifierRegistry::protocolRequestId(Process::identifier(), resourceID);
 }
 
-bool FrameNetworkAgentProxy::shouldInterceptRequest(const ResourceLoader&)
+// WebSocket hooks. Each forwards to ProxyingNetworkAgent keyed by this process and the channel's progress
+// identifier; the agent mints the "websocket-<process>.<channel>" requestId from the pair. Unlike the
+// InspectorNetworkAgent path, these use raw monotonic seconds, like the load events above, so that sockets
+// from every process share one epoch with the rest of the waterfall.
+
+static double currentMonotonicSeconds()
 {
-    return false;
+    return MonotonicTime::now().secondsSinceEpoch().value();
 }
 
-bool FrameNetworkAgentProxy::shouldInterceptResponse(const ResourceResponse&)
+static String webSocketPayloadData(const WebSocketFrame& frame)
 {
-    return false;
+    if (frame.opCode == WebSocketFrame::OpCodeText)
+        return String::fromUTF8WithLatin1Fallback(frame.payload);
+    return base64EncodeToString(frame.payload);
 }
 
-// interceptRequest and interceptResponse are unreachable while the predicates above decline; both resume the load rather than dropping the handler.
+void FrameNetworkAgentProxy::didCreateWebSocket(WebSocketChannelIdentifier identifier, const URL& requestURL)
+{
+    Ref page = m_page;
+
+    // The socket belongs to the document committed in this proxy's frame, so report that document's loader.
+    String loaderId;
+    if (RefPtr webFrame = WebProcess::singleton().webFrame(m_frameID)) {
+        if (RefPtr localFrame = webFrame->coreLocalFrame()) {
+            RefPtr documentLoader = localFrame->loader().documentLoader();
+            loaderId = loaderIdForLoader(page, documentLoader.get());
+        }
+    }
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketCreated(Process::identifier(), identifier.toUInt64(), m_frameID, loaderId, requestURL.string()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::willSendWebSocketHandshakeRequest(WebSocketChannelIdentifier, ResourceRequest& request)
+{
+    // Like InspectorNetworkAgent::willSendWebSocketHandshakeRequest, the inspector's extra headers
+    // apply to the opening handshake.
+    for (auto& header : m_extraRequestHeaders)
+        request.setHTTPHeaderField(header.key, header.value);
+}
+
+void FrameNetworkAgentProxy::didSendWebSocketHandshakeRequest(WebSocketChannelIdentifier identifier, const ResourceRequest& request)
+{
+    Ref page = m_page;
+
+    auto walltime = WallTime::now().secondsSinceEpoch().value();
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketWillSendHandshakeRequest(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds(), walltime, request.httpHeaderFields()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::didReceiveWebSocketHandshakeResponse(WebSocketChannelIdentifier identifier, const ResourceResponse& response)
+{
+    Ref page = m_page;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketHandshakeResponseReceived(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds(), response.httpStatusCode(), response.httpStatusText(), response.httpHeaderFields()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::didCloseWebSocket(WebSocketChannelIdentifier identifier)
+{
+    Ref page = m_page;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketClosed(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::didReceiveWebSocketFrame(WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
+{
+    Ref page = m_page;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketFrameReceived(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds(), frame.opCode, frame.masked, webSocketPayloadData(frame), frame.payload.size()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::didSendWebSocketFrame(WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
+{
+    Ref page = m_page;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketFrameSent(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds(), frame.opCode, frame.masked, webSocketPayloadData(frame), frame.payload.size()),
+        page->identifier());
+}
+
+void FrameNetworkAgentProxy::didReceiveWebSocketFrameError(WebSocketChannelIdentifier identifier, const String& errorMessage)
+{
+    Ref page = m_page;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::WebSocketFrameError(Process::identifier(), identifier.toUInt64(), currentMonotonicSeconds(), errorMessage),
+        page->identifier());
+}
+
+// Under Site Isolation, Web Inspector's interception patterns live in the page's interception
+// authority in the UI process (WebPageProxy::setNetworkInterceptPatterns), which pushes them to
+// every process hosting a frame of the page. A load in this process that an Inspector-owned
+// pattern matches pauses in the page's NetworkInterceptionSink and is reported to
+// ProxyingNetworkAgent, which resolves it from the Network.intercept* commands.
+
+bool FrameNetworkAgentProxy::willIntercept(const ResourceRequest& request)
+{
+    if (!m_enabled)
+        return false;
+
+    Ref page = m_page;
+
+    auto& sink = page->networkInterceptionSink();
+    return sink.matches(request.url(), NetworkInterceptionPhase::BeforeRequestSent, NetworkInterceptOwner::Inspector)
+        || sink.matches(request.url(), NetworkInterceptionPhase::ResponseStarted, NetworkInterceptOwner::Inspector);
+}
+
+bool FrameNetworkAgentProxy::shouldInterceptRequest(const ResourceLoader& loader)
+{
+    if (!m_enabled)
+        return false;
+
+    Ref page = m_page;
+
+    if (loader.options().serviceWorkerRegistrationIdentifier)
+        return false;
+
+    return page->networkInterceptionSink().matches(loader.url(), NetworkInterceptionPhase::BeforeRequestSent, NetworkInterceptOwner::Inspector);
+}
+
+bool FrameNetworkAgentProxy::shouldInterceptResponse(const ResourceResponse& response)
+{
+    if (!m_enabled)
+        return false;
+
+    Ref page = m_page;
+
+    return page->networkInterceptionSink().matches(response.url(), NetworkInterceptionPhase::ResponseStarted, NetworkInterceptOwner::Inspector);
+}
+
 void FrameNetworkAgentProxy::interceptRequest(ResourceLoader& loader, Function<void(const ResourceRequest&)>&& handler)
 {
-    handler(loader.request());
+    auto identifier = loader.identifier();
+    if (!identifier) {
+        handler(loader.request());
+        return;
+    }
+
+    Ref page = m_page;
+
+    // Keep the request to report before the continuation moves into the sink.
+    ResourceRequest request = loader.request();
+    // The sink takes the continuation only if it pauses the load. A load that is already paused
+    // goes on, like in the single-process agent.
+    if (!page->networkInterceptionSink().pauseRequestForInspector(loader, WTF::move(handler))) {
+        handler(request);
+        return;
+    }
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::RequestIntercepted(qualifyResourceID(*identifier), request),
+        page->identifier());
 }
 
-void FrameNetworkAgentProxy::interceptResponse(const ResourceResponse& response, ResourceLoaderIdentifier, CompletionHandler<void(const ResourceResponse&, RefPtr<FragmentedSharedBuffer>)>&& handler)
+void FrameNetworkAgentProxy::interceptResponse(const ResourceResponse& response, ResourceLoaderIdentifier identifier, CompletionHandler<void(const ResourceResponse&, RefPtr<FragmentedSharedBuffer>)>&& handler)
 {
-    handler(response, nullptr);
+    Ref page = m_page;
+
+    // The sink takes the continuation only if it pauses the response.
+    if (!page->networkInterceptionSink().pauseResponseForInspector(identifier, response, WTF::move(handler))) {
+        ASSERT_NOT_REACHED();
+        handler(response, nullptr);
+        return;
+    }
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(
+        Messages::ProxyingNetworkAgent::ResponseIntercepted(qualifyResourceID(identifier), response),
+        page->identifier());
 }
 
 } // namespace WebKit

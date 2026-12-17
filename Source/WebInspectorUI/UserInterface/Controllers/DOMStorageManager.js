@@ -88,8 +88,9 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
             this.initializeTarget(target);
 
         WI.Frame.addEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
+        WI.Frame.addEventListener(WI.Frame.Event.ChildFrameWasAdded, this._childFrameWasAdded, this);
         WI.Frame.addEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
-        WI.FrameTarget.addEventListener(WI.FrameTarget.Event.ExecutionContextAdded, this._frameTargetExecutionContextAdded, this);
+        WI.Frame.addEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
     }
 
     disable()
@@ -104,8 +105,9 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         }
 
         WI.Frame.removeEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
+        WI.Frame.removeEventListener(WI.Frame.Event.ChildFrameWasAdded, this._childFrameWasAdded, this);
         WI.Frame.removeEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
-        WI.FrameTarget.removeEventListener(WI.FrameTarget.Event.ExecutionContextAdded, this._frameTargetExecutionContextAdded, this);
+        WI.Frame.removeEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
 
         this._reset();
     }
@@ -171,11 +173,19 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
 
         this.dispatchEventToListeners(DOMStorageManager.Event.Cleared);
 
+        // The main frame can already have child frames here, e.g. when a page target transition rebuilt the whole frame tree.
         let mainFrame = WI.networkManager.mainFrame;
-        if (mainFrame) {
-            this._addDOMStorageIfNeeded(mainFrame);
-            this._addCookieStorageIfNeeded(mainFrame);
-        }
+        if (mainFrame)
+            this._addStorageForFrameTree(mainFrame);
+    }
+
+    _addStorageForFrameTree(frame)
+    {
+        this._addDOMStorageIfNeeded(frame);
+        this._addCookieStorageIfNeeded(frame);
+
+        for (let childFrame of frame.childFrameCollection)
+            this._addStorageForFrameTree(childFrame);
     }
 
     _domStorageForIdentifier(id)
@@ -192,39 +202,24 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         if (!InspectorBackend.hasDomain("DOMStorage"))
             return;
 
-        // Don't show storage if we don't have a security origin (about:blank).
-        if (!frame.securityOrigin || frame.securityOrigin === "://")
+        // Don't show storage if we don't have a security origin (about:blank), or if it is opaque.
+        if (!frame.securityOrigin || frame.securityOrigin === "://" || frame.securityOrigin === "null")
             return;
 
         // FIXME: Consider passing the other parts of the origin along.
-
-        let target = this._frameTargetForFrame(frame);
 
         let addDOMStorage = (isLocalStorage) => {
             let identifier = {securityOrigin: frame.securityOrigin, isLocalStorage};
             if (this._domStorageForIdentifier(identifier))
                 return;
 
-            let domStorage = new WI.DOMStorageObject(identifier, frame.mainResource.urlComponents.host, identifier.isLocalStorage, {target});
+            let domStorage = new WI.DOMStorageObject(identifier, frame.mainResource.urlComponents.host, identifier.isLocalStorage);
             let domStorageObjects = identifier.isLocalStorage ? this._localStorageObjects : this._sessionStorageObjects;
             domStorageObjects.set(identifier.securityOrigin, domStorage);
             this.dispatchEventToListeners(DOMStorageManager.Event.DOMStorageObjectWasAdded, {domStorage});
         };
         addDOMStorage(true);
         addDOMStorage(false);
-    }
-
-    _frameTargetForFrame(frame)
-    {
-        for (let target of WI.targets) {
-            if (!(target instanceof WI.FrameTarget))
-                continue;
-
-            if (target.executionContext?.frame === frame)
-                return target;
-        }
-
-        return null;
     }
 
     _addCookieStorageIfNeeded(frame)
@@ -259,6 +254,12 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         this._addCookieStorageIfNeeded(event.target);
     }
 
+    _childFrameWasAdded(event)
+    {
+        // A frame can join the frame tree after the last reset, e.g. a frame restored from the back/forward cache.
+        this._addStorageForFrameTree(event.data.childFrame);
+    }
+
     _securityOriginDidChange(event)
     {
         console.assert(event.target instanceof WI.Frame);
@@ -266,33 +267,17 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         this._addDOMStorageIfNeeded(event.target);
     }
 
-    _frameTargetExecutionContextAdded(event)
+    _framePageExecutionContextChanged(event)
     {
         if (!this._enabled)
             return;
 
-        let target = event.target;
-        let frame = target.executionContext?.frame;
-        if (!frame || !frame.securityOrigin)
+        let frame = event.target;
+        let target = frame.pageExecutionContext?.target;
+        if (!(target instanceof WI.FrameTarget) || !frame.securityOrigin)
             return;
 
-        this._setTargetForOrigin(frame.securityOrigin, target);
         this._addDOMStorageIfNeeded(frame);
-    }
-
-    _setTargetForOrigin(securityOrigin, target)
-    {
-        for (let isLocalStorage of [true, false]) {
-            let domStorage = this._domStorageForIdentifier({securityOrigin, isLocalStorage});
-            if (!domStorage)
-                continue;
-
-            // Objects are keyed by origin, targets by frame; two frames in different processes
-            // sharing an origin would rebind the same object.
-            console.assert(!domStorage.target || domStorage.target === target || domStorage.target === WI.assumingMainTarget(), domStorage.target, target);
-
-            domStorage.target = target;
-        }
     }
 };
 

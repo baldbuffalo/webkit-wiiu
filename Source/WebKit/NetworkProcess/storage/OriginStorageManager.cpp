@@ -69,20 +69,20 @@ public:
     std::optional<StorageType> toStorageType(WebsiteDataType) const;
     String toStorageIdentifier(StorageType) const;
     StorageBucket(const String& rootPath, const String& identifier, const String& localStoragePath, const String& idbStoragePath, const String& cacheStoragePath, UnifiedOriginStorageLevel);
-    StorageBucketMode LEGACY_NODELETE mode() const { return m_mode; }
-    void LEGACY_NODELETE setMode(StorageBucketMode mode) { m_mode = mode; }
+    NODELETE StorageBucketMode mode() const { return m_mode; }
+    NODELETE void setMode(StorageBucketMode mode) { m_mode = mode; }
     void connectionClosed(IPC::Connection::UniqueID);
     String typeStoragePath(StorageType) const;
-    FileSystemStorageManager& fileSystemStorageManager(FileSystemStorageHandleRegistry&, const WebCore::ClientOrigin&, FileSystemStorageManager::QuotaCheckFunction&&);
-    FileSystemStorageManager* LEGACY_NODELETE existingFileSystemStorageManager() { return m_fileSystemStorageManager.get(); }
+    FileSystemStorageManager& fileSystemStorageManager(WorkQueue&, FileSystemStorageHandleRegistry&, const WebCore::ClientOrigin&, FileSystemStorageManager::QuotaCheckFunction&&);
+    NODELETE FileSystemStorageManager* existingFileSystemStorageManager() { return m_fileSystemStorageManager.get(); }
     LocalStorageManager& localStorageManager(StorageAreaRegistry&);
-    LocalStorageManager* LEGACY_NODELETE existingLocalStorageManager() { return m_localStorageManager.get(); }
+    NODELETE LocalStorageManager* existingLocalStorageManager() { return m_localStorageManager.get(); }
     SessionStorageManager& sessionStorageManager(StorageAreaRegistry&);
-    SessionStorageManager* LEGACY_NODELETE existingSessionStorageManager() { return m_sessionStorageManager.get(); }
-    IDBStorageManager& idbStorageManager(IDBStorageRegistry&, IDBStorageManager::QuotaCheckFunction&&, bool useSQLiteMemoryBackingStore);
-    IDBStorageManager* LEGACY_NODELETE existingIDBStorageManager() { return m_idbStorageManager.get(); }
+    NODELETE SessionStorageManager* existingSessionStorageManager() { return m_sessionStorageManager.get(); }
+    IDBStorageManager& idbStorageManager(WorkQueue&, IDBStorageRegistry&, IDBStorageManager::QuotaCheckFunction&&, bool useSQLiteMemoryBackingStore);
+    NODELETE IDBStorageManager* existingIDBStorageManager() { return m_idbStorageManager.get(); }
     CacheStorageManager& cacheStorageManager(CacheStorageRegistry&, const WebCore::ClientOrigin&, CacheStorageManager::QuotaCheckFunction&&, Ref<WorkQueue>&&);
-    CacheStorageManager* LEGACY_NODELETE existingCacheStorageManager() { return m_cacheStorageManager.get(); }
+    NODELETE CacheStorageManager* existingCacheStorageManager() { return m_cacheStorageManager.get(); }
     BackgroundFetchStoreManager& backgroundFetchManager(Ref<WorkQueue>&&, BackgroundFetchStoreManager::QuotaCheckFunction&&);
     ServiceWorkerStorageManager& serviceWorkerStorageManager();
     uint64_t cacheStorageSize();
@@ -127,6 +127,7 @@ private:
     const RefPtr<BackgroundFetchStoreManager> m_backgroundFetchManager;
     String m_resolvedBackgroundFetchStoragePath;
     const std::unique_ptr<ServiceWorkerStorageManager> m_serviceWorkerStorageManager;
+    NO_UNIQUE_ADDRESS ThreadLikeAssertion m_ownerQueue;
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(OriginStorageManager::StorageBucket);
@@ -156,7 +157,7 @@ void OriginStorageManager::StorageBucket::connectionClosed(IPC::Connection::Uniq
         manager->connectionClosed(connection);
 }
 
-std::optional<OriginStorageManager::StorageBucket::StorageType> LEGACY_NODELETE OriginStorageManager::StorageBucket::toStorageType(WebsiteDataType websiteDataType) const
+NODELETE std::optional<OriginStorageManager::StorageBucket::StorageType> OriginStorageManager::StorageBucket::toStorageType(WebsiteDataType websiteDataType) const
 {
     switch (websiteDataType) {
     case WebsiteDataType::FileSystem:
@@ -214,10 +215,10 @@ String OriginStorageManager::StorageBucket::typeStoragePath(StorageType type) co
     return FileSystem::pathByAppendingComponent(m_rootPath, storageIdentifier);
 }
 
-FileSystemStorageManager& OriginStorageManager::StorageBucket::fileSystemStorageManager(FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, FileSystemStorageManager::QuotaCheckFunction&& quotaCheckFunction)
+FileSystemStorageManager& OriginStorageManager::StorageBucket::fileSystemStorageManager(WorkQueue& queue, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, FileSystemStorageManager::QuotaCheckFunction&& quotaCheckFunction)
 {
     if (!m_fileSystemStorageManager)
-        m_fileSystemStorageManager = FileSystemStorageManager::create(typeStoragePath(StorageType::FileSystem), registry, origin, WTF::move(quotaCheckFunction));
+        m_fileSystemStorageManager = FileSystemStorageManager::create(queue, typeStoragePath(StorageType::FileSystem), registry, origin, WTF::move(quotaCheckFunction));
 
     return *m_fileSystemStorageManager;
 }
@@ -238,10 +239,10 @@ SessionStorageManager& OriginStorageManager::StorageBucket::sessionStorageManage
     return *m_sessionStorageManager;
 }
 
-IDBStorageManager& OriginStorageManager::StorageBucket::idbStorageManager(IDBStorageRegistry& registry, IDBStorageManager::QuotaCheckFunction&& quotaCheckFunction, bool useSQLiteMemoryBackingStore)
+IDBStorageManager& OriginStorageManager::StorageBucket::idbStorageManager(WorkQueue& queue, IDBStorageRegistry& registry, IDBStorageManager::QuotaCheckFunction&& quotaCheckFunction, bool useSQLiteMemoryBackingStore)
 {
     if (!m_idbStorageManager)
-        lazyInitialize(m_idbStorageManager, makeUnique<IDBStorageManager>(resolvedIDBStoragePath(), registry, WTF::move(quotaCheckFunction), useSQLiteMemoryBackingStore));
+        lazyInitialize(m_idbStorageManager, makeUnique<IDBStorageManager>(queue, resolvedIDBStoragePath(), registry, WTF::move(quotaCheckFunction), useSQLiteMemoryBackingStore));
     return *m_idbStorageManager;
 }
 
@@ -295,9 +296,9 @@ bool OriginStorageManager::StorageBucket::hasDataInMemory() const
 
 bool OriginStorageManager::StorageBucket::isEmpty()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
-    auto files = FileSystem::listDirectory(m_rootPath);
+    auto files = FileSystem::listDirectory(m_rootPath.impl());
     auto hasValidFile = std::ranges::any_of(files, [&](auto file) {
         bool isInvalidFile = (file == originFileName);
 #if PLATFORM(COCOA)
@@ -308,8 +309,8 @@ bool OriginStorageManager::StorageBucket::isEmpty()
     if (hasValidFile)
         return false;
 
-    auto idbStorageFiles = FileSystem::listDirectory(resolvedIDBStoragePath());
-    return !FileSystem::fileExists(resolvedLocalStoragePath()) && idbStorageFiles.isEmpty() && !CacheStorageManager::hasCacheList(resolvedCacheStoragePath());
+    auto idbStorageFiles = FileSystem::listDirectory(resolvedIDBStoragePath().impl());
+    return !FileSystem::fileExists(resolvedLocalStoragePath().impl()) && idbStorageFiles.isEmpty() && !CacheStorageManager::hasCacheList(resolvedCacheStoragePath());
 }
 
 OriginStorageManager::DataTypeSizeMap OriginStorageManager::StorageBucket::fetchDataTypesInList(OptionSet<WebsiteDataType> types, bool shouldComputeSize)
@@ -353,17 +354,17 @@ OriginStorageManager::DataTypeSizeMap OriginStorageManager::StorageBucket::fetch
     DataTypeSizeMap result;
     if (types.contains(WebsiteDataType::FileSystem)) {
         auto fileSystemStoragePath = typeStoragePath(StorageType::FileSystem);
-        if (auto files = FileSystem::listDirectory(fileSystemStoragePath); !files.isEmpty()) {
+        if (auto files = FileSystem::listDirectory(fileSystemStoragePath.impl()); !files.isEmpty()) {
             uint64_t size = 0;
             if (shouldComputeSize)
-                size = valueOrDefault(FileSystem::directorySize(fileSystemStoragePath));
+                size = valueOrDefault(FileSystem::directorySize(fileSystemStoragePath.impl()));
             result.add(WebsiteDataType::FileSystem, size);
         }
     }
 
     if (types.contains(WebsiteDataType::LocalStorage)) {
         auto localStoragePath = resolvedLocalStoragePath();
-        if (FileSystem::fileExists(localStoragePath)) {
+        if (FileSystem::fileExists(localStoragePath.impl())) {
             uint64_t size = 0;
             if (shouldComputeSize)
                 size = WebCore::SQLiteFileSystem::databaseFileSize(localStoragePath);
@@ -373,10 +374,10 @@ OriginStorageManager::DataTypeSizeMap OriginStorageManager::StorageBucket::fetch
 
     if (types.contains(WebsiteDataType::IndexedDBDatabases)) {
         auto idbStoragePath = resolvedIDBStoragePath();
-        if (auto databases = FileSystem::listDirectory(idbStoragePath); !databases.isEmpty()) {
+        if (auto databases = FileSystem::listDirectory(idbStoragePath.impl()); !databases.isEmpty()) {
             uint64_t size = 0;
             if (shouldComputeSize)
-                size = valueOrDefault(FileSystem::directorySize(idbStoragePath));
+                size = valueOrDefault(FileSystem::directorySize(idbStoragePath.impl()));
             result.add(WebsiteDataType::IndexedDBDatabases, size);
         }
     }
@@ -419,17 +420,17 @@ void OriginStorageManager::StorageBucket::deleteFileSystemStorageData(WallTime m
     m_fileSystemStorageManager = nullptr;
 
     auto fileSystemStoragePath = typeStoragePath(StorageType::FileSystem);
-    FileSystem::deleteAllFilesModifiedSince(fileSystemStoragePath, modifiedSinceTime);
+    FileSystem::deleteAllFilesModifiedSince(fileSystemStoragePath.impl(), modifiedSinceTime);
 }
 
 void OriginStorageManager::StorageBucket::deleteLocalStorageData(WallTime time)
 {
     auto currentLocalStoragePath = resolvedLocalStoragePath();
-    if (FileSystem::fileModificationTime(currentLocalStoragePath) >= time) {
+    if (FileSystem::fileModificationTime(currentLocalStoragePath.impl()) >= time) {
         if (m_localStorageManager)
             m_localStorageManager->clearDataOnDisk();
 
-        RELEASE_LOG(Storage, "OriginStorageManager::StorageBucket::deleteLocalStorageData deletes database file %" PRIVATE_LOG_STRING, currentLocalStoragePath.utf8());
+        RELEASE_LOG(Storage, "OriginStorageManager::StorageBucket::deleteLocalStorageData deletes database file %" PRIVATE_LOG_STRING, currentLocalStoragePath);
         WebCore::SQLiteFileSystem::deleteDatabaseFile(currentLocalStoragePath);
     }
 
@@ -456,7 +457,7 @@ void OriginStorageManager::StorageBucket::deleteIDBStorageData(WallTime time)
     if (CheckedPtr manager = m_idbStorageManager.get())
         manager->closeDatabasesForDeletion();
 
-    FileSystem::deleteAllFilesModifiedSince(resolvedIDBStoragePath(), time);
+    FileSystem::deleteAllFilesModifiedSince(resolvedIDBStoragePath().impl(), time);
 }
 
 void OriginStorageManager::StorageBucket::deleteCacheStorageData(WallTime time)
@@ -464,7 +465,7 @@ void OriginStorageManager::StorageBucket::deleteCacheStorageData(WallTime time)
     if (RefPtr manager = m_cacheStorageManager)
         manager->reset();
 
-    FileSystem::deleteAllFilesModifiedSince(resolvedCacheStoragePath(), time);
+    FileSystem::deleteAllFilesModifiedSince(resolvedCacheStoragePath().impl(), time);
 }
 
 void OriginStorageManager::StorageBucket::moveData(OptionSet<WebsiteDataType> types, const String& localStoragePath, const String& idbStoragePath)
@@ -476,7 +477,7 @@ void OriginStorageManager::StorageBucket::moveData(OptionSet<WebsiteDataType> ty
 
         auto currentLocalStoragePath = resolvedLocalStoragePath();
         if (!currentLocalStoragePath.isEmpty()) {
-            FileSystem::makeAllDirectories(FileSystem::parentPath(localStoragePath));
+            FileSystem::makeAllDirectories(FileSystem::parentPath(localStoragePath.impl()));
             WebCore::SQLiteFileSystem::moveDatabaseFile(currentLocalStoragePath, localStoragePath);
         }
     }
@@ -487,8 +488,8 @@ void OriginStorageManager::StorageBucket::moveData(OptionSet<WebsiteDataType> ty
 
         auto currentIDBStoragePath = resolvedIDBStoragePath();
         if (!currentIDBStoragePath.isEmpty()) {
-            FileSystem::makeAllDirectories(FileSystem::parentPath(idbStoragePath));
-            FileSystem::moveFile(currentIDBStoragePath, idbStoragePath);
+            FileSystem::makeAllDirectories(FileSystem::parentPath(idbStoragePath.impl()));
+            FileSystem::moveFile(currentIDBStoragePath.impl(), idbStoragePath.impl());
         }
     }
 }
@@ -497,22 +498,22 @@ void OriginStorageManager::StorageBucket::deleteEmptyDirectory()
 {
     switch (m_level) {
     case UnifiedOriginStorageLevel::None:
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem));
-        FileSystem::deleteEmptyDirectory(m_customLocalStoragePath);
-        FileSystem::deleteEmptyDirectory(m_customIDBStoragePath);
-        FileSystem::deleteEmptyDirectory(m_customCacheStoragePath);
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem).impl());
+        FileSystem::deleteEmptyDirectory(m_customLocalStoragePath.impl());
+        FileSystem::deleteEmptyDirectory(m_customIDBStoragePath.impl());
+        FileSystem::deleteEmptyDirectory(m_customCacheStoragePath.impl());
         break;
     case UnifiedOriginStorageLevel::Basic:
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem));
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::LocalStorage));
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::IndexedDB));
-        FileSystem::deleteEmptyDirectory(m_customCacheStoragePath);
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem).impl());
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::LocalStorage).impl());
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::IndexedDB).impl());
+        FileSystem::deleteEmptyDirectory(m_customCacheStoragePath.impl());
         break;
     case UnifiedOriginStorageLevel::Standard:
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem));
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::LocalStorage));
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::IndexedDB));
-        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::CacheStorage));
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::FileSystem).impl());
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::LocalStorage).impl());
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::IndexedDB).impl());
+        FileSystem::deleteEmptyDirectory(typeStoragePath(StorageType::CacheStorage).impl());
     }
 }
 
@@ -527,11 +528,11 @@ String OriginStorageManager::StorageBucket::resolvedLocalStoragePath()
     } else if (!m_rootPath.isEmpty()) {
         auto localStorageDirectory = typeStoragePath(StorageType::LocalStorage);
         auto localStoragePath = LocalStorageManager::localStorageFilePath(localStorageDirectory);
-        if (!m_customLocalStoragePath.isEmpty() && !FileSystem::fileExists(localStoragePath) && FileSystem::fileExists(m_customLocalStoragePath)) {
-            RELEASE_LOG(Storage, "%p - StorageBucket::resolvedLocalStoragePath New path '%" PUBLIC_LOG_STRING "'", this, localStoragePath.utf8());
-            FileSystem::makeAllDirectories(localStorageDirectory);
+        if (!m_customLocalStoragePath.isEmpty() && !FileSystem::fileExists(localStoragePath.impl()) && FileSystem::fileExists(m_customLocalStoragePath.impl())) {
+            RELEASE_LOG(Storage, "%p - StorageBucket::resolvedLocalStoragePath New path '%" PUBLIC_LOG_STRING "'", this, localStoragePath);
+            FileSystem::makeAllDirectories(localStorageDirectory.impl());
             auto moved = WebCore::SQLiteFileSystem::moveDatabaseFile(m_customLocalStoragePath, localStoragePath);
-            if (!moved && !FileSystem::fileExists(localStoragePath))
+            if (!moved && !FileSystem::fileExists(localStoragePath.impl()))
                 RELEASE_LOG_ERROR(Storage, "%p - StorageBucket::resolvedLocalStoragePath Fails to migrate file to new path", this);
         }
 
@@ -544,7 +545,7 @@ String OriginStorageManager::StorageBucket::resolvedLocalStoragePath()
 
 String OriginStorageManager::StorageBucket::resolvedIDBStoragePath()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     if (!m_resolvedIDBStoragePath.isNull())
         return m_resolvedIDBStoragePath;
@@ -555,9 +556,9 @@ String OriginStorageManager::StorageBucket::resolvedIDBStoragePath()
     } else {
         auto idbStoragePath = typeStoragePath(StorageType::IndexedDB);
         auto moved = IDBStorageManager::migrateOriginData(m_customIDBStoragePath, idbStoragePath);
-        if (!moved && FileSystem::fileExists(idbStoragePath)) {
-            auto fileNames = FileSystem::listDirectory(m_customIDBStoragePath);
-            auto newFileNames = FileSystem::listDirectory(idbStoragePath);
+        if (!moved && FileSystem::fileExists(idbStoragePath.impl())) {
+            auto fileNames = FileSystem::listDirectory(m_customIDBStoragePath.impl());
+            auto newFileNames = FileSystem::listDirectory(idbStoragePath.impl());
             RELEASE_LOG_ERROR(Storage, "%p - StorageBucket::resolvedLocalStoragePath Fails to migrate all databases to new path: %zu migrated, %zu left", this, newFileNames.size(), fileNames.size());
         }
         m_resolvedIDBStoragePath = idbStoragePath;
@@ -579,9 +580,9 @@ String OriginStorageManager::StorageBucket::resolvedCacheStoragePath()
         break;
     case UnifiedOriginStorageLevel::Standard:
         m_resolvedCacheStoragePath = typeStoragePath(StorageType::CacheStorage);
-        if (!m_resolvedCacheStoragePath.isEmpty() && !m_customCacheStoragePath.isEmpty() && !FileSystem::fileExists(m_resolvedCacheStoragePath) && FileSystem::fileExists(m_customCacheStoragePath)) {
-            RELEASE_LOG(Storage, "%p - StorageBucket::resolvedCacheStoragePath New path '%" PUBLIC_LOG_STRING "'", this, m_resolvedCacheStoragePath.utf8());
-            FileSystem::moveFile(m_customCacheStoragePath, m_resolvedCacheStoragePath);
+        if (!m_resolvedCacheStoragePath.isEmpty() && !m_customCacheStoragePath.isEmpty() && !FileSystem::fileExists(m_resolvedCacheStoragePath.impl()) && FileSystem::fileExists(m_customCacheStoragePath.impl())) {
+            RELEASE_LOG(Storage, "%p - StorageBucket::resolvedCacheStoragePath New path '%" PUBLIC_LOG_STRING "'", this, m_resolvedCacheStoragePath);
+            FileSystem::moveFile(m_customCacheStoragePath.impl(), m_resolvedCacheStoragePath.impl());
         }
     }
 
@@ -639,7 +640,7 @@ Ref<OriginQuotaManager> OriginStorageManager::createQuotaManager(OriginQuotaMana
         auto idbStoragePath = checkedThis->resolvedPath(WebsiteDataType::IndexedDBDatabases);
         auto cacheStoragePath = checkedThis->resolvedPath(WebsiteDataType::DOMCache);
         auto fileSystemStoragePath = checkedThis->resolvedPath(WebsiteDataType::FileSystem);
-        uint64_t fileSystemStorageSize = valueOrDefault(FileSystem::directorySize(fileSystemStoragePath));
+        uint64_t fileSystemStorageSize = valueOrDefault(FileSystem::directorySize(fileSystemStoragePath.impl()));
         if (RefPtr fileSystemStorageManager = checkedThis->existingFileSystemStorageManager()) {
             CheckedUint64 totalFileSystemStorageSize = fileSystemStorageSize;
             totalFileSystemStorageSize += fileSystemStorageManager->allocatedUnusedCapacity();
@@ -679,14 +680,14 @@ OriginStorageManager::StorageBucket& OriginStorageManager::defaultBucket()
     return *m_defaultBucket;
 }
 
-OriginQuotaManager& OriginStorageManager::quotaManager()
+OriginQuotaManager& OriginStorageManager::quotaManager() LIFETIME_BOUND
 {
     return m_quotaManager.get();
 }
 
-FileSystemStorageManager& OriginStorageManager::fileSystemStorageManager(FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin)
+FileSystemStorageManager& OriginStorageManager::fileSystemStorageManager(WorkQueue& queue, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin)
 {
-    return defaultBucket().fileSystemStorageManager(registry, origin, [quotaManager = ThreadSafeWeakPtr { this->quotaManager() }](uint64_t spaceRequested, CompletionHandler<void(bool)>&& completionHandler) mutable {
+    return defaultBucket().fileSystemStorageManager(queue, registry, origin, [quotaManager = ThreadSafeWeakPtr { this->quotaManager() }](uint64_t spaceRequested, CompletionHandler<void(bool)>&& completionHandler) mutable {
         auto strongReference = quotaManager.get();
         if (!strongReference)
             return completionHandler(false);
@@ -722,9 +723,9 @@ SessionStorageManager* OriginStorageManager::existingSessionStorageManager()
     return defaultBucket().existingSessionStorageManager();
 }
 
-IDBStorageManager& OriginStorageManager::idbStorageManager(IDBStorageRegistry& registry, bool useSQLiteMemoryBackingStore)
+IDBStorageManager& OriginStorageManager::idbStorageManager(WorkQueue& queue, IDBStorageRegistry& registry, bool useSQLiteMemoryBackingStore)
 {
-    return defaultBucket().idbStorageManager(registry, [quotaManager = ThreadSafeWeakPtr { this->quotaManager() }](uint64_t spaceRequested, CompletionHandler<void(bool)>&& completionHandler) mutable {
+    return defaultBucket().idbStorageManager(queue, registry, [quotaManager = ThreadSafeWeakPtr { this->quotaManager() }](uint64_t spaceRequested, CompletionHandler<void(bool)>&& completionHandler) mutable {
         auto strongReference = quotaManager.get();
         if (!strongReference)
             return completionHandler(false);
@@ -798,7 +799,7 @@ bool OriginStorageManager::isEmpty()
 
 WebCore::StorageEstimate OriginStorageManager::estimate()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     Ref quotaManager = this->quotaManager();
     return WebCore::StorageEstimate { quotaManager->usage(), quotaManager->reportedQuota() };
@@ -806,28 +807,28 @@ WebCore::StorageEstimate OriginStorageManager::estimate()
 
 OriginStorageManager::DataTypeSizeMap OriginStorageManager::fetchDataTypesInList(OptionSet<WebsiteDataType> types, bool shouldComputeSize)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     return defaultBucket().fetchDataTypesInList(types, shouldComputeSize);
 }
 
 void OriginStorageManager::deleteData(OptionSet<WebsiteDataType> types, WallTime modifiedSince)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     defaultBucket().deleteData(types, modifiedSince);
 }
 
 void OriginStorageManager::moveData(OptionSet<WebsiteDataType> types, const String& localStoragePath, const String& idbStoragePath)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     defaultBucket().moveData(types, localStoragePath, idbStoragePath);
 }
 
 void OriginStorageManager::deleteEmptyDirectory()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_ownerQueue);
 
     if (m_path.isEmpty())
         return;

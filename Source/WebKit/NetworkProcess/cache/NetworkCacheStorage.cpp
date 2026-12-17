@@ -80,15 +80,15 @@ public:
         ASSERT(m_completionHandler);
     }
 
-    Storage::ReadOperationIdentifier LEGACY_NODELETE identifier() const { return m_identifier; }
-    const Key& LEGACY_NODELETE key() const { return m_key; }
-    unsigned LEGACY_NODELETE priority() const { return m_priority; }
-    bool LEGACY_NODELETE isCanceled() const { return m_isCanceled; }
-    bool LEGACY_NODELETE canFinish() const { return !m_waitsForRecord && !m_waitsForBlob; }
+    NODELETE Storage::ReadOperationIdentifier identifier() const { return m_identifier; }
+    NODELETE const Key& key() const LIFETIME_BOUND { return m_key; }
+    NODELETE unsigned priority() const { return m_priority; }
+    NODELETE bool isCanceled() const { return m_isCanceled; }
+    NODELETE bool canFinish() const { return !m_waitsForRecord && !m_waitsForBlob; }
 
     void updateForStart(size_t readOperationDispatchCount);
     void updateForDispatch(bool synchronizationInProgress, bool shrinkInProgress, size_t readOperationDispatchCount);
-    void LEGACY_NODELETE setWaitsForBlob() { m_waitsForBlob = true; }
+    NODELETE void setWaitsForBlob() { m_waitsForBlob = true; }
     void finishReadRecord(Record&&, MonotonicTime recordIOStartTime, MonotonicTime recordIOEndTime);
     void finishReadBlob(BlobStorage::Blob&&, MonotonicTime blobIOStartTime, MonotonicTime blobIOEndTime);
     void cancel();
@@ -138,7 +138,7 @@ void Storage::ReadOperation::updateForDispatch(bool synchronizationInProgress, b
 
 void Storage::ReadOperation::cancel()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (m_isCanceled)
         return;
@@ -153,7 +153,7 @@ void Storage::ReadOperation::cancel()
 
 bool Storage::ReadOperation::finish()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(canFinish());
 
     if (!m_completionHandler)
@@ -177,7 +177,7 @@ bool Storage::ReadOperation::finish()
 
 void Storage::ReadOperation::finishReadRecord(Record&& record, MonotonicTime recordIOStartTime, MonotonicTime recordIOEndTime)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     m_waitsForRecord = false;
     // Body is already read from blob storage, and it is not null.
@@ -193,7 +193,7 @@ void Storage::ReadOperation::finishReadRecord(Record&& record, MonotonicTime rec
 
 void Storage::ReadOperation::finishReadBlob(BlobStorage::Blob&& blob, MonotonicTime blobIOStartTime, MonotonicTime blobIOEndTime)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     m_waitsForBlob = false;
     if (blob.data.isNull())
@@ -219,13 +219,13 @@ public:
 
     ~WriteOperation()
     {
-        ASSERT(isMainRunLoop());
+        RELEASE_ASSERT(isMainRunLoop());
     }
 
-    Storage::WriteOperationIdentifier LEGACY_NODELETE identifier() const { return m_identifier; }
-    const Record& LEGACY_NODELETE record() const WTF_REQUIRES_CAPABILITY(mainThread) { return m_record; }
+    NODELETE Storage::WriteOperationIdentifier identifier() const { return m_identifier; }
+    NODELETE const Record& record() const LIFETIME_BOUND WTF_REQUIRES_CAPABILITY(mainThread) { return m_record; }
     void invokeMappedBodyHandler(const Data&);
-    bool LEGACY_NODELETE storeBlobInMemoryCache() const { return m_storeBlobInMemoryCache; }
+    NODELETE bool storeBlobInMemoryCache() const { return m_storeBlobInMemoryCache; }
 
 private:
     Storage::WriteOperationIdentifier m_identifier;
@@ -252,7 +252,7 @@ public:
 
     void invokeHandler(const Storage::Record* record, const Storage::RecordInfo& info)
     {
-        ASSERT(isMainRunLoop());
+        RELEASE_ASSERT(isMainRunLoop());
         m_handler(record, info);
     }
 
@@ -287,9 +287,9 @@ public:
         String recordPath;
         WallTime lastAccessTime;
     };
-    HashMap<String, PartitionEntry>& ensurePartitionMap()
+    HashMap<String, PartitionEntry>& ensurePartitionMap() LIFETIME_BOUND
     {
-        ASSERT(!isMainRunLoop());
+        RELEASE_ASSERT(!isMainRunLoop());
         return m_partitionMap;
     }
 
@@ -343,21 +343,21 @@ RefPtr<Storage> Storage::open(const String& baseCachePath, Mode mode, size_t cap
     auto cachePath = makeCachePath(baseCachePath);
     bool hasMarkedExcludedFromBackup = false;
     if (cachePath != baseCachePath) {
-        if (!FileSystem::makeAllDirectories(cachePath))
+        if (!FileSystem::makeAllDirectories(cachePath.impl()))
             return nullptr;
 
-        FileSystem::setExcludedFromBackup(cachePath, true);
+        FileSystem::setExcludedFromBackup(cachePath.impl(), true);
         hasMarkedExcludedFromBackup = true;
     }
 
     auto versionedDirectoryPath = makeVersionedDirectoryPath(cachePath);
-    if (!FileSystem::makeAllDirectories(versionedDirectoryPath))
+    if (!FileSystem::makeAllDirectories(versionedDirectoryPath.impl()))
         return nullptr;
 
     if (!hasMarkedExcludedFromBackup)
-        FileSystem::setExcludedFromBackup(versionedDirectoryPath, true);
+        FileSystem::setExcludedFromBackup(versionedDirectoryPath.impl(), true);
 
-    auto salt = FileSystem::readOrMakeSalt(makeSaltFilePath(cachePath));
+    auto salt = FileSystem::readOrMakeSalt(makeSaltFilePath(cachePath).impl());
     if (!salt)
         return nullptr;
 
@@ -451,19 +451,9 @@ Storage::~Storage()
     ASSERT(!m_shrinkInProgress);
 }
 
-String Storage::basePathIsolatedCopy() const
-{
-    return m_basePath.isolatedCopy();
-}
-
 String Storage::versionPath() const
 {
-    return makeVersionedDirectoryPath(basePathIsolatedCopy());
-}
-
-String Storage::recordsPathIsolatedCopy() const
-{
-    return m_recordsPath.isolatedCopy();
+    return makeVersionedDirectoryPath(basePath());
 }
 
 size_t Storage::approximateSize() const
@@ -476,7 +466,7 @@ uint32_t Storage::volumeBlockSize() const
     ASSERT(!RunLoop::isMain());
 
     if (!m_volumeBlockSize)
-        m_volumeBlockSize = FileSystem::volumeFileBlockSize(m_basePath).value_or(4 * KB);
+        m_volumeBlockSize = FileSystem::volumeFileBlockSize(m_basePath.impl()).value_or(4 * KB);
 
     return *m_volumeBlockSize;
 }
@@ -491,11 +481,16 @@ size_t Storage::estimateRecordsSize(unsigned recordCount, unsigned blobCount) co
 
 void Storage::synchronize()
 {
-    ASSERT(RunLoop::isMain());
+    assertIsMainThread();
 
     if (m_synchronizationInProgress || m_shrinkInProgress)
         return;
     m_synchronizationInProgress = true;
+
+    for (auto& operation : m_pendingWriteOperations)
+        m_recordFilterHashesAddedDuringSynchronization.append(operation->record().key.hash());
+    for (auto& operation : borrow(m_activeWriteOperations).values())
+        m_recordFilterHashesAddedDuringSynchronization.append(operation->record().key.hash());
 
     LOG(NetworkCacheStorage, "(NetworkProcess) synchronizing cache");
 
@@ -509,7 +504,7 @@ void Storage::synchronize()
         unsigned blobCount = 0;
 
         String anyType;
-        traverseRecordsFiles(recordsPathIsolatedCopy(), anyType, [&](const String& fileName, const String& hashString, const String& type, bool isBlob, const String& recordDirectoryPath) {
+        traverseRecordsFiles(recordsPath(), anyType, [&](const String& fileName, const String& hashString, const String& type, bool isBlob, const String& recordDirectoryPath) {
             auto filePath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
 
             Key::HashType hash;
@@ -533,7 +528,7 @@ void Storage::synchronize()
 
         m_blobStorage.synchronize();
 
-        deleteEmptyRecordsDirectories(recordsPathIsolatedCopy());
+        deleteEmptyRecordsDirectories(recordsPath());
 
         LOG(NetworkCacheStorage, "(NetworkProcess) cache synchronization completed size=%zu recordCount=%u", recordsSize, recordCount);
 
@@ -559,7 +554,7 @@ void Storage::synchronize()
 
 void Storage::addToRecordFilter(const Key& key)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (m_recordFilter)
         m_recordFilter->add(key.hash());
@@ -571,20 +566,20 @@ void Storage::addToRecordFilter(const Key& key)
 
 bool Storage::mayContain(const Key& key) const
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     return !m_recordFilter || m_recordFilter->mayContain(key.hash());
 }
 
 bool Storage::mayContainBlob(const Key& key) const
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     return !m_blobFilter || m_blobFilter->mayContain(key.hash());
 }
 
 String Storage::recordDirectoryPathForKey(const Key& key) const
 {
     ASSERT(!key.type().isEmpty());
-    return FileSystem::pathByAppendingComponent(FileSystem::pathByAppendingComponent(recordsPathIsolatedCopy(), key.partitionHashAsString()), key.type());
+    return FileSystem::pathByAppendingComponent(FileSystem::pathByAppendingComponent(recordsPath(), key.partitionHashAsString()), key.type());
 }
 
 String Storage::recordPathForKey(const Key& key) const
@@ -770,16 +765,19 @@ std::optional<BlobStorage::Blob> Storage::storeBodyAsBlob(WriteOperationIdentifi
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, blob, identifier] {
         assertIsMainThread();
 
-        auto* writeOperation = m_activeWriteOperations.get(identifier);
-        RELEASE_ASSERT(writeOperation);
+        {
+            Borrow activeWriteOperations { m_activeWriteOperations };
+            auto* writeOperation = activeWriteOperations->get(identifier);
+            RELEASE_ASSERT(writeOperation);
 
-        if (m_blobFilter)
-            m_blobFilter->add(writeOperation->record().key.hash());
+            if (m_blobFilter)
+                m_blobFilter->add(writeOperation->record().key.hash());
 
-        if (m_synchronizationInProgress)
-            m_blobFilterHashesAddedDuringSynchronization.append(writeOperation->record().key.hash());
+            if (m_synchronizationInProgress)
+                m_blobFilterHashesAddedDuringSynchronization.append(writeOperation->record().key.hash());
 
-        writeOperation->invokeMappedBodyHandler(blob.data);
+            writeOperation->invokeMappedBodyHandler(blob.data);
+        }
         finishWriteOperationActivity(identifier);
     });
     return blob;
@@ -822,9 +820,22 @@ void Storage::removeFromPendingWriteOperations(const Key& key)
     }
 }
 
+Vector<Key> Storage::pendingWriteKeys(const String& type, const std::optional<String>& partition) const
+{
+    assertIsMainThread();
+
+    Vector<Key> keys;
+    for (auto& operation : m_pendingWriteOperations) {
+        auto& key = operation->record().key;
+        if (key.type() == type && (!partition || equalIgnoringNullity(key.partition(), *partition)))
+            keys.append(key);
+    }
+    return keys;
+}
+
 void Storage::remove(const Key& key)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (!mayContain(key))
         return;
@@ -844,7 +855,7 @@ void Storage::remove(const Key& key)
 
 void Storage::remove(const Vector<Key>& keys, CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     auto keysToRemove = WTF::compactMap(keys, [&](auto& key) -> std::optional<Key> {
         if (!mayContain(key))
@@ -865,7 +876,7 @@ void Storage::deleteFiles(const Key& key)
 {
     ASSERT(!RunLoop::isMain());
 
-    FileSystem::deleteFile(recordPathForKey(key));
+    FileSystem::deleteFile(recordPathForKey(key).impl());
     m_blobStorage.remove(blobPathForKey(key));
 }
 
@@ -878,7 +889,7 @@ void Storage::updateFileModificationTime(String&& path)
 
 void Storage::dispatchReadOperation(std::unique_ptr<ReadOperation> readOperationPtr)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     auto& readOperation = *readOperationPtr;
     auto identifier = readOperation.identifier();
@@ -901,7 +912,7 @@ void Storage::dispatchReadOperation(std::unique_ptr<ReadOperation> readOperation
     }
 
     ioQueue().dispatch([this, protectedThis = Ref { *this }, identifier, recordPath = crossThreadCopy(WTF::move(recordPath)), blobPath = crossThreadCopy(WTF::move(blobPath))]() mutable {
-        readRecordFromData(identifier, MonotonicTime::now(), FileSystem::readEntireFile(recordPath));
+        readRecordFromData(identifier, MonotonicTime::now(), FileSystem::readEntireFile(recordPath.impl()));
         readBlobIfNecessary(identifier, blobPath);
     });
 }
@@ -914,11 +925,16 @@ void Storage::readRecordFromData(Storage::ReadOperationIdentifier identifier, Mo
 
     auto recordIOEndTime = MonotonicTime::now();
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, identifier, recordIOStartTime, recordIOEndTime, record = crossThreadCopy(WTF::move(record))]() mutable {
-        auto* readOperation = m_activeReadOperations.get(identifier);
-        RELEASE_ASSERT(readOperation);
+        bool canFinish;
+        {
+            Borrow activeReadOperations { m_activeReadOperations };
+            auto* readOperation = activeReadOperations->get(identifier);
+            RELEASE_ASSERT(readOperation);
 
-        readOperation->finishReadRecord(WTF::move(record), recordIOStartTime, recordIOEndTime);
-        if (readOperation->canFinish())
+            readOperation->finishReadRecord(WTF::move(record), recordIOStartTime, recordIOEndTime);
+            canFinish = readOperation->canFinish();
+        }
+        if (canFinish)
             finishReadOperation(identifier);
     });
 }
@@ -932,18 +948,23 @@ void Storage::readBlobIfNecessary(Storage::ReadOperationIdentifier identifier, c
     auto blob = m_blobStorage.get(blobPath);
     auto blobIOEndTime = MonotonicTime::now();
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, identifier, blob = WTF::move(blob), blobIOStartTime, blobIOEndTime]() mutable {
-        auto* readOperation = m_activeReadOperations.get(identifier);
-        RELEASE_ASSERT(readOperation);
+        bool canFinish;
+        {
+            Borrow activeReadOperations { m_activeReadOperations };
+            auto* readOperation = activeReadOperations->get(identifier);
+            RELEASE_ASSERT(readOperation);
 
-        readOperation->finishReadBlob(WTF::move(blob), blobIOStartTime, blobIOEndTime);
-        if (readOperation->canFinish())
+            readOperation->finishReadBlob(WTF::move(blob), blobIOStartTime, blobIOEndTime);
+            canFinish = readOperation->canFinish();
+        }
+        if (canFinish)
             finishReadOperation(identifier);
     });
 }
 
 void Storage::finishReadOperation(Storage::ReadOperationIdentifier identifier)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     auto readOperation = m_activeReadOperations.take(identifier);
     RELEASE_ASSERT(readOperation);
@@ -964,9 +985,9 @@ void Storage::finishReadOperation(Storage::ReadOperationIdentifier identifier)
 
 void Storage::cancelAllReadOperations()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
-    for (auto& readOperation : m_activeReadOperations.values())
+    for (auto& readOperation : borrow(m_activeReadOperations).values())
         readOperation->cancel();
 
     size_t pendingCount = m_pendingReadOperations.size();
@@ -980,7 +1001,7 @@ void Storage::cancelAllReadOperations()
 
 void Storage::dispatchPendingReadOperations()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     const int maximumActiveReadOperationCount = 5;
 
@@ -1011,7 +1032,7 @@ template <class T> bool retrieveFromMemory(const T& operations, const Key& key, 
 
 void Storage::dispatchPendingWriteOperations()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     const int maximumActiveWriteOperationCount { 1 };
 
@@ -1044,7 +1065,7 @@ void Storage::dispatchWriteOperation(std::unique_ptr<WriteOperation> writeOperat
     backgroundIOQueue().dispatch([this, protectedThis = Ref { *this }, identifier, record = crossThreadCopy(WTF::move(record)), storeBlobInMemoryCache = writeOperation.storeBlobInMemoryCache()]() mutable {
         auto recordDirectoryPath = recordDirectoryPathForKey(record.key);
         auto recordPath = recordPathForKey(record.key);
-        FileSystem::makeAllDirectories(recordDirectoryPath);
+        FileSystem::makeAllDirectories(recordDirectoryPath.impl());
 
         addWriteOperationActivity(identifier);
 
@@ -1053,8 +1074,8 @@ void Storage::dispatchWriteOperation(std::unique_ptr<WriteOperation> writeOperat
         auto recordData = encodeRecord(record, blob);
         auto recordSize = recordData.size();
 
-        if (!FileSystem::overwriteEntireFile(recordPath, recordData.span()))
-            RELEASE_LOG_ERROR(NetworkCacheStorage, "Failed to write %zu bytes of network cache record data to %" PUBLIC_LOG_STRING, recordSize, recordPath.utf8());
+        if (!FileSystem::overwriteEntireFile(recordPath.impl(), recordData.span()))
+            RELEASE_LOG_ERROR(NetworkCacheStorage, "Failed to write %zu bytes of network cache record data to %" PUBLIC_LOG_STRING, recordSize, recordPath);
 
         RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, identifier, recordSize]() mutable {
             m_approximateRecordsSize += recordSize;
@@ -1078,7 +1099,7 @@ bool Storage::removeWriteOperationActivity(WriteOperationIdentifier identifier)
 
 void Storage::finishWriteOperationActivity(WriteOperationIdentifier identifier)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!removeWriteOperationActivity(identifier))
         return;
 
@@ -1092,7 +1113,7 @@ void Storage::finishWriteOperationActivity(WriteOperationIdentifier identifier)
 
 void Storage::retrieve(const Key& key, unsigned priority, RetrieveCompletionHandler&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(!key.isNull());
 
     if (!m_capacity) {
@@ -1108,7 +1129,7 @@ void Storage::retrieve(const Key& key, unsigned priority, RetrieveCompletionHand
     if (retrieveFromMemory(m_pendingWriteOperations, key, completionHandler))
         return;
 
-    if (retrieveFromMemory(m_activeWriteOperations.values(), key, completionHandler))
+    if (retrieveFromMemory(borrow(m_activeWriteOperations).values(), key, completionHandler))
         return;
 
     auto readOperation = makeUnique<ReadOperation>(key, priority, WTF::move(completionHandler));
@@ -1120,7 +1141,7 @@ void Storage::retrieve(const Key& key, unsigned priority, RetrieveCompletionHand
 
 void Storage::store(const Record& record, MappedBodyHandler&& mappedBodyHandler, bool storeBlobInMemoryCache)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(!record.key.isNull());
 
     if (!m_capacity)
@@ -1151,17 +1172,17 @@ void Storage::traverseInternal(const String& partitionName, const String& type, 
             if (isBlob)
                 return;
 
-            auto recordPath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
+            String recordPath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
 
             if (flags & TraverseFlag::LastAccessedRecordPerPartition) {
                 ASSERT(!flags.containsAny({ TraverseFlag::ComputeWorth, TraverseFlag::ShareCount }));
-                auto mtime = FileSystem::fileModificationTime(recordPath);
-                auto it = traverseOperation->ensurePartitionMap().find(recordDirectoryPath);
-                if (it == traverseOperation->ensurePartitionMap().end())
-                    traverseOperation->ensurePartitionMap().set(recordDirectoryPath, TraverseOperation::PartitionEntry { recordPath, mtime.value_or(WallTime { }) });
-                else if (mtime && *mtime > it->value.lastAccessTime) {
-                    it->value.recordPath = recordPath;
-                    it->value.lastAccessTime = *mtime;
+                auto mtime = FileSystem::fileModificationTime(recordPath.impl());
+                auto addResult = traverseOperation->ensurePartitionMap().ensure(recordDirectoryPath, [&] {
+                    return TraverseOperation::PartitionEntry { recordPath, mtime.value_or(WallTime { }) };
+                });
+                if (!addResult.isNewEntry && mtime && *mtime > addResult.iterator->value.lastAccessTime) {
+                    addResult.iterator->value.recordPath = recordPath;
+                    addResult.iterator->value.lastAccessTime = *mtime;
                 }
                 return;
             }
@@ -1200,13 +1221,13 @@ void Storage::traverseInternal(const String& partitionName, const String& type, 
             });
         };
         if (!partitionName.isEmpty()) {
-            String partitionPath = FileSystem::pathByAppendingComponent(recordsPathIsolatedCopy(), partitionName);
+            String partitionPath = FileSystem::pathByAppendingComponent(recordsPath(), partitionName);
             traversePartitionFiles(partitionPath, type, traverseFunction);
         } else
-            traverseRecordsFiles(recordsPathIsolatedCopy(), type, traverseFunction);
+            traverseRecordsFiles(recordsPath(), type, traverseFunction);
 
         if (flags & TraverseFlag::LastAccessedRecordPerPartition) {
-            for (auto& [directoryPath, entry] : traverseOperation->ensurePartitionMap()) {
+            for (auto& [directoryPath, entry] : borrow(traverseOperation->ensurePartitionMap())) {
                 traverseOperation->waitAndIncrementActivityCount();
                 auto channel = IOChannel::open(WTF::move(entry.recordPath), IOChannel::Type::Read);
                 channel->read(0, std::numeric_limits<size_t>::max(), WorkQueue::mainSingleton(), [this, protectedThis, traverseOperation, accessTime = entry.lastAccessTime](auto fileData, int) {
@@ -1264,7 +1285,7 @@ void Storage::setCapacity(size_t capacity)
 
 void Storage::clear(String&& type, WallTime modifiedSinceTime, CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     LOG(NetworkCacheStorage, "(NetworkProcess) clearing cache");
 
     if (m_recordFilter)
@@ -1273,16 +1294,22 @@ void Storage::clear(String&& type, WallTime modifiedSinceTime, CompletionHandler
         m_blobFilter->clear();
     m_approximateRecordsSize = 0;
 
+    m_pendingWriteOperations.removeAllMatching([&type, modifiedSinceTime](auto& operation) {
+        assertIsMainThread();
+
+        return (type.isEmpty() || operation->record().key.type() == type) && operation->record().timeStamp >= modifiedSinceTime;
+    });
+
     ioQueue().dispatch([this, protectedThis = Ref { *this }, modifiedSinceTime, completionHandler = WTF::move(completionHandler), type = WTF::move(type).isolatedCopy()] () mutable {
-        auto recordsPath = this->recordsPathIsolatedCopy();
+        auto recordsPath = this->recordsPath();
         traverseRecordsFiles(recordsPath, type, [modifiedSinceTime](const String& fileName, const String& hashString, const String& type, bool isBlob, const String& recordDirectoryPath) {
-            auto filePath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
+            String filePath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
             if (modifiedSinceTime > -WallTime::infinity()) {
                 auto times = fileTimes(filePath);
                 if (times.modification < modifiedSinceTime)
                     return;
             }
-            FileSystem::deleteFile(filePath);
+            FileSystem::deleteFile(filePath.impl());
         });
 
         deleteEmptyRecordsDirectories(recordsPath);
@@ -1350,13 +1377,13 @@ void Storage::shrink()
     LOG(NetworkCacheStorage, "(NetworkProcess) shrinking cache approximateSize=%zu capacity=%zu", approximateSize(), m_capacity);
 
     backgroundIOQueue().dispatch([this, protectedThis = Ref { *this }] () mutable {
-        auto recordsPath = this->recordsPathIsolatedCopy();
+        auto recordsPath = this->recordsPath();
         String anyType;
         traverseRecordsFiles(recordsPath, anyType, [this](const String& fileName, const String& hashString, const String& type, bool isBlob, const String& recordDirectoryPath) {
             if (isBlob)
                 return;
 
-            auto recordPath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
+            String recordPath = FileSystem::pathByAppendingComponent(recordDirectoryPath, fileName);
             auto blobPath = blobPathForRecordPath(recordPath);
 
             auto times = fileTimes(recordPath);
@@ -1368,7 +1395,7 @@ void Storage::shrink()
             LOG(NetworkCacheStorage, "Deletion probability=%f bodyLinkCount=%d shouldDelete=%d", probability, bodyShareCount, shouldDelete);
 
             if (shouldDelete) {
-                FileSystem::deleteFile(recordPath);
+                FileSystem::deleteFile(recordPath.impl());
                 m_blobStorage.remove(blobPath);
             }
         });
@@ -1385,7 +1412,7 @@ void Storage::shrink()
 
 void Storage::deleteOldVersions()
 {
-    backgroundIOQueue().dispatch([cachePath = basePathIsolatedCopy()] () mutable {
+    backgroundIOQueue().dispatch([cachePath = basePath()] mutable {
         traverseDirectory(cachePath, [&cachePath](const String& subdirName, DirectoryEntryType type) {
             if (type != DirectoryEntryType::Directory)
                 return;

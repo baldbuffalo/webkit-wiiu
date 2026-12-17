@@ -72,7 +72,7 @@ public:
         return adoptRef(*new WebExtensionRegisteredScript(std::forward<Args>(args)...));
     }
 
-    enum class FirstTimeRegistration { No, Yes };
+    using FirstTimeRegistration = WebExtensionFirstTimeRegistration;
 
     void updateParameters(const WebExtensionRegisteredScriptParameters&);
 
@@ -110,7 +110,7 @@ std::optional<SourcePair> sourcePairForResource(const String& path, WebExtension
 SourcePairs getSourcePairsForParameters(const WebExtensionScriptInjectionParameters&, WebExtensionContext&);
 
 void executeScript(const SourcePairs&, WKWebView *, API::ContentWorld&, WebExtensionTab&, const WebExtensionScriptInjectionParameters&, WebExtensionContext&, bool userGesture, CompletionHandler<void(InjectionResults&&)>&&);
-void injectStyleSheets(const SourcePairs&, WKWebView *, API::ContentWorld&, WebCore::UserStyleLevel, WebCore::UserContentInjectedFrames, WebExtensionContext&);
+void injectStyleSheets(const SourcePairs&, WKWebView *, API::ContentWorld&, WebCore::UserStyleLevel, WebCore::UserContentInjectedFrames, WebExtensionTab&, WebExtensionContext&);
 void removeStyleSheets(const SourcePairs&, WKWebView *, WebCore::UserContentInjectedFrames, WebExtensionContext&);
 
 #if PLATFORM(COCOA)

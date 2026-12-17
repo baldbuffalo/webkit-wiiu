@@ -24,6 +24,7 @@
 
 import argparse
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -155,6 +156,11 @@ class ResultsDatabase(object):
     SUITES = ('layout-tests', 'api-tests', 'safer-cpp-checks', 'javascriptcore-tests')
     PERCENT_THRESHOLD = 10
     PERCENT_SUCCESS_RATE_FOR_PRE_EXISTING_FAILURE = 80
+    DEFAULT_BRANCH = 'main'
+    DEFAULT_REPOSITORY = 'webkit'
+    # Matches webkitscmpy's Commit.uuid, which is how runs are keyed by commit.
+    COMMIT_UUID_MULTIPLIER = 100
+    RECENT_RUN_COMMIT_WINDOW = 25
     CONFIGURATION_KEYS = [
         'architecture',
         'platform',
@@ -176,6 +182,7 @@ class ResultsDatabase(object):
 
     TESTS_PER_FLAKY_QUERY = 20
     FLAKY_QUERY_LIMIT = 100
+    QUERY_TIMEOUT_SECONDS = 20
     FLAKY_QUERY_TIMEOUT_SECONDS = 30
     FLAKY_WINDOW_SECONDS = 3 * 24 * 60 * 60
 
@@ -191,6 +198,16 @@ class ResultsDatabase(object):
     BETWEEN_BUILDS_VERDICT = 'BetweenBuilds'
 
     @classmethod
+    @defer.inlineCallbacks
+    def _get(cls, url, params=None, logger=None, timeout=QUERY_TIMEOUT_SECONDS):
+        logger = logger or (lambda _: None)
+        response = yield TwistedAdditions.request(url, params=params, logger=logger, timeout=timeout)
+        if response is None:
+            logger(f'Retrying {url}\n')
+            response = yield TwistedAdditions.request(url, params=params, logger=logger, timeout=timeout)
+        return response
+
+    @classmethod
     def platform_for_query(cls, platform):
         if platform.lower() in ('gtk', 'wpe'):
             return platform.upper()
@@ -198,9 +215,9 @@ class ResultsDatabase(object):
 
     @classmethod
     @defer.inlineCallbacks
-    def make_request(cls, endpoint, suite=None, test=None, commit=None, configuration=None, logger=None):
+    def make_request(cls, endpoint, suite=None, test=None, commit=None, configuration=None, logger=None, uuid=None, params=None):
         logger = logger or (lambda log: None)
-        params = dict()
+        params = dict(params or {})
         suite = suite or cls.DEFAULT_SUITE
         if suite not in cls.SUITES:
             logger(f"'{suite}' is not a valid suite name\n")
@@ -214,9 +231,11 @@ class ResultsDatabase(object):
             params[key] = value
         if commit:
             params['ref'] = commit
+        elif uuid:
+            params['uuid'] = uuid
 
         url = f"{cls.HOSTNAME}/api/{endpoint}/{urllib.parse.quote(suite)}{f'/{urllib.parse.quote(test)}' if test else ''}"
-        response = yield TwistedAdditions.request(url, params=params, logger=logger)
+        response = yield cls._get(url, params=params, logger=logger)
 
         if not response:
             logger(f'No response from {url}\n')
@@ -240,9 +259,80 @@ class ResultsDatabase(object):
 
     @classmethod
     @defer.inlineCallbacks
-    def get_results(cls, suite, test=None, commit=None, configuration=None, logger=None):
-        response = yield cls.make_request('results', suite=suite, test=test, commit=commit, configuration=configuration, logger=logger)
+    def get_results(cls, suite, test=None, commit=None, configuration=None, logger=None, uuid=None):
+        response = yield cls.make_request('results', suite=suite, test=test, commit=commit, configuration=configuration, logger=logger, uuid=uuid)
         return defer.returnValue(response)
+
+    @classmethod
+    def number_on_default_branch(cls, identifier):
+        """1234 for '1234@main', None for an identifier on any other branch."""
+        match = re.match(rf'^(\d+)@{re.escape(cls.DEFAULT_BRANCH)}$', identifier) if isinstance(identifier, str) else None
+        return int(match.group(1)) if match else None
+
+    @classmethod
+    @defer.inlineCallbacks
+    def newest_run_at_or_before(cls, suite, identifier, configuration=None, has_commit=False, logger=None):
+        """
+        The newest run of `suite` on the default branch at `identifier` or at most RECENT_RUN_COMMIT_WINDOW - 1
+        commits before it, as {'uuid': ..., 'identifier': ..., 'distance': ...}. 'identifier' and 'distance' are
+        None when the run's commit cannot be named. None if there is no such run, or `identifier` is not on the
+        default branch, whose history says nothing about any other branch.
+        """
+        logger = logger or (lambda log: None)
+        number = cls.number_on_default_branch(identifier)
+        if number is None:
+            logger(f"'{identifier}' is not on {cls.DEFAULT_BRANCH}, so no other commit's results can stand in for it\n")
+            return None
+
+        # An unregistered base commit has not been uploaded yet, so it is newer than, or among, the newest commits.
+        params = dict(repository_id=cls.DEFAULT_REPOSITORY, limit=cls.RECENT_RUN_COMMIT_WINDOW)
+        if has_commit:
+            params['before_ref'] = identifier
+        url = f'{cls.HOSTNAME}/api/commits'
+        response = yield cls._get(url, params=params, logger=logger)
+        if not response or response.status_code != 200:
+            logger(f"Failed to list the commits before '{identifier}' from {url} (status {getattr(response, 'status_code', None)})\n")
+            return None
+        try:
+            commits = response.json()
+        except ValueError:
+            logger(f'{url} answered 200 with a body that is not JSON\n')
+            return None
+
+        number_by_uuid = {}
+        for commit in commits if isinstance(commits, list) else []:
+            if not isinstance(commit, dict):
+                continue
+            commit_number = cls.number_on_default_branch(commit.get('identifier'))
+            timestamp, order = commit.get('timestamp'), commit.get('order')
+            if commit_number is None or not isinstance(timestamp, int) or not isinstance(order, int):
+                continue
+            if number - cls.RECENT_RUN_COMMIT_WINDOW < commit_number <= number:
+                number_by_uuid[timestamp * cls.COMMIT_UUID_MULTIPLIER + order] = commit_number
+        if not number_by_uuid:
+            logger(f"No commits within {cls.RECENT_RUN_COMMIT_WINDOW} of '{identifier}' are registered on the results database\n")
+            return None
+
+        # Rows come back newest first per configuration before the server sorts them, so a limit of 1 is the newest run.
+        data = yield cls.make_request(
+            'results', suite=suite, configuration=configuration, logger=logger,
+            params=dict(after_uuid=min(number_by_uuid), before_uuid=max(number_by_uuid), limit=1),
+        )
+        uuids = [
+            run.get('uuid') for entry in (data if isinstance(data, list) else []) if isinstance(entry, dict)
+            for run in (entry.get('results') or []) if isinstance(run, dict) and isinstance(run.get('uuid'), int)
+        ]
+        if not uuids:
+            logger(f"No {suite} runs within {cls.RECENT_RUN_COMMIT_WINDOW} commits of '{identifier}' were found\n")
+            return None
+
+        uuid = max(uuids)
+        commit_number = number_by_uuid.get(uuid)
+        return dict(
+            uuid=uuid,
+            identifier=f'{commit_number}@{cls.DEFAULT_BRANCH}' if commit_number is not None else None,
+            distance=number - commit_number if commit_number is not None else None,
+        )
 
     @classmethod
     @defer.inlineCallbacks
@@ -264,14 +354,19 @@ class ResultsDatabase(object):
 
     @classmethod
     @defer.inlineCallbacks
-    def does_result_match(cls, test, result_type=None, commit=None, configuration=None, suite=None):
-        logs = []
-        data = yield cls.get_results(suite, test, commit, configuration, logger=lambda log: logs.append(log))
-        if not data:
+    def does_result_match(cls, test, result_type=None, commit=None, configuration=None, suite=None, uuid=None):
+        # Unpinned, the server returns up to 1000 rows oldest first, so the first row could be weeks old.
+        if not commit and not uuid:
             defer.returnValue(None)
             return
 
-        results = data[0].get('results')[0]
+        logs = []
+        data = yield cls.get_results(suite, test, commit, configuration, logger=lambda log: logs.append(log), uuid=uuid)
+        if not data or not data[0].get('results'):
+            defer.returnValue(None)
+            return
+
+        results = data[0].get('results')[-1]
         actual = results.get('actual')
         does_result_match = actual == result_type
         output = {
@@ -312,7 +407,7 @@ class ResultsDatabase(object):
     @classmethod
     @defer.inlineCallbacks
     def has_commit(cls, commit, logger=None):
-        response = yield TwistedAdditions.request(f'{cls.HOSTNAME}/api/commits', params=dict(ref=commit), logger=logger)
+        response = yield cls._get(f'{cls.HOSTNAME}/api/commits', params=dict(ref=commit), logger=logger)
         defer.returnValue(response and response.status_code == 200)
 
     @classmethod
@@ -502,7 +597,7 @@ class ResultsDatabase(object):
         # paths overflows nginx's 8k request line, and a 414 fails every test in the batch.
         for index in range(0, len(tests), cls.TESTS_PER_FLAKY_QUERY):
             chunk = tests[index:index + cls.TESTS_PER_FLAKY_QUERY]
-            res = yield TwistedAdditions.request(
+            res = yield cls._get(
                 url, params=dict(base_params, tests=chunk), logger=logger,
                 timeout=cls.FLAKY_QUERY_TIMEOUT_SECONDS,
             )

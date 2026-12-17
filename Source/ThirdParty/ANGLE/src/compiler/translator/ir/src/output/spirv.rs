@@ -14,8 +14,17 @@ pub fn generate(ir: &mut IR, options: &compile::Options) {
             array_of_array_of_sampler_or_image: options.shader_version >= 310,
             // Already done by common code.
             pixel_local_storage: false,
+            sampler: false,
         };
         transform::run!(monomorphize_unsupported_functions, ir, &transform_options);
+    }
+
+    if options.ensure_loop_forward_progress {
+        let transform_options = transform::ensure_loop_forward_progress::Options {
+            // SPIR-V does not support BuiltInOpCode::LoopForwardProgress
+            supports_loop_forward_progress_built_in: false,
+        };
+        transform::run!(ensure_loop_forward_progress, ir, &transform_options);
     }
 
     transform::run!(rewrite_struct_samplers, ir);

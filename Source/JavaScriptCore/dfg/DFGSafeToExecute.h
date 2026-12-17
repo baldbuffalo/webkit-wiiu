@@ -29,7 +29,7 @@
 
 #include "DFGGraph.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 // This phase is used to determine if a node can safely run at a new location.
 // It is important to note that returning false does not mean it's definitely 
@@ -224,6 +224,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case ArithDiv:
     case ArithMod:
     case ArithAbs:
+    case ArithSign:
     case ArithMin:
     case ArithMax:
     case ArithPow:
@@ -313,7 +314,6 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case Int52Rep:
     case BooleanToNumber:
     case FiatInt52:
-    case HasIndexedProperty:
     case CheckStructureImmediate:
     case GetMyArgumentByVal:
     case GetMyArgumentByValOutOfBounds:
@@ -430,6 +430,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetVectorLength:
     case ArrayPop:
     case ArrayShift:
+    case HasIndexedProperty:
     case StringAt:
     case StringCharAt:
     case StringCharCodeAt:
@@ -454,6 +455,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
 
     case GetTypedArrayByteOffset:
     case GetTypedArrayByteOffsetAsInt52:
+    case GetTypedArrayBuffer:
         return !(state.forNode(node->child1()).m_type & ~(SpecTypedArrayView));
 
     case TypedArraySet: {
@@ -670,6 +672,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case Construct:
     case DirectConstruct:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CallDirectEval:
     case TailCallVarargsInlinedCaller:
     case TailCallForwardVarargsInlinedCaller:
@@ -680,6 +683,8 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case CallCustomAccessorSetter:
     case VarargsLength:
     case LoadVarargs:
+    case VarargsLengthWithSpread:
+    case LoadVarargsWithSpread:
     case CallForwardVarargs:
     case ConstructForwardVarargs:
     case NewObject:
@@ -703,6 +708,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case NewSymbol:
     case ProfileType:
     case ProfileControlFlow:
@@ -880,6 +886,6 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     return false;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

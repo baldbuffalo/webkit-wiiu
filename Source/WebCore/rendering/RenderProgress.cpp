@@ -22,6 +22,7 @@
 #include "RenderProgress.h"
 
 #include "HTMLProgressElement.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderElementInlines.h"
 #include "RenderTheme.h"
@@ -33,7 +34,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderProgress);
 
-RenderProgress::RenderProgress(HTMLElement& element, Style::ComputedStyle&& style)
+RenderProgress::RenderProgress(HTMLElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::Progress, element, WTF::move(style))
     , m_position(HTMLProgressElement::InvalidPosition)
     , m_animationTimer(*this, &RenderProgress::animationTimerFired)
@@ -49,16 +50,15 @@ void RenderProgress::willBeDestroyed()
     RenderBlockFlow::willBeDestroyed();
 }
 
-void RenderProgress::updateFromElement()
+void RenderProgress::setPosition(double position)
 {
-    RefPtr element = progressElement();
-    if (m_position == element->position())
+    if (m_position == position)
         return;
-    m_position = element->position();
+    m_position = position;
 
     updateAnimationState();
-    repaint();
-    RenderBlockFlow::updateFromElement();
+    if (parent())
+        repaint();
 }
 
 RenderBox::LogicalExtentComputedValues RenderProgress::computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const
@@ -113,18 +113,6 @@ void RenderProgress::updateAnimationState()
     } else
         m_animationTimer.stop();
 }
-
-HTMLProgressElement* LEGACY_NODELETE RenderProgress::progressElement() const
-{
-    if (!element())
-        return nullptr;
-
-    if (auto* progressElement = dynamicDowncast<HTMLProgressElement>(*element()))
-        return progressElement;
-
-    ASSERT(element()->shadowHost());
-    return downcast<HTMLProgressElement>(element()->shadowHost());
-}    
 
 } // namespace WebCore
 

@@ -42,13 +42,14 @@
 #include "MediaKeySession.h"
 #include "SharedBuffer.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/Logger.h>
 #include <wtf/LoggerHelper.h>
 
 namespace WebCore {
 
 #if !RELEASE_LOG_DISABLED
-static WTFLogChannel& LEGACY_NODELETE logChannel() { return LogEME; }
+NODELETE static WTFLogChannel& logChannel() { return LogEME; }
 static ASCIILiteral logClassName() { return "MediaKeys"_s; }
 #endif
 
@@ -107,8 +108,9 @@ ExceptionOr<Ref<MediaKeySession>> MediaKeys::createSession(Document& document, M
     return session;
 }
 
-void MediaKeys::setServerCertificate(const BufferSource& serverCertificate, Ref<DeferredPromise>&& promise)
+void MediaKeys::setServerCertificate(const BufferSource& serverCertificate, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeys-setservercertificate
     // W3C Editor's Draft 09 November 2016
     auto identifier = LOGIDENTIFIER;
@@ -184,7 +186,7 @@ bool MediaKeys::hasOpenSessions() const
 
 bool MediaKeys::hasOpenSessionWithIdForOrigin(const String& sessionId, const String& origin) const
 {
-    return std::any_of(m_sessions.begin(), m_sessions.end(),
+    return std::ranges::any_of(borrow(m_sessions),
         [&sessionId, &origin](auto& session) {
             return session->sessionId() == sessionId && !session->isClosed()
                 && session->hasSecurityOrigin(origin);

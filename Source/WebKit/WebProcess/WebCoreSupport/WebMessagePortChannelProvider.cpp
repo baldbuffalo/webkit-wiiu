@@ -61,6 +61,11 @@ static inline IPC::Connection& networkProcessConnection()
 
 void WebMessagePortChannelProvider::createNewMessagePortChannel(const MessagePortIdentifier& port1, const MessagePortIdentifier& port2)
 {
+    // A channel that outlived a Networking process is created again before one of its ports is shipped.
+    // It is already known if its first creation was still on its way from a worker thread when the connection closed.
+    if (m_portsKnownToNetworkProcess.contains(port1) || m_portsKnownToNetworkProcess.contains(port2))
+        return;
+
     ASSERT(!m_inProcessPortMessages.contains(port1));
     ASSERT(!m_inProcessPortMessages.contains(port2));
     m_inProcessPortMessages.add(port1, Vector<MessageWithMessagePorts> { });
@@ -141,10 +146,13 @@ void WebMessagePortChannelProvider::takeAllMessagesForPort(const MessagePortIden
             }
         }
 
-        auto iterator = provider.m_inProcessPortMessages.find(port);
-        if (iterator != provider.m_inProcessPortMessages.end()) {
-            auto pendingMessages = std::exchange(iterator->value, { });
-            messages.appendVector(WTF::move(pendingMessages));
+        {
+            Borrow inProcessPortMessages { provider.m_inProcessPortMessages };
+            auto iterator = inProcessPortMessages->find(port);
+            if (iterator != inProcessPortMessages->end()) {
+                auto pendingMessages = std::exchange(iterator->value, { });
+                messages.appendVector(WTF::move(pendingMessages));
+            }
         }
         completionHandler(WTF::move(messages), [messageBatchIdentifier] {
             protect(networkProcessConnection())->send(Messages::NetworkConnectionToWebProcess::DidDeliverMessagePortMessages { *messageBatchIdentifier }, 0);
@@ -154,9 +162,16 @@ void WebMessagePortChannelProvider::takeAllMessagesForPort(const MessagePortIden
 
 void WebMessagePortChannelProvider::postMessageToRemote(MessageWithMessagePorts&& message, const MessagePortIdentifier& remoteTarget)
 {
-    auto iterator = m_inProcessPortMessages.find(remoteTarget);
-    if (iterator != m_inProcessPortMessages.end()) {
-        iterator->value.append(WTF::move(message));
+    bool isInProcessPort = false;
+    {
+        Borrow inProcessPortMessages { m_inProcessPortMessages };
+        auto iterator = inProcessPortMessages->find(remoteTarget);
+        if (iterator != inProcessPortMessages->end()) {
+            iterator->value.append(WTF::move(message));
+            isInProcessPort = true;
+        }
+    }
+    if (isInProcessPort) {
         WebProcess::singleton().messagesAvailableForPort(remoteTarget);
         return;
     }
@@ -167,7 +182,7 @@ void WebMessagePortChannelProvider::postMessageToRemote(MessageWithMessagePorts&
     Vector<URL> blobURLs;
     if (auto& serializedScriptValue = message.message) {
         blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
-            return URL { blobURL };
+            return URL { blobURL.impl() };
         });
         if (serializedScriptValue->sharedBufferContentsArray() && !serializedScriptValue->sharedBufferContentsArray()->isEmpty()) {
             auto identifier = WebCore::NonSerializedDataIdentifier::generate();

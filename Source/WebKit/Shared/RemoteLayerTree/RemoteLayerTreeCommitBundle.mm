@@ -67,6 +67,12 @@ String MainFrameData::description() const
     ts.dumpProperty("scrolledContentsLayerID"_s, scrolledContentsLayerID);
     ts.dumpProperty("mainFrameClipLayerID"_s, mainFrameClipLayerID);
 #endif
+    if (findOverlayRootContentsLayerID)
+        ts.dumpProperty("findOverlayRootContentsLayerID"_s, findOverlayRootContentsLayerID);
+    if (documentOverlayRootLayerID)
+        ts.dumpProperty("documentOverlayRootLayerID"_s, documentOverlayRootLayerID);
+    if (usesUIProcessFindOverlay)
+        ts.dumpProperty("usesUIProcessFindOverlay"_s, usesUIProcessFindOverlay);
 
     ts.dumpProperty("minimumScaleFactor"_s, minimumScaleFactor);
     ts.dumpProperty("maximumScaleFactor"_s, maximumScaleFactor);
@@ -75,7 +81,7 @@ String MainFrameData::description() const
     ts.dumpProperty("viewportMetaTagWidthWasExplicit"_s, viewportMetaTagWidthWasExplicit);
     ts.dumpProperty("viewportMetaTagCameFromImageDocument"_s, viewportMetaTagCameFromImageDocument);
     ts.dumpProperty("allowsUserScaling"_s, allowsUserScaling);
-    ts.dumpProperty("avoidsUnsafeArea"_s, avoidsUnsafeArea);
+    ts.dumpProperty("viewportFitEdges"_s, viewportFitEdges);
     ts.dumpProperty("isInStableState"_s, isInStableState);
 
     ts.endGroup();
@@ -92,6 +98,9 @@ String RemoteLayerTreeCommitBundle::description() const
 
     ts.dumpProperty("transactionID"_s, transactionID);
     ts.dumpProperty("startTime"_s, startTime.secondsSinceEpoch().milliseconds());
+
+    if (!fixedContainerEdges.isEmpty())
+        ts.dumpProperty("fixedContainerEdges"_s, fixedContainerEdges.size());
 
     if (editorState) {
         TextStream::GroupScope scope(ts);

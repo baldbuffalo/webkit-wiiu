@@ -32,6 +32,7 @@
 #include "config.h"
 #include "SourceBuffer.h"
 
+#include <wtf/Borrow.h>
 #include <wtf/text/TextStream.h>
 
 #if ENABLE(MEDIA_SOURCE)
@@ -41,7 +42,6 @@
 #include "AudioTrackPrivate.h"
 #include "BufferSource.h"
 #include "BufferedChangeEvent.h"
-#include "ContentTypeUtilities.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "Event.h"
@@ -51,6 +51,7 @@
 #include "InbandTextTrack.h"
 #include "InbandTextTrackPrivate.h"
 #include "Logging.h"
+#include "MIMETypeUtilities.h"
 #include "MediaDescription.h"
 #include "MediaSource.h"
 #include "ScriptExecutionContextInlines.h"
@@ -82,7 +83,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(SourceBuffer);
 
 class SourceBufferClientImpl final : public SourceBufferPrivateClient {
 public:
-    static Ref<SourceBufferClientImpl> LEGACY_NODELETE create(SourceBuffer& parent) { return adoptRef(*new SourceBufferClientImpl(parent)); }
+    NODELETE static Ref<SourceBufferClientImpl> create(SourceBuffer& parent) { return adoptRef(*new SourceBufferClientImpl(parent)); }
     Ref<MediaPromise> sourceBufferPrivateDidReceiveInitializationSegment(InitializationSegment&& segment) final
     {
         MediaPromise::AutoRejectProducer producer(PlatformMediaError::BufferRemoved);
@@ -485,14 +486,16 @@ ExceptionOr<void> SourceBuffer::changeType(const String& type)
     // 4. If type contains a MIME type that is not supported or contains a MIME type that is not supported with
     // the types specified (currently or previously) of SourceBuffer objects in the sourceBuffers attribute of
     // the parent media source, then throw a NotSupportedError exception and abort these steps.
-    ContentType contentType(type);
+    auto mimeType = MIMEType::parse(type);
+    if (!mimeType)
+        return Exception { ExceptionCode::NotSupportedError };
 
     if (RefPtr document = dynamicDowncast<Document>(scriptExecutionContext())) {
-        if (!contentTypeMeetsContainerAndCodecTypeRequirements(contentType, document->settings().allowedMediaContainerTypes(), document->settings().allowedMediaCodecTypes()))
+        if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*mimeType, document->settings().allowedMediaContainerTypes(), document->settings().allowedMediaCodecTypes()))
             return Exception { ExceptionCode::NotSupportedError };
     }
 
-    if (!m_private->canSwitchToType(contentType))
+    if (!m_private->canSwitchToType(*mimeType))
         return Exception { ExceptionCode::NotSupportedError };
 
     // 5. If the readyState attribute of the parent media source is in the "ended" state then run the following
@@ -506,7 +509,7 @@ ExceptionOr<void> SourceBuffer::changeType(const String& type)
 
     // 7. Update the generate timestamps flag on this SourceBuffer object to the value in the "Generate Timestamps
     // Flag" column of the byte stream format registry [MSE-REGISTRY] entry that is associated with type.
-    setShouldGenerateTimestamps(MediaSource::contentTypeShouldGenerateTimestamps(contentType));
+    setShouldGenerateTimestamps(MediaSource::mimeTypeShouldGenerateTimestamps(*mimeType));
 
     // ↳ If the generate timestamps flag equals true:
     // Set the mode attribute on this SourceBuffer object to "sequence", including running the associated steps
@@ -711,9 +714,11 @@ uint64_t SourceBuffer::maximumBufferSize() const
     if (platformMaximumBufferSize)
         return platformMaximumBufferSize;
 
-    // A good quality 1080p video uses 8,000 kbps and stereo audio uses 384 kbps, so assume 95% for video and 5% for audio.
-    const float bufferBudgetPercentageForVideo = .95;
-    const float bufferBudgetPercentageForAudio = .05;
+    // Modern video codecs such as AV1 and VP9 can deliver good quality
+    // 1080p video at 2,000 kbps, while high-quality stereo audio can use
+    // 192 kbps, so assume 90% for video and 10% for audio.
+    const float bufferBudgetPercentageForVideo = .9;
+    const float bufferBudgetPercentageForAudio = .1;
 
     size_t maximum = protect(scriptExecutionContext())->settingsValues().maximumSourceBufferSize;
 
@@ -818,7 +823,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
 
         // 3.2 Add the appropriate track descriptions from this initialization segment to each of the track buffers.
         ASSERT(segment.audioTracks.size() == audioTracks->length());
-        for (auto& audioTrackInfo : segment.audioTracks) {
+        for (auto& audioTrackInfo : borrow(segment.audioTracks)) {
             Ref audioTrackPrivate { *audioTrackInfo.track };
             if (audioTracks->length() == 1) {
                 RefPtr track = audioTracks->item(0);
@@ -836,7 +841,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         }
 
         ASSERT(segment.videoTracks.size() == videoTracks->length());
-        for (auto& videoTrackInfo : segment.videoTracks) {
+        for (auto& videoTrackInfo : borrow(segment.videoTracks)) {
             Ref videoTrackPrivate { *videoTrackInfo.track };
             if (videoTracks->length() == 1) {
                 RefPtr track = videoTracks->item(0);
@@ -854,7 +859,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         }
 
         ASSERT(segment.textTracks.size() == textTracks->length());
-        for (auto& textTrackInfo : segment.textTracks) {
+        for (auto& textTrackInfo : borrow(segment.textTracks)) {
             Ref textTrackPrivate { *textTrackInfo.track };
             if (textTracks->length() == 1) {
                 RefPtr track = downcast<InbandTextTrack>(textTracks->item(0));
@@ -889,7 +894,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         // appendError will be called once sourceBufferPrivateAppendComplete gets called once the completionHandler is run.
         if (RefPtr document = dynamicDowncast<Document>(scriptExecutionContext())) {
             if (auto& allowedMediaAudioCodecIDs = document->settings().allowedMediaAudioCodecIDs()) {
-                for (auto& audioTrackInfo : segment.audioTracks) {
+                for (auto& audioTrackInfo : borrow(segment.audioTracks)) {
                     if (audioTrackInfo.description && allowedMediaAudioCodecIDs->contains(FourCC::fromString(audioTrackInfo.description->codec())))
                         continue;
                     return MediaPromise::createAndReject(PlatformMediaError::AppendError);
@@ -897,7 +902,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
             }
 
             if (auto& allowedMediaVideoCodecIDs = document->settings().allowedMediaVideoCodecIDs()) {
-                for (auto& videoTrackInfo : segment.videoTracks) {
+                for (auto& videoTrackInfo : borrow(segment.videoTracks)) {
                     if (videoTrackInfo.description && allowedMediaVideoCodecIDs->contains(FourCC::fromString(videoTrackInfo.description->codec())))
                         continue;
                     return MediaPromise::createAndReject(PlatformMediaError::AppendError);
@@ -906,7 +911,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         }
 
         // 5.2 For each audio track in the initialization segment, run following steps:
-        for (auto& audioTrackInfo : segment.audioTracks) {
+        for (auto& audioTrackInfo : borrow(segment.audioTracks)) {
             Ref audioTrackPrivate { *audioTrackInfo.track };
 
             // FIXME: Implement steps 5.2.1-5.2.8.1 as per Editor's Draft 09 January 2015, and reorder this
@@ -955,7 +960,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         }
 
         // 5.3 For each video track in the initialization segment, run following steps:
-        for (auto& videoTrackInfo : segment.videoTracks) {
+        for (auto& videoTrackInfo : borrow(segment.videoTracks)) {
             Ref videoTrackPrivate { *videoTrackInfo.track };
 
             // FIXME: Implement steps 5.3.1-5.3.8.1 as per Editor's Draft 09 January 2015, and reorder this
@@ -1004,7 +1009,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
         }
 
         // 5.4 For each text track in the initialization segment, run following steps:
-        for (auto& textTrackInfo : segment.textTracks) {
+        for (auto& textTrackInfo : borrow(segment.textTracks)) {
             Ref textTrackPrivate = *textTrackInfo.track;
 
             // FIXME: Implement steps 5.4.1-5.4.8.1 as per Editor's Draft 09 January 2015, and reorder this
@@ -1502,7 +1507,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidAttach(SourceBufferPrivate
     RefPtr source = m_source.get();
     // 3.2 Add the appropriate track descriptions from this initialization segment to each of the track buffers.
     ASSERT(segment.audioTracks.size() == protect(audioTracksIfExists())->length());
-    for (auto& audioTrackInfo : segment.audioTracks) {
+    for (auto& audioTrackInfo : borrow(segment.audioTracks)) {
         Ref audioTrackPrivate { *audioTrackInfo.track };
         auto audioTrack = protect(audioTracksIfExists())->getTrackById(audioTrackPrivate->id());
         ASSERT(audioTrack);
@@ -1521,7 +1526,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidAttach(SourceBufferPrivate
 
     Ref videoTracks = this->videoTracks();
     ASSERT(segment.videoTracks.size() == videoTracks->length());
-    for (auto& videoTrackInfo : segment.videoTracks) {
+    for (auto& videoTrackInfo : borrow(segment.videoTracks)) {
         Ref videoTrackPrivate { *videoTrackInfo.track };
         auto videoTrack = videoTracks->getTrackById(videoTrackPrivate->id());
         ASSERT(videoTrack);
@@ -1544,7 +1549,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidAttach(SourceBufferPrivate
 
     Ref textTracks = this->textTracks();
     ASSERT(segment.textTracks.size() == textTracks->length());
-    for (auto& textTrackInfo : segment.textTracks) {
+    for (auto& textTrackInfo : borrow(segment.textTracks)) {
         Ref textTrackPrivate { *textTrackInfo.track };
         auto textTrack = textTracks->getTrackById(textTrackPrivate->id());
         ASSERT(textTrack);

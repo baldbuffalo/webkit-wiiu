@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "GPUError.h"
 #include "WebGPUInternalError.h"
 #include <wtf/Ref.h>
@@ -45,26 +47,23 @@ public:
         return adoptRef(*new GPUInternalError(WTF::move(backing)));
     }
 
-    Type type() const final { return Type::Internal; }
-    const String& LEGACY_NODELETE message() const LIFETIME_BOUND final;
+    ~GPUInternalError();
 
-    WebGPUInternalError* backing() { return m_backing.get(); }
-    const WebGPUInternalError* backing() const { return m_backing.get(); }
+    Type type() const final { return Type::Internal; }
+    NODELETE const String& message() const LIFETIME_BOUND final;
+
+    WebGPUInternalError* backing() LIFETIME_BOUND { return m_backing.get(); }
+    const WebGPUInternalError* backing() const LIFETIME_BOUND { return m_backing.get(); }
     String stack() const { return "_"_s; }
 
 private:
-    GPUInternalError(String&& message)
-        : m_message(WTF::move(message))
-    {
-    }
-
-    GPUInternalError(Ref<WebGPUInternalError>&& backing)
-        : m_backing(WTF::move(backing))
-    {
-    }
+    GPUInternalError(String&& message);
+    GPUInternalError(Ref<WebGPUInternalError>&&);
 
     String m_message;
     const RefPtr<WebGPUInternalError> m_backing;
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

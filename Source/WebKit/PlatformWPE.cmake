@@ -445,7 +445,7 @@ if (ENABLE_WPE_LEGACY_API)
 endif ()
 
 if (ANDROID)
-    list(APPEND WebKit_PRIVATE_LIBRARIES intl)
+    list(APPEND WebKit_PRIVATE_LIBRARIES Intl::Intl)
 endif ()
 
 if (USE_ATK)
@@ -487,6 +487,8 @@ else ()
 endif ()
 
 list(APPEND WebKit_MESSAGES_IN_FILES
+    UIProcess/WebAuthentication/WebAuthenticatorCoordinatorProxy
+
     WebProcess/glib/SystemSettingsManager
 )
 
@@ -634,9 +636,11 @@ if (ENABLE_WPE_QT_API)
     file(MAKE_DIRECTORY
         ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/qt6/qml/org/wpewebkit/qtwpe
     )
-    add_custom_command(TARGET qtwpe POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
+    # A symlink rather than a copy: the API tests link libqtwpe.so and also load it as the QML
+    # module, and the dynamic loader only shares the library if both paths are the same file.
+    add_custom_command(TARGET qtwpe POST_BUILD COMMAND ${CMAKE_COMMAND} -E create_symlink
         ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libqtwpe.so
-        ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/qt6/qml/org/wpewebkit/qtwpe)
+        ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/qt6/qml/org/wpewebkit/qtwpe/libqtwpe.so)
     add_custom_command(TARGET qtwpe POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
         ${WEBKIT_DIR}/UIProcess/API/wpe/qt6/qmldir
         ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/qt6/qml/org/wpewebkit/qtwpe)
@@ -680,7 +684,6 @@ GI_INTROSPECT(WPEJavaScriptCore ${WPE_API_VERSION} jsc/jsc.h
         ${JavaScriptCoreGLib_DERIVED_SOURCES_DIR}/jsc/JSCWeakValue.h
         ${JavaScriptCoreGLib_DERIVED_SOURCES_DIR}/jsc/jsc.h
         ${JAVASCRIPTCORE_DIR}/API/glib
-    NO_IMPLICIT_SOURCES
 )
 GI_DOCGEN(WPEJavaScriptCore "${JAVASCRIPTCORE_DIR}/API/glib/docs/jsc.toml.in")
 
@@ -731,7 +734,6 @@ GI_INTROSPECT(WPEWebKit ${WPE_API_VERSION} wpe/webkit.h
         Shared/API/glib
         UIProcess/API/glib
         UIProcess/API/wpe/WebKitImageWPE.cpp
-    NO_IMPLICIT_SOURCES
 )
 GI_DOCGEN(WPEWebKit wpe/wpewebkit.toml.in
     CONTENT_TEMPLATES
@@ -769,6 +771,5 @@ GI_INTROSPECT(WPEWebProcessExtension ${WPE_API_VERSION} wpe/webkit-web-process-e
         Shared/API/glib/WebKitURIRequest.cpp
         Shared/API/glib/WebKitURIResponse.cpp
         WebProcess/InjectedBundle/API/glib
-    NO_IMPLICIT_SOURCES
 )
 GI_DOCGEN(WPEWebProcessExtension wpe/wpe-web-process-extension.toml.in)

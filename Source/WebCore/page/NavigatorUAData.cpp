@@ -37,6 +37,7 @@
 #include "page/UserAgentStringData.h"
 #include <algorithm>
 #include <random>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/WeakRandomNumber.h>
 #include <wtf/text/MakeString.h>
@@ -56,8 +57,9 @@ namespace WebCore {
 NavigatorUAData::NavigatorUAData() = default;
 NavigatorUAData::~NavigatorUAData() = default;
 
-NavigatorUAData::NavigatorUAData(Ref<UserAgentStringData>&& userAgentStringData)
+NavigatorUAData::NavigatorUAData(Ref<UserAgentStringData>&& userAgentStringDataMoveIn)
 {
+    const Ref userAgentStringData = WTF::move(userAgentStringDataMoveIn);
     overrideFromUserAgentString = true;
     mobileOverride = userAgentStringData->mobile;
     static std::once_flag onceKey;
@@ -175,7 +177,7 @@ void NavigatorUAData::getHighEntropyValues(const Vector<String>& hints, Navigato
         return;
     }
 
-    for (auto& hint : hints) {
+    for (auto& hint : borrow(hints)) {
         if (hint == "architecture")
             values.architecture = ""_s;
         else if (hint == "bitness")

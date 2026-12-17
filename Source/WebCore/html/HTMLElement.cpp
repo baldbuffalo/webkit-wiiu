@@ -97,6 +97,9 @@
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "SimulatedClick.h"
+#if ENABLE(SPATIAL_PORTAL)
+#include "SpatialPortalController.h"
+#endif
 #include "StyleProperties.h"
 #include "Text.h"
 #include "ToggleEvent.h"
@@ -162,7 +165,7 @@ String HTMLElement::nodeName() const
     return Element::nodeName();
 }
 
-static inline CSSValueID LEGACY_NODELETE unicodeBidiAttributeForDirAuto(HTMLElement& element)
+NODELETE static inline CSSValueID unicodeBidiAttributeForDirAuto(HTMLElement& element)
 {
     if (element.hasTagName(preTag) || element.hasTagName(textareaTag))
         return CSSValueID::Plaintext;
@@ -499,12 +502,10 @@ static Ref<DocumentFragment> textToFragment(Document& document, const String& te
 // http://www.whatwg.org/specs/web-apps/current-work/multipage/common-dom-interfaces.html#limited-to-only-known-values
 static inline const AtomString& toValidDirValue(const AtomString& value)
 {
-    static MainThreadNeverDestroyed<const AtomString> ltrValue("ltr"_s);
-    static MainThreadNeverDestroyed<const AtomString> rtlValue("rtl"_s);
     if (equalLettersIgnoringASCIICase(value, "ltr"_s))
-        return ltrValue;
+        return ltrAtom();
     if (equalLettersIgnoringASCIICase(value, "rtl"_s))
-        return rtlValue;
+        return rtlAtom();
     if (equalLettersIgnoringASCIICase(value, "auto"_s))
         return autoAtom();
     return nullAtom();
@@ -1157,7 +1158,8 @@ static ExceptionOr<bool> checkPopoverValidity(HTMLElement& element, PopoverVisib
     if (auto* dialog = dynamicDowncast<HTMLDialogElement>(element); dialog && dialog->isModal())
         return Exception { ExceptionCode::InvalidStateError, "Element is a modal <dialog> element"_s };
 
-    if (!protect(element.document())->isFullyActive())
+    // Hiding must still work after the document is deactivated; only showing is rejected.
+    if (expectedState == PopoverVisibilityState::Hidden && !protect(element.document())->isFullyActive())
         return Exception { ExceptionCode::InvalidStateError, "Invalid for popovers within documents that are not fully active"_s };
 
 #if ENABLE(FULLSCREEN_API)
@@ -1364,7 +1366,7 @@ ExceptionOr<void> HTMLElement::hidePopoverInternal(FocusPreviousElement focusPre
     if (popoverState() == PopoverState::Auto && !popoverData()->showingAsHint()) {
         document->hideAutoPopoversUntil(this, focusPreviousElement, fireEvents);
 
-        check = checkPopoverValidity(*this, PopoverVisibilityState::Showing);
+        check = checkPopoverValidity(*this, PopoverVisibilityState::Showing, document.ptr());
         if (check.hasException())
             return check.releaseException();
         if (!check.returnValue())
@@ -1400,7 +1402,7 @@ ExceptionOr<void> HTMLElement::hidePopoverInternal(FocusPreviousElement focusPre
             Event::IsCancelable::No));
     }
 
-    check = checkPopoverValidity(*this, PopoverVisibilityState::Showing);
+    check = checkPopoverValidity(*this, PopoverVisibilityState::Showing, document.ptr());
     if (check.hasException())
         return check.releaseException();
     if (!check.returnValue())
@@ -1571,9 +1573,19 @@ void HTMLElement::setPopover(const AtomString& value)
     setAttributeWithoutSynchronization(HTMLNames::popoverAttr, value);
 }
 
-SelectionRenderingBehavior HTMLElement::selectionRenderingBehavior(const Node* node)
+SelectionRenderingBehavior HTMLElement::selectionRenderingBehavior(const Node* node, const FloatQuad& quad)
 {
-    return ImageOverlay::isOverlayText(node) ? SelectionRenderingBehavior::UseIndividualQuads : SelectionRenderingBehavior::CoalesceBoundingRects;
+    if (ImageOverlay::isOverlayText(node))
+        return SelectionRenderingBehavior::UseIndividualQuads;
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (node && !quad.isRectilinear() && SpatialPortalController::isNodeInSpatialPortal(*node))
+        return SelectionRenderingBehavior::UseIndividualQuads;
+#else
+    UNUSED_PARAM(quad);
+#endif
+
+    return SelectionRenderingBehavior::CoalesceBoundingRects;
 }
 
 } // namespace WebCore
@@ -1585,7 +1597,7 @@ void dumpInnerHTML(WebCore::HTMLElement*);
 
 void dumpInnerHTML(WebCore::HTMLElement* element)
 {
-    SAFE_PRINTF("%s\n", element->innerHTML().ascii());
+    SAFE_PRINTF("%s\n", element->innerHTML());
 }
 
 #endif

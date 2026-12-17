@@ -38,7 +38,7 @@ class ScrollingTree;
 class ScrollingTreeFrameHostingNode : public ScrollingTreeNode {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(ScrollingTreeFrameHostingNode, WEBCORE_EXPORT);
 public:
-    WEBCORE_EXPORT static Ref<ScrollingTreeFrameHostingNode> LEGACY_NODELETE create(ScrollingTree&, ScrollingNodeID);
+    NODELETE WEBCORE_EXPORT static Ref<ScrollingTreeFrameHostingNode> create(ScrollingTree&, ScrollingNodeID);
     virtual ~ScrollingTreeFrameHostingNode();
 
     std::optional<LayerHostingContextIdentifier> layerHostingContextIdentifier() const { return m_hostingContext; }
@@ -49,12 +49,13 @@ public:
     void addHostedChild(Ref<ScrollingTreeNode>&& node) { m_hostedChildren.add(WTF::move(node)); }
     void removeHostedChildren();
     void removeHostedChild(ScrollingTreeNode&);
+    bool hostsNodesFromProcess(ProcessIdentifier) const;
 
 private:
     ScrollingTreeFrameHostingNode(ScrollingTree&, ScrollingNodeID);
 
     bool commitStateBeforeChildren(const ScrollingStateNode&) final;
-    void LEGACY_NODELETE applyLayerPositions() final;
+    NODELETE void applyLayerPositions() final;
 
     WEBCORE_EXPORT void dumpProperties(WTF::TextStream&, OptionSet<ScrollingStateTreeAsTextBehavior>) const override;
 

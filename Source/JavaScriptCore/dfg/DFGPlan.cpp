@@ -93,7 +93,7 @@
 #include "FTLState.h"
 #endif
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -108,7 +108,7 @@ void dumpAndVerifyGraph(Graph& graph, const char* text, bool forceDump = false)
         validate(graph, modeForFinalValidate);
 }
 
-Profiler::CompilationKind LEGACY_NODELETE profilerCompilationKindForMode(JITCompilationMode mode)
+NODELETE Profiler::CompilationKind profilerCompilationKindForMode(JITCompilationMode mode)
 {
     switch (mode) {
     case JITCompilationMode::InvalidCompilation:
@@ -377,25 +377,40 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performSSALowering);
         
         // Ideally, these would be run to fixpoint with the object allocation sinking phase.
-        if (Options::usePutStackSinking())
-            RUN_PHASE(performPutStackSinking);
-        changed = false;
-        RUN_PHASE(performArgumentsElimination);
-        // Only run if performArgumentsElimination did something.
-        if (changed) {
-            if (Options::usePutStackSinking())
+        bool ranPutStackSinking = false;
+        if (hasArgumentsEliminationCandidates(dfg)) {
+            if (Options::usePutStackSinking()) {
                 RUN_PHASE(performPutStackSinking);
+                ranPutStackSinking = true;
+            }
+            changed = false;
+            RUN_PHASE(performArgumentsElimination);
+            // Only run if performArgumentsElimination did something.
+            if (changed) {
+                if (Options::usePutStackSinking())
+                    RUN_PHASE(performPutStackSinking);
+            }
         }
         
         RUN_PHASE(performConstantHoisting);
         RUN_PHASE(performGlobalCSE);
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
+        changed = false;
         RUN_PHASE(performConstantFolding);
         RUN_PHASE(performCFGSimplification);
+        bool foldedBeforeStrengthReduction = changed;
         RUN_PHASE(performCleanUp); // Reduce the graph size a lot.
         changed = false;
         RUN_PHASE(performStrengthReduction);
+        if (Options::usePutStackSinking() && (!ranPutStackSinking || foldedBeforeStrengthReduction || changed)) {
+            bool changedBeforeSinking = changed;
+            bool introducedValueNodes = false;
+            RUN_PHASE([&](Graph& graph) {
+                return performPutStackSinking(graph, &introducedValueNodes);
+            });
+            changed = changedBeforeSinking || introducedValueNodes;
+        }
         if (Options::useObjectAllocationSinking()) {
             RUN_PHASE(performCriticalEdgeBreaking);
             RUN_PHASE(performObjectAllocationSinking);
@@ -577,6 +592,7 @@ CompilationResult Plan::finalize()
     // GC is deferred when this function is called.
     ASSERT(m_vm->heap.isDeferred());
 
+    ReoptimizationMode reoptimizationMode = CountReoptimization;
     CompilationResult result = [&] {
         if (m_finalizer->isFailed()) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("failed"));
@@ -596,6 +612,8 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
+            if (m_watchpoints.hasInvalidatedSingleton())
+                reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }
 
@@ -638,7 +656,7 @@ CompilationResult Plan::finalize()
     // We will establish new references from the code block to things. So, we need a barrier.
     m_vm->writeBarrier(m_codeBlock);
 
-    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result);
+    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result, reoptimizationMode);
 
     return result;
 }
@@ -751,7 +769,7 @@ std::unique_ptr<JITData> Plan::tryFinalizeJITData(const DFG::JITCode& jitCode)
     return JITData::tryCreate(*m_vm, m_codeBlock, jitCode, WTF::move(exitJumpTable));
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

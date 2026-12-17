@@ -39,19 +39,39 @@
 #import "Element.h"
 #import "File.h"
 #import "FrameDestructionObserverInlines.h"
+#import "FrameSelection.h"
+#import "FrameSnapshotting.h"
 #import "HTMLAttachmentElement.h"
 #import "LocalFrame.h"
 #import "LocalFrameView.h"
 #import "NodeDocument.h"
 #import "Page.h"
+#import "PaintTextStyle.h"
 #import "Pasteboard.h"
 #import "PasteboardStrategy.h"
 #import "PlatformStrategies.h"
 #import "Range.h"
+#import "RenderText.h"
+#import "StyleComputedStyle+GettersInlines.h"
+#import "TextIndicator.h"
+#import "TextIterator.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <wtf/Borrow.h>
+
+#if PLATFORM(MAC)
+#import "ColorMac.h"
+#import "LocalDefaultSystemAppearance.h"
+#import "WebKitNSImageExtras.h"
+#import <pal/spi/cf/CoreTextSPI.h>
+#import <pal/spi/cocoa/URLFormattingSPI.h>
+#import <wtf/SoftLinking.h>
+#endif
 
 #if PLATFORM(IOS_FAMILY)
+#import "GraphicsContextCG.h"
 #import <MobileCoreServices/MobileCoreServices.h>
+#import <UIKit/UIGraphicsImageRenderer.h>
+#import <pal/ios/UIKitSoftLink.h>
 #endif
 
 namespace WebCore {
@@ -62,7 +82,7 @@ const int DragController::DragIconBottomInset = 3;
 
 const float DragController::DragImageAlpha = 0.75f;
 
-bool LEGACY_NODELETE DragController::isCopyKeyDown(const DragData& dragData)
+NODELETE bool DragController::isCopyKeyDown(const DragData& dragData)
 {
     return dragData.flags().contains(DragApplicationFlags::IsCopyKeyDown);
 }
@@ -87,7 +107,7 @@ std::optional<DragOperation> DragController::dragOperation(const DragData& dragD
     return std::nullopt;
 }
 
-const IntSize& LEGACY_NODELETE DragController::maxDragImageSize()
+NODELETE const IntSize& DragController::maxDragImageSize()
 {
     static const IntSize maxDragImageSize(400, 400);
 
@@ -135,7 +155,8 @@ void DragController::updateSupportedTypeIdentifiersForDragHandlingMethod(DragHan
             supportedTypes.append(UTTypeContent.identifier);
             supportedTypes.append(UTTypeItem.identifier);
         } else {
-            for (NSString *type in Pasteboard::supportedWebContentPasteboardTypes())
+            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+            for (SUPPRESS_UNRETAINED_LOCAL NSString *type in Pasteboard::supportedWebContentPasteboardTypes())
                 supportedTypes.append(type);
         }
         break;
@@ -143,7 +164,8 @@ void DragController::updateSupportedTypeIdentifiersForDragHandlingMethod(DragHan
         supportedTypes.append(UIColorPboardType);
         break;
     default:
-        for (NSString *type in Pasteboard::supportedFileUploadPasteboardTypes())
+        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+        for (SUPPRESS_UNRETAINED_LOCAL NSString *type in Pasteboard::supportedFileUploadPasteboardTypes())
             supportedTypes.append(type);
         break;
     }
@@ -158,6 +180,275 @@ void DragController::declareAndWriteDragImage(DataTransfer& dataTransfer, Elemen
 {
     client().declareAndWriteDragImage(dataTransfer.pasteboard().name(), element, url, label, protect(protect(element.document())->frame()));
 }
+
+RefPtr<TextIndicator> DragController::textIndicatorForLink(Element& linkElement)
+{
+    static constexpr OptionSet options {
+        TextIndicatorOption::TightlyFitContent,
+        TextIndicatorOption::RespectTextColor,
+        TextIndicatorOption::UseBoundingRectAndPaintAllContentForComplexRanges,
+        TextIndicatorOption::ExpandClipBeyondVisibleRect,
+        TextIndicatorOption::ComputeEstimatedBackgroundColor
+    };
+
+    return TextIndicator::createWithRange(makeRangeSelectingNodeContents(linkElement), options, TextIndicatorPresentationTransition::None, { });
+}
+
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+
+static bool containsTextIllegibleAgainstColor(const SimpleRange& range, const Color& backgroundColor)
+{
+    for (TextIterator iterator(range); !iterator.atEnd(); iterator.advance()) {
+        RefPtr node = iterator.node();
+        CheckedPtr renderText = node ? dynamicDowncast<RenderText>(node->renderer()) : nullptr;
+        if (renderText && !Paint::textColorIsLegibleAgainstBackgroundColor(protect(renderText->style())->color(), backgroundColor))
+            return true;
+    }
+    return false;
+}
+
+RefPtr<TextIndicator> DragController::textIndicatorForLiftedSelection(LocalFrame& frame)
+{
+    if (RefPtr document = frame.document())
+        document->updateLayout();
+
+    auto range = frame.selection().selection().toNormalizedRange();
+    if (!range)
+        return nullptr;
+
+    // Only the selection is painted, since the platter follows its lines rather than their bounding rect.
+    OptionSet options {
+        TextIndicatorOption::RespectTextColor,
+        TextIndicatorOption::ComputeEstimatedBackgroundColor,
+        TextIndicatorOption::IncludeReplacedContent
+    };
+
+    if (containsTextIllegibleAgainstColor(*range, estimatedBackgroundColorForRange(*range, frame)))
+        options.add(TextIndicatorOption::PaintAllContent);
+
+    return TextIndicator::createWithSelectionInFrame(frame, options, TextIndicatorPresentationTransition::None, { });
+}
+
+#endif // HAVE(APPKIT_DRAG_LIFT_PLATTER)
+
+#if PLATFORM(MAC)
+
+constexpr CGFloat linkImagePadding = 10;
+constexpr CGFloat linkImageDomainBaselineToTitleBaseline = 18;
+constexpr CGFloat linkImageCornerRadius = 5;
+constexpr CGFloat linkImageMaximumWidth = 400;
+constexpr CGFloat linkImageFontSize = 11;
+constexpr CFIndex linkImageTitleMaximumLineCount = 2;
+
+struct LinkImageLayout {
+    LinkImageLayout(URL&, const String& title);
+
+    struct Label {
+        FloatPoint origin;
+        RetainPtr<CTFrameRef> frame;
+    };
+    Vector<Label> labels;
+
+    FloatRect boundingRect;
+};
+
+LinkImageLayout::LinkImageLayout(URL& url, const String& titleString)
+{
+    RetainPtr title = nsStringNilIfEmpty(titleString);
+    RetainPtr nsURL = url.createNSURL();
+    NSString *absoluteURLString = [nsURL absoluteString];
+
+    RetainPtr domain = [nsURL _lp_simplifiedDisplayString];
+
+    if ([title isEqualToString:absoluteURLString])
+        title = nil;
+
+    NSFont *titleFont = [NSFont boldSystemFontOfSize:linkImageFontSize];
+    NSFont *domainFont = [NSFont systemFontOfSize:linkImageFontSize];
+
+    NSColor *titleColor = [NSColor labelColor];
+    NSColor *domainColor = [NSColor secondaryLabelColor];
+
+    CGFloat maximumAvailableWidth = linkImageMaximumWidth - linkImagePadding * 2;
+
+    CGFloat currentY = linkImagePadding;
+    CGFloat maximumUsedTextWidth = 0;
+
+    auto buildLines = [this, maximumAvailableWidth, &maximumUsedTextWidth, &currentY](NSString *text, NSColor *color, NSFont *font, CFIndex maximumLines, CTLineBreakMode lineBreakMode) {
+        CTParagraphStyleSetting paragraphStyleSettings;
+        paragraphStyleSettings.spec = kCTParagraphStyleSpecifierLineBreakMode;
+        paragraphStyleSettings.valueSize = sizeof(CTLineBreakMode);
+        paragraphStyleSettings.value = &lineBreakMode;
+        RetainPtr<CTParagraphStyleRef> paragraphStyle = adoptCF(CTParagraphStyleCreate(&paragraphStyleSettings, 1));
+
+        NSDictionary *textAttributes = @{
+            (id)kCTFontAttributeName: font,
+            (id)kCTForegroundColorAttributeName: color,
+            (id)kCTParagraphStyleAttributeName: (id)paragraphStyle.get()
+        };
+        NSDictionary *frameAttributes = @{
+            (id)kCTFrameMaximumNumberOfLinesAttributeName: @(maximumLines)
+        };
+
+        RetainPtr<NSAttributedString> attributedText = adoptNS([[NSAttributedString alloc] initWithString:text attributes:textAttributes]);
+        RetainPtr<CTFramesetterRef> textFramesetter = adoptCF(CTFramesetterCreateWithAttributedString((CFAttributedStringRef)attributedText.get()));
+
+        CFRange fitRange;
+        CGSize textSize = CTFramesetterSuggestFrameSizeWithConstraints(textFramesetter.get(), CFRangeMake(0, 0), (CFDictionaryRef)frameAttributes, CGSizeMake(maximumAvailableWidth, CGFLOAT_MAX), &fitRange);
+
+        RetainPtr<CGPathRef> textPath = adoptCF(CGPathCreateWithRect(CGRectMake(0, 0, textSize.width, textSize.height), nullptr));
+        RetainPtr<CTFrameRef> textFrame = adoptCF(CTFramesetterCreateFrame(textFramesetter.get(), fitRange, textPath.get(), (CFDictionaryRef)frameAttributes));
+
+        RetainPtr ctLines = CTFrameGetLines(textFrame.get());
+        CFIndex lineCount = CFArrayGetCount(ctLines);
+        if (!lineCount)
+            return;
+
+        Vector<CGPoint> origins(lineCount);
+        CGRect lineBounds;
+        CGFloat height = 0;
+        CTFrameGetLineOrigins(textFrame.get(), CFRangeMake(0, 0), borrow(origins)->mutableSpan().data());
+        for (CFIndex lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
+            RetainPtr line = (CTLineRef)CFArrayGetValueAtIndex(ctLines, lineIndex);
+
+            lineBounds = CTLineGetBoundsWithOptions(line, 0);
+            CGFloat trailingWhitespaceWidth = CTLineGetTrailingWhitespaceWidth(line);
+            CGFloat lineWidthIgnoringTrailingWhitespace = lineBounds.size.width - trailingWhitespaceWidth;
+            maximumUsedTextWidth = std::max(maximumUsedTextWidth, lineWidthIgnoringTrailingWhitespace);
+
+            if (lineIndex)
+                height += origins[lineIndex - 1].y - origins[lineIndex].y;
+        }
+
+        LinkImageLayout::Label label;
+        label.frame = textFrame;
+        label.origin = FloatPoint(linkImagePadding, currentY + origins[0].y);
+        labels.append(label);
+
+        currentY += height + lineBounds.size.height;
+    };
+
+    if (title)
+        buildLines(title.get(), titleColor, titleFont, linkImageTitleMaximumLineCount, kCTLineBreakByTruncatingTail);
+
+    if (title && domain)
+        currentY += linkImageDomainBaselineToTitleBaseline - (domainFont.ascender - domainFont.descender);
+
+    if (domain)
+        buildLines(domain, domainColor, domainFont, 1, kCTLineBreakByTruncatingMiddle);
+
+    currentY += linkImagePadding;
+
+    boundingRect = FloatRect(0, 0, maximumUsedTextWidth + linkImagePadding * 2, currentY);
+
+    // To work around blurry drag images on 1x displays, make the width and height a multiple of 2.
+    // FIXME: remove this workaround when <rdar://problem/33059739> is fixed.
+    boundingRect.setWidth((static_cast<int>(boundingRect.width()) / 2) * 2);
+    boundingRect.setHeight((static_cast<int>(boundingRect.height() / 2) * 2));
+}
+
+std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndicatorForLink(Element& element, URL& url, const String& title, float deviceScaleFactor)
+{
+    LinkImageLayout layout(url, title);
+
+    LocalDefaultSystemAppearance localAppearance(protect(element.document())->useDarkAppearance(protect(element.computedStyle())));
+
+    auto imageSize = layout.boundingRect.size();
+    RetainPtr<NSImage> dragImage = adoptNS([[NSImage alloc] initWithSize:imageSize]);
+    [dragImage _web_lockFocusWithDeviceScaleFactor:deviceScaleFactor];
+
+    RetainPtr<CGContextRef> cgContext = [NSGraphicsContext currentContext].CGContext;
+
+    RetainPtr backgroundPath = adoptCF(CGPathCreateWithRoundedRect(layout.boundingRect, linkImageCornerRadius, linkImageCornerRadius, nullptr));
+    CGContextSetFillColorWithColor(cgContext.get(), cachedCGColor(colorFromCocoaColor([NSColor controlBackgroundColor])).get());
+    CGContextAddPath(cgContext.get(), backgroundPath.get());
+    CGContextFillPath(cgContext.get());
+    CGContextSetTextMatrix(cgContext.get(), CGAffineTransformIdentity);
+
+    for (const auto& label : borrow(layout.labels)) {
+        CGContextSaveGState(cgContext.get());
+        CGContextTranslateCTM(cgContext.get(), label.origin.x(), layout.boundingRect.height() - label.origin.y() - linkImagePadding);
+        CTFrameDraw(label.frame.get(), cgContext.get());
+        CGContextRestoreGState(cgContext.get());
+    }
+
+    [dragImage unlockFocus];
+
+    return { DragImage { WTF::move(dragImage) }, nullptr };
+}
+
+#endif // PLATFORM(MAC)
+
+#if PLATFORM(IOS_FAMILY)
+
+static RetainPtr<CGImageRef> cgImageFromTextIndicator(const TextIndicator& textIndicator)
+{
+    RefPtr nativeImage = textIndicator.contentImage();
+    if (!nativeImage)
+        return { };
+
+    return nativeImage->platformImage();
+}
+
+std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndicatorForLink(Element& linkElement, URL&, const String&, float)
+{
+    RefPtr textIndicator = textIndicatorForLink(linkElement);
+    if (!textIndicator)
+        return { };
+
+    return { DragImage { cgImageFromTextIndicator(*textIndicator) }, textIndicator };
+}
+
+constexpr OptionSet<TextIndicatorOption> defaultSelectionDragImageTextIndicatorOptions {
+    TextIndicatorOption::ExpandClipBeyondVisibleRect,
+    TextIndicatorOption::PaintAllContent,
+    TextIndicatorOption::UseSelectionRectForSizing,
+    TextIndicatorOption::ComputeEstimatedBackgroundColor
+};
+
+std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndicatorForSelection(LocalFrame& frame, bool forceBlackText)
+{
+    if (RefPtr document = frame.document())
+        document->updateLayout();
+
+    auto options = defaultSelectionDragImageTextIndicatorOptions;
+    if (!forceBlackText)
+        options.add(TextIndicatorOption::RespectTextColor);
+
+    RefPtr textIndicator = TextIndicator::createWithSelectionInFrame(frame, options, TextIndicatorPresentationTransition::None, FloatSize());
+    if (!textIndicator)
+        return { };
+
+    return { DragImage { cgImageFromTextIndicator(*textIndicator) }, textIndicator };
+}
+
+DragImage DragController::dragImageForRange(LocalFrame& frame, const SimpleRange& range, bool forceBlackText)
+{
+    if (RefPtr document = frame.document())
+        document->updateLayout();
+
+    if (range.collapsed())
+        return { };
+
+    auto options = defaultSelectionDragImageTextIndicatorOptions;
+    if (!forceBlackText)
+        options.add(TextIndicatorOption::RespectTextColor);
+
+    auto textIndicator = TextIndicator::createWithRange(range, options, TextIndicatorPresentationTransition::None);
+    if (!textIndicator || !textIndicator->contentImage())
+        return { };
+
+    Ref image = *textIndicator->contentImage();
+    RetainPtr render = adoptNS([PAL::allocUIGraphicsImageRendererInstance() initWithSize:image->size()]);
+    RetainPtr finalImage = [render imageWithActions:[&image](UIGraphicsImageRendererContext *rendererContext) {
+        GraphicsContextCG context(protect(rendererContext.CGContext).get());
+        context.drawNativeImage(image);
+    }];
+
+    return DragImage { RetainPtr { [finalImage CGImage] } };
+}
+
+#endif // PLATFORM(IOS_FAMILY)
 
 } // namespace WebCore
 

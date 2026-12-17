@@ -63,6 +63,12 @@ class GLibPort(Port):
             else:
                 self.set_option_default('wrapper', ' '.join(self._jhbuild_wrapper))
 
+    def should_retry_crashes(self):
+        return True
+
+    def should_report_crashes_passing_on_retry_as_flaky(self):
+        return True
+
     def default_timeout_ms(self):
         default_timeout = super().default_timeout_ms()
         # Starting an application under Valgrind takes a lot longer than normal
@@ -119,10 +125,13 @@ class GLibPort(Port):
         environment['WEBKIT_TOP_LEVEL'] = self.path_from_webkit_base()
         environment['LD_LIBRARY_PATH'] = self._prepend_to_env_value(self._build_path('lib'), environment.get('LD_LIBRARY_PATH', ''))
         self._copy_value_from_environ_if_set(environment, 'LIBGL_ALWAYS_SOFTWARE')
+        # The tests already run one process per CPU, so don't let llvmpipe also start one thread per CPU in each.
+        environment['LP_NUM_THREADS'] = os.environ.get('LP_NUM_THREADS', '4')
         self._copy_value_from_environ_if_set(environment, 'AT_SPI_BUS_ADDRESS')
 
         # Copy all GStreamer related env vars
         self._copy_values_from_environ_with_prefix(environment, 'GST_')
+        self._copy_values_from_environ_with_prefix(environment, 'WEBKIT_GST_')
 
         gst_feature_rank_override = os.environ.get('GST_PLUGIN_FEATURE_RANK')
         # Disable hardware-accelerated device providers, encoders and decoders. Depending on the underlying platform

@@ -10,11 +10,12 @@
  */
 
 #include "av1/common/reconinter.h"
-
+#include "av1/common/scale.h"
 #include "av1/encoder/encodemv.h"
 #include "av1/encoder/encoder.h"
 #include "av1/encoder/interp_search.h"
 #include "av1/encoder/mcomp.h"
+#include "av1/encoder/model_rd.h"
 #include "av1/encoder/motion_search_facade.h"
 #include "av1/encoder/partition_strategy.h"
 #include "av1/encoder/reconinter_enc.h"
@@ -115,6 +116,15 @@ static inline void get_mv_candidate_from_tpl(const AV1_COMP *const cpi,
         qsort(cand, *cand_count, sizeof(cand[0]), &compare_weight);
     }
   }
+}
+
+static inline int64_t compute_modeled_rd(const AV1_COMP *const cpi,
+                                         const MACROBLOCK *x, BLOCK_SIZE bsize,
+                                         unsigned int sse, int rate_cost) {
+  int res_rate = 0;
+  int64_t dist = 0;
+  model_rd_from_sse(cpi, x, bsize, AOM_PLANE_Y, sse, 0, &res_rate, &dist);
+  return RDCOST(x->rdmult, res_rate + rate_cost, dist);
 }
 
 void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
@@ -342,9 +352,9 @@ void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
   }
 
   // Terminate search with the current ref_idx based on fullpel mv, rate cost,
-  // and other know cost.
-  if (cpi->sf.inter_sf.skip_newmv_in_drl >= 2 &&
-      mbmi->motion_mode == SIMPLE_TRANSLATION &&
+  // and other known cost.
+  int skip_newmv_in_drl = cpi->sf.inter_sf.skip_newmv_in_drl;
+  if (skip_newmv_in_drl >= 4 && mbmi->motion_mode == SIMPLE_TRANSLATION &&
       best_mv->as_int != INVALID_MV) {
     int_mv this_mv;
     this_mv.as_mv = get_mv_from_fullmv(&best_mv->as_fullmv);
@@ -380,9 +390,8 @@ void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
       // drl_cost.
       const int psme = mode_info[prev_ref_idx].full_mv_bestsme;
       if (psme == INT_MAX) continue;
-      const int thr =
-          cpi->sf.inter_sf.skip_newmv_in_drl == 3 ? (psme + (psme >> 2)) : psme;
-      if (cpi->sf.inter_sf.skip_newmv_in_drl >= 3 &&
+      const int thr = skip_newmv_in_drl == 5 ? (psme + (psme >> 2)) : psme;
+      if (skip_newmv_in_drl >= 5 &&
           mode_info[ref_mv_idx].full_mv_bestsme > thr &&
           mode_info[prev_ref_idx].drl_cost < mode_info[ref_mv_idx].drl_cost) {
         best_mv->as_int = INVALID_MV;
@@ -496,9 +505,9 @@ void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
       default: assert(0 && "Invalid motion mode!\n");
     }
 
-    // Terminate search with the current ref_idx based on subpel mv and rate
-    // cost.
-    if (cpi->sf.inter_sf.skip_newmv_in_drl >= 1 && args != NULL &&
+    // Terminate search with the current ref_idx based on subpel mv, pred_sse,
+    // and rate cost.
+    if (skip_newmv_in_drl && args != NULL &&
         mbmi->motion_mode == SIMPLE_TRANSLATION &&
         best_mv->as_int != INVALID_MV) {
       const int ref_mv_idx = mbmi->ref_mv_idx;
@@ -507,27 +516,58 @@ void av1_single_motion_search(const AV1_COMP *const cpi, MACROBLOCK *x,
                           mv_costs->mv_cost_stack, MV_COST_WEIGHT);
       mv_rate_calculated = 1;
 
+      const unsigned int this_sse = x->pred_sse[ref];
+      mode_info[ref_mv_idx].pred_sse = this_sse;
+      mode_info[ref_mv_idx].model_rd = INT64_MAX;
+      const int this_rate_cost = best_mv_rate + mode_info[ref_mv_idx].drl_cost;
+      int64_t this_model_rd = INT64_MAX;
+
       for (int prev_ref_idx = 0; prev_ref_idx < ref_mv_idx; ++prev_ref_idx) {
         if (!args->single_newmv_valid[prev_ref_idx][ref]) continue;
-        // Check if the motion vectors are the same.
+
+        const int prev_rate_cost = args->single_newmv_rate[prev_ref_idx][ref] +
+                                   mode_info[prev_ref_idx].drl_cost;
+
+        // Case 1: If identical MVs, prune if worse/equal rate.
         if (best_mv->as_int == args->single_newmv[prev_ref_idx][ref].as_int) {
           // Skip this evaluation if the previous one is skipped.
           if (mode_info[prev_ref_idx].skip) {
             mode_info[ref_mv_idx].skip = 1;
             break;
           }
-          // Compare the rate cost that we current know.
-          const int prev_rate_cost =
-              args->single_newmv_rate[prev_ref_idx][ref] +
-              mode_info[prev_ref_idx].drl_cost;
-          const int this_rate_cost =
-              best_mv_rate + mode_info[ref_mv_idx].drl_cost;
-
           if (prev_rate_cost <= this_rate_cost) {
-            // If the current rate_cost is worse than the previous rate_cost,
-            // then we terminate the search for this ref_mv_idx.
             mode_info[ref_mv_idx].skip = 1;
             break;
+          }
+        }
+
+        // Case 2: Prune based on modeled rd.
+        if (skip_newmv_in_drl > 1) {
+          const unsigned int prev_sse = mode_info[prev_ref_idx].pred_sse;
+          if (prev_sse != UINT_MAX && prev_rate_cost < this_rate_cost) {
+            if (this_model_rd == INT64_MAX) {
+              this_model_rd =
+                  compute_modeled_rd(cpi, x, bsize, this_sse, this_rate_cost);
+              mode_info[ref_mv_idx].model_rd = this_model_rd;
+            }
+
+            int64_t prev_model_rd = mode_info[prev_ref_idx].model_rd;
+            if (prev_model_rd == INT64_MAX) {
+              prev_model_rd =
+                  compute_modeled_rd(cpi, x, bsize, prev_sse, prev_rate_cost);
+              mode_info[prev_ref_idx].model_rd = prev_model_rd;
+            }
+
+            int64_t rd_thresh = prev_model_rd;
+            // Prune less aggressively for lower refmv indices.
+            if (skip_newmv_in_drl == 2 && ref_mv_idx < 2) {
+              rd_thresh += prev_model_rd >> 3;
+            }
+
+            if (this_model_rd > rd_thresh) {
+              mode_info[ref_mv_idx].skip = 1;
+              break;
+            }
           }
         }
       }
@@ -560,7 +600,7 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
   const int_mv init_mv[2] = { cur_mv[0], cur_mv[1] };
   const int refs[2] = { mbmi->ref_frame[0], mbmi->ref_frame[1] };
   const MvCosts *mv_costs = x->mv_costs;
-  int_mv ref_mv[2];
+  const int_mv ref_mv[2] = { av1_get_ref_mv(x, 0), av1_get_ref_mv(x, 1) };
   int ite, ref;
 
   // Get the prediction block from the 'other' reference frame.
@@ -588,7 +628,6 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
   // Allow joint search multiple times iteratively for each reference frame
   // and break out of the search loop if it couldn't find a better mv.
   for (ite = 0; ite < (2 * joint_me_num_refine_iter); ite++) {
-    struct buf_2d ref_yv12[2];
     int bestsme = INT_MAX;
     int id = ite % 2;  // Even iterations search in the first reference frame,
                        // odd iterations search in the second. The predictor
@@ -607,8 +646,8 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
         }
       }
     }
+    const FULLPEL_MV start_fullmv = get_fullmv_from_mv(&cur_mv[id].as_mv);
     for (ref = 0; ref < 2; ++ref) {
-      ref_mv[ref] = av1_get_ref_mv(x, ref);
       // Swap out the reference frame for a version that's been scaled to
       // match the resolution of the current frame, allowing the existing
       // motion search code to be used without additional modifications.
@@ -628,13 +667,10 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
                    cm->width == scaled_ref_frame[1]->y_crop_width &&
                        cm->height == scaled_ref_frame[1]->y_crop_height));
 
-    // Initialize based on (possibly scaled) prediction buffers.
-    ref_yv12[0] = xd->plane[plane].pre[0];
-    ref_yv12[1] = xd->plane[plane].pre[1];
-
     av1_init_inter_params(&inter_pred_params, pw, ph, mi_row * MI_SIZE,
                           mi_col * MI_SIZE, 0, 0, xd->bd, is_cur_buf_hbd(xd), 0,
-                          &cm->sf_identity, &ref_yv12[!id], interp_filters);
+                          &cm->sf_identity, &xd->plane[plane].pre[!id],
+                          interp_filters);
     inter_pred_params.conv_params = get_conv_params(0, 0, xd->bd);
 
     // Since we have scaled the reference frames to match the size of the
@@ -643,7 +679,11 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
                                       &inter_pred_params);
 
     // Do full-pixel compound motion search on the current reference frame.
-    if (id) xd->plane[plane].pre[0] = ref_yv12[id];
+    struct buf_2d orig_yv12;
+    if (id) {
+      orig_yv12 = xd->plane[plane].pre[0];
+      xd->plane[plane].pre[0] = xd->plane[plane].pre[id];
+    }
 
     // Make motion search params
     FULLPEL_MOTION_SEARCH_PARAMS full_ms_params;
@@ -654,7 +694,6 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
     const search_site_config *src_search_sites =
         av1_get_search_site_config(cpi, x, search_method);
     // Use the mv result from the single mode as mv predictor.
-    const FULLPEL_MV start_fullmv = get_fullmv_from_mv(&cur_mv[id].as_mv);
     av1_make_default_fullpel_ms_params(&full_ms_params, cpi, x, bsize,
                                        &ref_mv[id].as_mv, start_fullmv,
                                        src_search_sites, search_method,
@@ -680,7 +719,7 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
                            allow_second_mv;
 
     // Restore the pointer to the first (possibly scaled) prediction buffer.
-    if (id) xd->plane[plane].pre[0] = ref_yv12[0];
+    if (id) xd->plane[plane].pre[0] = orig_yv12;
 
     for (ref = 0; ref < 2; ++ref) {
       if (scaled_ref_frame[ref]) {
@@ -688,13 +727,24 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
         for (int i = 0; i < num_planes; i++) {
           xd->plane[i].pre[ref] = backup_yv12[ref][i];
         }
-        // Re-initialize based on unscaled prediction buffers.
-        ref_yv12[ref] = xd->plane[plane].pre[ref];
       }
     }
 
     // Do sub-pixel compound motion search on the current reference frame.
-    if (id) xd->plane[plane].pre[0] = ref_yv12[id];
+    const struct scale_factors *orig_sf = NULL;
+    if (id) {
+      orig_yv12 = xd->plane[plane].pre[0];
+      xd->plane[plane].pre[0] = xd->plane[plane].pre[id];
+      // Sub-pixel motion search works on raw reference frames that may not
+      // match the resolution of the current frame, so block_ref_scale_factors
+      // must be kept in sync with the frame data in order to perform the
+      // motion search correctly.
+      // Full-pixel motion search works on scaled reference frames, so it
+      // doesn't need to update block_ref_scale_factors when swapping in
+      // scaled_ref_frame.
+      orig_sf = xd->block_ref_scale_factors[0];
+      xd->block_ref_scale_factors[0] = xd->block_ref_scale_factors[id];
+    }
 
     if (cpi->common.features.cur_frame_force_integer_mv) {
       convert_fullmv_to_mv(&best_mv);
@@ -733,7 +783,10 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
     }
 
     // Restore the pointer to the first prediction buffer.
-    if (id) xd->plane[plane].pre[0] = ref_yv12[0];
+    if (id) {
+      xd->plane[plane].pre[0] = orig_yv12;
+      xd->block_ref_scale_factors[0] = orig_sf;
+    }
     if (bestsme < last_besterr[id]) {
       cur_mv[id] = best_mv;
       last_besterr[id] = bestsme;
@@ -745,8 +798,7 @@ int av1_joint_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
   *rate_mv = 0;
 
   for (ref = 0; ref < 2; ++ref) {
-    const int_mv curr_ref_mv = av1_get_ref_mv(x, ref);
-    *rate_mv += av1_mv_bit_cost(&cur_mv[ref].as_mv, &curr_ref_mv.as_mv,
+    *rate_mv += av1_mv_bit_cost(&cur_mv[ref].as_mv, &ref_mv[ref].as_mv,
                                 mv_costs->nmv_joint_cost,
                                 mv_costs->mv_cost_stack, MV_COST_WEIGHT);
   }
@@ -789,15 +841,15 @@ int av1_compound_single_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
     // match the resolution of the current frame, allowing the existing
     // full-pixel motion search code to be used without additional
     // modifications.
-    for (int i = 0; i < num_planes; i++) {
-      backup_yv12[i] = xd->plane[i].pre[ref_idx];
-    }
-    const int mi_row = xd->mi_row;
-    const int mi_col = xd->mi_col;
     // The index below needs to be 0 instead of ref_idx since we assume the
     // 0th slot to be used for subsequent searches. Note that the ref_idx
     // reference buffer has been copied to the 0th slot in the code above.
     // Now we need to swap the reference frame for the 0th slot.
+    for (int i = 0; i < num_planes; i++) {
+      backup_yv12[i] = xd->plane[i].pre[0];
+    }
+    const int mi_row = xd->mi_row;
+    const int mi_col = xd->mi_col;
     av1_setup_pre_planes(xd, 0, scaled_ref_frame, mi_row, mi_col, NULL,
                          num_planes);
   }
@@ -833,6 +885,12 @@ int av1_compound_single_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
     }
   }
 
+  const struct scale_factors *orig_sf = NULL;
+  if (ref_idx) {
+    orig_sf = xd->block_ref_scale_factors[0];
+    xd->block_ref_scale_factors[0] = xd->block_ref_scale_factors[ref_idx];
+  }
+
   if (cpi->common.features.cur_frame_force_integer_mv) {
     convert_fullmv_to_mv(&best_mv);
   }
@@ -855,7 +913,10 @@ int av1_compound_single_motion_search(const AV1_COMP *cpi, MACROBLOCK *x,
   }
 
   // Restore the pointer to the first unscaled prediction buffer.
-  if (ref_idx) pd->pre[0] = orig_yv12;
+  if (ref_idx) {
+    pd->pre[0] = orig_yv12;
+    xd->block_ref_scale_factors[0] = orig_sf;
+  }
 
   if (bestsme < INT_MAX) *this_mv = best_mv.as_mv;
 
@@ -884,17 +945,17 @@ static inline void build_second_inter_pred(const AV1_COMP *cpi, MACROBLOCK *x,
   assert(has_second_ref(mbmi));
 
   const int plane = 0;
-  struct buf_2d ref_yv12 = xd->plane[plane].pre[!ref_idx];
+  const struct buf_2d *ref_yv12 = &xd->plane[plane].pre[!ref_idx];
 
   struct scale_factors sf;
-  av1_setup_scale_factors_for_frame(&sf, ref_yv12.width, ref_yv12.height,
+  av1_setup_scale_factors_for_frame(&sf, ref_yv12->width, ref_yv12->height,
                                     cm->width, cm->height);
 
   InterPredParams inter_pred_params;
 
   av1_init_inter_params(&inter_pred_params, pw, ph, p_row, p_col,
                         pd->subsampling_x, pd->subsampling_y, xd->bd,
-                        is_cur_buf_hbd(xd), 0, &sf, &ref_yv12,
+                        is_cur_buf_hbd(xd), 0, &sf, ref_yv12,
                         mbmi->interp_filters);
   inter_pred_params.conv_params = get_conv_params(0, plane, xd->bd);
 

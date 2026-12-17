@@ -103,6 +103,7 @@
 #include <WebCore/ContentRuleListResults.h>
 #include <WebCore/Cursor.h>
 #include <WebCore/FrameLoaderClient.h>
+#include <WebCore/GraphicsContext.h>
 #include <WebCore/MockRealtimeMediaSourceCenter.h>
 #include <WebCore/OrganizationStorageAccessPromptQuirk.h>
 #include <WebCore/Page.h>
@@ -149,7 +150,7 @@ template<> struct ClientTraits<WKPageLoaderClientBase> {
 };
 
 template<> struct ClientTraits<WKPageNavigationClientBase> {
-    typedef std::tuple<WKPageNavigationClientV0, WKPageNavigationClientV1, WKPageNavigationClientV2, WKPageNavigationClientV3> Versions;
+    typedef std::tuple<WKPageNavigationClientV0, WKPageNavigationClientV1, WKPageNavigationClientV2, WKPageNavigationClientV3, WKPageNavigationClientV4> Versions;
 };
 
 template<> struct ClientTraits<WKPagePolicyClientBase> {
@@ -209,11 +210,6 @@ WKContextRef WKPageGetContext(WKPageRef pageRef)
     return toAPI(protect(protect(toImpl(pageRef)->configuration())->processPool()).ptr());
 }
 
-WKPageGroupRef WKPageGetPageGroup(WKPageRef pageRef)
-{
-    return nullptr;
-}
-
 WKPageConfigurationRef WKPageCopyPageConfiguration(WKPageRef pageRef)
 {
     return toAPILeakingRef(protect(toImpl(pageRef)->configuration())->copy());
@@ -222,20 +218,20 @@ WKPageConfigurationRef WKPageCopyPageConfiguration(WKPageRef pageRef)
 void WKPageLoadURL(WKPageRef pageRef, WKURLRef URLRef)
 {
     CRASH_IF_SUSPENDED;
-    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef) });
+    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef).impl() });
 }
 
 void WKPageLoadURLWithShouldOpenExternalURLsPolicy(WKPageRef pageRef, WKURLRef URLRef, bool shouldOpenExternalURLs)
 {
     CRASH_IF_SUSPENDED;
     WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy = shouldOpenExternalURLs ? WebCore::ShouldOpenExternalURLsPolicy::ShouldAllow : WebCore::ShouldOpenExternalURLsPolicy::ShouldNotAllow;
-    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef) }, shouldOpenExternalURLsPolicy);
+    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef).impl() }, shouldOpenExternalURLsPolicy);
 }
 
 void WKPageLoadURLWithUserData(WKPageRef pageRef, WKURLRef URLRef, WKTypeRef userDataRef)
 {
     CRASH_IF_SUSPENDED;
-    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef) }, WebCore::ShouldOpenExternalURLsPolicy::ShouldNotAllow, WebCore::NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, nullptr, protect(toImpl(userDataRef)).get());
+    protect(toImpl(pageRef))->loadRequest(URL { toWTFString(URLRef).impl() }, WebCore::ShouldOpenExternalURLsPolicy::ShouldNotAllow, WebCore::NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, nullptr, protect(toImpl(userDataRef)).get());
 }
 
 void WKPageLoadURLRequest(WKPageRef pageRef, WKURLRequestRef urlRequestRef)
@@ -322,7 +318,7 @@ void WKPageLoadAlternateHTMLString(WKPageRef pageRef, WKStringRef htmlStringRef,
 {
     CRASH_IF_SUSPENDED;
     String string = toWTFString(htmlStringRef);
-    protect(toImpl(pageRef))->loadAlternateHTML(dataReferenceFrom(string), encodingOf(string), URL { toWTFString(baseURLRef) }, URL { toWTFString(unreachableURLRef) }, nullptr);
+    protect(toImpl(pageRef))->loadAlternateHTML(dataReferenceFrom(string), encodingOf(string), URL { toWTFString(baseURLRef).impl() }, URL { toWTFString(unreachableURLRef).impl() }, nullptr);
 }
 
 void WKPageLoadPlainTextString(WKPageRef pageRef, WKStringRef plainTextStringRef)
@@ -598,7 +594,7 @@ static void restoreFromSessionState(WKPageRef pageRef, WKTypeRef sessionStateRef
         if (!decodeLegacySessionState(toImpl(static_cast<WKDataRef>(sessionStateRef))->span(), sessionState))
             return;
     } else {
-        ASSERT(toImpl(sessionStateRef)->type() == API::Object::Type::SessionState);
+        RELEASE_ASSERT(protect(toImpl(sessionStateRef))->type() == API::Object::Type::SessionState);
 
         sessionState = toImpl(static_cast<WKSessionStateRef>(sessionStateRef))->sessionState();
     }
@@ -1033,9 +1029,8 @@ void WKPageSetPageContextMenuClient(WKPageRef pageRef, const WKPageContextMenuCl
 
             RefPtr<API::Array> array = adoptRef(toImpl(newMenu));
 
-            Vector<Ref<WebContextMenuItem>> customMenu;
             size_t newSize = array ? array->size() : 0;
-            customMenu.reserveInitialCapacity(newSize);
+            Vector<Ref<WebContextMenuItem>> customMenu(ReserveCapacityTag { }, newSize);
             for (size_t i = 0; i < newSize; ++i) {
                 RefPtr item = array->at<WebContextMenuItem>(i);
                 if (!item) {
@@ -1259,6 +1254,15 @@ void WKPageRequestExitFullScreen(WKPageRef pageRef)
 #endif
 }
 
+bool WKPageIsInFullScreenForTesting(WKPageRef pageRef)
+{
+#if ENABLE(FULLSCREEN_API)
+    if (RefPtr manager = toImpl(pageRef)->fullScreenManager())
+        return manager->fullscreenState() != WebFullScreenManagerProxy::FullscreenState::NotInFullscreen;
+#endif
+    return false;
+}
+
 void WKPageSetPageFormClient(WKPageRef pageRef, const WKPageFormClientBase* wkClient)
 {
     CRASH_IF_SUSPENDED;
@@ -1444,8 +1448,9 @@ void WKPageSetPagePolicyClient(WKPageRef pageRef, const WKPagePolicyClientBase* 
         }
 
     private:
-        void decidePolicyForNavigationAction(WebPageProxy& page, WebFrameProxy* frame, Ref<API::NavigationAction>&& navigationAction, WebFrameProxy* originatingFrame, const WebCore::ResourceRequest& originalResourceRequest, const WebCore::ResourceRequest& resourceRequest, Ref<WebFramePolicyListenerProxy>&& listener) override
+        void decidePolicyForNavigationAction(WebPageProxy& page, WebFrameProxy* frame, Ref<API::NavigationAction>&& navigationAction, WebFrameProxy* originatingFrame, const WebCore::ResourceRequest& originalResourceRequest, const WebCore::ResourceRequest& resourceRequest, Ref<WebFramePolicyListenerProxy>&& listenerMoveIn) override
         {
+            const Ref listener = WTF::move(listenerMoveIn);
             if (!m_client.decidePolicyForNavigationAction_deprecatedForUseWithV0 && !m_client.decidePolicyForNavigationAction_deprecatedForUseWithV1 && !m_client.decidePolicyForNavigationAction) {
                 listener->use();
                 return;
@@ -1462,8 +1467,9 @@ void WKPageSetPagePolicyClient(WKPageRef pageRef, const WKPagePolicyClientBase* 
                 m_client.decidePolicyForNavigationAction(toAPI(&page), toAPI(frame), toAPI(navigationAction->data().navigationType), toAPI(navigationAction->data().modifiers), toAPI(navigationAction->data().mouseButton), toAPI(originatingFrame), toAPI(originalRequest.ptr()), toAPI(request.ptr()), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
         }
 
-        void decidePolicyForNewWindowAction(WebPageProxy& page, WebFrameProxy& frame, Ref<API::NavigationAction>&& navigationAction, const WebCore::ResourceRequest& resourceRequest, const String& frameName, Ref<WebFramePolicyListenerProxy>&& listener) override
+        void decidePolicyForNewWindowAction(WebPageProxy& page, WebFrameProxy& frame, Ref<API::NavigationAction>&& navigationAction, const WebCore::ResourceRequest& resourceRequest, const String& frameName, Ref<WebFramePolicyListenerProxy>&& listenerMoveIn) override
         {
+            const Ref listener = WTF::move(listenerMoveIn);
             if (!m_client.decidePolicyForNewWindowAction) {
                 listener->use();
                 return;
@@ -1474,8 +1480,9 @@ void WKPageSetPagePolicyClient(WKPageRef pageRef, const WKPagePolicyClientBase* 
             m_client.decidePolicyForNewWindowAction(toAPI(&page), toAPI(&frame), toAPI(navigationAction->data().navigationType), toAPI(navigationAction->data().modifiers), toAPI(navigationAction->data().mouseButton), toAPI(request.ptr()), toAPI(frameName), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
         }
 
-        void decidePolicyForResponse(WebPageProxy& page, WebFrameProxy& frame, const WebCore::ResourceResponse& resourceResponse, const WebCore::ResourceRequest& resourceRequest, bool canShowMIMEType, Ref<WebFramePolicyListenerProxy>&& listener) override
+        void decidePolicyForResponse(WebPageProxy& page, WebFrameProxy& frame, const WebCore::ResourceResponse& resourceResponse, const WebCore::ResourceRequest& resourceRequest, bool canShowMIMEType, Ref<WebFramePolicyListenerProxy>&& listenerMoveIn) override
         {
+            const Ref listener = WTF::move(listenerMoveIn);
             if (!m_client.decidePolicyForResponse_deprecatedForUseWithV0 && !m_client.decidePolicyForResponse) {
                 listener->use();
                 return;
@@ -1501,6 +1508,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 namespace WebKit {
 using namespace WebCore;
+
+static SecurityOriginData documentSecurityOriginData(const WebFrameProxy* frame)
+{
+    return frame ? frame->documentSecurityOriginData() : SecurityOriginData::createOpaque();
+}
     
 class RunBeforeUnloadConfirmPanelResultListener : public API::ObjectImpl<API::Object::Type::RunBeforeUnloadConfirmPanelResultListener> {
 public:
@@ -1716,8 +1728,10 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
         }
 
     private:
-        void createNewPage(WebPageProxy& page, Ref<API::PageConfiguration>&& configuration, Ref<API::NavigationAction>&& navigationAction, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler) final
+        void createNewPage(WebPageProxy& page, Ref<API::PageConfiguration>&& configurationMoveIn, Ref<API::NavigationAction>&& navigationActionMoveIn, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler) final
         {
+            const Ref configuration = WTF::move(configurationMoveIn);
+            const Ref navigationAction = WTF::move(navigationActionMoveIn);
             ASSERT(configuration->windowFeatures());
             auto& windowFeatures = *configuration->windowFeatures();
             if (m_client.createNewPage) {
@@ -1830,13 +1844,13 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
         {
             if (m_client.runJavaScriptAlert) {
                 RefPtr<RunJavaScriptAlertResultListener> listener = RunJavaScriptAlertResultListener::create(WTF::move(completionHandler));
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 m_client.runJavaScriptAlert(toAPI(&page), toAPI(message), toAPI(frame), toAPI(securityOrigin.get()), toAPI(listener.get()), m_client.base.clientInfo);
                 return;
             }
 
             if (m_client.runJavaScriptAlert_deprecatedForUseWithV5) {
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 m_client.runJavaScriptAlert_deprecatedForUseWithV5(toAPI(&page), toAPI(message), toAPI(frame), toAPI(securityOrigin.get()), m_client.base.clientInfo);
                 completionHandler();
                 return;
@@ -1856,13 +1870,13 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
         {
             if (m_client.runJavaScriptConfirm) {
                 RefPtr<RunJavaScriptConfirmResultListener> listener = RunJavaScriptConfirmResultListener::create(WTF::move(completionHandler));
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 m_client.runJavaScriptConfirm(toAPI(&page), toAPI(message), toAPI(frame), toAPI(securityOrigin.get()), toAPI(listener.get()), m_client.base.clientInfo);
                 return;
             }
 
             if (m_client.runJavaScriptConfirm_deprecatedForUseWithV5) {
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 bool result = m_client.runJavaScriptConfirm_deprecatedForUseWithV5(toAPI(&page), toAPI(message), toAPI(frame), toAPI(securityOrigin.get()), m_client.base.clientInfo);
                 
                 completionHandler(result);
@@ -1883,13 +1897,13 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
         {
             if (m_client.runJavaScriptPrompt) {
                 RefPtr<RunJavaScriptPromptResultListener> listener = RunJavaScriptPromptResultListener::create(WTF::move(completionHandler));
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 m_client.runJavaScriptPrompt(toAPI(&page), toAPI(message), toAPI(defaultValue), toAPI(frame), toAPI(securityOrigin.get()), toAPI(listener.get()), m_client.base.clientInfo);
                 return;
             }
 
             if (m_client.runJavaScriptPrompt_deprecatedForUseWithV5) {
-                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+                RefPtr<API::SecurityOrigin> securityOrigin = API::SecurityOrigin::create(documentSecurityOriginData(frame));
                 RefPtr<API::String> string = adoptRef(toImpl(m_client.runJavaScriptPrompt_deprecatedForUseWithV5(toAPI(&page), toAPI(message), toAPI(defaultValue), toAPI(frame), toAPI(securityOrigin.get()), m_client.base.clientInfo)));
                 
                 if (string)
@@ -2038,12 +2052,12 @@ void WKPageSetPageUIClient(WKPageRef pageRef, const WKPageUIClientBase* wkClient
             return true;
         }
 
-        void decidePolicyForGeolocationPermissionRequest(WebPageProxy& page, WebFrameProxy& frame, const FrameInfoData& frameInfo, Function<void(bool)>& completionHandler) final
+        void decidePolicyForGeolocationPermissionRequest(WebPageProxy& page, WebFrameProxy& frame, const FrameInfoData& frameInfo, WebCore::AccuracyMode, Function<void(std::optional<WebCore::AccuracyMode>)>& completionHandler) final
         {
             if (!m_client.decidePolicyForGeolocationPermissionRequest)
                 return;
 
-            auto origin = API::SecurityOrigin::create(frameInfo.securityOrigin);
+            auto origin = API::SecurityOrigin::create(frame.documentSecurityOriginData());
             m_client.decidePolicyForGeolocationPermissionRequest(toAPI(&page), toAPI(&frame), toAPI(origin.ptr()), toAPI(GeolocationPermissionRequest::create(std::exchange(completionHandler, nullptr)).ptr()), m_client.base.clientInfo);
         }
 
@@ -2346,22 +2360,24 @@ void WKPageSetPageNavigationClient(WKPageRef pageRef, const WKPageNavigationClie
         }
 
     private:
-        void decidePolicyForNavigationAction(WebPageProxy& page, Ref<API::NavigationAction>&& navigationAction, Ref<WebKit::WebFramePolicyListenerProxy>&& listener) final
+        void decidePolicyForNavigationAction(WebPageProxy& page, Ref<API::NavigationAction>&& navigationAction, Ref<WebKit::WebFramePolicyListenerProxy>&& listenerMoveIn) final
         {
+            const Ref listener = WTF::move(listenerMoveIn);
             if (!m_client.decidePolicyForNavigationAction) {
                 listener->use();
                 return;
             }
-            m_client.decidePolicyForNavigationAction(toAPI(&page), toAPI(navigationAction.ptr()), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
+            m_client.decidePolicyForNavigationAction(toAPI(&page), toAPI(Ref { WTF::move(navigationAction) }.ptr()), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
         }
 
-        void decidePolicyForNavigationResponse(WebPageProxy& page, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebKit::WebFramePolicyListenerProxy>&& listener) override
+        void decidePolicyForNavigationResponse(WebPageProxy& page, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebKit::WebFramePolicyListenerProxy>&& listenerMoveIn) override
         {
+            const Ref listener = WTF::move(listenerMoveIn);
             if (!m_client.decidePolicyForNavigationResponse) {
                 listener->use();
                 return;
             }
-            m_client.decidePolicyForNavigationResponse(toAPI(&page), toAPI(navigationResponse.ptr()), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
+            m_client.decidePolicyForNavigationResponse(toAPI(&page), toAPI(Ref { WTF::move(navigationResponse) }.ptr()), toAPI(listener.ptr()), nullptr, m_client.base.clientInfo);
         }
 
         void didStartProvisionalNavigation(WebPageProxy& page, const ResourceRequest&, API::Navigation* navigation, API::Object* userData) override
@@ -2437,8 +2453,13 @@ void WKPageSetPageNavigationClient(WKPageRef pageRef, const WKPageNavigationClie
             m_client.didReceiveAuthenticationChallenge(toAPI(&page), toAPI(&authenticationChallenge), m_client.base.clientInfo);
         }
 
-        bool processDidTerminate(WebPageProxy& page, WebKit::ProcessTerminationReason reason) override
+        bool processDidTerminate(WebPageProxy& page, ProcessID processID, WebKit::ProcessTerminationReason reason) override
         {
+            if (m_client.webProcessDidTerminateWithProcessID) {
+                m_client.webProcessDidTerminateWithProcessID(toAPI(&page), processID, toDetailedAPI(reason), m_client.base.clientInfo);
+                return true;
+            }
+
             if (m_client.webProcessDidTerminate) {
                 m_client.webProcessDidTerminate(toAPI(&page), toAPI(reason), m_client.base.clientInfo);
                 return true;
@@ -3384,7 +3405,7 @@ void WKPageSetPrivateClickMeasurementTokenPublicKeyURLForTesting(WKPageRef pageR
     if (!pageForTesting)
         return callback(callbackContext);
 
-    pageForTesting->setPrivateClickMeasurementTokenPublicKeyURL(URL { toWTFString(URLRef) }, [callbackContext, callback] {
+    pageForTesting->setPrivateClickMeasurementTokenPublicKeyURL(URL { toWTFString(URLRef).impl() }, [callbackContext, callback] {
         callback(callbackContext);
     });
 }
@@ -3396,7 +3417,7 @@ void WKPageSetPrivateClickMeasurementTokenSignatureURLForTesting(WKPageRef pageR
     if (!pageForTesting)
         return callback(callbackContext);
 
-    pageForTesting->setPrivateClickMeasurementTokenSignatureURL(URL { toWTFString(URLRef) }, [callbackContext, callback] {
+    pageForTesting->setPrivateClickMeasurementTokenSignatureURL(URL { toWTFString(URLRef).impl() }, [callbackContext, callback] {
         callback(callbackContext);
     });
 }
@@ -3408,7 +3429,7 @@ void WKPageSetPrivateClickMeasurementAttributionReportURLsForTesting(WKPageRef p
     if (!pageForTesting)
         return callback(callbackContext);
 
-    pageForTesting->setPrivateClickMeasurementAttributionReportURLs(URL { toWTFString(sourceURL) }, URL { toWTFString(destinationURL) }, [callbackContext, callback] {
+    pageForTesting->setPrivateClickMeasurementAttributionReportURLs(URL { toWTFString(sourceURL).impl() }, URL { toWTFString(destinationURL).impl() }, [callbackContext, callback] {
         callback(callbackContext);
     });
 }
@@ -3552,6 +3573,40 @@ bool WKPageIsEditingCommandEnabledForTesting(WKPageRef pageRef, WKStringRef comm
     return pageForTesting->isEditingCommandEnabled(protect(toImpl(command))->string());
 }
 
+void WKPageTakeCSSPageBoxesSnapshotForTesting(WKPageRef pageRef, WKSize defaultPageBoxSize, double defaultPageMargin, const WKPageRangeForTesting* pageRanges, size_t pageRangeCount, void* context, WKPageTakeCSSPageBoxesSnapshotForTestingFunction callback)
+{
+    auto ranges = WTF::map(unsafeMakeSpan(pageRanges, pageRangeCount), [](const auto& range) {
+        return std::pair { range.first, range.last };
+    });
+    protect(toImpl(pageRef))->cssPageBoxesSnapshotForTesting(toIntSize(defaultPageBoxSize), static_cast<int>(defaultPageMargin), WTF::move(ranges), [context, callback](std::optional<ShareableBitmap::Handle>&& handle) {
+        RefPtr bitmap = handle ? ShareableBitmap::create(WTF::move(*handle), SharedMemory::Protection::ReadOnly) : nullptr;
+        if (!bitmap)
+            return callback(nullptr, context);
+
+        Ref image = WebImage::create(bitmap->size(), ImageOption::Shareable, ColorSpace::SRGB());
+        auto* graphicsContext = image->context();
+        if (!graphicsContext)
+            return callback(nullptr, context);
+
+        bitmap->paint(*graphicsContext, { }, { { }, bitmap->size() });
+        callback(toAPI(image.ptr()), context);
+    });
+}
+
+bool WKPageIsDisplayCaptureCapabilityActiveForTesting(WKPageRef pageRef)
+{
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    RefPtr pageForTesting = toImpl(pageRef)->pageForTesting();
+    if (!pageForTesting)
+        return false;
+
+    return pageForTesting->isDisplayCaptureCapabilityActive();
+#else
+    UNUSED_PARAM(pageRef);
+    return false;
+#endif
+}
+
 void WKPageGetStorageAreaMapCountForTesting(WKPageRef pageRef, void* context, WKPageGetStorageAreaMapCountForTestingFunction callback)
 {
     RefPtr pageForTesting = toImpl(pageRef)->pageForTesting();
@@ -3596,6 +3651,14 @@ void WKPageClearBackForwardListForTesting(WKPageRef pageRef, void* context, WKPa
     pageForTesting->clearBackForwardList([context, completionHandler] {
         completionHandler(context);
     });
+}
+
+WKStringRef WKPageCopyBackForwardListDumpForTesting(WKPageRef pageRef, WKStringRef directory)
+{
+    RefPtr pageForTesting = toImpl(pageRef)->pageForTesting();
+    if (!pageForTesting)
+        return toCopiedAPI(String { });
+    return toCopiedAPI(pageForTesting->dumpBackForwardList(toWTFString(directory)));
 }
 
 void WKPageSetTracksRepaintsForTesting(WKPageRef pageRef, void* context, bool trackRepaints, WKPageSetTracksRepaintsForTestingFunction completionHandler)
@@ -3680,11 +3743,11 @@ void WKPageSetCursorDidChangeCallbackForTesting(WKPageRef page, WKPageCursorDidC
         if (cursor.image()) {
             auto size = cursor.image()->size();
             info.append(" image="_s, static_cast<int>(size.width()), 'x', static_cast<int>(size.height()));
-        }
 #if ENABLE(MOUSE_CURSOR_SCALE)
-        if (cursor.imageScaleFactor() != 1)
-            info.append(" scale="_s, cursor.imageScaleFactor());
+            if (cursor.size() != WebCore::FloatSize { size })
+                info.append(" size="_s, cursor.size().width(), 'x', cursor.size().height());
 #endif
+        }
         callback(toAPI(info.toString()), clientInfo);
     });
 }

@@ -32,14 +32,13 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include <wtf/TinyLRUCache.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Path Caching
 
 struct RoundedInsetPathPolicy : public TinyLRUCachePolicy<FloatRoundedRect, WebCore::Path> {
 public:
-    static bool LEGACY_NODELETE isKeyNull(const FloatRoundedRect& rect)
+    NODELETE static bool isKeyNull(const FloatRoundedRect& rect)
     {
         return rect.isEmpty();
     }
@@ -60,7 +59,7 @@ static const WebCore::Path& cachedRoundedInsetPath(const FloatRoundedRect& rect)
 
 // MARK: - Path
 
-WebCore::Path PathComputation<Inset>::operator()(const Inset& value, const FloatRect& boundingBox, ZoomFactor zoom)
+FloatRoundedRect roundedRect(const Inset& value, const FloatRect& boundingBox, ZoomFactor zoom)
 {
     auto boundingSize = boundingBox.size();
 
@@ -76,7 +75,12 @@ WebCore::Path PathComputation<Inset>::operator()(const Inset& value, const Float
     auto radii = evaluate<CornerRadii>(value.radii, boundingSize, zoom);
     radii.scale(calcBorderRadiiConstraintScaleFor(rect, radii));
 
-    return cachedRoundedInsetPath(FloatRoundedRect { rect, radii });
+    return FloatRoundedRect { rect, radii };
+}
+
+WebCore::Path PathComputation<Inset>::operator()(const Inset& value, const FloatRect& boundingBox, ZoomFactor zoom)
+{
+    return cachedRoundedInsetPath(roundedRect(value, boundingBox, zoom));
 }
 
 // MARK: - Evaluation
@@ -93,5 +97,4 @@ AcceleratedEffectInsetFunction Evaluation<InsetFunction, AcceleratedEffectInsetF
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

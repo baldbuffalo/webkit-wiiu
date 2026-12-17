@@ -26,7 +26,21 @@
 #include "config.h"
 #include "GPUValidationError.h"
 
+#if ENABLE(WEBGPU)
+
 namespace WebCore {
+
+GPUValidationError::GPUValidationError(String&& message)
+    : m_message(WTF::move(message))
+{
+}
+
+GPUValidationError::GPUValidationError(Ref<WebGPUValidationError>&& backing)
+    : m_backing(WTF::move(backing))
+{
+}
+
+GPUValidationError::~GPUValidationError() = default;
 
 const String& GPUValidationError::message() const
 {
@@ -37,4 +51,4 @@ const String& GPUValidationError::message() const
 
 }
 
-
+#endif // ENABLE(WEBGPU)

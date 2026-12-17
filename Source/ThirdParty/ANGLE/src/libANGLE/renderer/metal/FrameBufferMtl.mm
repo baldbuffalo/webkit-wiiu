@@ -18,10 +18,13 @@
 #include "common/debug.h"
 #include "common/unsafe_buffers.h"
 #include "libANGLE/ErrorStrings.h"
+#include "libANGLE/Surface.h"
 #include "libANGLE/renderer/metal/BufferMtl.h"
 #include "libANGLE/renderer/metal/DisplayMtl.h"
 #include "libANGLE/renderer/metal/FrameBufferMtl.h"
+#include "libANGLE/renderer/metal/RenderBufferMtl.h"
 #include "libANGLE/renderer/metal/SurfaceMtl.h"
+#include "libANGLE/renderer/metal/TextureMtl.h"
 #include "libANGLE/renderer/metal/mtl_utils.h"
 #include "libANGLE/renderer/renderer_utils.h"
 #include "libANGLE/trace.h"
@@ -367,8 +370,12 @@ angle::Result FramebufferMtl::readPixels(const gl::Context *context,
     ANGLE_CHECK_GL_MATH(contextMtl, sizedFormatInfo.computeRowSkipBytes(
                                         type, area.width, pack, &outputPitch, &outputSkipBytes));
 
-    outputSkipBytes += (clippedArea.x - area.x) * sizedFormatInfo.pixelBytes +
-                       (clippedArea.y - area.y) * outputPitch;
+    // With reversed row order, the first packed row is the top row of |area|, so the rows clipped
+    // off the top of |area| are skipped.
+    const GLuint skipRows =
+        pack.reverseRowOrder ? area.y1() - clippedArea.y1() : clippedArea.y - area.y;
+    outputSkipBytes +=
+        (clippedArea.x - area.x) * sizedFormatInfo.pixelBytes + skipRows * outputPitch;
 
     const angle::Format &angleFormat = GetFormatFromFormatType(format, type);
 
@@ -397,116 +404,29 @@ namespace
 
 using FloatRectangle = gl::RectangleImpl<float>;
 
-float clamp0Max(float v, float max)
-{
-    return std::max(0.0f, std::min(max, v));
-}
-
-void ClampToBoundsAndAdjustCorrespondingValue(float a,
-                                              float originalASize,
-                                              float maxSize,
-                                              float b,
-                                              float originalBSize,
-                                              float *newA,
-                                              float *newB)
-{
-    float clippedA = clamp0Max(a, maxSize);
-    float delta    = clippedA - a;
-    *newA          = clippedA;
-    *newB          = b + delta * originalBSize / originalASize;
-}
-
-void ClipRectToBoundsAndAdjustCorrespondingRect(const FloatRectangle &a,
-                                                const gl::Rectangle &originalA,
-                                                const gl::Rectangle &clipDimensions,
-                                                const FloatRectangle &b,
-                                                const gl::Rectangle &originalB,
-                                                FloatRectangle *newA,
-                                                FloatRectangle *newB)
-{
-    float newAValues[4];
-    float newBValues[4];
-    ClampToBoundsAndAdjustCorrespondingValue(a.x0(), originalA.width, clipDimensions.width, b.x0(),
-                                             originalB.width, &newAValues[0], &newBValues[0]);
-    ClampToBoundsAndAdjustCorrespondingValue(a.y0(), originalA.height, clipDimensions.height,
-                                             b.y0(), originalB.height, &newAValues[1],
-                                             &newBValues[1]);
-    ClampToBoundsAndAdjustCorrespondingValue(a.x1(), originalA.width, clipDimensions.width, b.x1(),
-                                             originalB.width, &newAValues[2], &newBValues[2]);
-    ClampToBoundsAndAdjustCorrespondingValue(a.y1(), originalA.height, clipDimensions.height,
-                                             b.y1(), originalB.height, &newAValues[3],
-                                             &newBValues[3]);
-
-    *newA = FloatRectangle(newAValues);
-    *newB = FloatRectangle(newBValues);
-}
-
-void ClipRectsToBoundsAndAdjustCorrespondingRect(const FloatRectangle &a,
-                                                 const gl::Rectangle &originalA,
-                                                 const gl::Rectangle &aClipDimensions,
-                                                 const FloatRectangle &b,
-                                                 const gl::Rectangle &originalB,
-                                                 const gl::Rectangle &bClipDimensions,
-                                                 FloatRectangle *newA,
-                                                 FloatRectangle *newB)
-{
-    FloatRectangle tempA;
-    FloatRectangle tempB;
-    ClipRectToBoundsAndAdjustCorrespondingRect(a, originalA, aClipDimensions, b, originalB, &tempA,
-                                               &tempB);
-    ClipRectToBoundsAndAdjustCorrespondingRect(tempB, originalB, bClipDimensions, tempA, originalA,
-                                               newB, newA);
-}
-
-void RoundValueAndAdjustCorrespondingValue(float a,
-                                           float originalASize,
-                                           float b,
-                                           float originalBSize,
-                                           int *newA,
-                                           float *newB)
-{
-    float roundedA = std::round(a);
-    float delta    = roundedA - a;
-    *newA          = static_cast<int>(roundedA);
-    *newB          = b + delta * originalBSize / originalASize;
-}
-
-gl::Rectangle RoundRectToPixelsAndAdjustCorrespondingRectToMatch(const FloatRectangle &a,
-                                                                 const gl::Rectangle &originalA,
-                                                                 const FloatRectangle &b,
-                                                                 const gl::Rectangle &originalB,
-                                                                 FloatRectangle *newB)
-{
-    int newAValues[4];
-    float newBValues[4];
-    RoundValueAndAdjustCorrespondingValue(a.x0(), originalA.width, b.x0(), originalB.width,
-                                          &newAValues[0], &newBValues[0]);
-    RoundValueAndAdjustCorrespondingValue(a.y0(), originalA.height, b.y0(), originalB.height,
-                                          &newAValues[1], &newBValues[1]);
-    RoundValueAndAdjustCorrespondingValue(a.x1(), originalA.width, b.x1(), originalB.width,
-                                          &newAValues[2], &newBValues[2]);
-    RoundValueAndAdjustCorrespondingValue(a.y1(), originalA.height, b.y1(), originalB.height,
-                                          &newAValues[3], &newBValues[3]);
-
-    *newB = FloatRectangle(newBValues);
-    return gl::Rectangle(newAValues[0], newAValues[1], newAValues[2] - newAValues[0],
-                         newAValues[3] - newAValues[1]);
-}
-
 }  // namespace
 
 angle::Result FramebufferMtl::blit(const gl::Context *context,
-                                   const gl::Rectangle &sourceAreaIn,
-                                   const gl::Rectangle &destAreaIn,
+                                   const gl::Rectangle &sourceArea,
+                                   const gl::Rectangle &destArea,
                                    GLbitfield mask,
                                    GLenum filter)
 {
-    bool blitColorBuffer   = (mask & GL_COLOR_BUFFER_BIT) != 0;
-    bool blitDepthBuffer   = (mask & GL_DEPTH_BUFFER_BIT) != 0;
-    bool blitStencilBuffer = (mask & GL_STENCIL_BUFFER_BIT) != 0;
+    // gl::Framebuffer::blit() calls blitRanges().
+    UNREACHABLE();
+    return angle::Result::Stop;
+}
 
-    const gl::State &glState                = context->getState();
-    const gl::Framebuffer *glSrcFramebuffer = glState.getReadFramebuffer();
+angle::Result FramebufferMtl::blitRanges(const gl::Context *context, const gl::BlitRanges &ranges)
+{
+    const gl::Rectangle &sourceAreaIn = ranges.callSrcArea;
+    const gl::Rectangle &destAreaIn   = ranges.callDstArea;
+    const GLenum filter               = ranges.filter;
+    bool blitColorBuffer              = (ranges.mask & GL_COLOR_BUFFER_BIT) != 0;
+    bool blitDepthBuffer              = (ranges.mask & GL_DEPTH_BUFFER_BIT) != 0;
+    bool blitStencilBuffer            = (ranges.mask & GL_STENCIL_BUFFER_BIT) != 0;
+
+    const gl::Framebuffer *glSrcFramebuffer = context->getState().getReadFramebuffer();
 
     FramebufferMtl *srcFrameBuffer = mtl::GetImpl(glSrcFramebuffer);
 
@@ -527,21 +447,35 @@ angle::Result FramebufferMtl::blit(const gl::Context *context,
                             gl::Command::Blit));
     }
 
+    // The front end computes the destination pixels that the blit writes, exactly, in integers:
+    // those whose sample point is inside the read framebuffer, inside the scissor. They don't
+    // depend on the resync above, which updates only the render targets and the render pass of
+    // the draw framebuffer.
+    const gl::Rectangle &dstScissor = ranges.dstScissor;
+    if (dstScissor.empty())
+    {
+        return angle::Result::Continue;
+    }
+
     const gl::Rectangle srcFramebufferDimensions = srcFrameBuffer->getCompleteRenderArea();
     const gl::Rectangle dstFramebufferDimensions = this->getCompleteRenderArea();
 
-    FloatRectangle srcRect(sourceAreaIn);
-    FloatRectangle dstRect(destAreaIn);
-
-    FloatRectangle clippedSrcRect;
-    FloatRectangle clippedDstRect;
-    ClipRectsToBoundsAndAdjustCorrespondingRect(srcRect, sourceAreaIn, srcFramebufferDimensions,
-                                                dstRect, destAreaIn, dstFramebufferDimensions,
-                                                &clippedSrcRect, &clippedDstRect);
-
-    FloatRectangle adjustedSrcRect;
-    gl::Rectangle srcClippedDestArea = RoundRectToPixelsAndAdjustCorrespondingRectToMatch(
-        clippedDstRect, destAreaIn, clippedSrcRect, sourceAreaIn, &adjustedSrcRect);
+    // The source rectangle that maps to the written pixels, which is reversed where the blit
+    // flips, so that the destination isn't.
+    auto sourceEdge = [](int dstEdge, int srcStart, int srcExtent, int dstStart, int dstExtent) {
+        return srcStart + (static_cast<double>(dstEdge) - dstStart) * srcExtent / dstExtent;
+    };
+    const double srcX0 = sourceEdge(dstScissor.x0(), sourceAreaIn.x, sourceAreaIn.width,
+                                    destAreaIn.x, destAreaIn.width);
+    const double srcX1 = sourceEdge(dstScissor.x1(), sourceAreaIn.x, sourceAreaIn.width,
+                                    destAreaIn.x, destAreaIn.width);
+    const double srcY0 = sourceEdge(dstScissor.y0(), sourceAreaIn.y, sourceAreaIn.height,
+                                    destAreaIn.y, destAreaIn.height);
+    const double srcY1 = sourceEdge(dstScissor.y1(), sourceAreaIn.y, sourceAreaIn.height,
+                                    destAreaIn.y, destAreaIn.height);
+    FloatRectangle adjustedSrcRect(static_cast<float>(srcX0), static_cast<float>(srcY0),
+                                   static_cast<float>(srcX1 - srcX0),
+                                   static_cast<float>(srcY1 - srcY0));
 
     if (srcFrameBuffer->getFlipY())
     {
@@ -550,26 +484,12 @@ angle::Result FramebufferMtl::blit(const gl::Context *context,
         adjustedSrcRect = adjustedSrcRect.flip(false, true);
     }
 
-    // If the destination is flipped in either direction, we will flip the source instead so that
-    // the destination area is always unflipped.
-    adjustedSrcRect =
-        adjustedSrcRect.flip(srcClippedDestArea.isReversedX(), srcClippedDestArea.isReversedY());
-    srcClippedDestArea = srcClippedDestArea.removeReversal();
-
-    // Clip the destination area to the framebuffer size and scissor.
-    gl::Rectangle scissoredDestArea;
-    if (!gl::ClipRectangle(ClipRectToScissor(glState, dstFramebufferDimensions, false),
-                           srcClippedDestArea, &scissoredDestArea))
-    {
-        return angle::Result::Continue;
-    }
-
     // Use blit with draw
     mtl::BlitParams baseParams;
     baseParams.dstTextureSize =
         gl::Extents(dstFramebufferDimensions.width, dstFramebufferDimensions.height, 1);
-    baseParams.dstRect        = srcClippedDestArea;
-    baseParams.dstScissorRect = scissoredDestArea;
+    baseParams.dstRect        = dstScissor;
+    baseParams.dstScissorRect = dstScissor;
     baseParams.dstFlipY       = this->getFlipY();
 
     baseParams.srcNormalizedCoords =
@@ -922,6 +842,16 @@ RenderTargetMtl *FramebufferMtl::getColorReadRenderTarget(const gl::Context *con
         return nullptr;
     }
 
+    // A read before any render pass of the framebuffer has initialized an emulated alpha channel
+    // initializes it first.
+    if (SurfaceMtl *surface = getSurfaceWithEmulatedAlphaToInitialize())
+    {
+        if (IsError(surface->initializeEmulatedAlpha(context)))
+        {
+            return nullptr;
+        }
+    }
+
     return mColorRenderTargets[mState.getReadIndex()];
 }
 
@@ -999,6 +929,7 @@ angle::Result FramebufferMtl::ensureRenderPassStarted(const gl::Context *context
     mStartedRenderEncoderSerial = encoder->getSerial();
 
     ANGLE_TRY(unresolveIfNeeded(context, encoder));
+    ANGLE_TRY(initializeEmulatedAlphaInRenderPass(context, encoder));
 
     if (mRenderPassCleanStart)
     {
@@ -1487,6 +1418,178 @@ angle::Result FramebufferMtl::clearWithDraw(const gl::Context *context,
     return angle::Result::Continue;
 }
 
+// Whether the attachments that need initialization are whole images in this framebuffer's
+// render pass, so that clearing them with its load actions initializes exactly them. The render
+// targets are checked against the attachments, since robust initialization runs before syncState().
+bool FramebufferMtl::canInitializeAttachmentsWithLoadOp(const gl::Context *context,
+                                                        const gl::DrawBufferMask &colorAttachments,
+                                                        bool depth,
+                                                        bool stencil) const
+{
+    // Resolving the attachments, or unresolving memoryless ones, would do more than initialize
+    // them.
+    for (uint32_t colorIndexGL = 0; colorIndexGL < mRenderPassDesc.numColorAttachments;
+         ++colorIndexGL)
+    {
+        if (mRenderPassDesc.colorAttachments[colorIndexGL].hasResolveTexture())
+        {
+            return false;
+        }
+    }
+    if (mRenderPassDesc.depthAttachment.hasResolveTexture() ||
+        mRenderPassDesc.stencilAttachment.hasResolveTexture())
+    {
+        return false;
+    }
+
+    const gl::Extents extents     = mState.getExtents();
+    auto isWholeImageInRenderPass = [context, &extents](const gl::FramebufferAttachment *attachment,
+                                                        const RenderTargetMtl *cachedRenderTarget,
+                                                        const mtl::TextureRef &renderPassTexture) {
+        if (!attachment || !attachment->isAttached() || attachment->isMultiview() ||
+            attachment->getNumViews() > 1)
+        {
+            return false;
+        }
+        // The render pass covers the intersection of the attachments.
+        if (attachment->getSize().width != extents.width ||
+            attachment->getSize().height != extents.height)
+        {
+            return false;
+        }
+        if (attachment->type() == GL_TEXTURE)
+        {
+            gl::TextureType type = attachment->getTextureImageIndex().getType();
+            if (type != gl::TextureType::_2D && type != gl::TextureType::_2DMultisample &&
+                type != gl::TextureType::CubeMap && type != gl::TextureType::Rectangle)
+            {
+                return false;
+            }
+        }
+        else if (attachment->type() != GL_RENDERBUFFER)
+        {
+            return false;
+        }
+        RenderTargetMtl *renderTarget = nullptr;
+        if (attachment->getRenderTarget(context, attachment->getRenderToTextureSamples(),
+                                        &renderTarget) == angle::Result::Stop)
+        {
+            return false;
+        }
+        return renderTarget && renderTarget == cachedRenderTarget && renderPassTexture &&
+               renderPassTexture == renderTarget->getTexture();
+    };
+
+    for (size_t colorIndexGL : colorAttachments)
+    {
+        if (colorIndexGL >= mRenderPassDesc.numColorAttachments ||
+            !isWholeImageInRenderPass(mState.getColorAttachment(colorIndexGL),
+                                      mColorRenderTargets[colorIndexGL],
+                                      mRenderPassDesc.colorAttachments[colorIndexGL].texture))
+        {
+            return false;
+        }
+    }
+    if (depth && !isWholeImageInRenderPass(mState.getDepthAttachment(), mDepthRenderTarget,
+                                           mRenderPassDesc.depthAttachment.texture))
+    {
+        return false;
+    }
+    if (stencil && !isWholeImageInRenderPass(mState.getStencilAttachment(), mStencilRenderTarget,
+                                             mRenderPassDesc.stencilAttachment.texture))
+    {
+        return false;
+    }
+    return true;
+}
+
+angle::Result FramebufferMtl::ensureAttachmentsInitialized(
+    const gl::Context *context,
+    const gl::DrawBufferMask &colorAttachmentsToCheck,
+    bool depthToCheck,
+    bool stencilToCheck)
+{
+    // The framebuffer's mask can be stale: an upload that replaced a whole image initializes it.
+    auto mayNeedInit = [](const gl::FramebufferAttachment *attachment) {
+        return attachment && attachment->isAttached() &&
+               attachment->initState() == gl::InitState::MayNeedInit;
+    };
+    gl::DrawBufferMask colorAttachments;
+    for (size_t colorIndexGL : colorAttachmentsToCheck)
+    {
+        if (mayNeedInit(mState.getColorAttachment(colorIndexGL)))
+        {
+            colorAttachments.set(colorIndexGL);
+        }
+    }
+    bool depth   = depthToCheck && mayNeedInit(mState.getDepthAttachment());
+    bool stencil = stencilToCheck && mayNeedInit(mState.getStencilAttachment());
+    if (colorAttachments.none() && !depth && !stencil)
+    {
+        return angle::Result::Continue;
+    }
+
+    // A packed depth stencil image has one initialization state for both of its aspects, so both
+    // of them are initialized, as InitAttachment() does.
+    const bool isPackedDepthStencil =
+        (depth && mState.getDepthAttachment()->getStencilSize() > 0) ||
+        (stencil && mState.getStencilAttachment()->getDepthSize() > 0);
+    if (isPackedDepthStencil)
+    {
+        if (!mState.getDepthStencilAttachment())
+        {
+            return FramebufferImpl::ensureAttachmentsInitialized(context, colorAttachments, depth,
+                                                                 stencil);
+        }
+        depth   = true;
+        stencil = true;
+    }
+
+    // Initialize the attachments with the load actions of this framebuffer's render pass, rather
+    // than with a render pass or CPU writes for each attachment. The command that needs the
+    // attachments continues this render pass, unless its state changes end it.
+    ContextMtl *contextMtl = mtl::GetImpl(context);
+    if (mState.isDefault() ||
+        !canInitializeAttachmentsWithLoadOp(context, colorAttachments, depth, stencil) ||
+        needsRG16UnormMSAAClearWorkaround(contextMtl, colorAttachments))
+    {
+        return FramebufferImpl::ensureAttachmentsInitialized(context, colorAttachments, depth,
+                                                             stencil);
+    }
+    mtl::RenderCommandEncoder *encoder = nullptr;
+    if (contextMtl->hasStartedRenderPass(mRenderPassDesc))
+    {
+        ANGLE_TRY(ensureRenderPassStarted(context, &encoder));
+        // Load actions do not clear what the render pass has already drawn.
+        if (encoder->hasDrawCalls())
+        {
+            return FramebufferImpl::ensureAttachmentsInitialized(context, colorAttachments, depth,
+                                                                 stencil);
+        }
+    }
+
+    mtl::ClearRectParams clearOpts;
+    if (colorAttachments.any())
+    {
+        mtl::ClearColorValue clearColor;
+        clearColor.setAsFloat(0, 0, 0, 0);
+        clearOpts.clearColor = clearColor;
+    }
+    if (depth)
+    {
+        clearOpts.clearDepth = 1.0f;
+    }
+    if (stencil)
+    {
+        clearOpts.clearStencil = 0u;
+    }
+    if (encoder)
+    {
+        return clearWithLoadOpRenderPassStarted(context, colorAttachments, clearOpts, encoder);
+    }
+    return clearWithLoadOpRenderPassNotStarted(context, colorAttachments, clearOpts);
+}
+
 angle::Result FramebufferMtl::clearImpl(const gl::Context *context,
                                         gl::DrawBufferMask clearColorBuffers,
                                         mtl::ClearRectParams *pClearOpts)
@@ -1629,6 +1732,20 @@ angle::Result FramebufferMtl::invalidateImpl(const gl::Context *context,
                 const angle::Format &actualFormat   = mtlFormat.actualAngleFormat();
                 if (intendedFormat.alphaBits == 0 && actualFormat.alphaBits)
                 {
+                    // The other channels are no longer to be kept by an initialization of the
+                    // emulated alpha of a pbuffer bound to a texture, or of an EGLImage of a Metal
+                    // texture.
+                    const gl::FramebufferAttachment *attachment = mState.getColorAttachment(i);
+                    if (attachment && attachment->type() == GL_TEXTURE)
+                    {
+                        mtl::GetImpl(attachment->getTexture())
+                            ->onColorAttachmentInvalidated(attachment->getTextureImageIndex());
+                    }
+                    else if (attachment && attachment->type() == GL_RENDERBUFFER)
+                    {
+                        GetImplAs<RenderbufferMtl>(attachment->getRenderbuffer())
+                            ->onColorAttachmentInvalidated();
+                    }
                     continue;
                 }
             }
@@ -1819,6 +1936,9 @@ angle::Result FramebufferMtl::readPixelsImpl(const gl::Context *context,
 
         buffer->syncContent(contextMtl, contextMtl->getBlitCommandEncoder());
         const uint8_t *bufferData = buffer->mapReadOnly(contextMtl).data();
+        // Verify that the command buffer (including any pending clears/draws and the readback
+        // blit) executed without GPU faults before reading back the buffer contents.
+        ANGLE_TRY(contextMtl->checkCommandBufferError());
 
         angle::Result result = readPixelsCopyImpl(
             context, area, packPixelsParams, renderTarget,
@@ -1838,6 +1958,8 @@ angle::Result FramebufferMtl::readPixelsImpl(const gl::Context *context,
     {
         contextMtl->flushCommandBuffer(mtl::WaitUntilFinished);
     }
+    // Verify that prior command buffers affecting this texture completed without GPU faults.
+    ANGLE_TRY(contextMtl->checkCommandBufferError());
 
     angle::MemoryBuffer readPixelRowBuffer;
     auto checkedRowPitch = angle::CheckedNumeric<size_t>(area.width) * readAngleFormat.pixelBytes;
@@ -2076,6 +2198,72 @@ angle::Result FramebufferMtl::unresolveIfNeeded(const gl::Context *context,
                                                                                 dsBlitParams));
     }
 
+    return angle::Result::Continue;
+}
+
+SurfaceMtl *FramebufferMtl::getSurfaceWithEmulatedAlphaToInitialize() const
+{
+    if (!mState.isDefault())
+    {
+        return nullptr;
+    }
+    const gl::FramebufferAttachment *attachment = mState.getColorAttachment(0);
+    if (attachment == nullptr || attachment->type() != GL_FRAMEBUFFER_DEFAULT)
+    {
+        return nullptr;
+    }
+    SurfaceMtl *surface = GetImplAs<SurfaceMtl>(attachment->getSurface());
+    return surface->emulatedAlphaNeedsInit() ? surface : nullptr;
+}
+
+angle::Result FramebufferMtl::initializeEmulatedAlphaInRenderPass(
+    const gl::Context *context,
+    mtl::RenderCommandEncoder *encoder)
+{
+    SurfaceMtl *surface = getSurfaceWithEmulatedAlphaToInitialize();
+    if (surface == nullptr)
+    {
+        return angle::Result::Continue;
+    }
+
+    // The color buffer of a default framebuffer is its only color attachment. It is not in the
+    // render pass if the draw buffer is GL_NONE.
+    const mtl::RenderPassDesc &renderPassDesc = encoder->renderPassDesc();
+    if (renderPassDesc.numColorAttachments == 0 || !renderPassDesc.colorAttachments[0].texture)
+    {
+        return angle::Result::Continue;
+    }
+    const mtl::RenderPassColorAttachmentDesc &colorAttachment = renderPassDesc.colorAttachments[0];
+
+    // A clear with the load action writes the alpha as 1, as rendering doesn't write it
+    // (EmulatedAlphaClearColor()).
+    if (colorAttachment.loadAction != MTLLoadActionClear)
+    {
+        // Draw only the alpha of all of the color buffer, to 1, before the draws of the pass. The
+        // texture is the multisample texture of a multisampled surface, whose resolve writes the
+        // alpha of the surface.
+        const mtl::TextureRef &texture = colorAttachment.texture;
+        const gl::Rectangle renderArea = getCompleteRenderArea();
+
+        mtl::ClearRectParams clearParams;
+        mtl::ClearColorValue clearColor;
+        clearColor.setAsFloat(0.0f, 0.0f, 0.0f, static_cast<float>(mtl::kEmulatedAlphaValue));
+        clearParams.clearColor             = clearColor;
+        clearParams.clearWriteMaskArray[0] = MTLColorWriteMaskAlpha;
+        clearParams.dstTextureSize         = gl::Extents(renderArea.width, renderArea.height, 1);
+        clearParams.clearArea              = renderArea;
+        clearParams.enabledBuffers.set(0);
+
+        // The color write mask of the texture excludes the alpha, and is combined with the mask
+        // of the draw.
+        const MTLColorWriteMask textureMask = texture->getColorWritableMask();
+        texture->setColorWritableMask(MTLColorWriteMaskAlpha);
+        const angle::Result result = mtl::GetImpl(context)->getDisplay()->getUtils().clearWithDraw(
+            context, encoder, clearParams);
+        texture->setColorWritableMask(textureMask);
+        ANGLE_TRY(result);
+    }
+    surface->onEmulatedAlphaInitialized();
     return angle::Result::Continue;
 }
 

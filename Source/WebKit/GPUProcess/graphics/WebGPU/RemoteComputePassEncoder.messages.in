@@ -21,7 +21,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 [
     DispatchedFrom=WebContent,
@@ -30,11 +30,12 @@
 ]
 messages -> RemoteComputePassEncoder Stream {
     void Destruct()
-    void SetPipeline(WebKit::WebGPUIdentifier identifier)
+    void SetPipeline(WebKit::WebGPUComputePipelineIdentifier identifier)
     void Dispatch(uint32_t workgroupCountX, uint32_t workgroupCountY, uint32_t workgroupCountZ)
-    void DispatchIndirect(WebKit::WebGPUIdentifier indirectBuffer, uint64_t indirectOffset)
+    void DispatchIndirect(WebKit::WebGPUBufferIdentifier indirectBuffer, uint64_t indirectOffset)
     void End()
-    void SetBindGroup(uint32_t index, std::optional<WebKit::WebGPUIdentifier> identifier, std::optional<Vector<uint32_t>> dynamicOffsets)
+    void SetBindGroup(uint32_t index, std::optional<WebKit::WebGPUBindGroupIdentifier> identifier, std::optional<Vector<uint32_t>> dynamicOffsets)
+    void SetImmediates(uint32_t rangeOffset, Vector<uint32_t> data)
     void PushDebugGroup(String groupLabel)
     void PopDebugGroup()
     void InsertDebugMarker(String markerLabel)

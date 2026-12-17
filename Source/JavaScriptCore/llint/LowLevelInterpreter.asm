@@ -188,6 +188,7 @@ const ValueUndefined  = constexpr JSValue::ValueUndefined
 const ValueNull       = constexpr JSValue::ValueNull
 const TagNumber       = constexpr JSValue::NumberTag
 const NotCellMask     = constexpr JSValue::NotCellMask
+const NotCellMaskLowBits = constexpr (JSValue::NotCellMask - JSValue::NumberTag)
 const LowestOfHighBits = constexpr JSValue::LowestOfHighBits
 
 if LARGE_TYPED_ARRAYS
@@ -346,19 +347,28 @@ end
 # - C calls are still given the Instruction* rather than the PC index.
 #   This requires an add before the call, and a sub after.
 const PC = t4 # When changing this, make sure LLIntPC is up to date in LLIntPCRanges.h
-if ARM64 or ARM64E or RISCV64
+if ARM64 or ARM64E
     const metadataTable = csr6
     const PB = csr7
     const numberTag = csr8
+    const numberTagMask = TagNumber
+    const notCellMask = NotCellMask
+elsif RISCV64
+    const metadataTable = csr6
+    const PB = csr7
+    const numberTag = csr8
+    const numberTagMask = numberTag
     const notCellMask = csr9
 elsif X86_64
     const metadataTable = csr1
     const PB = csr2
     const numberTag = csr3
+    const numberTagMask = numberTag
     const notCellMask = csr4
 elsif C_LOOP
     const PB = csr0
     const numberTag = csr1
+    const numberTagMask = numberTag
     const notCellMask = csr2
     const metadataTable = csr3
 end
@@ -668,6 +678,8 @@ const CallSiteIndex = ArgumentCountIncludingThis + HighWordOffset
 # String flags.
 const isRopeInPointer = constexpr JSString::isRopeInPointer
 const HashFlags8BitBuffer = constexpr StringImpl::s_hashFlag8BitBuffer
+
+const RopeLengthOffset = JSRopeString::m_compactFibers + JSRopeString::CompactFibers::m_length
 
 # Copied from PropertyOffset.h
 const firstOutOfLineOffset = constexpr firstOutOfLineOffset
@@ -1337,7 +1349,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     #    Float32ArrayType,
     #    Float64ArrayType,
     #
-    # Yet, we are not supporting BitInt64Array and BigUint64Array.
+    # BigInt64Array and BigUint64Array are excluded by loadTypedArrayVector above.
 
     bia t2, Uint16ArrayType - FirstTypedArrayType, .opGetByValAboveUint16Array
 
@@ -1364,7 +1376,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValInt16ArrayOrUint16Array:
-    # We have either Int16ArrayType or Uint16ClampedArrayType.
+    # We have either Int16ArrayType or Uint16ArrayType.
     bia t2, Int16ArrayType - FirstTypedArrayType, .opGetByValUint16Array
 
     # We have Int16ArrayType.
@@ -1388,21 +1400,27 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValUint32Array:
-    # We have Uint32ArrayType.
-    # This is the hardest part because of large unsigned values.
+    # We have Uint32ArrayType. A value above INT32_MAX does not fit in an int32 JSValue.
     loadi [t3, index, 4], t0
-    bilt t0, 0, slowPath # This case is still awkward to implement in LLInt.
+    bilt t0, 0, slowPath
     finishIntGetByVal(t0, t1)
 
 .opGetByValFloat16OrFloat32ArrayOrFloat64Array:
-    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Sadly, we cannot handle Float16Array and Float32Array
-    # inline yet. That would require some offlineasm changes.
-    bineq t2, Float64ArrayType - FirstTypedArrayType, slowPath
+    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Float16Array takes the slow path
+    # because offlineasm has no half-precision conversion.
+    bineq t2, Float64ArrayType - FirstTypedArrayType, .opGetByValNotFloat64Array
 
     # We have Float64ArrayType.
     loadd [t3, index, 8], ft0
+.opGetByValFinishDouble:
     bdnequn ft0, ft0, slowPath
     finishDoubleGetByVal(ft0, t0, t1, t2)
+
+.opGetByValNotFloat64Array:
+    bineq t2, Float32ArrayType - FirstTypedArrayType, slowPath
+    loadf [t3, index, 4], ft0
+    cf2d ft0, ft0
+    jmp .opGetByValFinishDouble
 end
 
 macro skipIfIsRememberedOrInEden(cell, slowPath)
@@ -1602,7 +1620,9 @@ end
     loadp CodeBlock::m_metadata[t1], metadataTable
 
     move TagNumber, numberTag
-    addq TagOther, numberTag, notCellMask
+    if not (ARM64 or ARM64E)
+        addq NotCellMaskLowBits, numberTag, notCellMask
+    end
 end
 
 # Expects that CodeBlock is in t1, which is what prologue() leaves behind.
@@ -1636,7 +1656,7 @@ end
 macro doReturn()
     restoreCalleeSavesUsedByLLInt()
     restoreCallerPCAndCFR()
-    if ARM64E
+    if ARM64E and JIT_CAGE and not JIT_CAGE_RELAXATION
         leap _g_config, a2
         jmp JSCConfigGateMapOffset + (constexpr Gate::returnFromLLInt) * PtrSize[a2], NativeToJITGatePtrTag
     else
@@ -1916,18 +1936,16 @@ else
 end
     doVMEntry(makeHostFunctionCall)
 if ARM64E
+    global _vmEntryToYarrJIT
+    _vmEntryToYarrJIT:
+        functionPrologue()
+        jmp t5, YarrEntryPtrTag
+
     global _vmEntryToYarrJITAfter
-end
-global _vmEntryToYarrJIT
-_vmEntryToYarrJIT:
-    functionPrologue()
-if ARM64E
-    jmp t5, YarrEntryPtrTag
     _vmEntryToYarrJITAfter:
+        functionEpilogue()
+        ret
 end
-    move cfr, sp
-    functionEpilogue()
-    ret
 
 # a0, a1, a2 are used. a3 contains function address.
 # EncodedJSValue(JIT_OPERATION_ATTRIBUTES*)(JSGlobalObject*, EncodedJSValue, PropertyName, void*);
@@ -2070,9 +2088,11 @@ if ARM64E
     _exceptionHandlerTrampoline:
         jmp a0, ExceptionHandlerPtrTag
 
-    global _returnFromLLIntTrampoline
-    _returnFromLLIntTrampoline:
-        ret
+    if JIT_CAGE and not JIT_CAGE_RELAXATION
+        global _returnFromLLIntTrampoline
+        _returnFromLLIntTrampoline:
+            ret
+    end
 
     global _jsTrampolineProgramPrologue
     _jsTrampolineProgramPrologue:
@@ -2301,10 +2321,8 @@ slowPathOp(spread)
 slowPathOp(strcat)
 slowPathOp(throw_static_error)
 slowPathOp(typeof)
-slowPathOp(typeof_is_object)
 slowPathOp(unreachable)
 slowPathOp(new_promise)
-slowPathOp(new_generator)
 slowPathOp(new_async_function_generator)
 
 macro llintSlowPathOp(opcodeName)
@@ -2373,15 +2391,15 @@ end)
 llintJumpTrueOrFalseOp(jtrue, OpJtrue, 
     # Misc primitive
     macro (value, target) btinz value, 1, target end,
-    # Truthy Cell
-    macro (dispatch) end)
+    # Everything else
+    macro (value, scratch, target, fallThrough, slow) branchOnToBoolean(value, scratch, target, fallThrough, slow) end)
 
 
 llintJumpTrueOrFalseOp(jfalse, OpJfalse,
     # Misc primitive
     macro (value, target) btiz value, 1, target end,
-    # Truthy Cell
-    macro (dispatch) dispatch() end)
+    # Everything else
+    macro (value, scratch, target, fallThrough, slow) branchOnToBoolean(value, scratch, fallThrough, target, slow) end)
 
 compareOp(greater, OpGreater,
     macro (left, right, result) cigt left, right, result end,
@@ -2565,6 +2583,10 @@ llintOpWithMetadata(op_call_varargs, OpCallVarargs, macro (size, get, dispatch, 
     doCallVarargs(op_call_varargs, size, get, OpCallVarargs, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs, _llint_slow_path_call_varargs, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, dispatchAfterRegularCall)
 end)
 
+llintOpWithMetadata(op_call_varargs_with_spread, OpCallVarargsWithSpread, macro (size, get, dispatch, metadata, return)
+    doCallVarargs(op_call_varargs_with_spread, size, get, OpCallVarargsWithSpread, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs_with_spread, _llint_slow_path_call_varargs_with_spread, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, dispatchAfterRegularCall)
+end)
+
 llintOpWithMetadata(op_tail_call_varargs, OpTailCallVarargs, macro (size, get, dispatch, metadata, return)
     checkSwitchToJITForEpilogue()
     # We lie and perform the tail call instead of preparing it since we can't
@@ -2651,11 +2673,6 @@ end)
 
 
 llintOp(op_yield, OpYield, macro (unused, unused, unused)
-    notSupported()
-end)
-
-
-llintOp(op_create_generator_frame_environment, OpYield, macro (unused, unused, unused)
     notSupported()
 end)
 

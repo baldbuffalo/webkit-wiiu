@@ -147,7 +147,7 @@ void ApplicationManifestParser::logManifestPropertyInvalidURL(const String& prop
 void ApplicationManifestParser::logDeveloperWarning(const String& message)
 {
     if (m_document)
-        m_document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(JSC::MessageSource::Other, JSC::MessageType::Log, JSC::MessageLevel::Warning, makeString("Parsing application manifest "_s, m_manifestURL.string(), ": "_s, message)));
+        m_document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(JSC::MessageSource::Other, JSC::MessageType::Log, JSC::MessageLevel::Warning, makeString("Parsing application manifest "_s, protect(m_manifestURL.string()), ": "_s, message)));
 }
 
 URL ApplicationManifestParser::parseStartURL(const JSON::Object& manifest, const URL& documentURL)
@@ -165,7 +165,7 @@ URL ApplicationManifestParser::parseStartURL(const JSON::Object& manifest, const
     if (stringValue.isEmpty())
         return documentURL;
 
-    URL startURL(m_manifestURL, stringValue);
+    URL startURL(m_manifestURL, stringValue.impl());
     if (!startURL.isValid()) {
         logManifestPropertyInvalidURL("start_url"_s);
         return documentURL;
@@ -346,7 +346,7 @@ Vector<ApplicationManifest::Icon> ApplicationManifestParser::parseIcons(const JS
             logManifestPropertyNotAString("src"_s);
             continue;
         }
-        URL srcURL(m_manifestURL, srcStringValue);
+        URL srcURL(m_manifestURL, srcStringValue.impl());
         if (srcURL.isEmpty())
             continue;
         if (!srcURL.isValid()) {
@@ -420,7 +420,7 @@ Vector<ApplicationManifest::Shortcut> ApplicationManifestParser::parseShortcuts(
             continue;
         }
 
-        URL shortcutURL(m_manifestURL, urlStringValue);
+        URL shortcutURL(m_manifestURL, urlStringValue.impl());
         if (shortcutURL.isEmpty())
             continue;
         if (!shortcutURL.isValid()) {
@@ -478,7 +478,7 @@ URL ApplicationManifestParser::parseId(const JSON::Object& manifest, const URL& 
 
     auto baseOrigin = SecurityOrigin::create(startURL);
 
-    URL idURL(baseOrigin->toURL(), idStringValue);
+    URL idURL(baseOrigin->toURL(), idStringValue.impl());
 
     if (!idURL.isValid()) {
         logManifestPropertyInvalidURL("id"_s);
@@ -508,7 +508,7 @@ std::optional<URL> ApplicationManifestParser::parseScope(const JSON::Object& man
     if (stringValue.isEmpty())
         return std::nullopt;
 
-    URL scopeURL(m_manifestURL, stringValue);
+    URL scopeURL(m_manifestURL, stringValue.impl());
     if (!scopeURL.isValid()) {
         logManifestPropertyInvalidURL("scope"_s);
         return std::nullopt;

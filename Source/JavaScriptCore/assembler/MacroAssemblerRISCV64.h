@@ -2177,6 +2177,22 @@ public:
         Assembler::replaceWithJump(instructionStart.dataLocation(), destination.dataLocation());
     }
 
+    template<PtrTag startTag, PtrTag destTag>
+    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
+    {
+        Assembler::replaceWithCall(instructionStart.dataLocation(), destination.dataLocation());
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return Assembler::callReplacementSize();
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return Assembler::jumpReplacementSize();
+    }
+
     template<PtrTag startTag>
     static void replaceWithNops(CodeLocationLabel<startTag> instructionStart, size_t memoryToFillWithNopsInBytes)
     {
@@ -3117,6 +3133,20 @@ public:
     }
 
     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 imm = TrustedImm32(-1))
+    {
+        auto temp = temps<Data, Memory>();
+        auto resolution = resolveAddress(address, temp.memory());
+        m_assembler.ldInsn(temp.memory(), resolution.base, Imm::I(resolution.offset));
+
+        if (!Imm::isValid<Imm::IType>(imm.m_value)) {
+            loadImmediate(imm, temp.data());
+            m_assembler.andInsn(temp.data(), temp.memory(), temp.data());
+        } else
+            m_assembler.andiInsn(temp.data(), temp.memory(), Imm::I(imm.m_value));
+        return branchTestFinalize(cond, temp.data());
+    }
+
+    Jump branchTest64(ResultCondition cond, Address address, TrustedImm64 imm)
     {
         auto temp = temps<Data, Memory>();
         auto resolution = resolveAddress(address, temp.memory());

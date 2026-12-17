@@ -63,14 +63,17 @@
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "TextChecker.h"
 #import "TextCheckerState.h"
-#import "TiledCoreAnimationDrawingAreaProxy.h"
 #import "TransientZoomState.h"
 #import "UIGamepadProvider.h"
 #import "UndoOrRedo.h"
 #import "ViewGestureController.h"
 #import "WKAlternatePDFHUDView.h"
 #import "WKAppKitGestureController.h"
+#import "WKAppKitGestureControllerCxxSupport.h"
 #import "WKDefaultPDFHUDView.h"
+#if ENABLE(DOCUMENT_PIP)
+#import "WKDocumentPictureInPictureWindowController.h"
+#endif
 #import "WKEditCommand.h"
 #import "WKErrorInternal.h"
 #import "WKFullScreenWindowController.h"
@@ -85,12 +88,14 @@
 #import "WKTextSelectionController.h"
 #import "WKViewLayoutStrategy.h"
 #import "WKWebViewMac.h"
+#import "WKWebViewPrivateForTestingMac.h"
 #import "WebBackForwardList.h"
 #import <WebCore/ColorSpace.h>
 #import "WebEditCommandProxy.h"
 #import "WebEventFactory.h"
 #import "WebFrameProxy.h"
 #import "WebInspectorUIProxy.h"
+#import "WebPageInspectorController.h"
 #import "WebPageMessages.h"
 #import "WebPageProxy.h"
 #import "WebProcessPool.h"
@@ -124,10 +129,14 @@
 #import <WebCore/FontAttributeChanges.h>
 #import <WebCore/FontAttributes.h>
 #import <WebCore/FrameIdentifier.h>
+#import <WebCore/GraphicsContextCG.h>
+#import <WebCore/IOSurface.h>
 #import <WebCore/ImageAdapter.h>
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/LoaderNSURLExtras.h>
 #import <WebCore/LocalizedStrings.h>
+#import <WebCore/NativeImage.h>
+#import <WebCore/NodeHTMLConverter.h>
 #import <WebCore/NowPlayingInfo.h>
 #import <WebCore/Pasteboard.h>
 #import <WebCore/PlatformDynamicRangeLimitCocoa.h>
@@ -156,6 +165,7 @@
 #import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WebBackForwardList.h>
 #import <pal/HysteresisActivity.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/AVKitSPI.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
@@ -201,7 +211,7 @@
 #include "MediaSessionCoordinatorProxyPrivate.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #import <WebKitAdditions/AXCustomColorModePreferencesController.h>
 #endif
 
@@ -685,6 +695,105 @@ static void* keyValueObservingContext = &keyValueObservingContext;
 
 @end
 
+@interface WKInspectorFrameHighlightView : NSView
+- (instancetype)initWithFrame:(NSRect)frame page:(WebKit::WebPageProxy&)page;
+- (void)pageGeometryMayHaveChanged;
+@end
+
+@implementation WKInspectorFrameHighlightView {
+    WeakPtr<WebKit::WebPageProxy> _page;
+    std::unique_ptr<WebCore::IOSurface> _surface;
+    std::unique_ptr<WebCore::IOSurface> _spareSurface;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame page:(WebKit::WebPageProxy&)page
+{
+    if (!(self = [super initWithFrame:frame]))
+        return nil;
+
+    _page = page;
+    [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [self setLayerContentsRedrawPolicy:NSViewLayerContentsRedrawDuringViewResize];
+    return self;
+}
+
+- (BOOL)isFlipped
+{
+    return YES;
+}
+
+- (NSView *)hitTest:(NSPoint)point
+{
+    return nil;
+}
+
+- (BOOL)isAccessibilityElement
+{
+    return NO;
+}
+
+- (BOOL)wantsUpdateLayer
+{
+    return YES;
+}
+
+// Drawn into an IOSurface through its CG context, as web content draws its layers, because the context of
+// drawRect: antialiases the thin dashed lines of grid and flex gaps differently from the page highlight.
+// The surface shown last is kept as a spare and reused once the layer no longer uses it, so a redraw does
+// not allocate a view-sized surface.
+- (void)updateLayer
+{
+    RefPtr page { _page };
+    RetainPtr window { [self window] };
+    if (!page || !window)
+        return;
+
+    auto scale { [window backingScaleFactor] };
+    RetainPtr colorSpace { [window colorSpace] ?: [NSColorSpace sRGBColorSpace] };
+    auto size { WebCore::expandedIntSize(WebCore::FloatSize { [self bounds].size }.scaled(scale)) };
+    auto surface { std::exchange(_spareSurface, nullptr) };
+    if (!surface || surface->size() != size || surface->isInUse())
+        surface = WebCore::IOSurface::create(nullptr, size, WebCore::ColorSpace { [colorSpace CGColorSpace] }, WebCore::IOSurface::Name::LayerBacking);
+    if (!surface)
+        return;
+
+    auto& inspectorController { page->inspectorController() };
+    auto pageGeometry { inspectorController.frameHighlightPageGeometry() };
+    inspectorController.setDrawnFrameHighlightPageGeometry(pageGeometry);
+
+    RetainPtr cgContext { surface->createPlatformContext() };
+    {
+        WebCore::GraphicsContextCG context { cgContext.get() };
+        context.clearRect({ { }, surface->size() });
+        context.translate(0, surface->size().height());
+        context.scale({ static_cast<float>(scale), static_cast<float>(-scale) });
+        context.clip({ { }, pageGeometry.viewportSize });
+
+        WebCore::InspectorOverlay::drawFrameHighlights(context, inspectorController.frameHighlightsForDrawing(), pageGeometry, inspectorController.showRulers());
+    }
+    CGContextFlush(cgContext.get());
+
+    [[self layer] setContentsScale:scale];
+    [[self layer] setContents:protect(surface->asLayerContents()).get()];
+    _spareSurface = std::exchange(_surface, WTF::move(surface));
+}
+
+- (void)viewDidChangeBackingProperties
+{
+    [super viewDidChangeBackingProperties];
+    _spareSurface = nullptr;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)pageGeometryMayHaveChanged
+{
+    RefPtr page { _page };
+    if (page && page->inspectorController().frameHighlightPageGeometry() != page->inspectorController().drawnFrameHighlightPageGeometry())
+        [self setNeedsDisplay:YES];
+}
+
+@end
+
 @interface WKResponderChainSink : NSResponder {
     WeakObjCPtr<NSResponder> _lastResponderInChain;
     bool _didReceiveUnhandledCommand;
@@ -825,6 +934,48 @@ static void* keyValueObservingContext = &keyValueObservingContext;
 - (NSString *)attachmentIdentifier
 {
     return _attachmentIdentifier.get();
+}
+
+@end
+
+@interface WKPromisedImageContext : NSObject
+- (instancetype)initWithFileName:(NSString *)fileName data:(NSData *)data url:(NSString *)url;
+
+@property (nonatomic, readonly) NSString *fileName;
+@property (nonatomic, readonly) NSData *data;
+@property (nonatomic, readonly) NSString *url;
+@end
+
+@implementation WKPromisedImageContext {
+    RetainPtr<NSString> _fileName;
+    RetainPtr<NSData> _data;
+    RetainPtr<NSString> _url;
+}
+
+- (instancetype)initWithFileName:(NSString *)fileName data:(NSData *)data url:(NSString *)url
+{
+    if (!(self = [super init]))
+        return nil;
+
+    _fileName = fileName;
+    _data = data;
+    _url = url;
+    return self;
+}
+
+- (NSString *)fileName
+{
+    return _fileName;
+}
+
+- (NSData *)data
+{
+    return _data;
+}
+
+- (NSString *)url
+{
+    return _url;
 }
 
 @end
@@ -1319,7 +1470,7 @@ static NSTrackingAreaOptions trackingAreaOptions()
     return options;
 }
 
-static NSTrackingAreaOptions LEGACY_NODELETE flagsChangedEventMonitorTrackingAreaOptions()
+NODELETE static NSTrackingAreaOptions flagsChangedEventMonitorTrackingAreaOptions()
 {
     return NSTrackingInVisibleRect | NSTrackingActiveInActiveApp | NSTrackingMouseEnteredAndExited;
 }
@@ -1331,6 +1482,9 @@ static RetainPtr<_WKWebViewTextInputNotifications> subscribeToTextInputNotificat
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebViewImpl);
 
 static constexpr auto viewStateHysteresis = 500_ms;
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+static constexpr auto selectionHandlesViewportChangeHysteresis = 200_ms;
+#endif
 
 WebViewImpl::WebViewImpl(WKWebView *view, WebProcessPool& processPool, Ref<API::PageConfiguration>&& configuration)
     : m_view(view)
@@ -1338,7 +1492,7 @@ WebViewImpl::WebViewImpl(WKWebView *view, WebProcessPool& processPool, Ref<API::
     , m_page(processPool.createWebPage(m_pageClient, WTF::move(configuration)))
     , m_needsViewFrameInWindowCoordinates(false)
     , m_intrinsicContentSize(CGSizeMake(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric))
-    , m_layoutStrategy([WKViewLayoutStrategy layoutStrategyWithPage:m_page.get() view:view viewImpl:*this mode:kWKLayoutModeViewSize])
+    , m_layoutStrategy(adoptNS([[WKViewLayoutStrategy alloc] initWithWebView:view mode:kWKLayoutModeViewSize]))
     , m_undoTarget(adoptNS([[WKEditorUndoTarget alloc] init]))
     , m_windowVisibilityObserver(adoptNS([[WKWindowVisibilityObserver alloc] initWithView:view impl:*this]))
     , m_accessibilitySettingsObserver(adoptNS([[WKAccessibilitySettingsObserver alloc] initWithImpl:*this]))
@@ -1359,30 +1513,10 @@ WebViewImpl::WebViewImpl(WKWebView *view, WebProcessPool& processPool, Ref<API::
     if (isInBaseSystem())
         setWindowOcclusionDetectionEnabled(false);
 
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    auto useRemoteLayerTree = [&]() {
-        bool result = false;
-#if ENABLE(REMOTE_LAYER_TREE_ON_MAC_BY_DEFAULT)
-        result = true;
-#endif
-        if (RetainPtr<id> useRemoteLayerTreeBoolean = [[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2UseRemoteLayerTreeDrawingArea"])
-            result = [useRemoteLayerTreeBoolean boolValue];
-
-        if (protect(m_page->preferences())->siteIsolationEnabled())
-            result = true;
-
-        return result;
-    };
-
-    if (useRemoteLayerTree())
-        m_drawingAreaType = DrawingAreaType::RemoteLayerTree;
-#endif
-
     [view addTrackingArea:m_primaryTrackingArea.get()];
     [view addTrackingArea:m_flagsChangedEventMonitorTrackingArea.get()];
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSView *subview in view.subviews) {
+    for (NSView *subview in view.subviews) {
         if (RetainPtr layerHostingView = dynamic_objc_cast<WKFlippedView>(subview)) {
             // A layer hosting view may have already been created and added to the view hierarchy
             // in the process of initializing the WKWebView from an NSCoder.
@@ -1453,6 +1587,12 @@ WebViewImpl::WebViewImpl(WKWebView *view, WebProcessPool& processPool, Ref<API::
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     lazyInitialize(m_appKitGestureController, adoptNS([[WKAppKitGestureController alloc] initWithView:view]));
     lazyInitialize(m_textSelectionController, adoptNS([[WKTextSelectionController alloc] initWithView:view]));
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    lazyInitialize(m_selectionHandlesViewportChangeHysteresis, makeUnique<PAL::HysteresisActivity>([weakThis = WeakPtr { *this }](auto state) {
+        if (CheckedPtr checkedImpl = weakThis)
+            checkedImpl->selectionHandlesViewportChangeHysteresisFired(state);
+    }, selectionHandlesViewportChangeHysteresis));
+#endif
 #endif
 
     WebProcessPool::statistics().wkViewCount++;
@@ -1482,6 +1622,14 @@ WebViewImpl::~WebViewImpl()
 
     [m_windowVisibilityObserver stopObserving];
     m_targetWindowForMovePreparation = nil;
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    [m_textSelectionController invalidate];
+#endif
+
+#if ENABLE(DOCUMENT_PIP)
+    closeDocumentPictureInPictureWindowController();
+#endif
 
     m_page->close();
 
@@ -1536,6 +1684,7 @@ void WebViewImpl::processWillSwap()
 
 void WebViewImpl::processDidExit()
 {
+    clearPendingMouseEvents();
     handleProcessSwapOrExit();
     m_gestureController = nullptr;
 }
@@ -1543,6 +1692,15 @@ void WebViewImpl::processDidExit()
 void WebViewImpl::pageClosed()
 {
     updateRemoteAccessibilityRegistration(false);
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    [m_appKitGestureController clearGestureDragState];
+#endif
+
+#if ENABLE(DOCUMENT_PIP)
+    // https://wicg.github.io/document-picture-in-picture/#close-on-destroy
+    closeDocumentPictureInPictureWindowController();
+#endif
 }
 
 void WebViewImpl::didRelaunchProcess()
@@ -1565,7 +1723,7 @@ void WebViewImpl::didRelaunchProcess()
 void WebViewImpl::scrollingCoordinatorWasCreated()
 {
 #if HAVE(NSREFRESHCONTROLLER)
-    if (CheckedPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy()) {
+    if (RefPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy()) {
         scrollingCoordinator->setHasRefreshController(!!m_refreshController);
         scrollingCoordinator->setRefreshControllerSnappingThreshold(refreshControllerSnappingThreshold());
     }
@@ -1793,15 +1951,11 @@ bool WebViewImpl::isFocused() const
 void WebViewImpl::viewWillStartLiveResize()
 {
     m_page->viewWillStartLiveResize();
-
-    [m_layoutStrategy willStartLiveResize];
 }
 
 void WebViewImpl::viewDidEndLiveResize()
 {
     m_page->viewWillEndLiveResize();
-
-    [m_layoutStrategy didEndLiveResize];
 }
 
 static WKPDFHUDViewAccessibilityDisplayModeState platformAccessibilityDisplayModeState(PDFAccessibilityDisplayModeState state)
@@ -1881,9 +2035,30 @@ void WebViewImpl::removePDFHUD(PDFPluginIdentifier identifier)
         [hud removeFromSuperview];
 }
 
+void WebViewImpl::frameInspectorHighlightsDidChange()
+{
+    if (m_page->inspectorController().frameHighlights().isEmpty()) {
+        m_page->inspectorController().setDrawnFrameHighlightPageGeometry(std::nullopt);
+        [std::exchange(m_inspectorFrameHighlightView, nil) removeFromSuperview];
+        return;
+    }
+
+    if (!m_inspectorFrameHighlightView) {
+        m_inspectorFrameHighlightView = adoptNS([[WKInspectorFrameHighlightView alloc] initWithFrame:[m_view.get() bounds] page:m_page.get()]);
+        [m_view.get() addSubview:m_inspectorFrameHighlightView.get() positioned:NSWindowAbove relativeTo:m_layerHostingView.get()];
+    }
+
+    [m_inspectorFrameHighlightView setNeedsDisplay:YES];
+}
+
+void WebViewImpl::frameInspectorHighlightPageGeometryMayHaveChanged()
+{
+    [m_inspectorFrameHighlightView pageGeometryMayHaveChanged];
+}
+
 void WebViewImpl::removeAllPDFHUDs()
 {
-    for (auto& hud : _pdfHUDViews.values())
+    for (auto& hud : borrow(_pdfHUDViews).values())
         [hud removeFromSuperview];
     _pdfHUDViews.clear();
 }
@@ -1891,7 +2066,7 @@ void WebViewImpl::removeAllPDFHUDs()
 RetainPtr<NSSet> WebViewImpl::pdfHUDs()
 {
     RetainPtr<NSMutableSet<NSView *>> set = adoptNS([[NSMutableSet alloc] initWithCapacity:_pdfHUDViews.size()]);
-    for (auto& hud : _pdfHUDViews.values())
+    for (auto& hud : borrow(_pdfHUDViews).values())
         [set addObject:hud.get()];
     return set;
 }
@@ -1923,7 +2098,7 @@ bool WebViewImpl::isPointOnPDFHUD(WebCore::FloatPoint locationInView)
 
 bool WebViewImpl::isPointInScrollbar(CGPoint locationInView)
 {
-    CheckedPtr scrollingCoordinatorProxy = m_page->scrollingCoordinatorProxy();
+    RefPtr scrollingCoordinatorProxy = m_page->scrollingCoordinatorProxy();
     if (!scrollingCoordinatorProxy)
         return false;
 
@@ -1957,21 +2132,10 @@ void WebViewImpl::setFrameSize(CGSize)
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
     updateWebContentDistancesFromEdges();
 #endif
-}
 
-void WebViewImpl::disableFrameSizeUpdates()
-{
-    [m_layoutStrategy disableFrameSizeUpdates];
-}
-
-void WebViewImpl::enableFrameSizeUpdates()
-{
-    [m_layoutStrategy enableFrameSizeUpdates];
-}
-
-bool WebViewImpl::frameSizeUpdatesDisabled() const
-{
-    return [m_layoutStrategy frameSizeUpdatesDisabled];
+#if HAVE(WINDOW_CAPTURE)
+    m_page->updateTabCaptureWindowSize();
+#endif
 }
 
 void WebViewImpl::setFrameAndScrollBy(CGRect frame, CGSize scrollDelta)
@@ -2048,25 +2212,12 @@ CGSize WebViewImpl::fixedLayoutSize() const
 
 Ref<WebKit::DrawingAreaProxy> WebViewImpl::createDrawingAreaProxy(WebProcessProxy& webProcessProxy)
 {
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    switch (m_drawingAreaType) {
-    case DrawingAreaType::TiledCoreAnimation:
-        return TiledCoreAnimationDrawingAreaProxy::create(m_page, webProcessProxy);
-    case DrawingAreaType::RemoteLayerTree:
-        return RemoteLayerTreeDrawingAreaProxyMac::create(m_page, webProcessProxy);
-    }
-    ASSERT_NOT_REACHED();
-#endif
     return RemoteLayerTreeDrawingAreaProxyMac::create(m_page, webProcessProxy);
 }
 
 bool WebViewImpl::isUsingUISideCompositing() const
 {
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    return m_drawingAreaType == DrawingAreaType::RemoteLayerTree;
-#else
     return true;
-#endif
 }
 
 void WebViewImpl::setDrawingAreaSize(CGSize size)
@@ -2193,7 +2344,6 @@ void WebViewImpl::setSizeToContentAutoSizeMaximumSize(CGSize sizeToContentAutoSi
     bool expandsToFit = sizeToContentAutoSizeMaximumSize.width > 0 && sizeToContentAutoSizeMaximumSize.height > 0;
 
     m_page->setSizeToContentAutoSizeMaximumSize(WebCore::IntSize(sizeToContentAutoSizeMaximumSize));
-    m_page->setMainFrameIsScrollable(!expandsToFit);
 
     setClipsToVisibleRect(expandsToFit);
 }
@@ -2275,8 +2425,12 @@ void WebViewImpl::setLayoutMode(WKLayoutMode layoutMode)
     if (layoutMode == [m_layoutStrategy layoutMode])
         return;
 
+    RetainPtr view = m_view.get();
+    if (!view)
+        return;
+
     [m_layoutStrategy willChangeLayoutStrategy];
-    m_layoutStrategy = [WKViewLayoutStrategy layoutStrategyWithPage:m_page.get() view:m_view.get().get() viewImpl:*this mode:layoutMode];
+    m_layoutStrategy = adoptNS([[WKViewLayoutStrategy alloc] initWithWebView:view.get() mode:layoutMode]);
 }
 
 bool WebViewImpl::supportsArbitraryLayoutModes() const
@@ -2479,7 +2633,7 @@ bool WebViewImpl::acceptsFirstMouse(NSEvent *event)
         return false;
 
     auto previousEvent = setLastMouseDownEvent(event);
-    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven));
+    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default));
     bool result = m_page->acceptsFirstMouse(event.eventNumber, WTF::move(mouseEvent));
     setLastMouseDownEvent(previousEvent.get());
     return result;
@@ -2508,7 +2662,7 @@ bool WebViewImpl::shouldDelayWindowOrderingForEvent(NSEvent *event)
     }
 
     auto previousEvent = setLastMouseDownEvent(event);
-    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven));
+    Ref mouseEvent = WebMouseEvent::create(WebEventFactory::createWebMouseEvent(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default));
     bool result = m_page->shouldDelayWindowOrderingForEvent(WTF::move(mouseEvent));
     setLastMouseDownEvent(previousEvent.get());
     return result;
@@ -2527,6 +2681,7 @@ void WebViewImpl::viewWillMoveToWindowImpl(NSWindow *window)
     if (window == currentWindow.get())
         return;
 
+    flushPendingMouseEvents();
     clearAllEditCommands();
 
     if (!m_isPreparingToUnparentView)
@@ -2569,7 +2724,7 @@ void WebViewImpl::viewDidMoveToWindow()
 
         accessibilityRegisterUIProcessTokens();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         // The preference may already be set at launch (before the web process is running, so
         // preferencesDidChange won't have fired), so evaluate visibility now that we're in a window.
         updateAXCustomColorModeControlsVisibility();
@@ -2657,6 +2812,11 @@ void WebViewImpl::pageDidScroll(const IntPoint& scrollOffset)
     // While a selection-drag is autoscrolling, keep extending the selection toward the
     // last drag point as the content scrolls underneath it.
     [m_textSelectionController reextendSelectionForAutoscrollIfNeeded];
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    selectionHandlesViewportWillChange(ContentRelativeChildViewsSuppressionType::TemporarilyRemove);
+#endif
+
+    [m_appKitGestureController cancelClickHighlight];
 #endif
 
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
@@ -2673,13 +2833,6 @@ void WebViewImpl::pageDidScroll(const IntPoint& scrollOffset)
 #endif
         [protect(view()) didChangeValueForKey:@"hasScrolledContentsUnderTitlebar"];
     }
-}
-
-void WebViewImpl::didEndSyntheticMomentumScrolling()
-{
-#if HAVE(APPKIT_GESTURES_SUPPORT)
-    [appKitGestureController() didEndSyntheticMomentumScrolling];
-#endif
 }
 
 #if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
@@ -2750,6 +2903,18 @@ void WebViewImpl::setFullScreenTitlebarOverlayHeight(CGFloat fullScreenTitlebarO
 
     updateScrollPocket();
 }
+
+bool WebViewImpl::isInElementFullScreenWindow() const
+{
+#if ENABLE(FULLSCREEN_API)
+    if (!m_fullScreenWindowController)
+        return false;
+    RetainPtr window = [m_view.get() window];
+    return window && window == [m_fullScreenWindowController window];
+#else
+    return false;
+#endif
+}
 #endif
 
 void WebViewImpl::updateTitlebarAdjacencyState()
@@ -2788,7 +2953,7 @@ void WebViewImpl::scheduleMouseDidMoveOverElementForModifierFlagsChange(NSEvent 
     RetainPtr fakeEvent = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:flagsChangedEvent.window.mouseLocationOutsideOfEventStream
         modifierFlags:flagsChangedEvent.modifierFlags timestamp:flagsChangedEvent.timestamp windowNumber:flagsChangedEvent.windowNumber
         context:nullptr eventNumber:0 clickCount:0 pressure:0];
-    Ref webEvent = NativeWebMouseEvent::create(fakeEvent.get(), m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven);
+    Ref webEvent = NativeWebMouseEvent::create(fakeEvent.get(), m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default);
     m_page->dispatchMouseDidMoveOverElementForModifierFlagsChange(WTF::move(webEvent));
 }
 
@@ -2915,7 +3080,7 @@ void WebViewImpl::setFontForWebView(NSFont *font, id sender)
     changes.setBold(fontTraits & NSBoldFontMask);
     changes.setItalic(fontTraits & NSItalicFontMask);
 
-    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)kCTFontDescriptorTextStyleAttribute]))
+    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)PAL::kCTFontDescriptorTextStyleAttribute]))
         changes.setFontFamily(textStyleAttribute.get());
 
     m_page->changeFont(WTF::move(changes));
@@ -2992,7 +3157,7 @@ void WebViewImpl::pressureChangeWithEvent(NSEvent *event)
     if (event.phase != NSEventPhaseChanged && event.phase != NSEventPhaseBegan && event.phase != NSEventPhaseEnded)
         return;
 
-    Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::UserDriven);
+    Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), WebEventInputSource::Default);
     m_page->handleMouseEvent(WTF::move(webEvent));
 
     m_lastPressureEvent = event;
@@ -3019,6 +3184,38 @@ void WebViewImpl::closeFullScreenWindowController()
 
     [m_fullScreenWindowController close];
     m_fullScreenWindowController = nullptr;
+}
+#endif
+
+#if ENABLE(DOCUMENT_PIP)
+void WebViewImpl::createDocumentPictureInPicturePage(Ref<API::PageConfiguration>&& configuration, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler)
+{
+    // https://wicg.github.io/document-picture-in-picture/#one-pip-window
+    closeDocumentPictureInPictureWindowController();
+
+    RetainPtr view = m_view.get();
+    if (!view)
+        return completionHandler(nullptr);
+
+    RetainPtr controller = adoptNS([[WKDocumentPictureInPictureWindowController alloc] initWithOpenerWebView:view.get() configuration:configuration.get()]);
+    RefPtr page = [controller page];
+    if (!page)
+        return completionHandler(nullptr);
+
+    m_documentPictureInPictureWindowController = WTF::move(controller);
+    completionHandler(WTF::move(page));
+}
+
+void WebViewImpl::closeDocumentPictureInPictureWindowController()
+{
+    if (RetainPtr controller = std::exchange(m_documentPictureInPictureWindowController, nil))
+        [controller close];
+}
+
+void WebViewImpl::documentPictureInPictureWindowControllerDidClose(WKDocumentPictureInPictureWindowController *controller)
+{
+    if (m_documentPictureInPictureWindowController == controller)
+        m_documentPictureInPictureWindowController = nil;
 }
 #endif
 
@@ -3081,9 +3278,8 @@ static String commandNameForSelector(SEL selector)
 {
     // Check the exception map first.
     static const SelectorNameMap& exceptionMap = selectorExceptionMap();
-    SelectorNameMap::const_iterator it = exceptionMap.find(selector);
-    if (it != exceptionMap.end())
-        return it->value;
+    if (auto commandName = exceptionMap.getOptional(selector))
+        return *commandName;
 
     // Remove the trailing colon.
     // No need to capitalize the command name since Editor command names are
@@ -3097,6 +3293,7 @@ static String commandNameForSelector(SEL selector)
 bool WebViewImpl::executeSavedCommandBySelector(SEL selector)
 {
     LOG(TextInput, "Executing previously saved command %s", sel_getName(selector));
+    SetForScope isExecutingSavedCommand { m_isExecutingSavedCommandBySelector, true };
     // The sink does two things: 1) Tells us if the responder went unhandled, and
     // 2) prevents any NSBeep; we don't ever want to beep here.
     RetainPtr<WKResponderChainSink> sink = adoptNS([[WKResponderChainSink alloc] initWithResponderChain:m_view.get().get()]);
@@ -3107,6 +3304,10 @@ bool WebViewImpl::executeSavedCommandBySelector(SEL selector)
 
 void WebViewImpl::executeEditCommandForSelector(SEL selector, const String& argument)
 {
+    if (selector == @selector(copy:) && !m_isExecutingSavedCommandBySelector) {
+        m_page->executeUserInitiatedCopyCommand();
+        return;
+    }
     m_page->executeEditCommand(commandNameForSelector(selector), argument);
 }
 
@@ -3184,6 +3385,13 @@ void WebViewImpl::centerSelectionInVisibleArea()
 void WebViewImpl::selectionDidChange()
 {
     Ref page = m_page.get();
+
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    if (page->editorState().triggeredBySelectionGeometryChange) {
+        [m_textSelectionController selectionDidChange];
+        return;
+    }
+#endif
 
     updateFontManagerIfNeeded();
     if (!m_isHandlingAcceptedCandidate)
@@ -3369,6 +3577,17 @@ void WebViewImpl::changeFontAttributesFromSender(id sender)
     auto& editorState = m_page->editorState();
     if (!editorState.isContentEditable || editorState.selectionType == WebCore::SelectionType::None)
         return;
+
+    // A formatting style can carry a block intent, as in -[NSTextView changeAttributes:]. Its other attributes then
+    // describe how the block looks, which the page's style sheet decides, so they are not applied inline.
+    if (WebCore::presentationIntentHTMLInterchangeEnabled() && [sender respondsToSelector:@selector(convertAttributes:)]) {
+        RetainPtr<NSDictionary> convertedAttributes = [sender convertAttributes:@{ }];
+        RetainPtr intent = dynamic_objc_cast<NSPresentationIntent>([convertedAttributes objectForKey:NSPresentationIntentAttributeName]);
+        if (auto blockIntent = WebCore::BlockPresentationIntent::fromPresentationIntent(intent.get())) {
+            m_page->applyBlockPresentationIntent(*blockIntent);
+            return;
+        }
+    }
 
     m_page->changeFontAttributes(WebCore::computedFontAttributeChanges(NSFontManager.sharedFontManager, sender));
 }
@@ -3856,7 +4075,7 @@ void WebViewImpl::handleRequestedCandidates(NSInteger sequenceNumber, NSArray<NS
 #endif
 }
 
-static constexpr WebCore::TextCheckingType LEGACY_NODELETE coreTextCheckingType(NSTextCheckingType type)
+NODELETE static constexpr WebCore::TextCheckingType coreTextCheckingType(NSTextCheckingType type)
 {
     switch (type) {
     case NSTextCheckingTypeCorrection:
@@ -3928,12 +4147,12 @@ void WebViewImpl::preferencesDidChange()
         [appKitGestureController preferencesDidChange];
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     updateAXCustomColorModeControlsVisibility();
 #endif
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 void WebViewImpl::updateAXCustomColorModeControlsVisibility()
 {
     if (!m_page->preferences().showAXCustomColorModeControls()) {
@@ -3989,6 +4208,10 @@ void WebViewImpl::dismissContentRelativeChildWindowsFromViewOnly()
 #if HAVE(TRANSLATION_UI_SERVICES) && ENABLE(CONTEXT_MENUS)
     [std::exchange(m_lastContextMenuTranslationPopover, nil).get() close];
 #endif
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    [m_appKitGestureController cancelClickHighlight];
+#endif
 }
 
 bool WebViewImpl::hasContentRelativeChildViews() const
@@ -4000,8 +4223,19 @@ bool WebViewImpl::hasContentRelativeChildViews() const
 #endif
 }
 
+void WebViewImpl::mainFrameDidCommitLoad()
+{
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    [m_textSelectionController mainFrameDidCommitLoad];
+#endif
+}
+
 void WebViewImpl::suppressContentRelativeChildViews(ContentRelativeChildViewsSuppressionType type)
 {
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    selectionHandlesViewportWillChange(type);
+#endif
+
     if (!hasContentRelativeChildViews() && !inputContextForSelectionUpdates())
         return;
 
@@ -4421,8 +4655,7 @@ RetainPtr<id> WebViewImpl::toolTipOwnerForSendingMouseEvents() const
     if (RetainPtr<id> owner = m_trackingRectOwner.get())
         return owner;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTrackingArea *trackingArea in protect(view()).get().trackingAreas) {
+    for (NSTrackingArea *trackingArea in protect(view()).get().trackingAreas) {
         static Class managerClass = NSClassFromString(@"NSToolTipManager");
         RetainPtr<id> owner = trackingArea.owner;
         if ([owner class] == managerClass)
@@ -4478,30 +4711,6 @@ void WebViewImpl::toolTipChanged(const String& oldToolTip, const String& newTool
         m_lastToolTipTag = [m_view.get() addToolTipRect:wideOpenRect owner:m_view.get().get() userData:NULL];
         sendToolTipMouseEntered();
     }
-}
-
-void WebViewImpl::enterAcceleratedCompositingWithRootLayer(CALayer *rootLayer)
-{
-    // This is the process-swap case. We add the new layer behind the existing root layer and mark it as hidden.
-    // This way, the new layer gets accelerated compositing but won't be visible until
-    // setAcceleratedCompositingRootLayer() is called by didFirstLayerFlush(), in order to prevent flashing.
-    if (m_rootLayer && rootLayer && m_rootLayer != rootLayer) {
-        if (m_thumbnailView)
-            return;
-
-        [rootLayer web_disableAllActions];
-
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-
-        rootLayer.hidden = YES;
-        [retainPtr([m_layerHostingView layer]) insertSublayer:rootLayer atIndex:0];
-
-        [CATransaction commit];
-        return;
-    }
-
-    setAcceleratedCompositingRootLayer(rootLayer);
 }
 
 void WebViewImpl::setAcceleratedCompositingRootLayer(CALayer *rootLayer)
@@ -4674,7 +4883,7 @@ NSDragOperation WebViewImpl::draggingEntered(id<NSDraggingInfo> draggingInfo)
     return NSDragOperationCopy;
 }
 
-static NSDragOperation LEGACY_NODELETE kit(std::optional<WebCore::DragOperation> dragOperation)
+NODELETE static NSDragOperation kit(std::optional<WebCore::DragOperation> dragOperation)
 {
     if (!dragOperation)
         return NSDragOperationNone;
@@ -4696,6 +4905,11 @@ static NSDragOperation LEGACY_NODELETE kit(std::optional<WebCore::DragOperation>
 
     ASSERT_NOT_REACHED();
     return NSDragOperationNone;
+}
+
+NSDragOperation WebViewImpl::currentDragOperation() const
+{
+    return kit(m_page->currentDragOperation());
 }
 
 NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
@@ -4723,7 +4937,7 @@ NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
     if (draggingInfo.draggingFormation != draggingFormation)
         [draggingInfo setDraggingFormation:draggingFormation];
 
-    return kit(m_page->currentDragOperation());
+    return currentDragOperation();
 }
 
 void WebViewImpl::draggingExited(id<NSDraggingInfo> draggingInfo)
@@ -4763,7 +4977,7 @@ static void performDragWithLegacyFiles(WebPageProxy& page, Box<Vector<String>>&&
     });
 }
 
-static bool handleLegacyFilesPromisePasteboard(id<NSDraggingInfo> draggingInfo, Box<WebCore::DragData>&& dragData, WebPageProxy& page, RetainPtr<NSView<WebViewImplDelegate>> view)
+static bool handleLegacyFilesPromisePasteboard(id<NSDraggingInfo> draggingInfo, Box<WebCore::DragData>&& dragData, WebPageProxy& page, RetainPtr<WKWebView> view)
 {
     // FIXME: legacyFilesPromisePasteboardTypeSingleton() contains UTIs, not path names. Also, it's not
     // guaranteed that the count of UTIs equals the count of files, since some clients only write
@@ -4815,8 +5029,7 @@ static bool handleLegacyFilesPasteboard(id<NSDraggingInfo> draggingInfo, Box<Web
     String pasteboardName = draggingInfo.draggingPasteboard.name;
 
     RetainPtr originalFileURLs = adoptNS([[NSMutableArray alloc] initWithCapacity:[files count]]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *file in files.get())
+    for (NSString *file in files.get())
         [originalFileURLs addObject:adoptNS([[NSURL alloc] initFileURLWithPath:file]).get()];
 
     auto task = makeBlockPtr([protectedPage = protect(page), originalFileURLs, dragData, pasteboardName = pasteboardName.isolatedCopy()] mutable {
@@ -4828,8 +5041,7 @@ static bool handleLegacyFilesPasteboard(id<NSDraggingInfo> draggingInfo, Box<Web
         [coordinator prepareForReadingItemsAtURLs:originalFileURLs.get() options:0 writingItemsAtURLs:@[] options:0 error:&prepareError byAccessor:[coordinator, originalFileURLs, protectedPage = WTF::move(protectedPage), dragData, pasteboardName](void (^completionHandler)(void)) mutable {
             auto fileNames = Box<Vector<String>>::create();
 
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSURL *originalFileURL in originalFileURLs.get()) {
+            for (NSURL *originalFileURL in originalFileURLs.get()) {
                 NSError *error = nil;
                 [coordinator coordinateReadingItemAtURL:originalFileURL options:NSFileCoordinatorReadingWithoutChanges error:&error byAccessor:[fileNames](NSURL *newURL) {
                     fileNames->append(newURL.path);
@@ -4900,8 +5112,8 @@ NSString *WebViewImpl::fileNameForFilePromiseProvider(NSFilePromiseProvider *pro
     if (RetainPtr userInfo = dynamic_objc_cast<WKPromisedAttachmentContext>(provider.userInfo))
         return [userInfo fileName];
 
-    if (m_promisedImageDragData)
-        return m_promisedImageDragData->filename.createNSString().autorelease();
+    if (RetainPtr imageContext = dynamic_objc_cast<WKPromisedImageContext>(provider.userInfo))
+        return [imageContext fileName];
 
     return nil;
 }
@@ -4934,20 +5146,18 @@ void WebViewImpl::writeToURLForFilePromiseProvider(NSFilePromiseProvider *provid
         return;
     }
 
-    if (m_promisedImageDragData) {
-        RetainPtr<NSData> data;
-        Ref image = m_promisedImageDragData->image;
-        if (image->data() && !image->data()->isEmpty())
-            data = protect(image->data())->makeContiguous()->createNSData();
-        if (!data && !m_promisedImageDragData->url.isEmpty()) {
-            RetainPtr imageURL = adoptNS([[NSURL alloc] initWithString:m_promisedImageDragData->url.createNSString().get()]);
+    if (RetainPtr imageContext = dynamic_objc_cast<WKPromisedImageContext>(provider.userInfo)) {
+        String imageURLString { [imageContext url] };
+        RetainPtr data = [imageContext data];
+        if (!data && !imageURLString.isEmpty()) {
+            RetainPtr imageURL = adoptNS([[NSURL alloc] initWithString:[imageContext url]]);
             data = [NSData dataWithContentsOfURL:imageURL.get()];
         }
         if (data) {
             NSError *error = nil;
             if ([data writeToURL:fileURL options:NSDataWritingAtomic error:&error]) {
-                if (!m_promisedImageDragData->url.isEmpty())
-                    FileSystem::setMetadataURL(fileURL.path, m_promisedImageDragData->url);
+                if (!imageURLString.isEmpty())
+                    FileSystem::setMetadataURL(StringImpl::create(fileURL.path).get(), imageURLString.impl());
                 completionHandler(nil);
             } else
                 completionHandler(error);
@@ -4960,7 +5170,7 @@ void WebViewImpl::writeToURLForFilePromiseProvider(NSFilePromiseProvider *provid
 
 NSDragOperation WebViewImpl::dragSourceOperationMask(NSDraggingSession *, NSDraggingContext context)
 {
-    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : (NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : kitDragOperationMask(m_page->dragSourceOperationMask());
 #if ENABLE(DRAG_SOURCE_CUSTOMIZATION)
     if (RetainPtr view = this->view())
         return [view _web_dragSourceOperationMaskForDraggingContext:context defaultMask:defaultOperationMask];
@@ -4979,7 +5189,7 @@ void WebViewImpl::draggingSessionEnded(NSDraggingSession *session, NSPoint endPo
 {
     sendDragEndToPage(NSPointToCGPoint(endPoint), operation);
 #if HAVE(APPKIT_GESTURES_SUPPORT)
-    [appKitGestureController() clearGestureDragState];
+    [appKitGestureController() draggingSessionEnded:session];
 #endif
 #if ENABLE(DRAG_SOURCE_CUSTOMIZATION)
     [view() _web_draggingSession:session endedAtPoint:endPoint operation:operation];
@@ -5000,6 +5210,94 @@ void WebViewImpl::startWindowDrag()
 {
     [protect(window()) performWindowDragWithEvent:m_lastMouseDownEvent.get()];
 }
+
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+
+struct LiftedDragImage {
+    RetainPtr<NSImage> image;
+    NSRect frame;
+};
+
+static std::optional<LiftedDragImage> liftedDragImage(const WebCore::TextIndicator& textIndicator, NSView *view)
+{
+    RefPtr contentImage = textIndicator.contentImage();
+    if (!contentImage)
+        return std::nullopt;
+
+    // The rects come from the web process, so a platter that couldn't be on screen isn't drawn.
+    auto textBoundingRect = textIndicator.textBoundingRectInRootViewCoordinates();
+    NSRect bounds = [view bounds];
+    if (!NSContainsRect(NSInsetRect(bounds, -NSWidth(bounds), -NSHeight(bounds)), textBoundingRect))
+        return std::nullopt;
+
+    WebCore::FloatRect textBoundsInBoundingRectCoordinates { { }, textBoundingRect.size() };
+    Vector<WebCore::FloatRect> textRects;
+    for (auto rect : textIndicator.textRectsInBoundingRectCoordinates()) {
+        if (rect.isEmpty() || !textBoundsInBoundingRectCoordinates.contains(rect))
+            return std::nullopt;
+        rect.moveBy(textBoundingRect.location());
+        textRects.append(rect);
+    }
+
+    // The platter is shaped from one rect per line, as NSTextView's is, but the indicator has one per text box.
+    std::ranges::sort(textRects, { }, [](const auto& rect) {
+        return rect.y();
+    });
+    Vector<WebCore::FloatRect> lineRects;
+    for (auto& rect : textRects) {
+        // Boxes on one line overlap by at least half the shorter one, even in different fonts.
+        if (!lineRects.isEmpty()) {
+            auto& lineRect = lineRects.last();
+            if (std::min(lineRect.maxY(), rect.maxY()) - rect.y() >= std::min(lineRect.height(), rect.height()) / 2) {
+                lineRect.unite(rect);
+                continue;
+            }
+        }
+        lineRects.append(rect);
+    }
+
+    RetainPtr lineRectValues = createNSArray(lineRects, [](const auto& rect) {
+        return [NSValue valueWithRect:rect];
+    });
+    RetainPtr platterPath = [NSTextSelectionManager _liftBackgroundPathForRects:lineRectValues.get() inView:view];
+    // -bounds raises on an empty path.
+    if ([platterPath isEmpty])
+        return std::nullopt;
+
+    // The path's bounds are aligned to the view's backing, so they can frame the image without resampling it.
+    NSRect platterFrame = [platterPath bounds];
+    RetainPtr toPlatter = [NSAffineTransform transform];
+    [toPlatter translateXBy:-NSMinX(platterFrame) yBy:-NSMinY(platterFrame)];
+    [platterPath transformUsingAffineTransform:toPlatter.get()];
+
+    auto backgroundColor = textIndicator.estimatedBackgroundColor();
+    RetainPtr platterColor = backgroundColor.isVisible() ? cocoaColor(backgroundColor) : nullptr;
+    // A page background that isn't opaque is drawn over NSTextView's fallback color, as the page is over the window.
+    bool fillsTextBackground = !backgroundColor.isOpaque();
+    RetainPtr textImage = adoptNS([[NSImage alloc] initWithCGImage:contentImage->platformImage().get() size:textBoundingRect.size()]);
+    NSRect textFrame = NSOffsetRect(textBoundingRect, -NSMinX(platterFrame), -NSMinY(platterFrame));
+
+    // The image may be drawn after the view's appearance changes, and the fallback color is dynamic.
+    RetainPtr appearance = [view effectiveAppearance];
+    RetainPtr image = [NSImage imageWithSize:platterFrame.size flipped:YES drawingHandler:makeBlockPtr([appearance, platterPath, platterColor, fillsTextBackground, textImage, textFrame](NSRect) {
+        [appearance performAsCurrentDrawingAppearance:^{
+            if (fillsTextBackground) {
+                [NSColor.textBackgroundColor setFill];
+                [platterPath fill];
+            }
+            if (platterColor) {
+                [platterColor setFill];
+                [platterPath fill];
+            }
+            [textImage drawInRect:textFrame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+        }];
+        return YES;
+    }).get()];
+
+    return LiftedDragImage { WTF::move(image), platterFrame };
+}
+
+#endif // HAVE(APPKIT_DRAG_LIFT_PLATTER)
 
 void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Handle&& dragImageHandle, const std::optional<WebCore::FrameIdentifier>& frameID)
 {
@@ -5041,6 +5339,15 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
         cancelDrag();
         return;
     }
+
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+    if (RefPtr textIndicator = item.textIndicator; textIndicator && [gestureController activeDragGestureRecognizer]) {
+        if (auto liftedImage = liftedDragImage(*textIndicator, protector.get())) {
+            dragNSImage = WTF::move(liftedImage->image);
+            draggingFrame = liftedImage->frame;
+        }
+    }
+#endif
 
     auto startDraggingSessionWithItems = makeBlockPtr([weakThis = WeakPtr { *this }, promisedAttachmentInfo = item.promisedAttachmentInfo, dragNSImage, draggingFrame, isImageDrag, canUseFilePromiseForImageDrag, pasteboard, lastMouseDownEvent = m_lastMouseDownEvent, frameID](NSArray<NSDraggingItem *> *adjustedItems) {
         BEGIN_BLOCK_OBJC_EXCEPTIONS
@@ -5088,8 +5395,14 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
             [defaultDraggingItem setDraggingFrame:draggingFrame contents:dragNSImage];
             draggingItems = @[ defaultDraggingItem.get() ];
         } else if (canUseFilePromiseForImageDrag) {
-            RetainPtr imageUTI = protectedThis->m_promisedImageDragData->imageUTI.createNSString();
+            auto& promisedImageDragData = *protectedThis->m_promisedImageDragData;
+            RetainPtr imageUTI = promisedImageDragData.imageUTI.createNSString();
             RetainPtr provider = adoptNS([[NSFilePromiseProvider alloc] initWithFileType:imageUTI.get() delegate:(id<NSFilePromiseProviderDelegate>)view.get()]);
+            RetainPtr<NSData> imageData;
+            if (!promisedImageDragData.imageData->isEmpty())
+                imageData = protect(promisedImageDragData.imageData)->makeContiguous()->createNSData();
+            RetainPtr context = adoptNS([[WKPromisedImageContext alloc] initWithFileName:promisedImageDragData.filename.createNSString() data:imageData url:promisedImageDragData.url.createNSString()]);
+            [provider setUserInfo:context];
             RetainPtr defaultDraggingItem = adoptNS([[NSDraggingItem alloc] initWithPasteboardWriter:provider.get()]);
             [defaultDraggingItem setDraggingFrame:draggingFrame contents:dragNSImage];
             draggingItems = @[ defaultDraggingItem.get() ];
@@ -5100,8 +5413,7 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
             // The real data lives in the saved legacy state and is restored once the drag session starts.
             savedLegacyPasteboardTypes = adoptNS([[pasteboard types] copy]);
             savedLegacyPasteboardData = adoptNS([[NSMutableDictionary alloc] init]);
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSString *type in [pasteboard types]) {
+            for (NSString *type in [pasteboard types]) {
                 if (RetainPtr data = [pasteboard dataForType:type])
                     [savedLegacyPasteboardData setObject:data.get() forKey:type];
             }
@@ -5146,8 +5458,7 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
             if (savedLegacyPasteboardTypes && [savedLegacyPasteboardTypes count]) {
                 [pasteboard clearContents];
                 [pasteboard addTypes:savedLegacyPasteboardTypes.get() owner:nil];
-                // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-                for (SUPPRESS_UNRETAINED_LOCAL NSString *type in savedLegacyPasteboardTypes.get()) {
+                for (NSString *type in savedLegacyPasteboardTypes.get()) {
                     if (RetainPtr data = [savedLegacyPasteboardData objectForKey:type])
                         [pasteboard setData:data.get() forType:type];
                 }
@@ -5167,7 +5478,7 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
         [placeholderWriter setData:[NSData data] forType:UTTypeData.identifier];
         RetainPtr contextDraggingItem = adoptNS([[NSDraggingItem alloc] initWithPasteboardWriter:placeholderWriter]);
         [contextDraggingItem setDraggingFrame:draggingFrame contents:dragNSImage];
-        [view _web_draggingItemsForDraggingItem:contextDraggingItem atLocation:item.eventPositionInRootViewCoordinates completionHandler:startDraggingSessionWithItems.get()];
+        [view _web_draggingItemsForDraggingItem:contextDraggingItem atLocation:item.eventPositionInMainFrameViewCoordinates completionHandler:startDraggingSessionWithItems.get()];
     } else
 #endif
         startDraggingSessionWithItems(nil);
@@ -5181,22 +5492,22 @@ static bool matchesExtensionOrEquivalent(const String& filename, const String& e
         || (equalLettersIgnoringASCIICase(extension, "jpeg"_s) && filename.endsWithIgnoringASCIICase(".jpg"_s));
 }
 
-void WebViewImpl::setPromisedDataForImage(Ref<WebCore::Image>&& image, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String&, const String& originIdentifier)
+void WebViewImpl::setPromisedDataForImage(Ref<WebCore::FragmentedSharedBuffer>&& imageData, const String& imageUTI, RefPtr<WebCore::SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String&, const String& originIdentifier)
 {
     String filenameWithExtension = filename;
     if (!matchesExtensionOrEquivalent(filename, extension))
         filenameWithExtension = makeString(filename, '.', extension);
-
-    String uti = image->uti();
+    filenameWithExtension = filenameByFixingIllegalCharacters(filenameWithExtension.createNSString());
 
     m_promisedImageDragData = {
-        .image = WTF::move(image),
+        .imageData = WTF::move(imageData),
+        .tiffData = WTF::move(tiffData),
         .filename = WTF::move(filenameWithExtension),
         .extension = extension,
         .title = title,
         .url = url,
         .visibleURL = visibleURL,
-        .imageUTI = WTF::move(uti),
+        .imageUTI = imageUTI,
         .archiveBuffer = WTF::move(archiveBuffer),
         .originIdentifier = originIdentifier,
     };
@@ -5224,14 +5535,13 @@ void WebViewImpl::writePromisedImageDragDataToPasteboard(NSPasteboard *pasteboar
     else
         [pasteboard setPropertyList:@[@"", @""] forType:WebCore::legacyURLPasteboardTypeSingleton()];
 
-    Ref image = data.image;
-    if (!data.imageUTI.isEmpty() && image->data() && !image->data()->isEmpty()) {
-        if (RetainPtr imageData = protect(image->data())->makeContiguous()->createNSData())
+    if (!data.imageUTI.isEmpty() && !data.imageData->isEmpty()) {
+        if (RetainPtr imageData = protect(data.imageData)->makeContiguous()->createNSData())
             [pasteboard setData:imageData.get() forType:data.imageUTI.createNSString().get()];
     }
 
-    if (RetainPtr tiffData = image->adapter().tiffRepresentation())
-        [pasteboard setData:bridge_cast(WTF::move(tiffData)) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    if (RefPtr tiffData = data.tiffData)
+        [pasteboard setData:tiffData->createNSData().get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
 
     if (RefPtr archiveBuffer = data.archiveBuffer) {
         RetainPtr nsData = archiveBuffer->makeContiguous()->createNSData();
@@ -5256,15 +5566,16 @@ void WebViewImpl::provideDataForPasteboard(NSPasteboard *pasteboard, NSString *t
     if (!m_promisedImageDragData)
         return;
 
-    Ref promisedImage = m_promisedImageDragData->image;
-    if ([type isEqual:promisedImage->uti().createNSString().get()] && promisedImage->data()) {
-        if (auto platformData = protect(promisedImage->data())->makeContiguous()->createNSData())
+    auto& data = *m_promisedImageDragData;
+    if ([type isEqual:data.imageUTI.createNSString().get()]) {
+        if (auto platformData = protect(data.imageData)->makeContiguous()->createNSData())
             [pasteboard setData:(__bridge NSData *)platformData.get() forType:type];
     }
 
-    // FIXME: Need to support NSRTFDPboardType.
-    if ([type isEqual:WebCore::legacyTIFFPasteboardTypeSingleton()])
-        [pasteboard setData:(__bridge NSData *)RetainPtr { promisedImage->adapter().tiffRepresentation() }.get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    if ([type isEqual:WebCore::legacyTIFFPasteboardTypeSingleton()]) {
+        if (RefPtr tiffData = data.tiffData)
+            [pasteboard setData:tiffData->createNSData().get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    }
 }
 
 static BOOL fileExists(NSString *path)
@@ -5311,8 +5622,8 @@ NSArray *WebViewImpl::namesOfPromisedFilesDroppedAtDestination(NSURL *dropDestin
     RetainPtr<NSData> nsData;
 
     if (m_promisedImageDragData) {
-        if (RefPtr data = m_promisedImageDragData->image->data()) {
-            nsData = data->makeContiguous()->createNSData();
+        if (!m_promisedImageDragData->imageData->isEmpty()) {
+            nsData = protect(m_promisedImageDragData->imageData)->makeContiguous()->createNSData();
             wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:nsData.get()]);
         } else if (!m_promisedImageDragData->url.isEmpty())
             wrapper = adoptNS([[NSFileWrapper alloc] initWithURL:adoptNS([[NSURL alloc] initWithString:m_promisedImageDragData->url.createNSString().get()]).get() options:NSFileWrapperReadingImmediate error:nil]);
@@ -5332,12 +5643,12 @@ NSArray *WebViewImpl::namesOfPromisedFilesDroppedAtDestination(NSURL *dropDestin
         LOG_ERROR("Failed to create image file via -[NSFileWrapper writeToURL:options:originalContentsURL:error:]");
 
     if (!m_promisedImageDragData->url.isEmpty())
-        FileSystem::setMetadataURL(path.get(), m_promisedImageDragData->url);
+        FileSystem::setMetadataURL(StringImpl::create(path.get()).get(), m_promisedImageDragData->url.impl());
 
     return @[[path lastPathComponent]];
 }
 
-static NSPasteboardName LEGACY_NODELETE pasteboardNameForAccessCategory(WebCore::DOMPasteAccessCategory pasteAccessCategory)
+NODELETE static NSPasteboardName pasteboardNameForAccessCategory(WebCore::DOMPasteAccessCategory pasteAccessCategory)
 {
     switch (pasteAccessCategory) {
     case WebCore::DOMPasteAccessCategory::General:
@@ -5599,7 +5910,7 @@ void WebViewImpl::removeTextEffectForID(NSUUID *uuid)
 
 #endif // ENABLE(WRITING_TOOLS)
 
-ViewGestureController& WebViewImpl::ensureGestureController()
+ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND_EXCEPT_FOR_SWIFT
 {
     if (!m_gestureController)
         m_gestureController = ViewGestureController::create(m_page);
@@ -5654,10 +5965,8 @@ void WebViewImpl::setCustomSwipeViews(NSArray *customSwipeViews)
     if (!customSwipeViews.count && !m_gestureController)
         return;
 
-    Vector<RetainPtr<NSView>> views;
-    views.reserveInitialCapacity(customSwipeViews.count);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSView *view in customSwipeViews)
+    Vector<RetainPtr<NSView>> views(ReserveCapacityTag { }, customSwipeViews.count);
+    for (NSView *view in customSwipeViews)
         views.append(view);
 
     protect(ensureGestureController())->setCustomSwipeViews(views);
@@ -5719,6 +6028,10 @@ void WebViewImpl::scrollWheel(NSEvent *event)
 
     if (event.phase == NSEventPhaseBegan)
         dismissContentRelativeChildWindowsWithAnimation(false);
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    [m_appKitGestureController interruptMomentumForScrollWheelEvent];
+#endif
 
 #if HAVE(NSREFRESHCONTROLLER)
     updateRefreshControllerForWheelEvent(event);
@@ -5844,7 +6157,7 @@ void WebViewImpl::gestureEventWasNotHandledByWebCoreFromViewOnly(NSEvent *event)
 
 void WebViewImpl::magnificationGestureEventWasNotHandledByWebCoreFromViewOnly(NSEventPhase phase, CGFloat magnification, NSPoint locationInWindow)
 {
-    applyNativeMagnification(magnification, WebEventFactory::phaseForNativeEventPhase(phase), [m_view.get() convertPoint:locationInWindow fromView:nil], WebEventInputSource::Automation);
+    applyNativeMagnification(magnification, WebEventFactory::phaseForNativeEventPhase(phase), [m_view.get() convertPoint:locationInWindow fromView:nil], WebEventInputSource::Touch);
 }
 
 void WebViewImpl::applyNativeMagnification(float magnification, WebEventPhase phase, FloatPoint originInViewCoordinates, WebEventInputSource inputSource)
@@ -6124,9 +6437,9 @@ void WebViewImpl::insertText(id string, NSRange replacementRange)
         WebCore::collectDictationTextAlternatives(attributedString, dictationAlternatives);
         registerUndoGroup = WebCore::shouldRegisterInsertionUndoGroup(attributedString);
         // FIXME: We ignore most attributes from the string, so for example inserting from Character Palette loses font and glyph variation data.
-        text = [string string];
+        text = [attributedString string];
     } else
-        text = string;
+        text = checked_objc_cast<NSString>(string);
 
     m_isTextInsertionReplacingSoftSpace = false;
     if (m_softSpaceRange.location != NSNotFound && (replacementRange.location == NSMaxRange(m_softSpaceRange) || replacementRange.location == NSNotFound) && !replacementRange.length && [[NSSpellChecker sharedSpellChecker] deletesAutospaceBeforeString:text.get() language:nil]) {
@@ -6481,8 +6794,7 @@ static Vector<WebCore::CompositionHighlight> compositionHighlights(NSAttributedS
         return highlights;
     }();
 
-    Vector<WebCore::CompositionHighlight> mergedHighlights;
-    mergedHighlights.reserveInitialCapacity(highlights.size());
+    Vector<WebCore::CompositionHighlight> mergedHighlights(ReserveCapacityTag { }, highlights.size());
     for (auto& highlight : highlights) {
         if (mergedHighlights.isEmpty() || mergedHighlights.last().backgroundColor != highlight.backgroundColor || mergedHighlights.last().foregroundColor != highlight.foregroundColor)
             mergedHighlights.append(highlight);
@@ -6591,9 +6903,9 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
     RetainPtr<NSString> text;
 
     if (isAttributedString) {
-        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
-        text = [string string];
         RetainPtr attributedString = checked_objc_cast<NSAttributedString>(string);
+        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
+        text = [attributedString string];
 #if HAVE(REDESIGNED_TEXT_CURSOR)
         if (shouldUseHighlightsForMarkedText(attributedString))
             highlights = compositionHighlights(attributedString);
@@ -6601,7 +6913,7 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
 #endif
             underlines = compositionUnderlines(attributedString);
     } else {
-        text = string;
+        text = checked_objc_cast<NSString>(string);
         underlines.append(WebCore::CompositionUnderline(0, [text length], WebCore::CompositionUnderlineColor::TextColor, WebCore::Color::black, false));
     }
 
@@ -6903,23 +7215,64 @@ void WebViewImpl::nativeMouseEventHandler(NSEvent *event, WebEventInputSource in
         return;
     }
 
-    if (RetainPtr context = [m_view.get() inputContext]) {
-        WeakPtr weakThis { *this };
-        RetainPtr<NSEvent> retainedEvent = event;
-        [context handleEvent:event completionHandler:[weakThis, retainedEvent, inputSource, canInitiateDrag] (BOOL handled) {
-            if (!weakThis)
-                return;
-            if (handled)
-                LOG_WITH_STREAM(TextInput, stream << "Event " << [retainedEvent type] << " was handled by text input context");
-            else {
-                Ref webEvent = NativeWebMouseEvent::create(retainedEvent.get(), weakThis->m_lastPressureEvent.get(), weakThis->m_view.get(), inputSource, canInitiateDrag);
-                weakThis->m_page->handleMouseEvent(WTF::move(webEvent));
-            }
-        }];
+    RetainPtr context = [m_view.get() inputContext];
+    if (!context && m_pendingMouseEvents.isEmpty()) {
+        Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), inputSource, canInitiateDrag);
+        m_page->handleMouseEvent(WTF::move(webEvent));
         return;
     }
-    Ref webEvent = NativeWebMouseEvent::create(event, m_lastPressureEvent.get(), m_view.get().get(), inputSource, canInitiateDrag);
-    m_page->handleMouseEvent(WTF::move(webEvent));
+
+    auto identifier = ++m_lastPendingMouseEventIdentifier;
+    m_pendingMouseEvents.append({ identifier, event, inputSource, canInitiateDrag, MouseEventState::Pending });
+
+    if (!context) {
+        resolvePendingMouseEvent(identifier, MouseEventState::Unhandled);
+        return;
+    }
+
+    WeakPtr weakThis { *this };
+    [context handleEvent:event completionHandler:[weakThis, identifier](BOOL handled) {
+        if (CheckedPtr checkedThis = weakThis)
+            checkedThis->resolvePendingMouseEvent(identifier, handled ? MouseEventState::Handled : MouseEventState::Unhandled);
+    }];
+}
+
+void WebViewImpl::resolvePendingMouseEvent(uint64_t identifier, MouseEventState state)
+{
+    auto pendingEventItr = m_pendingMouseEvents.findIf([identifier](auto& event) {
+        return event.identifier == identifier;
+    });
+    if (pendingEventItr == m_pendingMouseEvents.end() || pendingEventItr->state != MouseEventState::Pending)
+        return;
+    pendingEventItr->state = state;
+    dispatchReadyMouseEvents();
+}
+
+void WebViewImpl::dispatchReadyMouseEvents()
+{
+    while (!m_pendingMouseEvents.isEmpty() && m_pendingMouseEvents.first().state != MouseEventState::Pending) {
+        auto readyEvent = m_pendingMouseEvents.takeFirst();
+        if (readyEvent.state == MouseEventState::Handled) {
+            LOG_WITH_STREAM(TextInput, stream << "Event " << [readyEvent.event type] << " was handled by text input context");
+            continue;
+        }
+        Ref webEvent = NativeWebMouseEvent::create(readyEvent.event.get(), m_lastPressureEvent.get(), m_view.get().get(), readyEvent.inputSource, readyEvent.canInitiateDrag);
+        m_page->handleMouseEvent(WTF::move(webEvent));
+    }
+}
+
+void WebViewImpl::flushPendingMouseEvents()
+{
+    for (auto& pendingEvent : m_pendingMouseEvents) {
+        if (pendingEvent.state == MouseEventState::Pending)
+            pendingEvent.state = MouseEventState::Unhandled;
+    }
+    dispatchReadyMouseEvents();
+}
+
+void WebViewImpl::clearPendingMouseEvents()
+{
+    m_pendingMouseEvents.clear();
 }
 
 void WebViewImpl::nativeMouseEventHandlerInternal(NSEvent *event, WebEventInputSource inputSource, WebCore::PlatformMouseEvent::CanInitiateDrag canInitiateDrag)
@@ -6972,7 +7325,7 @@ void WebViewImpl::mouseEntered(NSEvent *event)
         return;
     }
 
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::mouseExited(NSEvent *event)
@@ -6985,42 +7338,42 @@ void WebViewImpl::mouseExited(NSEvent *event)
         return;
     }
 
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseDown(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseDragged(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::otherMouseUp(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseDown(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseDragged(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
 void WebViewImpl::rightMouseUp(NSEvent *event)
 {
-    nativeMouseEventHandler(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandler(event, WebEventInputSource::Default);
 }
 
-void WebViewImpl::mouseMovedInternal(NSEvent *event)
+void WebViewImpl::mouseMovedInternal(NSEvent *event, WebEventInputSource inputSource)
 {
-    nativeMouseEventHandlerInternal(event, WebEventInputSource::UserDriven);
+    nativeMouseEventHandlerInternal(event, inputSource);
 }
 
 void WebViewImpl::mouseDownInternal(NSEvent *event, WebEventInputSource inputSource, WebCore::PlatformMouseEvent::CanInitiateDrag canInitiateDrag)
@@ -7038,12 +7391,12 @@ void WebViewImpl::mouseDraggedInternal(NSEvent *event, WebEventInputSource input
     nativeMouseEventHandlerInternal(event, inputSource, canInitiateDrag);
 }
 
-void WebViewImpl::mouseMoved(NSEvent *event)
+void WebViewImpl::mouseMoved(NSEvent *event, WebEventInputSource inputSource)
 {
     if (m_ignoresNonWheelEvents || m_ignoresMouseMoveEvents)
         return;
 
-    for (auto& hud : _pdfHUDViews.values())
+    for (auto& hud : borrow(_pdfHUDViews).values())
         [hud mouseMoved:event];
 
     RetainPtr view = m_view.get();
@@ -7055,10 +7408,10 @@ void WebViewImpl::mouseMoved(NSEvent *event)
     if (view == [view window].firstResponder && !NSPointInRect(locationInView, [view visibleRect]))
         return;
 
-    mouseMovedInternal(event);
+    mouseMovedInternal(event, inputSource);
 }
 
-static _WKRectEdge LEGACY_NODELETE toWKRectEdge(WebCore::RectEdges<bool> edges)
+NODELETE static _WKRectEdge toWKRectEdge(WebCore::RectEdges<bool> edges)
 {
     _WKRectEdge result = _WKRectEdgeNone;
 
@@ -7077,7 +7430,7 @@ static _WKRectEdge LEGACY_NODELETE toWKRectEdge(WebCore::RectEdges<bool> edges)
     return result;
 }
 
-static WebCore::RectEdges<bool> LEGACY_NODELETE toRectEdges(_WKRectEdge edges)
+NODELETE static WebCore::RectEdges<bool> toRectEdges(_WKRectEdge edges)
 {
     return {
         static_cast<bool>(edges & _WKRectEdgeTop),
@@ -7166,7 +7519,7 @@ bool WebViewImpl::windowIsFrontWindowUnderMouse(NSEvent *event)
     return window.get().windowNumber != eventWindowNumber;
 }
 
-static WebCore::UserInterfaceLayoutDirection LEGACY_NODELETE toUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection direction)
+NODELETE static WebCore::UserInterfaceLayoutDirection toUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection direction)
 {
     switch (direction) {
     case NSUserInterfaceLayoutDirectionLeftToRight:
@@ -7277,7 +7630,7 @@ void WebViewImpl::updateTouchBar()
             touchBar = [m_mediaTouchBarProvider respondsToSelector:@selector(touchBar)] ? [(id)m_mediaTouchBarProvider.get() touchBar] : [(id)m_mediaTouchBarProvider.get() touchBar];
     } else if ([m_mediaTouchBarProvider playbackControlsController]) {
         if (m_clientWantsMediaPlaybackControlsView) {
-            if ([m_view.get() respondsToSelector:@selector(_web_didRemoveMediaControlsManager)] && m_view.getAutoreleased() == protect(window()).get().firstResponder)
+            if (m_view.getAutoreleased() == protect(window()).get().firstResponder)
                 [m_view.get() _web_didRemoveMediaControlsManager];
         }
         [m_mediaTouchBarProvider setPlaybackControlsController:nil];
@@ -7327,16 +7680,14 @@ bool WebViewImpl::useMediaPlaybackControlsView() const
 void WebViewImpl::dismissTextTouchBarPopoverItemWithIdentifier(NSString *identifier)
 {
     NSTouchBarItem *foundItem = nil;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTouchBarItem *item in RetainPtr { textTouchBar() }.get().items) {
+    for (NSTouchBarItem *item in RetainPtr { textTouchBar() }.get().items) {
         if ([item.identifier isEqualToString:identifier]) {
             foundItem = item;
             break;
         }
 
         if ([item.identifier isEqualToString:NSTouchBarItemIdentifierTextFormat]) {
-            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-            for (SUPPRESS_UNRETAINED_LOCAL NSTouchBarItem *childItem in checked_objc_cast<NSGroupTouchBarItem>(item).groupTouchBar.items) {
+            for (NSTouchBarItem *childItem in checked_objc_cast<NSGroupTouchBarItem>(item).groupTouchBar.items) {
                 if ([childItem.identifier isEqualToString:identifier]) {
                     foundItem = childItem;
                     break;
@@ -7405,7 +7756,7 @@ NSTouchBar *WebViewImpl::textTouchBar() const
     return isRichlyEditableForTouchBar() ? m_richTextTouchBar.get() : m_plainTextTouchBar.get();
 }
 
-static NSTextAlignment LEGACY_NODELETE nsTextAlignmentFromTextAlignment(TextAlignment textAlignment)
+NODELETE static NSTextAlignment nsTextAlignmentFromTextAlignment(TextAlignment textAlignment)
 {
     switch (textAlignment) {
     case TextAlignment::Natural:
@@ -7566,7 +7917,7 @@ void WebViewImpl::updateMediaPlaybackControlsManager()
         [m_playbackControlsManager setCanTogglePictureInPicture:NO];
     }
 
-    if (RefPtr interface = playbackSessionInterface()) {
+    if (RefPtr interface = dynamicDowncast<PlaybackSessionInterfaceMac>(playbackSessionInterface())) {
         [m_playbackControlsManager setPlaybackSessionInterfaceMac:interface.get()];
         interface->updatePlaybackControlsManagerCanTogglePictureInPicture();
     }
@@ -7635,7 +7986,7 @@ void WebViewImpl::updateMediaTouchBar()
         return;
     }
 
-    if (m_playbackControlsManager && m_view.getAutoreleased() == protect(window()).get().firstResponder && [m_view.get() respondsToSelector:@selector(_web_didAddMediaControlsManager:)])
+    if (m_playbackControlsManager && m_view.getAutoreleased() == protect(window()).get().firstResponder)
         [m_view.get() _web_didAddMediaControlsManager:m_mediaPlaybackControlsView.get()];
 #endif
 }
@@ -7868,7 +8219,7 @@ void WebViewImpl::endPreviewPanelControl(QLPreviewPanel *panel)
 void WebViewImpl::handleClickForDataDetectionResult(const WebCore::DataDetectorElementInfo& info, const WebCore::IntPoint& clickLocation)
 {
 #if ENABLE(REVEAL)
-    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebViewImpl:*this item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
+    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebView:protect(view()) item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
     [m_revealItemPresenter setShouldUseDefaultHighlight:NO];
     [protect(m_revealItemPresenter) showContextMenu];
 #else
@@ -8172,6 +8523,11 @@ void WebViewImpl::updateAllowsSeparatorForScrollPocket()
         return;
 
     [m_topScrollPocket setAllowsSeparator:^{
+        // Disable the separator during automation testing so that it doesn't
+        // appear in screenshots.
+        if (m_page->isControlledByAutomation())
+            return NO;
+
         if ([view _hasVisibleColorExtensionView:BoxSide::Top])
             return NO;
 
@@ -8261,8 +8617,7 @@ void WebViewImpl::updateScrollPocket()
         [m_layerHostingView addSubview:captureView.get() positioned:NSWindowBelow relativeTo:nil];
         [captureView layer].zPosition = std::numeric_limits<float>::lowest();
         [view addSubview:m_topScrollPocket.get()];
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSView *pocketContainer in m_viewsAboveScrollPocket.get())
+        for (NSView *pocketContainer in m_viewsAboveScrollPocket.get())
             [m_topScrollPocket addElementContainer:pocketContainer];
         updateScrollPocketVisibilityWhenScrolledToTopAndNonEditable();
         updatePrefersSolidColorHardPocket();
@@ -8288,8 +8643,7 @@ void WebViewImpl::updateScrollPocket()
 #endif
 
     if ([protect(m_view) _usesAutomaticContentInsetBackgroundFill]) {
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSView *pocketContainer in m_viewsAboveScrollPocket.get())
+        for (NSView *pocketContainer in m_viewsAboveScrollPocket.get())
             topInsetFrame = NSUnionRect(topInsetFrame, [view convertRect:pocketContainer.bounds fromView:pocketContainer]);
     }
 
@@ -8412,10 +8766,31 @@ bool WebViewImpl::isTextSelectedAtPoint(NSPoint point)
     return [m_textSelectionController isTextSelectedAtPoint:point];
 }
 
-void WebViewImpl::setTextSelectionDragGesture(NSGestureRecognizer *gesture, void (^completionHandler)(NSDraggingSession *))
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+void WebViewImpl::selectionHandlesViewportWillChange(ContentRelativeChildViewsSuppressionType type)
 {
-    [m_appKitGestureController setTextSelectionDragGesture:gesture completionHandler:completionHandler];
+    switch (type) {
+    case ContentRelativeChildViewsSuppressionType::Remove:
+        return m_selectionHandlesViewportChangeHysteresis->start();
+    case ContentRelativeChildViewsSuppressionType::Restore:
+        return m_selectionHandlesViewportChangeHysteresis->stop();
+    case ContentRelativeChildViewsSuppressionType::TemporarilyRemove:
+        return m_selectionHandlesViewportChangeHysteresis->impulse();
+    }
 }
+
+void WebViewImpl::selectionHandlesViewportChangeHysteresisFired(PAL::HysteresisState state)
+{
+    switch (state) {
+    case PAL::HysteresisState::Started:
+        [m_textSelectionController viewportChangeDidBegin];
+        break;
+    case PAL::HysteresisState::Stopped:
+        [m_textSelectionController viewportChangeDidEnd];
+        break;
+    }
+}
+#endif
 
 void WebViewImpl::invalidateCachedPositionInformation()
 {
@@ -8424,7 +8799,12 @@ void WebViewImpl::invalidateCachedPositionInformation()
 
 void WebViewImpl::positionInformationDidChange(const InteractionInformationAtPosition& info)
 {
-    [m_appKitGestureController positionInformationDidChange:info];
+    [protect([m_appKitGestureController cxxSupport]) positionInformationDidChange:info];
+}
+
+void WebViewImpl::installClickHighlightView(NSView *highlightView)
+{
+    [protect(view()) addSubview:highlightView positioned:NSWindowAbove relativeTo:m_layerHostingView];
 }
 
 void WebViewImpl::beginSuppressingSingleClickGestureForTextSelection()
@@ -8473,7 +8853,7 @@ void WebViewImpl::setRefreshController(NSRefreshController *refreshController)
 #endif
     }
 
-    if (CheckedPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy()) {
+    if (RefPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy()) {
         scrollingCoordinator->setHasRefreshController(!!m_refreshController);
         scrollingCoordinator->setRefreshControllerSnappingThreshold(refreshControllerSnappingThreshold());
     }
@@ -8490,7 +8870,7 @@ void WebViewImpl::applyRefreshControllerHeight(CGFloat height, bool animated)
     if (!height && m_cachedTopScrollStretch > 0)
         m_suppressRefreshControllerUpdates = true;
 
-    if (CheckedPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy())
+    if (RefPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy())
         scrollingCoordinator->setTopScrollStretchForRefreshController(height);
 }
 
@@ -8539,7 +8919,7 @@ void WebViewImpl::updateRefreshControllerFrame()
     if (!m_suppressRefreshControllerUpdates)
         [[m_refreshController refreshControl] update];
 
-    if (CheckedPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy())
+    if (RefPtr scrollingCoordinator = m_page->scrollingCoordinatorProxy())
         scrollingCoordinator->setRefreshControllerSnappingThreshold(refreshControllerSnappingThreshold());
 }
 

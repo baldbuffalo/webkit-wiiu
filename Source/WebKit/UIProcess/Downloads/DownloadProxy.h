@@ -32,6 +32,8 @@
 #include "SandboxExtension.h"
 #include "UseDownloadPlaceholder.h"
 #include "WebsiteDataStore.h"
+#include <WebCore/FrameIdentifier.h>
+#include <WebCore/NavigationIdentifier.h>
 #include <WebCore/ResourceRequest.h>
 #include <wtf/Forward.h>
 #include <wtf/Ref.h>
@@ -57,15 +59,17 @@ namespace WebKit {
 
 class DownloadProxyMap;
 class ProcessAssertion;
+class WebAutomationSession;
 class WebPageProxy;
 
 enum class AllowOverwrite : bool;
+enum class WebAutomationSessionDownloadEndStatus : bool;
 
 struct FrameInfoData;
 
 class DownloadProxy : public API::ObjectImpl<API::Object::Type::Download>, public IPC::MessageReceiver {
 public:
-    using DecideDestinationCallback = CompletionHandler<void(String, SandboxExtension::Handle, AllowOverwrite, WebKit::UseDownloadPlaceholder, const URL&, SandboxExtension::Handle, std::span<const uint8_t>, std::span<const uint8_t>)>;
+    using DecideDestinationCallback = CompletionHandler<void(String&&, SandboxExtension::Handle, AllowOverwrite, WebKit::UseDownloadPlaceholder, const URL&, SandboxExtension::Handle, std::span<const uint8_t>, std::span<const uint8_t>)>;
 
     template<typename... Args> static Ref<DownloadProxy> create(Args&&... args)
     {
@@ -78,7 +82,7 @@ public:
 
     DownloadID downloadID() const { return m_downloadID; }
     const WebCore::ResourceRequest& request() const LIFETIME_BOUND { return m_request; }
-    API::Data* legacyResumeData() const { return m_legacyResumeData.get(); }
+    API::Data* legacyResumeData() const LIFETIME_BOUND { return m_legacyResumeData.get(); }
 
     void cancel(CompletionHandler<void(API::Data*)>&&);
 
@@ -88,7 +92,7 @@ public:
     void didReceiveDownloadProxyMessage(IPC::Connection&, IPC::Decoder&);
     void didReceiveSyncDownloadProxyMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&);
 
-    WebPageProxy* LEGACY_NODELETE originatingPage() const;
+    NODELETE WebPageProxy* originatingPage() const;
 
     void setRedirectChain(Vector<URL>&& redirectChain) { m_redirectChain = WTF::move(redirectChain); }
     const Vector<URL>& redirectChain() const LIFETIME_BOUND { return m_redirectChain; }
@@ -102,18 +106,30 @@ public:
 #if PLATFORM(COCOA)
     void publishProgress(const URL&);
     void setProgress(NSProgress *progress) { m_progress = progress; }
-    NSProgress *progress() const { return m_progress.get(); }
+    NSProgress *progress() const LIFETIME_BOUND { return m_progress.get(); }
 #endif
 #if PLATFORM(MAC)
     void updateQuarantinePropertiesIfPossible();
 #endif
-    API::FrameInfo& frameInfo() { return m_frameInfo.get(); }
+    API::FrameInfo& frameInfo() LIFETIME_BOUND { return m_frameInfo.get(); }
 
-    API::DownloadClient& client() { return m_client.get(); }
+    API::DownloadClient& client() LIFETIME_BOUND { return m_client.get(); }
 
     void setClient(Ref<API::DownloadClient>&&);
     void setDidStartCallback(CompletionHandler<void(DownloadProxy*)>&& callback) { m_didStartCallback = WTF::move(callback); }
     void setSuggestedFilename(const String& suggestedFilename) { m_suggestedFilename = suggestedFilename; }
+
+#if ENABLE(WEBDRIVER_BIDI)
+    // The navigation whose response became this download and the frame that was navigating, for WebDriver BiDi's
+    // download events. A download that did not start as a navigation, e.g. for a link with a download attribute, has neither.
+    void setNavigationForAutomation(WebCore::NavigationIdentifier navigationID, WebCore::FrameIdentifier navigatedFrameID)
+    {
+        m_navigationID = navigationID;
+        m_navigatedFrameID = navigatedFrameID;
+    }
+    std::optional<WebCore::NavigationIdentifier> navigationID() const { return m_navigationID; }
+    std::optional<WebCore::FrameIdentifier> navigatedFrameID() const { return m_navigatedFrameID; }
+#endif
 
     // Message handlers.
     void didStart(const WebCore::ResourceRequest&, const String& suggestedFilename);
@@ -136,11 +152,16 @@ public:
 #endif
 
 private:
-    explicit DownloadProxy(DownloadProxyMap&, WebsiteDataStore&, API::DownloadClient&, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, WebPageProxy*);
+    explicit DownloadProxy(DownloadProxyMap&, WebsiteDataStore&, API::DownloadClient&, const WebCore::ResourceRequest&, RefPtr<API::FrameInfo>&&, WebPageProxy*);
 
 
     // IPC::MessageReceiver
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
+
+#if ENABLE(WEBDRIVER_BIDI)
+    void attachAutomationSession();
+    void notifyAutomationSessionOfDownloadEnd(WebAutomationSessionDownloadEndStatus);
+#endif
 
 #if HAVE(MODERN_DOWNLOADPROGRESS)
     static Vector<uint8_t> bookmarkDataForURL(const URL&);
@@ -167,6 +188,12 @@ private:
 #endif
 #if HAVE(MODERN_DOWNLOADPROGRESS)
     RefPtr<ProcessAssertion> m_assertion;
+#endif
+#if ENABLE(WEBDRIVER_BIDI)
+    std::optional<WebCore::NavigationIdentifier> m_navigationID;
+    std::optional<WebCore::FrameIdentifier> m_navigatedFrameID;
+    // Set from when the download starts until its end is reported.
+    WeakPtr<WebAutomationSession> m_automationSession;
 #endif
 };
 

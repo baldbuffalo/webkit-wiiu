@@ -44,7 +44,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLUnderOver);
 
-RenderMathMLUnderOver::RenderMathMLUnderOver(MathMLUnderOverElement& element, Style::ComputedStyle&& style)
+RenderMathMLUnderOver::RenderMathMLUnderOver(MathMLUnderOverElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLScripts(Type::MathMLUnderOver, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLUnderOver());
@@ -52,9 +52,14 @@ RenderMathMLUnderOver::RenderMathMLUnderOver(MathMLUnderOverElement& element, St
 
 RenderMathMLUnderOver::~RenderMathMLUnderOver() = default;
 
-MathMLUnderOverElement& RenderMathMLUnderOver::element() const
+void RenderMathMLUnderOver::setAccents(const Accents& accents)
 {
-    return downcast<MathMLUnderOverElement>(nodeForNonAnonymous());
+    if (m_accents == accents)
+        return;
+    m_accents = accents;
+
+    if (parent())
+        setNeedsLayoutAndInvalidateContentLogicalWidths();
 }
 
 static CheckedPtr<RenderMathMLOperator> horizontalStretchyOperator(const RenderBox& box)
@@ -188,19 +193,15 @@ RenderBox& RenderMathMLUnderOver::over() const
 }
 
 
-void RenderMathMLUnderOver::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLUnderOver::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
-    if (!isValid()) {
-        RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
-        return;
-    }
+    if (!isValid())
+        return RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
 
-    if (shouldMoveLimits()) {
-        RenderMathMLScripts::computeIntrinsicLogicalWidthContributions();
-        return;
-    }
+    if (shouldMoveLimits())
+        return RenderMathMLScripts::computeIntrinsicLogicalWidthContributions();
 
     CheckedRef base = this->base();
     LayoutUnit preferredWidth = base->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(base);
@@ -214,16 +215,7 @@ void RenderMathMLUnderOver::computeIntrinsicLogicalWidthContributions()
         CheckedRef over = this->over();
         preferredWidth = std::max(preferredWidth, over->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(over));
     }
-
-    m_maxContentLogicalWidthContribution = preferredWidth;
-    m_minContentLogicalWidthContribution = preferredWidth;
-
-    auto sizes = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth);
-    applySizeToMathContent(LayoutPhase::CalculatePreferredLogicalWidth, sizes);
-
-    adjustContentLogicalWidthsForBorderAndPadding();
-
-    clearContentLogicalWidthsInvalidation();
+    return intrinsicLogicalWidthContributionsForMathContent(preferredWidth);
 }
 
 LayoutUnit RenderMathMLUnderOver::horizontalOffset(const RenderBox& child) const
@@ -237,7 +229,7 @@ bool RenderMathMLUnderOver::hasAccent(bool accentUnder) const
 {
     ASSERT(scriptType() == MathMLScriptsElement::ScriptType::UnderOver || (accentUnder && scriptType() == MathMLScriptsElement::ScriptType::Under) || (!accentUnder && scriptType() == MathMLScriptsElement::ScriptType::Over));
 
-    const MathMLElement::BooleanValue& attributeValue = accentUnder ? element().accentUnder() : element().accent();
+    auto attributeValue = accentUnder ? m_accents.accentUnder : m_accents.accent;
     if (attributeValue == MathMLElement::BooleanValue::True)
         return true;
     if (attributeValue == MathMLElement::BooleanValue::False)
@@ -262,7 +254,7 @@ RenderMathMLUnderOver::VerticalParameters RenderMathMLUnderOver::verticalParamet
     parameters.overExtraAscender = 0;
     parameters.accentBaseHeight = 0;
 
-    Ref primaryFont = protect(style().fontCascade())->primaryFont();
+    Ref primaryFont = style().fontCascade().primaryFont();
     RefPtr mathData = primaryFont->mathData();
     if (!mathData) {
         // The MATH table specification does not really provide any suggestions, except for some underbar/overbar values and AccentBaseHeight.
@@ -329,6 +321,8 @@ void RenderMathMLUnderOver::layoutBlock(RelayoutChildren relayoutChildren, Layou
     }
 
     layoutFloatingChildren();
+
+    auto previousSize = borderBoxSize();
 
     recomputeLogicalWidth();
     computeAndSetBlockDirectionMarginsOfChildren();
@@ -402,7 +396,7 @@ void RenderMathMLUnderOver::layoutBlock(RelayoutChildren relayoutChildren, Layou
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 }

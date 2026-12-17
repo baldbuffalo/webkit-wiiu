@@ -1,20 +1,20 @@
 {
   "scripts/egl_angle_ext.xml":
-    "3ce0751714fdbb6e959b3d1f8bb79a49",
+    "f68aeff0938fca4ad03b7b72e4cba833",
   "scripts/entry_point_packed_egl_enums.json":
     "5d23c7b5a79e1e50b039ef624e2e0d1e",
   "scripts/entry_point_packed_gl_enums.json":
     "33b85b918382ff9e6407d6f265b584fd",
   "scripts/generate_entry_points.py":
-    "567f01c7ed8f0f673dca069a5cc1402a",
+    "3c6271d352a98e96fedf915042821506",
   "scripts/gl_angle_ext.xml":
-    "fc346145012b6744a27199a3210f6f88",
+    "12e304161e05c18c44f5f99e5d6a6408",
   "scripts/registry_xml.py":
-    "f08436820f54c6120c2865cd9374316b",
+    "2e4fed3d3ad4169fdca408a51be7b154",
   "src/common/entry_points_enum_autogen.cpp":
-    "333ba78d8a80c91e621f9669b62148f0",
+    "75c72025fb5f587fa9d58157c2e9c57a",
   "src/common/entry_points_enum_autogen.h":
-    "25f7b7ca0b924780e13264a2cbc49c99",
+    "b8924f378799ea1425d60f2b6fc14098",
   "src/common/frame_capture_utils_autogen.cpp":
     "bb635fa60b852eaa6b94e3e9f76e8176",
   "src/common/frame_capture_utils_autogen.h":
@@ -30,15 +30,15 @@
   "src/libANGLE/Context_gles_3_2_autogen.h":
     "2c9c311770948eff8e705e8f571b706a",
   "src/libANGLE/Context_gles_ext_autogen.h":
-    "682351bff60d6457ea16c22f5445de66",
+    "16261a1d75a5134ddb5be32cb8edc361",
   "src/libANGLE/capture/capture_cl_autogen.cpp":
     "a391fcabc30b0e1811f89e18cee4683f",
   "src/libANGLE/capture/capture_cl_autogen.h":
     "a98b3c0f8400d8f125135389067cf21d",
   "src/libANGLE/capture/capture_egl_autogen.cpp":
-    "1b7c8ea9a5b7e19b4d9a44cdf366c306",
+    "d02162b92072ad99551a9ef82f35763c",
   "src/libANGLE/capture/capture_egl_autogen.h":
-    "dddceb4900dd072f9bb9769c5996f71c",
+    "45347d7b07af84263011416abc4f40bc",
   "src/libANGLE/capture/capture_gles_1_0_autogen.cpp":
     "bdfbc54f22af2d840d2d09a85181354e",
   "src/libANGLE/capture/capture_gles_1_0_autogen.h":
@@ -60,15 +60,15 @@
   "src/libANGLE/capture/capture_gles_3_2_autogen.h":
     "b7b82465a98fc2d9e2d3e3a75d49b94c",
   "src/libANGLE/capture/capture_gles_ext_autogen.cpp":
-    "bd61dc19c95d3c4984ba595fca8be71b",
+    "83abc360196b3f469b7b02c856c00129",
   "src/libANGLE/capture/capture_gles_ext_autogen.h":
-    "08a5aca16572210bb0d985c5d0aaa978",
+    "6c4013afa89e2ef025199b2fe239e713",
   "src/libANGLE/context_private_call_autogen.h":
-    "5b91046724564ebbf651ad11b051ea61",
+    "b1ceb9d3cec769adb647262a8536a001",
   "src/libANGLE/validationCL_autogen.h":
     "5dcc161c09a31ab86b106506eaa12955",
   "src/libANGLE/validationEGL_autogen.h":
-    "6c896a9c0b233d606ddac8428804e3fa",
+    "e06a7caae548f75716c2789f1fe70acb",
   "src/libANGLE/validationES1_autogen.h":
     "545f1e3af8ce0dd50750bb1bb9052f8c",
   "src/libANGLE/validationES2_autogen.h":
@@ -80,35 +80,35 @@
   "src/libANGLE/validationES3_autogen.h":
     "a9c304e2e8ec7f6bd4cd71003fbbeec4",
   "src/libANGLE/validationESEXT_autogen.h":
-    "31d5f6ad826c0ec482679fd9346fec8a",
+    "3ff0868e7f7c06b5c78b9605823c8eba",
   "src/libEGL/libEGL_autogen.cpp":
-    "8c9edded59d8f12df7e6bb422763adad",
+    "ba0ff4c9da37894cfd499a75eb8eda18",
   "src/libEGL/libEGL_autogen.def":
-    "01f7efff224d3b48ba9ec640ee350277",
+    "a3046c5aa344cff7654400acbb57f5f2",
   "src/libEGL/libEGL_vulkan_secondaries_autogen.def":
-    "145504627a80fc96b619ff99981c739e",
+    "f2dc0f6e6b214a33864fb963acde7377",
   "src/libGLESv2/cl_stubs_autogen.h":
     "988b52303e91cf135df88eebb6251f68",
   "src/libGLESv2/egl_context_lock_autogen.h":
-    "6ccb8aa7d191c363bbb5fec9e306ad54",
+    "9fb4a25d4caa9152ae67f3b416d37175",
   "src/libGLESv2/egl_ext_stubs_autogen.h":
-    "215696f6a159f60b55edecb52a6155c3",
+    "fc7049135128f09456afd829a89a38f4",
   "src/libGLESv2/egl_get_labeled_object_data.json":
     "2f4148b2ddf34e62670e32c5e6da4937",
   "src/libGLESv2/egl_stubs_autogen.h":
-    "0b939236683e8779ac08da495d30aff1",
+    "4f824cadb752ac523df7f4d1676b7491",
   "src/libGLESv2/entry_points_cl_autogen.cpp":
     "96c91b157e0ed815a5b436c55a08d9fe",
   "src/libGLESv2/entry_points_cl_autogen.h":
     "dabf535118c28529211a692746af31a2",
   "src/libGLESv2/entry_points_egl_autogen.cpp":
-    "8e867e3a7f51c5564b0194045c0b3b11",
+    "533083d0f979c3485fc5a41c3a599945",
   "src/libGLESv2/entry_points_egl_autogen.h":
     "3bc7a8df9deadd7cfd615d0cfad0c6a8",
   "src/libGLESv2/entry_points_egl_ext_autogen.cpp":
-    "4c99601712e8fa65de89aab34e02557b",
+    "b7342beb14038f9d2ef68b2f40a8be96",
   "src/libGLESv2/entry_points_egl_ext_autogen.h":
-    "7799eb7417ec584b9de7480f65f3203c",
+    "7e8f2971944a2f07379dbcf5ce782dc8",
   "src/libGLESv2/entry_points_gles_1_0_autogen.cpp":
     "3df60f2cb471bbf5c0d3b360ffc20398",
   "src/libGLESv2/entry_points_gles_1_0_autogen.h":
@@ -130,23 +130,23 @@
   "src/libGLESv2/entry_points_gles_3_2_autogen.h":
     "647f932a299cdb4726b60bbba059f0d2",
   "src/libGLESv2/entry_points_gles_ext_autogen.cpp":
-    "bde2355fef9b6ca5eaf0e21e7636dc49",
+    "576ef39d90b375215c3db5872cc63b94",
   "src/libGLESv2/entry_points_gles_ext_autogen.h":
-    "40ee7bccdc9bc6ec3d48e826474aca1b",
+    "6962951de8e3938f5714ebab66d3e6e0",
   "src/libGLESv2/entry_points_gles_ext_explicit_context_autogen.cpp":
-    "d0307afdcaed619f3c698e4c6f6819d1",
+    "225d5fbb06541a1bd715264fda609095",
   "src/libGLESv2/entry_points_gles_ext_explicit_context_autogen.h":
-    "1a7261e7fcdd78e816df5768f119e2d1",
+    "32f7245ae1826e346b97393a8ead9009",
   "src/libGLESv2/libGLESv2_autogen.cpp":
-    "19102cd57a08b77a7e9d48492e76f503",
+    "21832c4f4fd4d653bc921c3971661cf6",
   "src/libGLESv2/libGLESv2_autogen.def":
-    "c440fb02e5b67ea733ee330c16a2054e",
+    "7415c46dc0ce87f8b8210f1e572a07b9",
   "src/libGLESv2/libGLESv2_no_capture_autogen.def":
-    "dd9052aa230104f37fedf5d91acadfda",
+    "c36f568ce7b33340f6d1441694b23617",
   "src/libGLESv2/libGLESv2_vulkan_secondaries_autogen.def":
-    "dba09bb1fe9583f6a9312d5b0d2a4445",
+    "686780b19933dc011c3a3e64991ecae6",
   "src/libGLESv2/libGLESv2_with_capture_autogen.def":
-    "07c203d8ca01a678e689b658130af37d",
+    "afe2abf46e8f2c9439d50e52f97d0817",
   "src/libOpenCL/libOpenCL_autogen.cpp":
     "b269a634d29f84fbc570b5ceca4ded04",
   "third_party/EGL-Registry/src/api/egl.xml":
@@ -160,5 +160,5 @@
   "third_party/OpenGL-Registry/src/xml/wgl.xml":
     "53f90180449a1abcd8fdfe56fc5c869c",
   "util/capture/frame_capture_replay_autogen.cpp":
-    "4ed8a485c3ac146aea6891f4a3fec670"
+    "5c3397c994e47a0aa7085e3b321f273f"
 }

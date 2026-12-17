@@ -35,17 +35,21 @@ namespace WebCore {
 class GPUVideoEncoderVTBH265 final : public GPUVideoEncoderVTB {
     WTF_MAKE_TZONE_ALLOCATED(GPUVideoEncoderVTBH265);
 public:
-    static Ref<GPUVideoEncoderVTBH265> create(CreationInfo&& info, GPUVideoEncoderCallback&& encoderCallback, GPUVideoEncoderDescriptionCallback&& descriptionCallback, GPUVideoEncoderErrorCallback&& errorCallback)
-    {
-        return adoptRef(*new GPUVideoEncoderVTBH265(WTF::move(info), WTF::move(encoderCallback), WTF::move(descriptionCallback), WTF::move(errorCallback)));
-    }
+    static RefPtr<GPUVideoEncoderVTBH265> create(CreationInfo&&, const Vector<std::pair<String, String>>& parameters, GPUVideoEncoderCallback&&, GPUVideoEncoderDescriptionCallback&&, GPUVideoEncoderErrorCallback&&);
 
     ~GPUVideoEncoderVTBH265() = default;
 
 private:
-    GPUVideoEncoderVTBH265(CreationInfo&&, GPUVideoEncoderCallback&&, GPUVideoEncoderDescriptionCallback&&, GPUVideoEncoderErrorCallback&&);
+    GPUVideoEncoderVTBH265(CreationInfo&&, RetainPtr<CFStringRef>&& profileLevel, uint32_t defaultBitrateBps, GPUVideoEncoderCallback&&, GPUVideoEncoderDescriptionCallback&&, GPUVideoEncoderErrorCallback&&);
+
+    static bool isProfileLevelSupported(CFStringRef, IntSize);
 
     bool convertAndNotify(RetainPtr<CMSampleBufferRef>&&, GPUVideoEncoderFrameInfo&&, const PlatformVideoColorSpace&) final;
+    void configureAdditionalProperties() final;
+    uint32_t defaultBitrateBps() const final { return m_defaultBitrateBps; }
+
+    const RetainPtr<CFStringRef> m_profileLevel;
+    const uint32_t m_defaultBitrateBps;
 };
 
 }

@@ -29,7 +29,6 @@
 #include "Font.h"
 #include "FontCustomPlatformData.h"
 #include "FontDescription.h"
-#include "StyleFontSizeFunctions.h"
 #include <wtf/Assertions.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/CharacterProperties.h>
@@ -162,8 +161,7 @@ Vector<String> FontCache::systemFontFamilies()
 {
     auto& manager = fontManager();
     int count = manager.countFamilies();
-    Vector<String> fontFamilies;
-    fontFamilies.reserveInitialCapacity(count);
+    Vector<String> fontFamilies(ReserveCapacityTag { }, count);
     for (int i = 0; i < count; ++i) {
         SkString familyName;
         manager.getFamilyName(i, &familyName);
@@ -216,11 +214,11 @@ static bool isSystemUIFamilyFont(const String& family)
 }
 #endif
 
-static String getFamilyNameStringFromFamily(const String& family)
+static AtomString getFamilyNameStringFromFamily(const AtomString& family)
 {
 #if PLATFORM(GTK) || (PLATFORM(WPE) && ENABLE(WPE_PLATFORM))
     if (isSystemUIFamilyFont(family))
-        return SystemSettings::singleton().defaultSystemFont();
+        return AtomString { SystemSettings::singleton().defaultSystemFont() };
 #endif
 
     // If we're creating a fallback font (e.g. "-webkit-monospace"), convert the name into
@@ -228,20 +226,20 @@ static String getFamilyNameStringFromFamily(const String& family)
     if (family.length() && !family.startsWith("-webkit-"_s))
         return family;
 
-    if (family == *familyNamesData->at(FamilyNamesIndex::StandardFamily) || family == *familyNamesData->at(FamilyNamesIndex::SerifFamily))
+    if (family == standardFamily.get() || family == serifFamily.get())
         return "serif"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::SansSerifFamily))
+    if (family == sansSerifFamily.get())
         return "sans-serif"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::MonospaceFamily))
+    if (family == monospaceFamily.get())
         return "monospace"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::CursiveFamily))
+    if (family == cursiveFamily.get())
         return "cursive"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::FantasyFamily))
+    if (family == fantasyFamily.get())
         return "fantasy"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::MathFamily))
+    if (family == mathFamily.get())
         return "math"_s;
 
-    return emptyString();
+    return emptyAtom();
 }
 
 Vector<hb_feature_t> FontCache::computeFeatures(const FontDescription& fontDescription, const FontCreationContext& fontCreationContext)
@@ -398,11 +396,17 @@ Vector<hb_feature_t> FontCache::computeFeatures(const FontDescription& fontDescr
     if (featuresToBeApplied.isEmpty())
         return { };
 
-    Vector<hb_feature_t> features;
-    features.reserveInitialCapacity(featuresToBeApplied.size());
+    Vector<hb_feature_t> features(ReserveCapacityTag { }, featuresToBeApplied.size());
     for (const auto& iter : featuresToBeApplied)
         features.append({ HB_TAG(iter.key[0], iter.key[1], iter.key[2], iter.key[3]), static_cast<uint32_t>(iter.value), 0, static_cast<unsigned>(-1) });
     return features;
+}
+
+sk_sp<SkTypeface> FontCache::matchFamilyStyle(const AtomString& familyName, const SkFontStyle& style)
+{
+    return m_typefaceCache.ensure({ familyName, style }, [&] {
+        return fontManager().matchFamilyStyle(makeUTF8CString(familyName.string()).legacyCStringPointer(), style);
+    }).iterator->value;
 }
 
 static bool isUnsupportedFamilyFont(const AtomString& family)
@@ -417,7 +421,7 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
         return nullptr;
     auto familyName = getFamilyNameStringFromFamily(family);
     auto skFontStyle = skiaFontStyle(fontDescription);
-    auto typeface = fontManager().matchFamilyStyle(familyName.utf8().legacyCStringPointer(), skFontStyle);
+    auto typeface = matchFamilyStyle(familyName, skFontStyle);
     if (!typeface)
         return nullptr;
 
@@ -439,12 +443,6 @@ ASCIILiteral FontCache::platformAlternateFamilyName(const String&)
 
 void FontCache::platformReleaseNoncriticalMemory()
 {
-    for (auto& entry : m_fontCascadeCache.m_entries.values()) {
-        entry->fonts->forEachRealizedFont([](const Font& font) {
-            if (const auto* customPlatformData = font.platformData().customPlatformData())
-                customPlatformData->clearVariationTypefacesCache();
-        });
-    }
 }
 
 void FontCache::platformInvalidate()
@@ -453,6 +451,7 @@ void FontCache::platformInvalidate()
 
 void FontCache::platformPurgeInactiveFontData()
 {
+    m_typefaceCache.clear();
     m_harfBuzzFontCache.clear();
 #if !OS(ANDROID) && !PLATFORM(WIN)
     m_skiaSystemFallbackFontCache.clear();

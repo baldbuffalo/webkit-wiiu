@@ -31,6 +31,8 @@
 
 namespace WebCore {
 
+class MIMEType;
+
 struct TypeExtensionPair {
     ASCIILiteral type;
     ASCIILiteral extension;
@@ -38,30 +40,15 @@ struct TypeExtensionPair {
 
 WEBCORE_EXPORT const std::initializer_list<TypeExtensionPair>& commonMediaTypes();
 
-struct MIMETypeRegistryThreadGlobalData {
-    WTF_MAKE_TZONE_ALLOCATED(MIMETypeRegistryThreadGlobalData);
-    WTF_MAKE_NONCOPYABLE(MIMETypeRegistryThreadGlobalData);
-public:
-    MIMETypeRegistryThreadGlobalData(HashSet<String, ASCIICaseInsensitiveHash>&& supportedImageMIMETypesForEncoding)
-        : m_supportedImageMIMETypesForEncoding(WTF::move(supportedImageMIMETypesForEncoding))
-    { }
-
-    const HashSet<String, ASCIICaseInsensitiveHash>& supportedImageMIMETypesForEncoding() const LIFETIME_BOUND { return m_supportedImageMIMETypesForEncoding; }
-
-private:
-    HashSet<String, ASCIICaseInsensitiveHash> m_supportedImageMIMETypesForEncoding;
-};
-
 class MIMETypeRegistry {
 public:
     WEBCORE_EXPORT static String mimeTypeForExtension(StringView);
     WEBCORE_EXPORT static Vector<String> extensionsForMIMEType(const String& type);
     WEBCORE_EXPORT static String preferredExtensionForMIMEType(const String& type);
     WEBCORE_EXPORT static String mediaMIMETypeForExtension(StringView extension);
+    static std::optional<MIMEType> mediaMIMETypeForURL(const URL&);
 
     WEBCORE_EXPORT static String mimeTypeForPath(StringView);
-
-    static std::unique_ptr<MIMETypeRegistryThreadGlobalData> createMIMETypeRegistryThreadGlobalData();
 
     // Check to see if a MIME type is suitable for being loaded inline as an
     // image (e.g., <img> tags).
@@ -73,8 +60,13 @@ public:
     // Check to see if a MIME type is suitable for being encoded.
     WEBCORE_EXPORT static bool isSupportedImageMIMETypeForEncoding(const String& mimeType);
 
+    // The type a canvas serializes its bitmap as for a requested type: the requested type in ASCII lowercase
+    // if it can be encoded, otherwise image/png.
+    // https://html.spec.whatwg.org/multipage/canvas.html#a-serialisation-of-the-bitmap-as-a-file
+    WEBCORE_EXPORT static String imageMIMETypeForEncoding(const String& requestedMIMEType);
+
     // Check to see if a MIME type is suitable for being loaded as a JavaScript or JSON resource.
-    WEBCORE_EXPORT static bool LEGACY_NODELETE isSupportedJavaScriptMIMEType(StringView mimeType);
+    NODELETE WEBCORE_EXPORT static bool isSupportedJavaScriptMIMEType(StringView mimeType);
     WEBCORE_EXPORT static bool isSupportedJSONMIMEType(const String& mimeType);
 
     // Check to see if a MIME type is suitable for being loaded as a WebAssembly module.
@@ -100,16 +92,18 @@ public:
     WEBCORE_EXPORT static bool isSupportedTextTrackMIMEType(const String& mimeType);
 
     // Check to see if a MIME type is a plugin implemented by the browser.
-    static bool LEGACY_NODELETE isApplicationPluginMIMEType(const String& mimeType);
+    NODELETE static bool isApplicationPluginMIMEType(const String& mimeType);
 
     // Check to see if a MIME type is one of the common PDF/PS types.
-    WEBCORE_EXPORT static bool LEGACY_NODELETE isPDFMIMEType(const String& mimeType);
+    NODELETE WEBCORE_EXPORT static bool isPDFMIMEType(const String& mimeType);
 
-    WEBCORE_EXPORT static bool LEGACY_NODELETE isUSDMIMEType(const String& mimeType);
+    NODELETE WEBCORE_EXPORT static bool isUSDMIMEType(const String& mimeType);
 
-    WEBCORE_EXPORT static bool LEGACY_NODELETE isGLTFMIMEType(const String& mimeType);
+    NODELETE WEBCORE_EXPORT static bool isGLTFMIMEType(const String& mimeType);
 
-    WEBCORE_EXPORT static bool LEGACY_NODELETE isSupportedModelMIMEType(const String& mimeType);
+    NODELETE WEBCORE_EXPORT static bool isSTLMIMEType(const String& mimeType);
+
+    NODELETE WEBCORE_EXPORT static bool isSupportedModelMIMEType(const String& mimeType);
 
     // Check to see if a MIME type is suitable for being shown inside a page.
     // Returns true if any of isSupportedImageMIMEType(), isSupportedNonImageMIMEType(),
@@ -131,7 +125,7 @@ public:
     WEBCORE_EXPORT static bool isTextMIMEType(const String& mimeType);
 
     WEBCORE_EXPORT static FixedVector<ASCIILiteral> supportedImageMIMETypes();
-    static HashSet<String, ASCIICaseInsensitiveHash>& LEGACY_NODELETE additionalSupportedImageMIMETypes();
+    NODELETE static HashSet<String, ASCIICaseInsensitiveHash>& additionalSupportedImageMIMETypes();
     WEBCORE_EXPORT static HashSet<String, ASCIICaseInsensitiveHash>& supportedNonImageMIMETypes();
     WEBCORE_EXPORT static const HashSet<String>& supportedMediaMIMETypes();
     WEBCORE_EXPORT static FixedVector<ASCIILiteral> pdfMIMETypes();
@@ -151,7 +145,7 @@ public:
 private:
     // Check to see if the MIME type is not suitable for being loaded as a text
     // document in a frame. Only valid for MIME types begining with "text/".
-    static bool LEGACY_NODELETE isUnsupportedTextMIMEType(const String& mimeType);
+    NODELETE static bool isUnsupportedTextMIMEType(const String& mimeType);
 };
 
 WEBCORE_EXPORT const String& defaultMIMEType();

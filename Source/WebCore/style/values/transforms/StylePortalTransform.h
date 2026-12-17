@@ -90,13 +90,13 @@ private:
 
     friend struct Blending<PortalTransform>;
 
-    const TransformList& LEGACY_NODELETE beforeAutoList() const LIFETIME_BOUND;
+    NODELETE const TransformList& beforeAutoList() const LIFETIME_BOUND;
     const TransformList& afterAutoList() const LIFETIME_BOUND;
 
     Value m_value;
 };
 
-template<size_t I> const auto& get(const PortalTransform::AfterAuto& value)
+template<size_t I> const auto& get(const PortalTransform::AfterAuto& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.autoKeyword;
@@ -104,7 +104,7 @@ template<size_t I> const auto& get(const PortalTransform::AfterAuto& value)
         return value.after;
 }
 
-template<size_t I> const auto& get(const PortalTransform::BeforeAndAfterAuto& value)
+template<size_t I> const auto& get(const PortalTransform::BeforeAndAfterAuto& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.before;

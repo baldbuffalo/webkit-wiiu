@@ -49,16 +49,15 @@
 
 namespace WebCore {
 
-void FontCascade::drawGlyphs(GraphicsContext& context, const FontBase& font, std::span<const GlyphBufferGlyph> glyphs,
+void FontBase::drawGlyphs(GraphicsContext& context, std::span<const GlyphBufferGlyph> glyphs,
     std::span<const GlyphBufferAdvance> advances, const FloatPoint& point,
-    FontSmoothingMode fontSmoothingMode)
+    FontSmoothingMode fontSmoothingMode) const
 {
-    if (!font.platformData().size())
+    if (!platformData().size())
         return;
 
     auto xOffset = point.x();
-    Vector<cairo_glyph_t> cairoGlyphs;
-    cairoGlyphs.reserveInitialCapacity(glyphs.size());
+    Vector<cairo_glyph_t> cairoGlyphs(ReserveCapacityTag { }, glyphs.size());
     {
         auto yOffset = point.y();
         for (size_t i = 0; i < glyphs.size(); ++i) {
@@ -74,10 +73,10 @@ void FontCascade::drawGlyphs(GraphicsContext& context, const FontBase& font, std
         }
     }
 
-    cairo_scaled_font_t* scaledFont = font.platformData().scaledFont();
-    double syntheticBoldOffset = font.syntheticBoldOffset();
+    cairo_scaled_font_t* scaledFont = platformData().scaledFont();
+    double syntheticBoldOffset = this->syntheticBoldOffset();
 
-    if (!font.allowsAntialiasing())
+    if (!allowsAntialiasing())
         fontSmoothingMode = FontSmoothingMode::None;
 
     ASSERT(context.hasPlatformContext());
@@ -116,6 +115,13 @@ FloatRect Font::platformBoundsForGlyph(Glyph glyph) const
         return FloatRect(extents.x_bearing, extents.y_bearing, extents.width, extents.height);
 
     return FloatRect();
+}
+
+Vector<FloatRect, Font::inlineGlyphRunCapacity> Font::platformBoundsForGlyphs(const Vector<Glyph, inlineGlyphRunCapacity>& glyphs) const
+{
+    return Vector<FloatRect, inlineGlyphRunCapacity>(glyphs.size(), [&](size_t i) {
+        return platformBoundsForGlyph(glyphs[i]);
+    });
 }
 
 float Font::platformWidthForGlyph(Glyph glyph) const

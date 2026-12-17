@@ -40,6 +40,7 @@
 #include <WebCore/HistoryItem.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/Page.h>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ProcessID.h>
@@ -58,8 +59,9 @@ WebBackForwardListProxy::WebBackForwardListProxy(WebPage& page)
 {
 }
 
-void WebBackForwardListProxy::addItem(Ref<HistoryItem>&& item)
+void WebBackForwardListProxy::addItem(Ref<HistoryItem>&& itemMoveIn)
 {
+    const Ref item = WTF::move(itemMoveIn);
     RefPtr page = m_page.get();
     if (!page)
         return;
@@ -72,7 +74,7 @@ void WebBackForwardListProxy::addItem(Ref<HistoryItem>&& item)
 void WebBackForwardListProxy::setChildItem(BackForwardFrameItemIdentifier frameItemID, Ref<HistoryItem>&& item)
 {
     if (RefPtr page = m_page.get())
-        page->send(Messages::WebBackForwardList::BackForwardSetChildItem(frameItemID, toFrameState(item)));
+        page->send(Messages::WebBackForwardList::BackForwardSetChildItem(frameItemID, toFrameState(Ref { WTF::move(item) })));
 }
 
 void WebBackForwardListProxy::goToItem(HistoryItem& item)
@@ -95,10 +97,9 @@ Vector<Ref<HistoryItem>> WebBackForwardListProxy::allItems(FrameIdentifier frame
     auto [allFrameStates] = sendResult.takeReplyOr(Vector<Ref<FrameState>> { });
 
     Ref historyItemClient = page->historyItemClient();
-    auto ignoreHistoryItemChangesForScope = historyItemClient->ignoreChangesForScope();
 
     Vector<Ref<HistoryItem>> allItems;
-    for (Ref frameState : allFrameStates)
+    for (Ref frameState : borrow(allFrameStates))
         allItems.append(toHistoryItem(historyItemClient, WTF::move(frameState)));
 
     return allItems;
@@ -116,7 +117,6 @@ RefPtr<HistoryItem> WebBackForwardListProxy::itemAtIndex(int itemIndex, FrameIde
         return nullptr;
 
     Ref historyItemClient = page->historyItemClient();
-    auto ignoreHistoryItemChangesForScope = historyItemClient->ignoreChangesForScope();
     return toHistoryItem(historyItemClient, Ref { *frameState });
 }
 
@@ -137,7 +137,7 @@ bool WebBackForwardListProxy::containsItem(const WebCore::HistoryItem& item) con
     return contains;
 }
 
-const WebBackForwardListCounts& WebBackForwardListProxy::cacheListCountsIfNecessary() const
+const WebBackForwardListCounts& WebBackForwardListProxy::cacheListCountsIfNecessary() const LIFETIME_BOUND
 {
     if (!m_cachedBackForwardListCounts) {
         WebBackForwardListCounts backForwardListCounts;

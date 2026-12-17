@@ -32,7 +32,9 @@
 #include "config.h"
 #include "PageAgentProxy.h"
 
+#include "EmulationManager.h"
 #include "ProxyingPageAgentMessages.h"
+#include "WebInspectorBackend.h"
 #include "WebPage.h"
 #include "WebProcess.h"
 #include <WebCore/DOMWrapperWorld.h>
@@ -112,7 +114,7 @@ CommandResult<void> PageAgentProxy::disable()
     return { };
 }
 
-void PageAgentProxy::domContentEventFired()
+void PageAgentProxy::domContentEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -120,11 +122,11 @@ void PageAgentProxy::domContentEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::DomContentEventFired(timestamp),
+        Messages::ProxyingPageAgent::DomContentEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
-void PageAgentProxy::loadEventFired()
+void PageAgentProxy::loadEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -132,7 +134,7 @@ void PageAgentProxy::loadEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::LoadEventFired(timestamp),
+        Messages::ProxyingPageAgent::LoadEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
@@ -189,6 +191,20 @@ void PageAgentProxy::frameDetached(LocalFrame& frame)
         m_page->identifier());
 }
 
+void PageAgentProxy::navigatedWithinDocument(LocalFrame& frame)
+{
+    RefPtr document = frame.document();
+    if (!document)
+        return;
+
+    RefPtr connection = WebProcess::singleton().parentProcessConnection();
+    if (!connection)
+        return;
+    connection->send(
+        Messages::ProxyingPageAgent::NavigatedWithinDocument(frame.frameID(), document->url(), document->baseURL()),
+        m_page->identifier());
+}
+
 void PageAgentProxy::loaderDetachedFromFrame(DocumentLoader&)
 {
 }
@@ -211,8 +227,21 @@ void PageAgentProxy::applyUserAgentOverride(String&)
 {
 }
 
-void PageAgentProxy::applyEmulatedMedia(AtomString&)
+void PageAgentProxy::applyEmulatedMedia(AtomString& media)
 {
+    // Surface the emulated media type forwarded from the UIProcess so this process's media query
+    // evaluation matches the non-Site-Isolation InspectorPageAgent. Read the override straight from
+    // the WebProcess-side EmulationManager the backend owns, rather than caching a per-proxy copy.
+    RefPtr page = m_page.get();
+    if (!page)
+        return;
+
+    RefPtr backend = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly);
+    if (!backend)
+        return;
+
+    if (const auto& emulatedMedia = backend->emulationManager().overrides().emulatedMedia)
+        media = AtomString { *emulatedMedia };
 }
 
 String PageAgentProxy::bootstrapScriptToEvaluate(DOMWrapperWorld& world)
@@ -251,32 +280,43 @@ void PageAgentProxy::didPaint(RenderObject& renderer, const LayoutRect& rect)
     if (!view)
         return;
 
-    // Draw in this frame's own contents coordinate space. The overlay's layer lives inside the
-    // scrolled-contents layer that the compositor already offsets by -scrollPosition, so passing
-    // contents coords applies that offset exactly once. Do NOT convert with contentsToRootView()
-    // (double-counts scroll) or remap through the main frame (it is a RemoteFrame here).
-    // FIXME: localToAbsoluteQuad is frame-local, so coords are in the painting frame's own space --
-    // correct only when that frame is its own local root. A same-site child frame nested inside a
-    // local root in the same process, or a local subframe reached through a remote ancestor, is
-    // drawn at the wrong offset. See webkit.org/b/308899.
-    LayoutRect absoluteRect = LayoutRect(renderer.localToAbsoluteQuad(FloatQuad { rect }).boundingBox());
-
     // Scope to this frame's local root: the overlay for that root is attached to its own compositing
     // tree, so sibling local roots in one process each flash independently.
     Ref rootFrame = view->frame().rootFrame();
-    client->showPaintRect(rootFrame.get(), snappedIntRect(absoluteRect));
+    RefPtr rootView = rootFrame->view();
+    if (!rootView)
+        return;
+
+    // Draw in the local root's contents coordinate space. The overlay's layer lives inside the local
+    // root's scrolled-contents layer, which the compositor already offsets by -scrollPosition.
+    // contentsToRootView() maps out of the painting frame through its same-process ancestors and stops
+    // at the local root, so mapping back with the local root's rootViewToContents() applies each frame's
+    // offset and scroll position exactly once. Do NOT remap through the main frame (it is a RemoteFrame here).
+    auto absoluteQuad = renderer.localToAbsoluteQuad(FloatQuad { rect });
+    auto rootContentsQuad = rootView->rootViewToContents(view->contentsToRootView(absoluteQuad));
+    client->showPaintRect(rootFrame.get(), snappedIntRect(LayoutRect(rootContentsQuad.boundingBox())));
 }
 
 void PageAgentProxy::didLayout()
 {
+    setFrameHighlightsNeedDisplay();
 }
 
 void PageAgentProxy::didScroll()
 {
+    setFrameHighlightsNeedDisplay();
 }
 
 void PageAgentProxy::didRecalculateStyle()
 {
+    setFrameHighlightsNeedDisplay();
+}
+
+void PageAgentProxy::setFrameHighlightsNeedDisplay()
+{
+    Ref inspectedPage = m_inspectedPage;
+    if (auto* client = inspectedPage->inspectorController().inspectorBackendClient())
+        client->setFrameHighlightsNeedDisplay();
 }
 
 } // namespace WebKit

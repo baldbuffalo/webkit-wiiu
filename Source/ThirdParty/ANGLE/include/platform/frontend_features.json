@@ -98,6 +98,14 @@
             ]
         },
         {
+            "name": "ensure_loop_forward_progress",
+            "category": "Features",
+            "description": [
+                "Inject statements into loop bodies when needed to ensure infinite loops are not optimized out."
+            ],
+            "issue": "http://crbug.com/41486305"
+        },
+        {
             "name": "enable_program_binary_for_capture",
             "category": "Features",
             "description": [
@@ -274,6 +282,14 @@
             "issue": "https://anglebug.com/423956139"
         },
         {
+            "name": "retain_shader_debug_info",
+            "category": "Features",
+            "description": [
+                "Retain debug info in text-based compiler output."
+            ],
+            "issue": "http://anglebug.com/579047131"
+        },
+        {
             "name": "limit_max_buffer_bytes_to_1MB",
             "category": "Features",
             "description": [
@@ -307,6 +323,13 @@
             "description": [
                 "If true, compress the blob when glGetProgramiv is used to query the binary length and",
                 "glGetProgramBinary is used to retrieve it. Also decompress the blob when glProgramBinary is called."
+            ]
+        },
+        {
+            "name": "validate_indirect_draw_params",
+            "category": "Workarounds",
+            "description": [
+                "Validate indirect draw parameters on the CPU for robust or WebGL contexts."
             ]
         }
     ]

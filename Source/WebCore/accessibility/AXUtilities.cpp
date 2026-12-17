@@ -154,7 +154,7 @@ bool hasAccNameAttribute(Element& element)
     return false;
 }
 
-RenderImage* toSimpleImage(RenderObject& renderer)
+CheckedPtr<RenderImage> toSimpleImage(RenderObject& renderer)
 {
     CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer);
     if (!renderImage)
@@ -166,9 +166,6 @@ RenderImage* toSimpleImage(RenderObject& renderer)
         return nullptr;
 
     // ImageMaps are not simple images.
-    if (renderImage->imageMap())
-        return nullptr;
-
     if (RefPtr imgElement = dynamicDowncast<HTMLImageElement>(node); imgElement && imgElement->hasAttributeWithoutSynchronization(usemapAttr))
         return nullptr;
 
@@ -178,7 +175,7 @@ RenderImage* toSimpleImage(RenderObject& renderer)
         return nullptr;
 #endif // ENABLE(VIDEO)
 
-    return renderImage.unsafeGet();
+    return renderImage;
 }
 
 // FIXME: This probably belongs on Element.

@@ -21,7 +21,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 [
     DispatchedFrom=WebContent,
@@ -30,8 +30,8 @@
 ]
 messages -> RemoteXRSubImage Stream {
     void Destruct()
-    void GetColorTexture(WebKit::WebGPUIdentifier identifier)
-    void GetDepthTexture(WebKit::WebGPUIdentifier identifier)
+    void GetColorTexture(WebKit::WebGPUTextureIdentifier identifier)
+    void GetDepthTexture(WebKit::WebGPUTextureIdentifier identifier)
 }
 
 #endif

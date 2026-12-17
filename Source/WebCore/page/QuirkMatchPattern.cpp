@@ -29,8 +29,10 @@
 #include "PublicSuffixStore.h"
 #include "RegistrableDomain.h"
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 #if PLATFORM(IOS_FAMILY)
+#include <pal/system/ios/Device.h>
 #include <pal/system/ios/UserInterfaceIdiom.h>
 #endif
 
@@ -39,6 +41,12 @@
 #endif
 
 namespace WebCore {
+
+TextStream& operator<<(TextStream& textStream, const QuirkMatchPattern& quirkMatchPattern)
+{
+    textStream << quirkMatchPattern.string();
+    return textStream;
+}
 
 const String& URLMatchContext::registrableDomain() const
 {
@@ -54,12 +62,93 @@ const String& URLMatchContext::domainWithoutPublicSuffix() const
     return *m_domainWithoutPublicSuffix;
 }
 
+static std::optional<unsigned> parseVersionComponent(StringView component)
+{
+    if (component.isEmpty() || !component.containsOnly<isASCIIDigit>())
+        return std::nullopt;
+    return parseInteger<unsigned>(component);
+}
+
+std::optional<Version> Version::parse(StringView string)
+{
+    Version version;
+    for (auto part : string.splitAllowingEmptyEntries('.')) {
+        if (version.m_components.size() == maximumComponentCount)
+            return std::nullopt;
+        auto component = parseVersionComponent(part);
+        if (!component)
+            return std::nullopt;
+        version.m_components.append(*component);
+    }
+    if (version.m_components.isEmpty())
+        return std::nullopt;
+    return version;
+}
+
+std::strong_ordering Version::comparePrefix(const Version& other) const
+{
+    auto prefix = std::min(m_components.size(), other.m_components.size());
+    auto a = m_components.span().first(prefix);
+    auto b = other.m_components.span().first(prefix);
+    return std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end());
+}
+
+std::optional<VersionRange> VersionRange::create(std::optional<Version> minimum, std::optional<Version> maximum)
+{
+    if (!minimum && !maximum)
+        return std::nullopt;
+    if (minimum && maximum && minimum->comparePrefix(*maximum) > 0)
+        return std::nullopt;
+    return VersionRange { minimum, maximum };
+}
+
+bool VersionRange::contains(const Version& version) const
+{
+    return (!m_minimum || m_minimum->comparePrefix(version) <= 0) && (!m_maximum || m_maximum->comparePrefix(version) >= 0);
+}
+
+void OSVersionCondition::add(OS os, VersionRange range)
+{
+    m_ranges.append({ os, range });
+}
+
+bool OSVersionCondition::matches(const std::optional<OSVersion>& osVersion) const
+{
+    if (!osVersion)
+        return true;
+    return std::ranges::all_of(m_ranges, [&](auto& entry) {
+        return entry.first != osVersion->os || entry.second.contains(osVersion->version);
+    });
+}
+
+std::optional<Version> currentWebKitVersion()
+{
+#if defined(WEBCORE_VERSION_MAJOR) && defined(WEBCORE_VERSION_MINOR) && defined(WEBCORE_VERSION_TINY)
+    return Version { WEBCORE_VERSION_MAJOR, WEBCORE_VERSION_MINOR, WEBCORE_VERSION_TINY };
+#else
+    return std::nullopt;
+#endif
+}
+
+#if !PLATFORM(COCOA)
+std::optional<OSVersionCondition::OSVersion> OSVersionCondition::current()
+{
+    return std::nullopt;
+}
+#endif
+
 bool evaluateURLEnvironment(URLEnvironment environment)
 {
     switch (environment) {
     case URLEnvironment::SmallScreen:
 #if PLATFORM(IOS_FAMILY)
         return PAL::currentUserInterfaceIdiomIsSmallScreen();
+#else
+        return false;
+#endif
+    case URLEnvironment::Desktop:
+#if PLATFORM(IOS_FAMILY)
+        return PAL::currentUserInterfaceIdiomIsDesktop();
 #else
         return false;
 #endif
@@ -80,6 +169,12 @@ bool evaluateURLEnvironment(URLEnvironment environment)
         return WTF::MacApplication::isSafariWebApp();
 #elif PLATFORM(IOS_FAMILY)
         return WTF::IOSApplication::isAppleWebApp();
+#else
+        return false;
+#endif
+    case URLEnvironment::HomeView:
+#if PLATFORM(IOS_FAMILY)
+        return PAL::deviceClassIsHomeView();
 #else
         return false;
 #endif

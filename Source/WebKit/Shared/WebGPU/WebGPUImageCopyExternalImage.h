@@ -25,12 +25,13 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "SharedVideoFrame.h"
 #include "WebGPUOrigin2D.h"
 #include <WebCore/MediaPlayerIdentifier.h>
 #include <WebCore/RenderingResourceIdentifier.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <optional>
 
 namespace WebKit::WebGPU {
@@ -45,6 +46,18 @@ struct ImageCopyExternalImage {
     bool premultipliedAlpha { true };
 };
 
+struct ImageCopyExternalImageData {
+    std::optional<Origin2D> origin;
+    bool flipY { false };
+    bool premultipliedAlpha { true };
+    bool hasAlpha { true };
+    bool isDisplayP3 { false };
+    ::WebGPU::TextureFormat format { ::WebGPU::TextureFormat::Rgba8unorm };
+    uint32_t width { 0 };
+    uint32_t height { 0 };
+    uint32_t bytesPerRow { 0 };
+};
+
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
 // The same copy, when the source is a video rather than an ImageBuffer. Unlike an ImageBuffer, a
 // decoded frame carries no rendering resource identifier, so it is named the way an external texture
@@ -54,10 +67,11 @@ struct ImageCopyExternalImageVideoSource {
     std::optional<Origin2D> origin;
     bool flipY { false };
     std::optional<WebCore::MediaPlayerIdentifier> mediaIdentifier;
+    WebCore::IntSize sourceSize;
     std::optional<WebKit::SharedVideoFrame> sharedFrame;
 };
 #endif
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

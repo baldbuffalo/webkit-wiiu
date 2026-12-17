@@ -230,7 +230,7 @@ static CDMKeyID extractKeyidsFromCencInitData(const SharedBuffer& initData)
     }
 
     object->setArray("kids"_s, WTF::move(keyIdsArray));
-    return SharedBuffer::create(object->toJSONString().utf8().span());
+    return SharedBuffer::create(utf8Bytes(object->toJSONString()));
 }
 
 static CDMKeyID extractKeyIdFromWebMInitData(const SharedBuffer& initData)
@@ -251,7 +251,7 @@ static CDMKeyID extractKeyIdFromWebMInitData(const SharedBuffer& initData)
     keyIdsArray->pushString(base64URLEncodeToString(initData.span()));
 
     object->setArray("kids"_s, WTF::move(keyIdsArray));
-    return SharedBuffer::create(object->toJSONString().utf8().span());
+    return SharedBuffer::create(utf8Bytes(object->toJSONString()));
 }
 
 CDMFactoryClearKey& CDMFactoryClearKey::singleton()
@@ -288,7 +288,7 @@ Vector<String> CDMPrivateClearKey::supportedInitDataTypes() const
     };
 }
 
-static bool LEGACY_NODELETE containsPersistentLicenseType(const Vector<CDMSessionType>& types)
+NODELETE static bool containsPersistentLicenseType(const Vector<CDMSessionType>& types)
 {
     return std::ranges::find(types, CDMSessionType::PersistentLicense) != types.end();
 }
@@ -450,8 +450,9 @@ RefPtr<CDMInstanceSession> CDMInstanceClearKey::createSession()
     return adoptRef(new CDMInstanceSessionClearKey(*this));
 }
 
-void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
+void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initDataMoveIn, LicenseCallback&& callback)
 {
+    Ref initData = WTF::move(initDataMoveIn);
     if (RefPtr parentInstance = this->parentInstance())
         m_sessionID = String::number(parentInstance->getNextSessionIdValue());
     else
@@ -469,8 +470,9 @@ void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy
         });
 }
 
-void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseType, Ref<SharedBuffer>&& response, LicenseUpdateCallback&& callback)
+void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseType, Ref<SharedBuffer>&& responseMoveIn, LicenseUpdateCallback&& callback)
 {
+    const Ref response = WTF::move(responseMoveIn);
 #if LOG_DISABLED
     // We only use the sesion ID for debug logging. The verbose preprocessor checks are because
     // the Mac port has -Werror -Wunused-parameter.
@@ -589,7 +591,7 @@ void CDMInstanceSessionClearKey::removeSessionData(const String& sessionId, Lice
 
         // Copy the JSON data into a SharedBuffer object.
         String messageString = rootObject->toJSONString();
-        message = SharedBuffer::create(messageString.utf8().span());
+        message = SharedBuffer::create(utf8Bytes(messageString));
     }
 
     m_keyStore.clear();

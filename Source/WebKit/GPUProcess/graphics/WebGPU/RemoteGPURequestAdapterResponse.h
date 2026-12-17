@@ -25,11 +25,10 @@
 
 #pragma once
 
-#include "WebGPUSupportedFeatures.h"
 #include "WebGPUSupportedLimits.h"
 #include <WebCore/WebGPUCppAPI.h>
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 namespace WebKit {
 
@@ -40,8 +39,9 @@ struct RemoteGPURequestAdapterResponse {
     bool isFallbackAdapter;
     uint32_t subgroupMinSize { 0 };
     uint32_t subgroupMaxSize { 0 };
+    bool hasUnifiedMemory { false };
 };
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

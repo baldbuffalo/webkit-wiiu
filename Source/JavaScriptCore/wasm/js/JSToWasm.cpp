@@ -40,8 +40,7 @@
 #include "WasmToJS.h"
 #include "WebAssemblyFunctionBase.h"
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 static void marshallJSResult(CCallHelpers& jit, const RTT& signature, const CallInformation& wasmFrameConvention, const RegisterAtOffsetList& savedResultRegisters, CCallHelpers::JumpList& exceptionChecks, int32_t stackResultReadOffset = 0)
 {
@@ -211,9 +210,7 @@ static void marshallJSResult(CCallHelpers& jit, const RTT& signature, const Call
 
 MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 {
-    static LazyNeverDestroyed<MacroAssemblerCodeRef<JITThunkPtrTag>> codeRef;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
+    static NeverDestroyed<MacroAssemblerCodeRef<JITThunkPtrTag>> codeRef = [] {
         // JIT version of js_to_wasm_wrapper_entry
         // If you change this, make sure to modify InPlaceInterpreter.asm:op(js_to_wasm_wrapper_entry)
         CCallHelpers jit;
@@ -317,8 +314,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 
         // FIXME: We could load the entrypoint much earlier on ARM64 since we have a ton of scratch registers and already have callee in a register. Maybe that's profitable?
         JIT_COMMENT(jit, "Load callee entrypoint");
-        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS1, WebAssemblyFunction::offsetOfEntrypointLoadLocation()), GPRInfo::regWS0);
-        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS0), GPRInfo::regWS0);
+        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS1, WebAssemblyFunction::offsetOfEntrypoint()), GPRInfo::regWS0);
 
         // Store the new callee Callee[cfr]
         JIT_COMMENT(jit, "Set the callee's interpreter Wasm::Callee");
@@ -326,7 +322,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 
         jit.call(GPRInfo::regWS0, WasmEntryPtrTag);
 
-        // Don't restore SP to original position — stack results are above calleeSP.
+        // Don't restore SP to original position -- stack results are above calleeSP.
         // After a tail call the callee's frame may differ, so derive from actual SP.
         // Just allocate register spill space below the callee's actual SP.
         jit.subPtr(CCallHelpers::TrustedImmPtr(JSToWasmCallee::RegisterStackSpaceAligned),
@@ -412,8 +408,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
         jit.farJump(GPRInfo::returnValueGPR, ExceptionHandlerPtrTag);
 
         LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk);
-        codeRef.construct(FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "JSToWasm"_s, "JSToWasm"));
-    });
+        return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "JSToWasm"_s, "JSToWasm");
+    }();
     return codeRef.get();
 }
 
@@ -422,7 +418,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> wasmFunctionThunkGenerator(VM&)
     return createJSToWasmJITShared();
 }
 
-static size_t LEGACY_NODELETE trampolineReservedStackSize()
+NODELETE static size_t trampolineReservedStackSize()
 {
     // If we are jumping to the function which can have stack-overflow check,
     // then, trampoline does not need to do the check again if it is smaller than a threshold.
@@ -515,13 +511,6 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
             CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), CCallHelpers::TrustedImm32(argumentCount() + 1)));
     }
 
-    bool haveTagRegisters = false;
-    auto materializeTagRegistersIfNeeded = [&] {
-        if (!haveTagRegisters) {
-            haveTagRegisters = true;
-            jit.emitMaterializeTagCheckRegisters();
-        }
-    };
 
     // Loop backwards so we can use the first FP/GP argument as a scratch.
     FPRReg scratchFPR = Wasm::wasmCallingConvention().fprArgs[0];
@@ -535,9 +524,8 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
         JIT_COMMENT(jit, "Arg ", i, " : ", type);
         switch (type.kind()) {
         case Wasm::TypeKind::I32: {
-            materializeTagRegistersIfNeeded();
             jit.loadValue(jsParam, scratchGPR);
-            slowPath.append(jit.branchIfNotInt32(scratchGPR));
+            slowPath.append(jit.branchIfNotInt32(scratchGPR, DoNotHaveTagRegisters));
             if (isStack) {
                 CCallHelpers::Address addr { calleeFrame.withOffset(wasmCallInfo.params[i].location.offsetFromSP()) };
                 jit.store32(scratchGPR, addr.withOffset(LowWordOffset));
@@ -548,7 +536,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
         }
         case Wasm::TypeKind::I64: {
             jit.loadValue(jsParam, scratchGPR);
-            slowPath.append(jit.branchIfNotCell(scratchGPR));
+            slowPath.append(jit.branchIfNotCell(scratchGPR, DoNotHaveTagRegisters));
             slowPath.append(jit.branchIfNotHeapBigInt(scratchGPR));
             if (isStack) {
                 jit.toBigInt64(scratchGPR, stackLimitGPR);
@@ -559,7 +547,6 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
                 if (wasmCallInfo.params[i].location.gpr() == scratch) {
                     scratch = GPRInfo::numberTagRegister;
                     // FIXME: In theory this only needs to restore the numberTagRegister not both but this is rare.
-                    haveTagRegisters = false;
                 }
                 jit.toBigInt64(scratchGPR, wasmCallInfo.params[i].location.gpr());
             }
@@ -575,7 +562,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
                 auto isNull = jit.branchIfNull(scratchGPR);
                 if (!type.isNullable())
                     slowPath.append(isNull);
-                slowPath.append(jit.branchIfNotCell(scratchGPR));
+                slowPath.append(jit.branchIfNotCell(scratchGPR, DoNotHaveTagRegisters));
 
                 jit.emitLoadStructure(scratchGPR, scratchGPR);
                 jit.loadPtr(CCallHelpers::Address(scratchGPR, Structure::classInfoOffset()), scratchGPR);
@@ -588,7 +575,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
 
                 isWasmFunction.link(&jit);
                 if (Wasm::isRefWithTypeIndex(type)) {
-                    auto targetRTT = TypeInformation::getCanonicalRTT(type.index());
+                    Ref targetRTT = TypeInformation::canonicalRTT(type.index());
                     jit.loadPtr(jsParam, scratchGPR);
                     jit.loadPtr(CCallHelpers::Address(scratchGPR, WebAssemblyFunctionBase::offsetOfRTT()), scratchGPR);
                     slowPath.append(jit.branchPtr(CCallHelpers::NotEqual, scratchGPR, CCallHelpers::TrustedImmPtr(targetRTT.ptr())));
@@ -625,14 +612,13 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
         }
         case Wasm::TypeKind::F32:
         case Wasm::TypeKind::F64: {
-            materializeTagRegistersIfNeeded();
             if (!isStack)
                 scratchFPR = wasmCallInfo.params[i].location.fpr();
 
             jit.loadValue(jsParam, scratchGPR);
-            slowPath.append(jit.branchIfNotNumber(scratchGPR));
-            auto isInt32 = jit.branchIfInt32(scratchGPR);
-            jit.unboxDouble(scratchGPR, scratchGPR, scratchFPR);
+            slowPath.append(jit.branchIfNotNumber(scratchGPR, DoNotHaveTagRegisters));
+            auto isInt32 = jit.branchIfInt32(scratchGPR, DoNotHaveTagRegisters);
+            jit.unboxDouble(scratchGPR, stackLimitGPR, scratchFPR, DoNotHaveTagRegisters);
             if (argumentType(i).isF32())
                 jit.convertDoubleToFloat(scratchFPR, scratchFPR);
             auto done = jit.jump();
@@ -665,8 +651,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
 
     // FIXME: We could load this much earlier on ARM64 since we have a ton of scratch registers and already have callee in a register. Maybe that's profitable?
     jit.loadPtr(CCallHelpers::addressFor(CallFrameSlot::callee), stackLimitGPR);
-    jit.loadPtr(MacroAssembler::Address(stackLimitGPR, WebAssemblyFunction::offsetOfEntrypointLoadLocation()), stackLimitGPR);
-    jit.loadPtr(MacroAssembler::Address(stackLimitGPR), stackLimitGPR);
+    jit.loadPtr(MacroAssembler::Address(stackLimitGPR, WebAssemblyFunction::offsetOfEntrypoint()), stackLimitGPR);
 
     jit.move(CCallHelpers::TrustedImmPtr(CalleeBits::boxNativeCallee(jsToWasmICCallee.ptr())), scratchGPR);
     static_assert(CallFrameSlot::codeBlock + 1 == CallFrameSlot::callee);
@@ -733,6 +718,6 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
     return m_jsToWasmICCallee->jsToWasm();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(JIT)

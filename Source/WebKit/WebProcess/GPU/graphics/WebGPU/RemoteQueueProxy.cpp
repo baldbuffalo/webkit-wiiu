@@ -26,11 +26,12 @@
 #include "config.h"
 #include "RemoteQueueProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteBufferProxy.h"
 #include "RemoteQueueMessages.h"
-#include "WebGPUConvertToBackingContext.h"
+#include "WebGPUDescriptorSerializers.h"
+#include "WebGPUProxyIdentifiers.h"
 #include "WebProcess.h"
 #include <WebCore/NativeImage.h>
 #include <WebCore/WebCodecsVideoFrame.h>
@@ -40,9 +41,8 @@ namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteQueueProxy);
 
-RemoteQueueProxy::RemoteQueueProxy(RemoteAdapterProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteQueueProxy::RemoteQueueProxy(RemoteAdapterProxy& parent, WebGPUQueueIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 #if ENABLE(VIDEO) && PLATFORM(COCOA) && ENABLE(WEB_CODECS)
@@ -63,8 +63,8 @@ RemoteQueueProxy::~RemoteQueueProxy()
 
 void RemoteQueueProxy::submit(Vector<Ref<::WebGPU::CommandBuffer>>&& commandBuffers)
 {
-    auto convertedCommandBuffers = WTF::compactMap(commandBuffers, [&](auto& commandBuffer) -> std::optional<WebGPUIdentifier> {
-        auto convertedCommandBuffer = m_convertToBackingContext->convertToBacking(commandBuffer);
+    auto convertedCommandBuffers = WTF::compactMap(commandBuffers, [&](auto& commandBuffer) -> std::optional<WebGPUCommandBufferIdentifier> {
+        auto convertedCommandBuffer = identifier(commandBuffer);
         return convertedCommandBuffer;
     });
 
@@ -72,17 +72,18 @@ void RemoteQueueProxy::submit(Vector<Ref<::WebGPU::CommandBuffer>>&& commandBuff
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteQueueProxy::onSubmittedWorkDone(CompletionHandler<void()>&& callback)
+void RemoteQueueProxy::onSubmittedWorkDone(CompletionHandler<void(bool)>&& callback)
 {
-    auto sendResult = sendWithAsyncReply(Messages::RemoteQueue::OnSubmittedWorkDone(), [callback = WTF::move(callback)]() mutable {
-        callback();
+    // A reply that does not arrive, because the GPU Process is gone, completes with false.
+    auto sendResult = sendWithAsyncReply(Messages::RemoteQueue::OnSubmittedWorkDone(), [callback = WTF::move(callback)](bool success) mutable {
+        callback(success);
     });
     UNUSED_PARAM(sendResult);
 }
 
 void RemoteQueueProxy::writeBuffer(::WebGPU::Buffer& buffer, uint64_t bufferOffset, std::span<const uint8_t> data)
 {
-    auto convertedBuffer = m_convertToBackingContext->convertToBacking(buffer);
+    auto convertedBuffer = identifier(buffer);
 
     if (data.size() > maxCrossProcessResourceCopySize) {
         auto handle = WebCore::SharedMemoryHandle::createCopy(data, WebCore::SharedMemoryProtection::ReadOnly);
@@ -97,20 +98,18 @@ void RemoteQueueProxy::writeBuffer(::WebGPU::Buffer& buffer, uint64_t bufferOffs
 
 void RemoteQueueProxy::writeTexture(const ::WebGPU::TexelCopyTextureInfo& destination, std::span<const uint8_t> data, const ::WebGPU::TexelCopyBufferLayout& dataLayout, const ::WebGPU::Extent3D& writeSize)
 {
-    auto convertedDestination = m_convertToBackingContext->convertToBacking(destination);
+    auto convertedDestination = serialize(destination);
     ASSERT(convertedDestination);
-    auto convertedDataLayout = m_convertToBackingContext->convertToBacking(dataLayout);
-    ASSERT(convertedDataLayout);
-    if (!convertedDestination || !convertedDataLayout)
+    if (!convertedDestination)
         return;
 
     if (data.size() > maxCrossProcessResourceCopySize) {
         auto handle = WebCore::SharedMemoryHandle::createCopy(data, WebCore::SharedMemoryProtection::ReadOnly);
-        auto sendResult = sendWithAsyncReply(Messages::RemoteQueue::WriteTexture(*convertedDestination, WTF::move(handle), *convertedDataLayout, writeSize), [](auto) mutable {
+        auto sendResult = sendWithAsyncReply(Messages::RemoteQueue::WriteTexture(*convertedDestination, WTF::move(handle), dataLayout, writeSize), [](auto) mutable {
         });
         UNUSED_VARIABLE(sendResult);
     } else {
-        auto sendResult = send(Messages::RemoteQueue::WriteTextureWithCopy(*convertedDestination, Vector(data), *convertedDataLayout, writeSize));
+        auto sendResult = send(Messages::RemoteQueue::WriteTextureWithCopy(*convertedDestination, Vector(data), dataLayout, writeSize));
         UNUSED_VARIABLE(sendResult);
     }
 }
@@ -136,7 +135,36 @@ void RemoteQueueProxy::copyExternalImageToTexture(
     }
 #endif
 
-    Ref convertToBackingContext = m_convertToBackingContext;
+
+    if (!source.pixelData.empty()) {
+        // Ship pixel words as Vector<uint32_t> rather than an opaque Vector<uint8_t> IPC parameter;
+        // every supported direct pixel format is 4 or 8 bytes per texel.
+        ASSERT(!(source.pixelData.size() % sizeof(uint32_t)));
+        ASSERT(source.pixelDataFormat);
+        ASSERT(source.pixelData.size() <= maxCrossProcessResourceCopySize);
+        if ((source.pixelData.size() % sizeof(uint32_t)) || !source.pixelDataFormat || source.pixelData.size() > maxCrossProcessResourceCopySize)
+            return;
+        auto convertedDestination = serialize(destination);
+        ASSERT(convertedDestination);
+        if (!convertedDestination)
+            return;
+        ImageCopyExternalImageData dataSource {
+            .origin = source.origin,
+            .flipY = source.flipY,
+            .premultipliedAlpha = source.premultipliedAlpha,
+            .hasAlpha = source.pixelDataHasAlpha,
+            .isDisplayP3 = source.pixelDataColorSpace == ::WebGPU::PredefinedColorSpace::DisplayP3,
+            .format = *source.pixelDataFormat,
+            .width = source.pixelDataSize.width,
+            .height = source.pixelDataSize.height,
+            .bytesPerRow = source.pixelDataBytesPerRow,
+        };
+        Vector<uint32_t> wordData(source.pixelData.size() / sizeof(uint32_t));
+        memcpySpan(asMutableByteSpan(wordData.mutableSpan()), source.pixelData);
+        auto sendResult = send(Messages::RemoteQueue::CopyExternalImageDataToTexture(dataSource, WTF::move(wordData), *convertedDestination, copySize));
+        UNUSED_VARIABLE(sendResult);
+        return;
+    }
 
     // The GPU process resolves the source by identifier through its RemoteRenderingBackend, so make
     // sure every drawing command recorded against the source buffer has been submitted first.
@@ -144,9 +172,9 @@ void RemoteQueueProxy::copyExternalImageToTexture(
     if (sourceImageBuffer)
         sourceImageBuffer->flushDrawingContext();
 
-    auto convertedSource = convertToBackingContext->convertToBacking(source);
+    auto convertedSource = serialize(source);
     ASSERT(convertedSource);
-    auto convertedDestination = convertToBackingContext->convertToBacking(destination);
+    auto convertedDestination = serialize(destination);
     ASSERT(convertedDestination);
     if (!convertedSource || !convertedDestination)
         return;
@@ -165,11 +193,10 @@ void RemoteQueueProxy::copyExternalImageFromVideoFrameToTexture(
     const WebCore::WebGPUImageCopyTextureTagged& destination,
     const ::WebGPU::Extent3D& copySize)
 {
-    Ref convertToBackingContext = m_convertToBackingContext;
 
-    auto convertedSource = convertToBackingContext->convertToBackingVideoSource(source);
+    auto convertedSource = serializeVideoSource(source);
     ASSERT(convertedSource);
-    auto convertedDestination = convertToBackingContext->convertToBacking(destination);
+    auto convertedDestination = serialize(destination);
     ASSERT(convertedDestination);
     if (!convertedSource || !convertedDestination)
         return;
@@ -182,7 +209,7 @@ void RemoteQueueProxy::copyExternalImageFromVideoFrameToTexture(
         if (!videoFrame || !videoFrame->get())
             return;
 
-        convertedSource->sharedFrame = m_sharedVideoFrameWriter.write(*videoFrame->get(), [this, protectedThis = protect(*this)](auto& semaphore) {
+        convertedSource->sharedFrame = m_sharedVideoFrameWriter.write(*videoFrame->get(), protect(root().gpuProcessIPCConnection()), [this, protectedThis = protect(*this)](auto& semaphore) {
             auto sendResult = send(Messages::RemoteQueue::SetSharedVideoFrameSemaphore { semaphore });
             UNUSED_VARIABLE(sendResult);
         }, [this, protectedThis = protect(*this)](WebCore::SharedMemory::Handle&& handle) {
@@ -218,7 +245,8 @@ RefPtr<WebCore::NativeImage> RemoteQueueProxy::getNativeImage(WebCore::VideoFram
     RefPtr<WebCore::NativeImage> nativeImage;
 #if ENABLE(VIDEO) && PLATFORM(COCOA) && ENABLE(WEB_CODECS)
     callOnMainRunLoopAndWait([&nativeImage, videoFrame = protect(videoFrame), videoFrameHeap = protect(m_videoFrameObjectHeapProxy)] {
-        nativeImage = videoFrameHeap->getNativeImage(videoFrame);
+        // FIXME: WebGPU uploads the native image as is, so the rotation has to be applied in GPU process. Apply the rotation when drawing instead.
+        nativeImage = videoFrameHeap->getNativeImage(videoFrame, ShouldApplyRotation::Yes);
     });
 #endif
     return nativeImage;
@@ -227,4 +255,4 @@ RefPtr<WebCore::NativeImage> RemoteQueueProxy::getNativeImage(WebCore::VideoFram
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

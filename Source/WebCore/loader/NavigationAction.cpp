@@ -51,7 +51,7 @@ NavigationAction::UIEventWithKeyStateData::UIEventWithKeyStateData(const UIEvent
 NavigationAction::MouseEventData::MouseEventData(const MouseEvent& mouseEvent)
     : UIEventWithKeyStateData { mouseEvent }
     , absoluteLocation { mouseEvent.absoluteLocation() }
-    , locationInRootViewCoordinates { mouseEvent.locationInRootViewCoordinates() }
+    , locationInMainFrameViewCoordinates { mouseEvent.locationInMainFrameViewCoordinates() }
     , button { mouseEvent.button() }
     , syntheticClickType { mouseEvent.syntheticClickType() }
     , buttonDown { mouseEvent.buttonDown() }
@@ -83,7 +83,7 @@ static std::optional<NavigationAction::MouseEventData> mouseEventDataForFirstMou
     return { };
 }
 
-static NavigationType LEGACY_NODELETE navigationType(FrameLoadType frameLoadType, bool isFormSubmission, bool haveEvent)
+NODELETE static NavigationType navigationType(FrameLoadType frameLoadType, bool isFormSubmission, bool haveEvent)
 {
     if (isFormSubmission)
         return NavigationType::FormSubmitted;
@@ -96,7 +96,7 @@ static NavigationType LEGACY_NODELETE navigationType(FrameLoadType frameLoadType
     return NavigationType::Other;
 }
 
-static std::optional<NavigationNavigationType> LEGACY_NODELETE toNavigationAPIType(NavigationHistoryBehavior historyHandling)
+NODELETE static std::optional<NavigationNavigationType> toNavigationAPIType(NavigationHistoryBehavior historyHandling)
 {
     switch (historyHandling) {
     case NavigationHistoryBehavior::Push:

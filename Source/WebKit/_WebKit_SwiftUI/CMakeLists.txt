@@ -21,19 +21,10 @@ set(WebKit_SWIFTUI_SOURCES
     ${WEBKIT_DIR}/_WebKit_SwiftUI/Implementation/WebViewRepresentable.swift
 )
 
-# Swift flags shared by every platform. The -Xcc -D/-f flags come
-# from _WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS so the overlay lands in the same
-# SwiftModuleCache hash dir as WebKit, PAL and WebGPU; only -I and -F, which are
-# not hashed, are listed here. Flags Xcode sets for every Swift target
+# Swift flags shared by every platform. Flags Xcode sets for every Swift target
 # (-swift-version, InternalImportsByDefault, -disable-sandbox) come from
 # WebKitSwiftFlags.cmake.
-_WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS(_swiftui_shared_cc_flags)
-set(WebKit_SWIFTUI_SWIFT_FLAGS "")
-foreach (_flag IN LISTS _swiftui_shared_cc_flags)
-    list(APPEND WebKit_SWIFTUI_SWIFT_FLAGS "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc ${_flag}>")
-endforeach ()
-unset(_swiftui_shared_cc_flags)
-list(APPEND WebKit_SWIFTUI_SWIFT_FLAGS
+set(WebKit_SWIFTUI_SWIFT_FLAGS
     "$<$<COMPILE_LANGUAGE:Swift>:-F${CMAKE_LIBRARY_OUTPUT_DIRECTORY}>"
     "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa>"
     "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa/Modules>"
@@ -46,13 +37,8 @@ list(APPEND WebKit_SWIFTUI_SWIFT_FLAGS
     "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -iquote${CMAKE_BINARY_DIR}>"
     "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xfrontend -experimental-spi-only-imports>"
     "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-library-level api>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:@${_webkit_binary_dir}/WebKit.platform-swift-args.resp>"
     ${WEBKIT_PRIVATE_FRAMEWORKS_COMPILE_FLAG}
 )
-if (CMAKE_Swift_COMPILER_TARGET)
-    list(APPEND WebKit_SWIFTUI_SWIFT_FLAGS
-        "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-clang-target ${CMAKE_Swift_COMPILER_TARGET}>")
-endif ()
 
 set(_WebKit_SwiftUI_LIBRARY_TYPE SHARED)
 set(_WebKit_SwiftUI_SOURCES ${WebKit_SWIFTUI_SOURCES})
@@ -71,6 +57,7 @@ if (_WebKit_SwiftUI_INSTALL_NAME_DIR)
     )
 endif ()
 target_compile_options(_WebKit_SwiftUI PRIVATE ${WebKit_SWIFTUI_SWIFT_FLAGS})
+webkit_target_add_swift_objc_importer_options(_WebKit_SwiftUI "${_webkit_binary_dir}/WebKit.platform-swift-args.resp")
 target_link_libraries(_WebKit_SwiftUI PRIVATE
     "-framework SwiftUI"
     "-framework Foundation"
@@ -81,8 +68,7 @@ target_link_options(_WebKit_SwiftUI PRIVATE
 )
 
 # The overlay's @available annotations use the same custom macros as WebKit's.
-set(_swift_tba_resp "${_webkit_binary_dir}/swift-tba-availability-macros.resp")
-webkit_target_add_swift_options(_WebKit_SwiftUI "@${_swift_tba_resp}")
+webkit_target_add_swift_availability_macros(_WebKit_SwiftUI)
 
 if (WEBKIT_SDK_IS_IOS_FAMILY)
     webkit_target_add_swift_options(_WebKit_SwiftUI -I${WEBKIT_DIR}/Platform/spi/ios)
@@ -105,10 +91,10 @@ add_dependencies(_WebKit_SwiftUI WebKit WebKit_StageSwiftModule WebKit_CopyModul
 # Stage the swiftmodule inside the framework under the target triple, the layout
 # the Swift importer expects when it resolves the overlay.
 set(_swiftui_module_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/_WebKit_SwiftUI.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules/_WebKit_SwiftUI.swiftmodule")
-set(_WebKit_SwiftUI_CODE_SIGN_INPUTS "")
+set(_swiftui_staged_swiftmodule_artifacts "")
 set(_swiftui_stage_swiftmodule_commands "")
 foreach (_ext IN ITEMS swiftmodule swiftdoc abi.json)
-    list(APPEND _WebKit_SwiftUI_CODE_SIGN_INPUTS "${_swiftui_module_dir}/${WEBKIT_SWIFT_MODULE_TRIPLE}.${_ext}")
+    list(APPEND _swiftui_staged_swiftmodule_artifacts "${_swiftui_module_dir}/${WEBKIT_SWIFT_MODULE_TRIPLE}.${_ext}")
     list(APPEND _swiftui_stage_swiftmodule_commands
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_BINARY_DIR}/_WebKit_SwiftUI.${_ext}"
@@ -116,13 +102,14 @@ foreach (_ext IN ITEMS swiftmodule swiftdoc abi.json)
     )
 endforeach ()
 add_custom_command(
-    OUTPUT ${_WebKit_SwiftUI_CODE_SIGN_INPUTS}
+    OUTPUT ${_swiftui_staged_swiftmodule_artifacts}
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/_WebKit_SwiftUI.swiftmodule"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${_swiftui_module_dir}"
     ${_swiftui_stage_swiftmodule_commands}
     VERBATIM
 )
-add_custom_target(_WebKit_SwiftUI_StageSwiftModule ALL DEPENDS ${_WebKit_SwiftUI_CODE_SIGN_INPUTS})
+add_custom_target(_WebKit_SwiftUI_StageSwiftModule ALL DEPENDS ${_swiftui_staged_swiftmodule_artifacts})
+WEBKIT_ADD_CODE_SIGN_INPUTS(_WebKit_SwiftUI ${_swiftui_staged_swiftmodule_artifacts})
 
 WEBKIT_FRAMEWORK(_WebKit_SwiftUI)
 WEBKIT_RAISE_SWIFT_NINJA_PRIORITY(_WebKit_SwiftUI)

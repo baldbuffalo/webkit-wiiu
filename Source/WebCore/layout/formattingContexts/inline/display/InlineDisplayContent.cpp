@@ -26,8 +26,7 @@
 #include "config.h"
 #include "InlineDisplayContent.h"
 
-namespace WebCore {
-namespace InlineDisplay {
+namespace WebCore::InlineDisplay {
 
 void Content::clear()
 {
@@ -45,6 +44,19 @@ void Content::set(Content&& newContent)
 
 void Content::append(Content&& newContent)
 {
+    // A large partial layout result has room reserved for the lines and boxes before it. Putting those in front of it then makes it
+    // this content, instead of growing this content into a copy of both.
+    auto hasRoomForThisContent = lines.size() <= newContent.lines.capacity() - newContent.lines.size() && boxes.size() <= newContent.boxes.capacity() - newContent.boxes.size();
+    if (hasRoomForThisContent && !lineEllipses && !newContent.lineEllipses) {
+        if (!lines.isEmpty())
+            newContent.lines.insertVector(0, lines);
+        if (!boxes.isEmpty())
+            newContent.boxes.insertVector(0, boxes);
+        lines = WTF::move(newContent.lines);
+        boxes = WTF::move(newContent.boxes);
+        return;
+    }
+
     auto oldLineCount = lines.size();
     lines.appendVector(WTF::move(newContent.lines));
     boxes.appendVector(WTF::move(newContent.boxes));
@@ -133,7 +145,7 @@ void Content::moveLineInBlockDirection(size_t lineIndex, float offset)
     if (line.hasEllipsis()) {
         auto ellipsis = *lineEllipsis(lineIndex);
         auto physicalOffset = line.isHorizontal() ? FloatSize { { }, offset } : FloatSize { offset, { } };
-        ellipsis.visualRect.move(physicalOffset);
+        ellipsis.blockStartRelativePhysicalRect.move(physicalOffset);
         setLineEllipsis(lineIndex, WTF::move(ellipsis));
     }
 }
@@ -149,12 +161,9 @@ void Content::shrinkLineInBlockDirection(size_t lineIndex, float delta)
     if (line.hasEllipsis()) {
         auto ellipsis = *lineEllipsis(lineIndex);
         auto physicalDelta = line.isHorizontal() ? FloatSize { { }, delta } : FloatSize { delta, { } };
-        ellipsis.visualRect.contract(physicalDelta);
+        ellipsis.blockStartRelativePhysicalRect.contract(physicalDelta);
         setLineEllipsis(lineIndex, WTF::move(ellipsis));
     }
 }
 
-
 }
-}
-

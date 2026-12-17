@@ -29,11 +29,13 @@
 #include "Document.h"
 #include "DocumentFragment.h"
 #include "LocalFrameInlines.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
-void WebContentReader::addFragment(Ref<DocumentFragment>&& newFragment)
+void WebContentReader::addFragment(Ref<DocumentFragment>&& newFragmentMoveIn)
 {
+    Ref newFragment = WTF::move(newFragmentMoveIn);
     if (!m_fragment)
         m_fragment = WTF::move(newFragment);
     else
@@ -58,7 +60,7 @@ bool WebContentReader::readFilePaths(const Vector<String>& paths)
     if (paths.isEmpty() || !frame().document())
         return false;
 
-    for (auto& path : paths)
+    for (auto& path : borrow(paths))
         readFilePath(path);
 
     return true;

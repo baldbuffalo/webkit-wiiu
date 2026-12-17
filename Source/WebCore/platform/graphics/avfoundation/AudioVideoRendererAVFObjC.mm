@@ -51,6 +51,7 @@
 #import "VideoLayerManagerObjC.h"
 #import "VideoMediaSampleRenderer.h"
 #import "WebSampleBufferVideoRendering.h"
+#import <wtf/Borrow.h>
 
 #import <AVFoundation/AVFoundation.h>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
@@ -76,7 +77,7 @@
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/AVSampleBufferRenderSynchronizerAdditions.mm>)
 #import <WebKitAdditions/AVSampleBufferRenderSynchronizerAdditions.mm>
 #else
-static void LEGACY_NODELETE setSynchronizerScreenReserved(AVSampleBufferRenderSynchronizer *, bool) { }
+NODELETE static void setSynchronizerScreenReserved(AVSampleBufferRenderSynchronizer *, bool) { }
 #endif
 
 @interface AVSampleBufferDisplayLayer (Staging_100128644)
@@ -119,8 +120,11 @@ AudioVideoRendererAVFObjC::AudioVideoRendererAVFObjC(const Logger& originalLogge
     , m_sharedTimebase(WTF::move(sharedTimebase))
 #if ENABLE(ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)
     , m_keyStatusesChangedObserver(Observer<void()>::create([weakThis = ThreadSafeWeakPtr { *this }] {
-        if (RefPtr protectedThis = weakThis.get())
-            protectedThis->tryToEnqueueBlockedSamples();
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
+        protectedThis->m_currentTrackIds.clear();
+        protectedThis->tryToEnqueueBlockedSamples();
     }))
 #endif
 {
@@ -179,7 +183,7 @@ void AudioVideoRendererAVFObjC::shutdown()
     cancelSeekingPromiseIfNeeded();
     cancelTimeReachedAction();
 
-    for (auto& renderer : m_audioRenderers.values()) {
+    for (auto& renderer : borrow(m_audioRenderers).values()) {
         removeRendererFromSynchronizerIfNeeded(renderer.get());
         m_listener->stopObservingAudioRenderer(renderer.get());
         [renderer stopRequestingMediaData];
@@ -260,8 +264,9 @@ void AudioVideoRendererAVFObjC::removeTrack(TrackIdentifier trackId)
     m_trackTypes.remove(trackId);
 }
 
-void AudioVideoRendererAVFObjC::enqueueSample(TrackIdentifier trackId, Ref<MediaSample>&& sample, std::optional<MediaTime> minimumUpcomingTime)
+void AudioVideoRendererAVFObjC::enqueueSample(TrackIdentifier trackId, Ref<MediaSample>&& sampleMoveIn, std::optional<MediaTime> minimumUpcomingTime)
 {
+    const Ref sample = WTF::move(sampleMoveIn);
     if (m_isShutdown)
         return;
     auto type = typeOf(trackId);
@@ -499,11 +504,13 @@ void AudioVideoRendererAVFObjC::notifyTrackNeedsReenqueuing(TrackIdentifier trac
     switch (*type) {
     case TrackType::Video:
         break;
-    case TrackType::Audio:
+    case TrackType::Audio: {
         ASSERT(m_audioTracksMap.contains(trackId));
-        if (auto it = m_audioTracksMap.find(trackId); it != m_audioTracksMap.end())
+        Borrow audioTracksMap { m_audioTracksMap };
+        if (auto it = audioTracksMap->find(trackId); it != audioTracksMap->end())
             it->value.callbackForReenqueuing = WTF::move(callback);
         break;
+    }
     default:
         ASSERT_NOT_REACHED();
         break;
@@ -1248,13 +1255,22 @@ void AudioVideoRendererAVFObjC::syncTextTrackBounds()
 
 Ref<GenericPromise> AudioVideoRendererAVFObjC::setVideoTarget(const PlatformVideoTarget& videoTarget)
 {
-#if !ENABLE(LINEAR_MEDIA_PLAYER)
+#if !ENABLE(VIDEO_TARGET)
     UNUSED_PARAM(videoTarget);
     return GenericPromise::createAndReject();
 #else
     if (m_isShutdown)
         return GenericPromise::createAndReject();
+#if ENABLE(LINEAR_MEDIA_PLAYER)
     m_videoTarget = videoTarget;
+#else
+    bool targetChanged = m_videoTarget.get() != videoTarget.get();
+    if (targetChanged && m_videoTarget)
+        m_videoTarget->detach();
+    m_videoTarget = videoTarget;
+    if (targetChanged && m_videoTarget && m_sampleBufferVideoRenderer)
+        m_videoTarget->attach(m_sampleBufferVideoRenderer.get());
+#endif
     return updateDisplayLayerIfNeeded();
 #endif
 }
@@ -1273,15 +1289,12 @@ void AudioVideoRendererAVFObjC::isInFullscreenOrPictureInPictureChanged(bool isI
 
 RetainPtr<AVSampleBufferAudioRenderer> AudioVideoRendererAVFObjC::audioRendererFor(TrackIdentifier trackId) const
 {
-    auto itRenderer = m_audioRenderers.find(trackId);
-    if (itRenderer == m_audioRenderers.end())
-        return nil;
-    return itRenderer->value;
+    return m_audioRenderers.get(trackId);
 }
 
 void AudioVideoRendererAVFObjC::applyOnAudioRenderers(NOESCAPE const Function<void(AVSampleBufferAudioRenderer *)>& function) const
 {
-    for (auto& pair : m_audioRenderers) {
+    for (auto& pair : borrow(m_audioRenderers)) {
         RetainPtr renderer = pair.value;
         function(renderer.get());
     }
@@ -1350,7 +1363,7 @@ void AudioVideoRendererAVFObjC::destroyAudioRenderer(RetainPtr<AVSampleBufferAud
 
 void AudioVideoRendererAVFObjC::destroyAudioRenderers()
 {
-    for (auto& pair : m_audioRenderers) {
+    for (auto& pair : borrow(m_audioRenderers)) {
         auto renderer = pair.value;
         destroyAudioRenderer(renderer);
     }
@@ -1425,14 +1438,17 @@ void AudioVideoRendererAVFObjC::setHasAvailableAudioSample(TrackIdentifier track
     if (flag && allRenderersHaveAvailableSamples())
         return;
 
-    auto it = m_audioTracksMap.find(trackId);
-    if (it == m_audioTracksMap.end())
-        return;
-    auto& properties = it->value;
-    if (properties.hasAudibleSample == flag)
-        return;
-    ALWAYS_LOG(LOGIDENTIFIER, flag);
-    properties.hasAudibleSample = flag;
+    {
+        Borrow audioTracksMap { m_audioTracksMap };
+        auto it = audioTracksMap->find(trackId);
+        if (it == audioTracksMap->end())
+            return;
+        auto& properties = it->value;
+        if (properties.hasAudibleSample == flag)
+            return;
+        ALWAYS_LOG(LOGIDENTIFIER, flag);
+        properties.hasAudibleSample = flag;
+    }
 
     updateAllRenderersHaveAvailableSamples();
 }
@@ -1512,7 +1528,7 @@ bool AudioVideoRendererAVFObjC::shouldEnsureLayerOrVideoRenderer() const
 
 WebSampleBufferVideoRendering *AudioVideoRendererAVFObjC::layerOrVideoRenderer() const
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     switch (acceleratedVideoMode()) {
     case AcceleratedVideoMode::Layer:
         return m_sampleBufferDisplayLayer.get();
@@ -1600,7 +1616,7 @@ void AudioVideoRendererAVFObjC::destroyLayer()
 
 void AudioVideoRendererAVFObjC::ensureVideoRenderer()
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     destroyExpiringVideoRenderersIfNeeded();
 
     if (m_sampleBufferVideoRenderer)
@@ -1616,15 +1632,16 @@ void AudioVideoRendererAVFObjC::ensureVideoRenderer()
         return;
     }
 
-    [m_sampleBufferVideoRenderer addVideoTarget:m_videoTarget.get()];
+    if (m_videoTarget)
+        m_videoTarget->attach(m_sampleBufferVideoRenderer.get());
 
     configureLayerOrVideoRenderer(m_sampleBufferVideoRenderer.get());
-#endif // ENABLE(LINEAR_MEDIA_PLAYER)
+#endif // ENABLE(VIDEO_TARGET)
 }
 
 void AudioVideoRendererAVFObjC::destroyVideoRenderer()
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (!m_sampleBufferVideoRenderer)
         return;
 
@@ -1632,10 +1649,15 @@ void AudioVideoRendererAVFObjC::destroyVideoRenderer()
 
     removeRendererFromSynchronizerIfNeeded(m_sampleBufferVideoRenderer.get());
 
+#if ENABLE(LINEAR_MEDIA_PLAYER)
     if ([m_sampleBufferVideoRenderer respondsToSelector:@selector(removeAllVideoTargets)])
         [m_sampleBufferVideoRenderer removeAllVideoTargets];
+#else
+    if (m_videoTarget)
+        m_videoTarget->detach();
+#endif
     m_sampleBufferVideoRenderer = nullptr;
-#endif // ENABLE(LINEAR_MEDIA_PLAYER)
+#endif // ENABLE(VIDEO_TARGET)
 }
 
 void AudioVideoRendererAVFObjC::destroyExpiringVideoRenderersIfNeeded()
@@ -1643,6 +1665,9 @@ void AudioVideoRendererAVFObjC::destroyExpiringVideoRenderersIfNeeded()
 #if ENABLE(LINEAR_MEDIA_PLAYER)
     for (RetainPtr renderer : std::exchange(m_expiringSampleBufferVideoRenderers, { }))
         [renderer removeAllVideoTargets];
+#elif ENABLE(VIDEO_TARGET)
+    // setVideoTarget() has already detached the target from these renderers.
+    m_expiringSampleBufferVideoRenderers.clear();
 #endif
 }
 
@@ -1673,9 +1698,12 @@ Ref<GenericPromise> AudioVideoRendererAVFObjC::setVideoRenderer(WebSampleBufferV
                     cdmInstance->setHDCPStatus(obscured ? CDMInstance::HDCPStatus::OutputRestricted : CDMInstance::HDCPStatus::Valid);
                 return;
             }
-#else
-            UNUSED_PARAM(error);
 #endif
+            bool hardwareDecoderUnavailable = error.code == kVTCouldNotFindVideoDecoderErr || error.code == kVTVideoDecoderNotAvailableNowErr;
+            if (hardwareDecoderUnavailable && protectedThis->m_preferences.contains(VideoRendererPreference::RequiresHardwareDecoder)) {
+                protectedThis->notifyError(PlatformMediaError::HardwareDecoderUnavailable);
+                return;
+            }
             protectedThis->notifyError(PlatformMediaError::VideoDecodingError);
         }
     });
@@ -1902,10 +1930,10 @@ void AudioVideoRendererAVFObjC::removeRendererFromSynchronizerIfNeeded(id render
 
 AudioVideoRendererAVFObjC::AcceleratedVideoMode AudioVideoRendererAVFObjC::acceleratedVideoMode() const
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_videoTarget)
         return AcceleratedVideoMode::VideoRenderer;
-#endif // ENABLE(LINEAR_MEDIA_PLAYER)
+#endif // ENABLE(VIDEO_TARGET)
 
     return AcceleratedVideoMode::Layer;
 }
@@ -1934,8 +1962,9 @@ void AudioVideoRendererAVFObjC::audioRendererWasAutomaticallyFlushed(AVSampleBuf
         ERROR_LOG(LOGIDENTIFIER, "Couldn't find track attached to Audio Renderer.");
         return;
     }
-    auto it = m_audioTracksMap.find(*trackId);
-    if (it == m_audioTracksMap.end())
+    Borrow audioTracksMap { m_audioTracksMap };
+    auto it = audioTracksMap->find(*trackId);
+    if (it == audioTracksMap->end())
         return;
     auto& properties = it->value;
     if (!properties.callbackForReenqueuing)
@@ -2123,8 +2152,11 @@ bool AudioVideoRendererAVFObjC::canEnqueueSample(TrackIdentifier trackId, const 
     Ref sampleAVFObjC = downcast<MediaSampleAVFObjC>(sample);
 
     // if sample is encrypted, and keyIDs match the current set of keyIDs: enqueue sample.
-    if (auto findResult = m_currentTrackIds.find(trackId); findResult != m_currentTrackIds.end() && findResult->value == sampleAVFObjC->keyIDs())
-        return true;
+    {
+        Borrow currentTrackIds { m_currentTrackIds };
+        if (auto findResult = currentTrackIds->find(trackId); findResult != currentTrackIds->end() && findResult->value == sampleAVFObjC->keyIDs())
+            return true;
+    }
 
     // if sample's set of keyIDs does not match the current set of keyIDs, consult with the CDM
     // to determine if the keyIDs are usable; if so, update the current set of keyIDs and enqueue sample.
@@ -2304,7 +2336,7 @@ void AudioVideoRendererAVFObjC::flushVideo()
 
 void AudioVideoRendererAVFObjC::flushAudio()
 {
-    for (auto& [trackId, properties] : m_audioTracksMap) {
+    for (auto& [trackId, properties] : borrow(m_audioTracksMap)) {
         properties.hasAudibleSample = false;
         setReadyToRequestAudioData(trackId);
     }

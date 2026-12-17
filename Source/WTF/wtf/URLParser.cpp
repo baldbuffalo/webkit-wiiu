@@ -382,7 +382,7 @@ ALWAYS_INLINE void URLParser::advance(CodePointIterator<CharacterType>& iterator
 }
 
 template<typename CharacterType>
-bool LEGACY_NODELETE URLParser::takesTwoAdvancesUntilEnd(CodePointIterator<CharacterType> iterator)
+NODELETE bool URLParser::takesTwoAdvancesUntilEnd(CodePointIterator<CharacterType> iterator)
 {
     if (iterator.atEnd())
         return false;
@@ -431,7 +431,7 @@ ALWAYS_INLINE void URLParser::appendToASCIIBuffer(std::span<const char16_t> char
     copyElements(m_asciiBuffer.mutableSpan().subspan(offset), characters);
 }
 
-template<bool special> static constexpr bool LEGACY_NODELETE isInQueryEncodeSet(Latin1Character character) { return shouldPercentEncodeQueryByte(character, special); }
+template<bool special> NODELETE static constexpr bool isInQueryEncodeSet(Latin1Character character) { return shouldPercentEncodeQueryByte(character, special); }
 
 template<auto isInEncodeSet, Latin1Character... stopCharacters>
 static consteval bool stopCharactersCoverEncodeSet()
@@ -524,16 +524,16 @@ void URLParser::appendWindowsDriveLetter(CodePointIterator<CharacterType>& itera
 bool URLParser::copyBaseWindowsDriveLetter(const URL& base)
 {
     if (base.protocolIsFile()) {
-        RELEASE_ASSERT(base.m_hostEnd + base.m_portLength < base.m_string.length());
-        if (base.m_string.is8Bit()) {
-            auto characters = base.m_string.span8();
+        RELEASE_ASSERT(base.m_hostEnd + base.m_portLength < length(base.m_string));
+        if (is8Bit(base.m_string)) {
+            auto characters = span8(base.m_string);
             CodePointIterator c { characters.subspan(base.m_hostEnd + base.m_portLength + 1) };
             if (isWindowsDriveLetter(c)) {
                 appendWindowsDriveLetter(c);
                 return true;
             }
         } else {
-            auto characters = base.m_string.span16();
+            auto characters = span16(base.m_string);
             CodePointIterator c { characters.subspan(base.m_hostEnd + base.m_portLength + 1) };
             if (isWindowsDriveLetter(c)) {
                 appendWindowsDriveLetter(c);
@@ -639,9 +639,9 @@ ALWAYS_INLINE void URLParser::utf8QueryEncode(const CodePointIterator<CharacterT
 }
 
 template<typename CharacterType>
-void URLParser::encodeNonUTF8Query(const Vector<char16_t>& source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
+void URLParser::encodeNonUTF8Query(std::span<const char16_t> source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
 {
-    auto encoded = encoding.encodeForURLParsing(source.span());
+    auto encoded = encoding.encodeForURLParsing(source);
     size_t length = encoded.size();
     
     if (!length == !iterator.atEnd()) {
@@ -801,7 +801,7 @@ ALWAYS_INLINE static Scheme scheme(StringView scheme)
     }
 }
 
-std::optional<String> URLParser::maybeCanonicalizeScheme(StringView scheme)
+std::optional<RefPtr<StringImpl>> URLParser::maybeCanonicalizeScheme(StringView scheme)
 {
     if (scheme.isEmpty())
         return std::nullopt;
@@ -821,7 +821,7 @@ std::optional<String> URLParser::maybeCanonicalizeScheme(StringView scheme)
 
     return scheme.convertToASCIILowercase().removeCharacters([](auto character) {
         return isTabOrNewline(character);
-    });
+    }).releaseImpl();
 }
 
 bool URLParser::isSpecialScheme(StringView schemeArg)
@@ -867,16 +867,16 @@ size_t URLParser::urlLengthUntilPart(const URL& url, URLPart part)
     return 0;
 }
 
-void URLParser::copyASCIIStringUntil(const String& string, size_t length)
+void URLParser::copyASCIIStringUntil(StringImpl* string, size_t length)
 {
-    RELEASE_ASSERT(length <= string.length());
-    if (string.isNull())
+    RELEASE_ASSERT(length <= WTF::length(string));
+    if (!string)
         return;
     ASSERT(m_asciiBuffer.isEmpty());
-    if (string.is8Bit())
-        appendToASCIIBuffer(string.span8().first(length));
+    if (is8Bit(string))
+        appendToASCIIBuffer(span8(string).first(length));
     else
-        appendToASCIIBuffer(string.span16().first(length));
+        appendToASCIIBuffer(span16(string).first(length));
 }
 
 template<typename CharacterType>
@@ -885,7 +885,7 @@ void URLParser::copyURLPartsUntil(const URL& base, URLPart part, const CodePoint
     syntaxViolation(iterator);
 
     m_asciiBuffer.shrink(0);
-    copyASCIIStringUntil(base.m_string, urlLengthUntilPart(base, part));
+    copyASCIIStringUntil(protect(base.m_string), urlLengthUntilPart(base, part));
     switch (part) {
     case URLPart::QueryEnd:
         m_url.m_queryEnd = base.m_queryEnd;
@@ -1082,11 +1082,11 @@ void URLParser::syntaxViolation(const CodePointIterator<CharacterType>& iterator
     
     ASSERT(m_asciiBuffer.isEmpty());
     size_t codeUnitsToCopy = iterator.codeUnitsSince(reinterpret_cast<const CharacterType*>(m_inputBegin));
-    RELEASE_ASSERT(codeUnitsToCopy <= m_inputString.length());
-    if (m_inputString.is8Bit())
-        m_asciiBuffer.append(m_inputString.span8().first(codeUnitsToCopy));
+    RELEASE_ASSERT(codeUnitsToCopy <= length(m_inputString));
+    if (is8Bit(m_inputString))
+        m_asciiBuffer.append(span8(m_inputString).first(codeUnitsToCopy));
     else
-        m_asciiBuffer.append(m_inputString.span16().first(codeUnitsToCopy));
+        m_asciiBuffer.append(span16(m_inputString).first(codeUnitsToCopy));
 }
 
 void URLParser::failure()
@@ -1096,7 +1096,7 @@ void URLParser::failure()
 }
 
 template<typename CharacterType>
-bool LEGACY_NODELETE URLParser::checkLocalhostCodePoint(CodePointIterator<CharacterType>& iterator, char32_t codePoint)
+NODELETE bool URLParser::checkLocalhostCodePoint(CodePointIterator<CharacterType>& iterator, char32_t codePoint)
 {
     if (iterator.atEnd() || toASCIILower(*iterator) != codePoint)
         return false;
@@ -1105,7 +1105,7 @@ bool LEGACY_NODELETE URLParser::checkLocalhostCodePoint(CodePointIterator<Charac
 }
 
 template<typename CharacterType>
-bool LEGACY_NODELETE URLParser::isAtLocalhost(CodePointIterator<CharacterType> iterator)
+NODELETE bool URLParser::isAtLocalhost(CodePointIterator<CharacterType> iterator)
 {
     if (!checkLocalhostCodePoint(iterator, 'l'))
         return false;
@@ -1141,7 +1141,7 @@ ALWAYS_INLINE StringView URLParser::parsedDataView(size_t start, size_t length) 
         ASSERT(start + length <= m_asciiBuffer.size());
         return m_asciiBuffer.subspan(start, length);
     }
-    ASSERT(start + length <= m_inputString.length());
+    ASSERT(start + length <= WTF::length(m_inputString));
     return StringView(m_inputString).substring(start, length);
 }
 
@@ -1149,7 +1149,7 @@ ALWAYS_INLINE char16_t URLParser::parsedDataView(size_t position)
 {
     if (m_didSeeSyntaxViolation) [[unlikely]]
         return m_asciiBuffer[position];
-    return m_inputString[position];
+    return codeUnitAt(m_inputString, position);
 }
 
 template<typename CharacterType>
@@ -1161,10 +1161,10 @@ ALWAYS_INLINE size_t URLParser::currentPosition(const CodePointIterator<Characte
     return iterator.codeUnitsSince(reinterpret_cast<const CharacterType*>(m_inputBegin));
 }
 
-URLParser::URLParser(String&& input, const URL& base, const URLTextEncoding* nonUTF8QueryEncoding)
+URLParser::URLParser(RefPtr<StringImpl>&& input, const URL& base, const URLTextEncoding* nonUTF8QueryEncoding)
     : m_inputString(WTF::move(input))
 {
-    if (m_inputString.isNull()) {
+    if (!m_inputString) {
         if (base.isValid() && !base.m_hasOpaquePath) {
             m_url = base;
             m_url.removeFragmentIdentifier();
@@ -1172,25 +1172,25 @@ URLParser::URLParser(String&& input, const URL& base, const URLTextEncoding* non
         return;
     }
 
-    if (m_inputString.is8Bit()) {
-        auto characters = m_inputString.span8();
+    if (is8Bit(m_inputString)) {
+        auto characters = span8(m_inputString);
         m_inputBegin = characters.data();
         parse(characters, base, nonUTF8QueryEncoding);
     } else {
-        auto characters = m_inputString.span16();
+        auto characters = span16(m_inputString);
         m_inputBegin = characters.data();
         parse(characters, base, nonUTF8QueryEncoding);
     }
 
     ASSERT(!m_url.m_isValid
-        || m_didSeeSyntaxViolation == (m_url.string() != m_inputString)
-        || (m_inputString.containsOnly<isC0ControlOrSpace>() && m_url.m_string == base.m_string.left(base.m_queryEnd))
+        || m_didSeeSyntaxViolation == (!equal(m_url.string(), m_inputString))
+        || (containsOnly<isC0ControlOrSpace>(m_inputString) && equal(m_url.m_string, left(base.m_string, base.m_queryEnd)))
         || (base.isValid() && base.protocolIsFile()));
     ASSERT(internalValuesConsistent(m_url));
 #if ASSERT_ENABLED
     if (!m_didSeeSyntaxViolation) {
         // Force a syntax violation at the beginning to make sure we get the same result.
-        URLParser parser(makeString(' ', m_inputString), base, nonUTF8QueryEncoding);
+        URLParser parser(makeString(' ', m_inputString).releaseImpl(), base, nonUTF8QueryEncoding);
         URL parsed = parser.result();
         if (parsed.isValid())
             ASSERT(allValuesEqual(parser.result(), m_url));
@@ -1204,7 +1204,7 @@ URLParser::URLParser(String&& input, const URL& base, const URLTextEncoding* non
 template<typename CharacterType>
 void URLParser::parse(std::span<const CharacterType> input, const URL& base, const URLTextEncoding* nonUTF8QueryEncoding)
 {
-    URL_PARSER_LOG("Parsing URL <%s> base <%s>", String(input).utf8(), base.string().utf8());
+    URL_PARSER_LOG("Parsing URL <%s> base <%s>", makeUTF8CString(input), makeUTF8CString(base.string()));
     m_url = { };
     ASSERT(m_asciiBuffer.isEmpty());
 
@@ -1252,7 +1252,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
         Fragment,
     };
 
-#define LOG_STATE(x) URL_PARSER_LOG("State %s, code point %c, parsed data <%s> size %zu", x, *c, parsedDataView(0, currentPosition(c)).utf8(), currentPosition(c))
+#define LOG_STATE(x) URL_PARSER_LOG("State %s, code point %c, parsed data <%s> size %zu", x, *c, makeUTF8CString(parsedDataView(0, currentPosition(c))), currentPosition(c))
 #define LOG_FINAL_STATE(x) URL_PARSER_LOG("Final State: %s", x)
 
     State state = State::SchemeStart;
@@ -2143,9 +2143,9 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
         m_url.m_string = m_inputString;
         ASSERT(m_asciiBuffer.isEmpty());
     } else
-        m_url.m_string = String::adopt(WTF::move(m_asciiBuffer));
+        m_url.m_string = StringImpl::adopt(WTF::move(m_asciiBuffer));
     m_url.m_isValid = true;
-    URL_PARSER_LOG("Parsed URL <%s>\n\n", m_url.m_string.utf8());
+    URL_PARSER_LOG("Parsed URL <%s>\n\n", makeUTF8CString(m_url.m_string));
 }
 
 template<typename CharacterType>
@@ -2213,7 +2213,7 @@ void URLParser::serializeIPv4(IPv4Address address)
     appendNumberToASCIIBuffer<uint8_t>(address);
 }
     
-static size_t LEGACY_NODELETE zeroSequenceLength(const std::array<uint16_t, 8>& address, size_t begin)
+NODELETE static size_t zeroSequenceLength(const std::array<uint16_t, 8>& address, size_t begin)
 {
     size_t end = begin;
     for (; end < 8; end++) {
@@ -2223,7 +2223,7 @@ static size_t LEGACY_NODELETE zeroSequenceLength(const std::array<uint16_t, 8>& 
     return end - begin;
 }
 
-static std::optional<size_t> LEGACY_NODELETE findLongestZeroSequence(const std::array<uint16_t, 8>& address)
+NODELETE static std::optional<size_t> findLongestZeroSequence(const std::array<uint16_t, 8>& address)
 {
     std::optional<size_t> longest;
     size_t longestLength = 0;
@@ -2287,7 +2287,7 @@ enum class URLParser::IPv4PieceParsingError {
 };
 
 template<typename CharacterType>
-std::expected<uint32_t, URLParser::IPv4PieceParsingError> LEGACY_NODELETE URLParser::parseIPv4Piece(CodePointIterator<CharacterType>& iterator, bool& didSeeSyntaxViolation)
+NODELETE std::expected<uint32_t, URLParser::IPv4PieceParsingError> URLParser::parseIPv4Piece(CodePointIterator<CharacterType>& iterator, bool& didSeeSyntaxViolation)
 {
     enum class State : uint8_t {
         UnknownBase,
@@ -2435,7 +2435,7 @@ std::expected<URLParser::IPv4Address, URLParser::IPv4ParsingError> URLParser::pa
 }
 
 template<typename CharacterType>
-std::optional<uint32_t> LEGACY_NODELETE URLParser::parseIPv4PieceInsideIPv6(CodePointIterator<CharacterType>& iterator)
+NODELETE std::optional<uint32_t> URLParser::parseIPv4PieceInsideIPv6(CodePointIterator<CharacterType>& iterator)
 {
     if (iterator.atEnd())
         return std::nullopt;
@@ -2464,7 +2464,7 @@ std::optional<uint32_t> LEGACY_NODELETE URLParser::parseIPv4PieceInsideIPv6(Code
 }
 
 template<typename CharacterType>
-std::optional<URLParser::IPv4Address> LEGACY_NODELETE URLParser::parseIPv4AddressInsideIPv6(CodePointIterator<CharacterType> iterator)
+NODELETE std::optional<URLParser::IPv4Address> URLParser::parseIPv4AddressInsideIPv6(CodePointIterator<CharacterType> iterator)
 {
     IPv4Address address = 0;
     for (size_t i = 0; i < 4; ++i) {
@@ -2593,8 +2593,7 @@ std::optional<URLParser::IPv6Address> URLParser::parseIPv6Host(CodePointIterator
 template<typename SyntaxViolationHandler>
 URLParser::Latin1Buffer URLParser::percentDecodeImpl(std::span<const Latin1Character> input, NOESCAPE const SyntaxViolationHandler& syntaxViolationHandler)
 {
-    Latin1Buffer output;
-    output.reserveInitialCapacity(input.size());
+    Latin1Buffer output(ReserveCapacityTag { }, input.size());
 
     for (size_t i = 0; i < input.size(); ++i) {
         uint8_t byte = input[i];
@@ -2629,16 +2628,16 @@ bool URLParser::needsNonSpecialDotSlash() const
     auto pathStart = m_url.m_hostEnd + m_url.m_portLength;
     return !m_urlIsSpecial
         && pathStart == m_url.m_schemeEnd + 1U
-        && pathStart + 1 < m_url.m_string.length()
-        && m_url.m_string[pathStart] == '/'
-        && m_url.m_string[pathStart + 1] == '/';
+        && pathStart + 1 < length(m_url.m_string)
+        && codeUnitAt(m_url.m_string, pathStart) == '/'
+        && codeUnitAt(m_url.m_string, pathStart + 1) == '/';
 }
 
 void URLParser::addNonSpecialDotSlash()
 {
     auto oldPathStart = m_url.m_hostEnd + m_url.m_portLength;
     auto& oldString = m_url.m_string;
-    m_url.m_string = makeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1));
+    m_url.m_string = makeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1)).releaseImpl();
     m_url.m_pathAfterLastSlash += 2;
     m_url.m_pathEnd += 2;
     m_url.m_queryEnd += 2;
@@ -2896,12 +2895,12 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
         utf8Encoded.append(std::span { buffer }.first(offset));
     }
     Latin1Buffer percentDecoded = percentDecode(utf8Encoded.span(), hostBegin);
-    String domain = String::fromUTF8(percentDecoded.span());
-    if (domain.isNull())
+    RefPtr<StringImpl> domain = StringImpl::fromUTF8(percentDecoded.span());
+    if (!domain)
         return HostParsingResult::InvalidHost;
     if (domain != StringView(percentDecoded.span()))
         syntaxViolation(hostBegin);
-    auto asciiDomain = domainToASCII(*domain.impl(), hostBegin);
+    auto asciiDomain = domainToASCII(*domain.get(), hostBegin);
     if (!asciiDomain || hasForbiddenHostCodePoint(asciiDomain.value()))
         return HostParsingResult::InvalidHost;
     Latin1Buffer& asciiDomainValue = asciiDomain.value();
@@ -2931,19 +2930,19 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
     return HostParsingResult::DNSNameWithoutPort;
 }
 
-std::optional<String> URLParser::formURLDecode(StringView input)
+std::optional<RefPtr<StringImpl>> URLParser::formURLDecode(StringView input)
 {
     // Fast path for input that decodes to itself. The general path below makes four full copies
     // of the input, which is very expensive for long query parameter values. Restricted to ASCII
     // because the UTF-8 round trip below is what rejects unpaired surrogates. rdar://185796614
     if (input.containsOnlyASCII() && input.find('%') == notFound)
-        return input.toString();
+        return input.toString().releaseImpl();
 
-    auto utf8 = input.utf8(StrictConversion);
+    auto utf8 = makeUTF8CString(input, ConversionMode::Strict);
     if (utf8.isNull())
         return std::nullopt;
     auto percentDecoded = percentDecode(byteCast<Latin1Character>(utf8.span()));
-    return String::fromUTF8ReplacingInvalidSequences(percentDecoded.span());
+    return StringImpl::fromUTF8ReplacingInvalidSequences(percentDecoded.span());
 }
 
 // https://url.spec.whatwg.org/#concept-urlencoded-parser
@@ -2957,13 +2956,13 @@ auto URLParser::parseURLEncodedForm(StringView input) -> URLEncodedForm
     return output;
 }
 
-std::optional<KeyValuePair<String, String>> URLParser::parseQueryNameAndValue(StringView bytes)
+std::optional<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> URLParser::parseQueryNameAndValue(StringView bytes)
 {
     auto equalIndex = bytes.find('=');
     if (equalIndex == notFound) {
         auto name = formURLDecode(makeStringByReplacingAll(bytes, '+', ' '));
         if (name)
-            return { { WTF::move(*name), emptyString() } };
+            return { { WTF::move(*name), StringImpl::empty() } };
     } else {
         auto name = formURLDecode(makeStringByReplacingAll(bytes.left(equalIndex), '+', ' '));
         auto value = formURLDecode(makeStringByReplacingAll(bytes.substring(equalIndex + 1), '+', ' '));
@@ -2973,9 +2972,9 @@ std::optional<KeyValuePair<String, String>> URLParser::parseQueryNameAndValue(St
     return std::nullopt;
 }
 
-static void serializeURLEncodedForm(const String& input, Vector<Latin1Character>& output)
+static void serializeURLEncodedForm(StringImpl* input, Vector<Latin1Character>& output)
 {
-    auto utf8 = input.utf8(StrictConversion);
+    auto utf8 = makeUTF8CString(input, ConversionMode::Strict);
     for (char byte : utf8.span()) {
         if (byte == 0x20)
             output.append(0x2B);
@@ -2992,7 +2991,7 @@ static void serializeURLEncodedForm(const String& input, Vector<Latin1Character>
     }
 }
     
-String URLParser::serialize(const URLEncodedForm& tuples)
+RefPtr<StringImpl> URLParser::serialize(const URLEncodedForm& tuples)
 {
     if (tuples.isEmpty())
         return { };
@@ -3001,11 +3000,11 @@ String URLParser::serialize(const URLEncodedForm& tuples)
     for (auto& tuple : tuples) {
         if (!output.isEmpty())
             output.append('&');
-        serializeURLEncodedForm(tuple.key, output);
+        serializeURLEncodedForm(protect(tuple.key), output);
         output.append('=');
-        serializeURLEncodedForm(tuple.value, output);
+        serializeURLEncodedForm(protect(tuple.value), output);
     }
-    return String::adopt(WTF::move(output));
+    return StringImpl::adopt(WTF::move(output));
 }
 
 const UIDNA& URLParser::internationalDomainNameTranscoder()
@@ -3036,7 +3035,7 @@ bool URLParser::allValuesEqual(const URL& a, const URL& b)
         a.m_pathAfterLastSlash,
         a.m_pathEnd,
         a.m_queryEnd,
-        a.m_string.utf8(),
+        makeUTF8CString(a.m_string),
         b.m_isValid,
         b.m_hasOpaquePath,
         b.m_protocolIsInHTTPFamily,
@@ -3049,9 +3048,9 @@ bool URLParser::allValuesEqual(const URL& a, const URL& b)
         b.m_pathAfterLastSlash,
         b.m_pathEnd,
         b.m_queryEnd,
-        b.m_string.utf8());
+        makeUTF8CString(b.m_string));
 
-    return a.m_string == b.m_string
+    return equal(a.m_string, b.m_string)
         && a.m_isValid == b.m_isValid
         && a.m_hasOpaquePath == b.m_hasOpaquePath
         && a.m_protocolIsInHTTPFamily == b.m_protocolIsInHTTPFamily
@@ -3075,7 +3074,7 @@ bool URLParser::internalValuesConsistent(const URL& url)
         && url.m_hostEnd + url.m_portLength <= url.m_pathAfterLastSlash
         && url.m_pathAfterLastSlash <= url.m_pathEnd
         && url.m_pathEnd <= url.m_queryEnd
-        && url.m_queryEnd <= url.m_string.length();
+        && url.m_queryEnd <= length(url.m_string);
 }
 
 } // namespace WTF

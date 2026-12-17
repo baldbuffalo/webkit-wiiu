@@ -233,7 +233,7 @@ void writeSVGPaintingFeatures(TextStream& ts, const RenderElement& renderer, Opt
 {
     CheckedRef style = renderer.style();
 
-    if (!renderer.localTransform().isIdentity() && !renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (!renderer.localTransform().isIdentity() && !renderer.pageSettings().layerBasedSVGEngineEnabled)
         writeNameValuePair(ts, "transform"_s, renderer.localTransform());
     writeIfNotDefault(ts, "image rendering"_s, style->imageRendering(), Style::ComputedStyle::initialImageRendering());
     writeIfNotDefault(ts, "opacity"_s, Style::evaluate<float>(style->opacity()), 1.0f);
@@ -333,7 +333,7 @@ static void writeRenderSVGTextBox(TextStream& ts, const RenderSVGText& text)
     if (!box)
         return;
 
-    ts << ' ' << enclosingIntRect(FloatRect(text.location(), box->visualRectIgnoringBlockDirection().size()));
+    ts << ' ' << enclosingIntRect(FloatRect(text.location(), box->blockStartRelativePhysicalRect().size()));
     
     // FIXME: Remove this hack, once the new text layout engine is completly landed. We want to preserve the old layout test results for now.
     ts << " contains 1 chunk(s)"_s;
@@ -422,14 +422,15 @@ static void writeStandardPrefix(TextStream& ts, const RenderObject& object, Opti
     writeDebugInfo(ts, object, behavior);
 }
 
-static void writeChildren(TextStream& ts, const RenderElement& parent, OptionSet<RenderAsTextFlag> behavior)
+static void writeChildren(RenderTreeTextWriter& writer, const RenderElement& parent, OptionSet<RenderAsTextFlag> behavior)
 {
+    auto& ts = writer.stream();
     TextStream::IndentScope indentScope(ts);
 
     for (CheckedRef child : childrenOfType<RenderObject>(parent)) {
-        if (parent.document().settings().layerBasedSVGEngineEnabled() && child->hasLayer())
+        if (parent.pageSettings().layerBasedSVGEngineEnabled && child->hasLayer())
             continue;
-        write(ts, child, behavior);
+        write(writer, child, behavior);
     }
 }
 
@@ -444,8 +445,9 @@ static inline void writeCommonGradientProperties(TextStream& ts, SVGSpreadMethod
         ts << " [gradientTransform="_s << gradientTransform << ']';
 }
 
-void writeSVGResourceContainer(TextStream& ts, const LegacyRenderSVGResourceContainer& resource, OptionSet<RenderAsTextFlag> behavior)
+void writeSVGResourceContainer(RenderTreeTextWriter& writer, const LegacyRenderSVGResourceContainer& resource, OptionSet<RenderAsTextFlag> behavior)
 {
+    auto& ts = writer.stream();
     writeStandardPrefix(ts, resource, behavior);
 
     const AtomString& id = resource.element().getIdAttribute();
@@ -461,9 +463,10 @@ void writeSVGResourceContainer(TextStream& ts, const LegacyRenderSVGResourceCont
         ts << '\n';
         // Creating a placeholder filter which is passed to the builder.
         Ref filterElement = filter->filterElement();
-        auto placeholderFilter = SVGFilterRenderer::create(filterElement.ptr(), filterElement, {
+        auto placeholderFilter = SVGFilterRenderer::create(filterElement.ptr(), filterElement, FilterGeometry {
                 .referenceBox = { },
                 .filterRegion = { },
+                .userSpaceOffset = { },
                 .scale = { 1, 1},
             }, FilterRenderingMode::Software, { }, NullGraphicsContext());
         if (placeholderFilter) {
@@ -517,11 +520,12 @@ void writeSVGResourceContainer(TextStream& ts, const LegacyRenderSVGResourceCont
         ts << " [center="_s << centerPoint << "] [focal="_s << focalPoint << "] [radius="_s << radius << "] [focalRadius="_s << focalRadius << "]\n"_s;
     } else
         ts << '\n';
-    writeChildren(ts, resource, behavior);
+    writeChildren(writer, resource, behavior);
 }
 
-void writeSVGContainer(TextStream& ts, const LegacyRenderSVGContainer& container, OptionSet<RenderAsTextFlag> behavior)
+void writeSVGContainer(RenderTreeTextWriter& writer, const LegacyRenderSVGContainer& container, OptionSet<RenderAsTextFlag> behavior)
 {
+    auto& ts = writer.stream();
     // Currently RenderSVGResourceFilterPrimitive has no meaningful output.
     if (container.isRenderOrLegacyRenderSVGResourceFilterPrimitive())
         return;
@@ -529,24 +533,26 @@ void writeSVGContainer(TextStream& ts, const LegacyRenderSVGContainer& container
     writePositionAndStyle(ts, container, behavior);
     ts << '\n';
     writeResources(ts, container, behavior);
-    writeChildren(ts, container, behavior);
+    writeChildren(writer, container, behavior);
 }
 
-void write(TextStream& ts, const LegacyRenderSVGRoot& root, OptionSet<RenderAsTextFlag> behavior)
+void write(RenderTreeTextWriter& writer, const LegacyRenderSVGRoot& root, OptionSet<RenderAsTextFlag> behavior)
 {
+    auto& ts = writer.stream();
     writeStandardPrefix(ts, root, behavior);
     writePositionAndStyle(ts, root, behavior);
     ts << '\n';
-    writeChildren(ts, root, behavior);
+    writeChildren(writer, root, behavior);
 }
 
-void writeSVGText(TextStream& ts, const RenderSVGText& text, OptionSet<RenderAsTextFlag> behavior)
+void writeSVGText(RenderTreeTextWriter& writer, const RenderSVGText& text, OptionSet<RenderAsTextFlag> behavior)
 {
+    auto& ts = writer.stream();
     writeStandardPrefix(ts, text, behavior);
     writeRenderSVGTextBox(ts, text);
     ts << '\n';
     writeResources(ts, text, behavior);
-    writeChildren(ts, text, behavior);
+    writeChildren(writer, text, behavior);
 }
 
 void writeSVGInlineText(TextStream& ts, const RenderSVGInlineText& text, OptionSet<RenderAsTextFlag> behavior)

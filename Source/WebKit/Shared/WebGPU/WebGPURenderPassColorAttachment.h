@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUColor.h"
 #include "WebGPUIdentifier.h"
@@ -37,9 +37,9 @@
 namespace WebKit::WebGPU {
 
 struct RenderPassColorAttachment {
-    WebGPUIdentifier view;
+    WebGPURenderPassAttachmentViewIdentifier view;
     std::optional<uint32_t> depthSlice;
-    std::optional<WebGPUIdentifier> resolveTarget;
+    std::optional<WebGPURenderPassAttachmentViewIdentifier> resolveTarget;
 
     std::optional<Color> clearValue;
     ::WebGPU::LoadOp loadOp { ::WebGPU::LoadOp::Load };
@@ -48,4 +48,4 @@ struct RenderPassColorAttachment {
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

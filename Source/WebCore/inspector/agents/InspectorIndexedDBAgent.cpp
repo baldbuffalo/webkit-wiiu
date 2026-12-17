@@ -87,14 +87,14 @@ public:
     void start(IDBFactory*, SecurityOrigin*, const String& databaseName);
     virtual void execute(IDBDatabase&) = 0;
     virtual BackendDispatcher::CallbackBase& requestCallback() = 0;
-    ScriptExecutionContext* LEGACY_NODELETE context() const { return m_context.get(); }
+    NODELETE ScriptExecutionContext* context() const { return m_context.get(); }
 private:
     WeakPtr<ScriptExecutionContext> m_context;
 };
 
 class OpenDatabaseCallback final : public EventListener {
 public:
-    static Ref<OpenDatabaseCallback> LEGACY_NODELETE create(ExecutableWithDatabase& executableWithDatabase)
+    NODELETE static Ref<OpenDatabaseCallback> create(ExecutableWithDatabase& executableWithDatabase)
     {
         return adoptRef(*new OpenDatabaseCallback(executableWithDatabase));
     }
@@ -195,7 +195,7 @@ static RefPtr<IDBIndex> indexForObjectStore(IDBObjectStore* idbObjectStore, cons
 
 class DatabaseLoader final : public ExecutableWithDatabase {
 public:
-    static Ref<DatabaseLoader> LEGACY_NODELETE create(ScriptExecutionContext* context, Ref<IndexedDBBackendDispatcherHandler::RequestDatabaseCallback>&& requestCallback)
+    NODELETE static Ref<DatabaseLoader> create(ScriptExecutionContext* context, Ref<IndexedDBBackendDispatcherHandler::RequestDatabaseCallback>&& requestCallback)
     {
         return adoptRef(*new DatabaseLoader(context, WTF::move(requestCallback)));
     }
@@ -252,8 +252,9 @@ private:
     const Ref<IndexedDBBackendDispatcherHandler::RequestDatabaseCallback> m_requestCallback;
 };
 
-static RefPtr<IDBKey> idbKeyFromInspectorObject(Ref<JSON::Object>&& key)
+static RefPtr<IDBKey> idbKeyFromInspectorObject(Ref<JSON::Object>&& keyMoveIn)
 {
+    const Ref key = WTF::move(keyMoveIn);
     auto typeString = key->getString("type"_s);
     if (!typeString)
         return nullptr;
@@ -575,8 +576,9 @@ static bool getDocumentAndIDBFactoryFromFrameOrSendFailure(LocalFrame* frame, Re
     return true;
 }
     
-void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin, Ref<RequestDatabaseNamesCallback>&& callback)
+void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin, Ref<RequestDatabaseNamesCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -600,8 +602,9 @@ void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin,
     });
 }
 
-void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, const String& databaseName, Ref<RequestDatabaseCallback>&& callback)
+void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, const String& databaseName, Ref<RequestDatabaseCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -617,8 +620,10 @@ void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, cons
     databaseLoader->start(idbFactory, protect(document->securityOrigin()).ptr(), databaseName);
 }
 
-void InspectorIndexedDBAgent::requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRange, Ref<RequestDataCallback>&& callback)
+void InspectorIndexedDBAgent::requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRangeMoveIn, Ref<RequestDataCallback>&& callbackMoveIn)
 {
+    const RefPtr keyRange = WTF::move(keyRangeMoveIn);
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -679,7 +684,7 @@ private:
 
 class ClearObjectStore final : public ExecutableWithDatabase {
 public:
-    static Ref<ClearObjectStore> LEGACY_NODELETE create(ScriptExecutionContext* context, const String& objectStoreName, Ref<IndexedDBBackendDispatcherHandler::ClearObjectStoreCallback>&& requestCallback)
+    NODELETE static Ref<ClearObjectStore> create(ScriptExecutionContext* context, const String& objectStoreName, Ref<IndexedDBBackendDispatcherHandler::ClearObjectStoreCallback>&& requestCallback)
     {
         return adoptRef(*new ClearObjectStore(context, objectStoreName, WTF::move(requestCallback)));
     }
@@ -727,8 +732,9 @@ private:
 
 } // anonymous namespace
 
-void InspectorIndexedDBAgent::clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&& callback)
+void InspectorIndexedDBAgent::clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());

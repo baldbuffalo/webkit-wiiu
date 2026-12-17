@@ -33,11 +33,13 @@
 #include "NaturalDimensions.h"
 #include "NodeInlines.h"
 #include "PaintInfo.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
 #include "RenderObjectNode.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleDifference.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -46,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderModel);
 
-RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style)
+RenderModel::RenderModel(HTMLModelElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced { Type::Model, element, WTF::move(style) }
 {
     ASSERT(isRenderModel());
@@ -55,7 +57,7 @@ RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style
 // Do not add any code to the destructor, instead, add it to willBeDestroyed().
 RenderModel::~RenderModel() = default;
 
-HTMLModelElement& LEGACY_NODELETE RenderModel::modelElement() const
+NODELETE HTMLModelElement& RenderModel::modelElement() const
 {
     return downcast<HTMLModelElement>(nodeForNonAnonymous());
 }
@@ -71,21 +73,6 @@ void RenderModel::updateFromElement()
     update();
 }
 
-void RenderModel::styleDidChange(Style::Difference difference, const Style::ComputedStyle* oldStyle)
-{
-    RenderReplaced::styleDidChange(difference, oldStyle);
-
-#if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
-    if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())
-        protect(modelElement())->dynamicRangeLimitDidChange(style().dynamicRangeLimit().toPlatformDynamicRangeLimit());
-#endif
-
-#if ENABLE(SPATIAL_PORTAL) && ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
-    if (!oldStyle || style().environmentMap() != oldStyle->environmentMap())
-        protect(modelElement())->environmentMapStyleDidChange();
-#endif
-}
-
 void RenderModel::update()
 {
     if (renderTreeBeingDestroyed())
@@ -94,7 +81,7 @@ void RenderModel::update()
     contentChanged(ContentChangeType::Model);
 }
 
-void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     if (paintInfo.phase != PaintPhase::Foreground)
         return;
@@ -105,7 +92,7 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     if (paintInfo.paintBehavior.contains(PaintBehavior::Snapshotting)) {
         LayoutRect snapshotRect { replacedContentRect() };
         snapshotRect.moveBy(paintOffset);
-        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, protect(document())->deviceScaleFactor()));
+        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, documentState().deviceScaleFactor));
     }
 
 #if USE(SYSTEM_PREVIEW)
@@ -124,8 +111,7 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
 
     LayoutRect contentRect = replacedContentRect();
     contentRect.moveBy(paintOffset);
-    RefPtr document = modelElement().document();
-    theme().paintSystemPreviewBadge(paintInfo, snapRectToDevicePixels(contentRect, document->deviceScaleFactor()));
+    theme().paintSystemPreviewBadge(paintInfo, snapRectToDevicePixels(contentRect, documentState().deviceScaleFactor));
 #endif
 }
 

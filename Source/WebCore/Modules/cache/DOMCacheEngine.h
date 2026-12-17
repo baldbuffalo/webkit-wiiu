@@ -158,7 +158,20 @@ using RecordsOrError = std::expected<Vector<Record>, Error>;
 using RecordsCallback = CompletionHandler<void(RecordsOrError&&)>;
 
 using CrossThreadRecordsOrError = std::expected<Vector<CrossThreadRecord>, Error>;
-using CrossThreadRecordsCallback = CompletionHandler<void(CrossThreadRecordsOrError&&)>;
+
+struct CORPViolation {
+    URL blockedURL;
+    URL responseURL;
+    String crossOriginResourcePolicy;
+    IncludesCredentials requestIncludesCredentials { IncludesCredentials::Yes };
+    IPAddressSpace responseAddressSpace { IPAddressSpace::Unknown };
+};
+
+struct RetrieveRecordsResult {
+    CrossThreadRecordsOrError records;
+    Vector<CORPViolation> corpViolations;
+};
+using RetrieveRecordsCallback = CompletionHandler<void(RetrieveRecordsResult&&)>;
 
 using CompletionCallback = CompletionHandler<void(std::optional<Error>&&)>;
 

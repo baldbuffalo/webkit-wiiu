@@ -100,6 +100,11 @@ struct MarkableTraits<T> {
     }
 };
 
+template<typename Traits, typename T> concept MarkableTraitsFor = requires(const T& value) {
+    { Traits::isEmptyValue(value) } -> std::convertible_to<bool>;
+    { Traits::emptyValue() } -> std::convertible_to<T>;
+};
+
 // The goal of Markable is offering Optional without sacrificing storage efficiency.
 // Markable takes Traits, which should have isEmptyValue and emptyValue functions. By using
 // one value of T as an empty value, we can remove bool flag in Optional. This strategy is
@@ -107,7 +112,7 @@ struct MarkableTraits<T> {
 // This class is intended to be used as a member of a class to compact the size of the class.
 // Otherwise, you should use Optional.
 template<typename T, typename Traits>
-class Markable {
+class WTF_OWNER_TYPE Markable {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Markable);
 public:
     constexpr Markable()
@@ -207,3 +212,4 @@ template <typename T, typename Traits> constexpr bool operator==(const Markable<
 using WTF::Markable;
 using WTF::IntegralMarkableTraits;
 using WTF::EnumMarkableTraits;
+using WTF::MarkableTraitsFor;

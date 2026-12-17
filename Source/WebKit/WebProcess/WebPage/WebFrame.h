@@ -87,12 +87,14 @@ struct Request;
 struct Result;
 }
 
+enum class ClearProvisionalItem : bool;
 enum class FocusDirection : uint8_t;
 enum class FoundElementInRemoteFrame : bool;
 enum class ShouldFocusElement : bool;
 
 struct FocusEventData;
 struct GlobalWindowIdentifier;
+struct ScrollRectToVisibleOptions;
 
 struct JSHandleIdentifierType;
 using WebProcessJSHandleIdentifier = ObjectIdentifier<JSHandleIdentifierType>;
@@ -113,6 +115,10 @@ class WebMouseEvent;
 class WebPage;
 class WebRemoteFrameClient;
 
+enum class DidCacheOutgoingDocument : bool;
+
+struct BackForwardItemIdentifiers;
+struct ContentWorldData;
 struct FrameInfoData;
 struct FrameTreeNodeData;
 struct JSHandleInfo;
@@ -138,18 +144,21 @@ public:
     WebPage* page() const;
 
     static WebFrame* webFrame(std::optional<WebCore::FrameIdentifier>);
-    static WebFrame* LEGACY_NODELETE fromCoreFrame(const WebCore::Frame&);
-    WebCore::LocalFrame* LEGACY_NODELETE coreLocalFrame() const;
-    WebCore::RemoteFrame* LEGACY_NODELETE coreRemoteFrame() const;
-    WebCore::Frame* LEGACY_NODELETE coreFrame() const;
+    NODELETE static WebFrame* fromCoreFrame(const WebCore::Frame&);
+    NODELETE WebCore::LocalFrame* coreLocalFrame() const;
+    NODELETE WebCore::RemoteFrame* coreRemoteFrame() const;
+    NODELETE WebCore::Frame* coreFrame() const;
 
     void createProvisionalFrame(ProvisionalFrameCreationParameters&&);
     void commitProvisionalFrame();
     void destroyProvisionalFrame();
     void stopLoadingDueToProcessSwap(WebCore::NavigationIdentifier);
+    bool cancelProvisionalLoadDueToProcessSwap(WebCore::NavigationIdentifier);
+    void stopAllLoadersFromParentFrame(WebCore::ClearProvisionalItem);
     void updateSandboxFlags(WebCore::SandboxFlags);
-    void loadDidCommitInAnotherProcess(WebCore::ProcessIdentifier hostingProcessID, std::optional<WebCore::LayerHostingContextIdentifier>);
-    WebCore::LocalFrame* provisionalFrame() { return m_provisionalFrame.get(); }
+    void didAddHistoryItemToBackForwardItem(WebCore::BackForwardFrameItemIdentifier, WebCore::BackForwardItemIdentifier);
+    DidCacheOutgoingDocument loadDidCommitInAnotherProcess(WebCore::ProcessIdentifier hostingProcessID, std::optional<WebCore::LayerHostingContextIdentifier>, std::optional<BackForwardItemIdentifiers>&& cacheIdentifiers);
+    WebCore::LocalFrame* provisionalFrame() LIFETIME_BOUND { return m_provisionalFrame.get(); }
 
     Awaitable<std::optional<FrameInfoData>> getFrameInfo();
     FrameInfoData info() const;
@@ -182,14 +191,14 @@ public:
     WebCore::IntSize size() const;
 
     // WKBundleFrame API and SPI functions
-    bool LEGACY_NODELETE isMainFrame() const;
+    NODELETE bool isMainFrame() const;
     bool isRootFrame() const;
     String name() const;
     URL url() const;
     WebCore::CertificateInfo certificateInfo() const;
     String innerText() const;
     bool isFrameSet() const;
-    RefPtr<WebFrame> LEGACY_NODELETE parentFrame() const;
+    NODELETE RefPtr<WebFrame> parentFrame() const;
     Ref<API::Array> childFrames();
     JSGlobalContextRef jsContext();
     JSGlobalContextRef jsContextForWorld(WebCore::DOMWrapperWorld&);
@@ -217,13 +226,14 @@ public:
     RefPtr<InjectedBundleHitTestResult> hitTest(const WebCore::IntPoint, OptionSet<WebCore::HitTestRequest::Type> = defaultHitTestRequestTypes()) const;
 
     bool getDocumentBackgroundColor(double* red, double* green, double* blue, double* alpha);
-    bool LEGACY_NODELETE containsAnyFormElements() const;
+    NODELETE bool containsAnyFormElements() const;
     bool containsAnyFormControls() const;
     void stopLoading();
     void setAccessibleName(const AtomString&);
 
     static RefPtr<WebFrame> frameForContext(JSContextRef);
     static RefPtr<WebFrame> contentFrameForWindowOrFrameElement(JSContextRef, JSValueRef);
+    static bool isWindowOrFrameElement(JSContextRef, JSValueRef);
 
     JSValueRef jsWrapperForWorld(InjectedBundleCSSStyleDeclarationHandle*, InjectedBundleScriptWorld*);
     JSValueRef jsWrapperForWorld(InjectedBundleNodeHandle*, InjectedBundleScriptWorld*);
@@ -247,7 +257,7 @@ public:
 
 #if PLATFORM(COCOA)
     typedef bool (*FrameFilterFunction)(WKBundleFrameRef, WKBundleFrameRef subframe, void* context);
-    RetainPtr<CFDataRef> webArchiveData(FrameFilterFunction, void* context, const Vector<WebCore::MarkupExclusionRule>& exclusionRules = { }, const String& mainResourceFileName = { });
+    RetainPtr<CFDataRef> webArchiveData(FrameFilterFunction, void* context);
 #endif
 
     RefPtr<WebImage> createSelectionSnapshot() const;
@@ -257,10 +267,10 @@ public:
     void setFirstLayerTreeTransactionIDAfterDidCommitLoad(TransactionID transactionID) { m_firstLayerTreeTransactionIDAfterDidCommitLoad = transactionID; }
 #endif
 
-    WebLocalFrameLoaderClient* LEGACY_NODELETE localFrameLoaderClient() const;
+    NODELETE WebLocalFrameLoaderClient* localFrameLoaderClient() const;
 
-    WebRemoteFrameClient* LEGACY_NODELETE remoteFrameClient() const;
-    WebFrameLoaderClient* LEGACY_NODELETE frameLoaderClient() const;
+    NODELETE WebRemoteFrameClient* remoteFrameClient() const;
+    NODELETE WebFrameLoaderClient* frameLoaderClient() const;
 
 #if ENABLE(APP_BOUND_DOMAINS)
     bool shouldEnableInAppBrowserPrivacyProtections();
@@ -281,7 +291,7 @@ public:
     WebCore::HandleUserInputEventResult handleMouseEvent(const WebMouseEvent&);
     bool handleKeyEvent(const WebKeyboardEvent&);
 
-    bool LEGACY_NODELETE isFocused() const;
+    NODELETE bool isFocused() const;
 
     String frameTextForTesting(bool);
 
@@ -311,6 +321,7 @@ public:
     void requestContainerJSHandleForExtractedText(WebCore::TextExtraction::ExtractedText&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContainerJSHandleForSearchTexts(Vector<String>&&, std::optional<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContentFrameIdentifierForNode(WebCore::NodeIdentifier, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>&&)>&&);
+    void requestJSHandlesForOutOfFlowElements(const ContentWorldData&, CompletionHandler<void(Vector<JSHandleInfo>&&)>&&);
     void findFirstConnectedNode(Vector<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<WebCore::NodeIdentifier>)>&&);
 
     void getSelectorPathsForNode(JSHandleInfo&&, CompletionHandler<void(Vector<HashSet<String>>&&)>&&);
@@ -332,7 +343,10 @@ private:
     RefPtr<WebCore::LocalFrame> localFrame();
 
     void findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&&);
-    void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement);
+    void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void()>&&);
+    void scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&);
+    void scrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&, CompletionHandler<void()>&&);
+    void scrollRectToVisibleContinuingFromFrameInternal(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&, CompletionHandlerCallingScope&& didScroll);
 
     CheckedRef<FrameInspectorTarget> ensureInspectorTarget();
 

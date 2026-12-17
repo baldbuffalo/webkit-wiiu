@@ -44,6 +44,7 @@
 #include "StaticRange.h"
 #include "TextIndicator.h"
 #include "TextIterator.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UUID.h>
 
@@ -72,8 +73,9 @@ static std::pair<RefPtr<Node>, size_t> findNodeStartingAtPathComponentIndex(cons
 
     RefPtr currentNode = initialNode;
     size_t currentPathIndex = initialIndexToFollow;
+    Borrow borrowedPath = path;
     for (; currentPathIndex < path.size(); ++currentPathIndex) {
-        auto& component = path[currentPathIndex];
+        auto& component = borrowedPath[currentPathIndex];
         auto nextNode = findNodeByPathIndex(*currentNode, component.pathIndex, component.nodeName);
         if (!nextNode)
             return { nullptr, currentPathIndex };
@@ -100,8 +102,9 @@ static RefPtr<Node> findNode(const AppHighlightRangeData::NodePath& path, Docume
     if (foundNode)
         return foundNode;
 
+    Borrow borrowedPath = path;
     while (nextIndex < path.size()) {
-        auto& component = path[nextIndex++];
+        auto& component = borrowedPath[nextIndex++];
         if (component.identifier.isEmpty())
             continue;
 
@@ -209,7 +212,7 @@ static AppHighlightRangeData::NodePath makeNodePath(RefPtr<Node>&& node)
 static AppHighlightRangeData createAppHighlightRangeData(const StaticRange& range)
 {
     auto text = plainText(range).left(textPreviewLength);
-    auto identifier = createVersion4UUIDString();
+    String identifier = createVersion4UUIDString();
 
     return {
         identifier,
@@ -240,8 +243,9 @@ bool AppHighlightStorage::shouldRestoreHighlights(MonotonicTime timestamp)
     return true;
 }
 
-void AppHighlightStorage::storeAppHighlight(Ref<StaticRange>&& range, CompletionHandler<void(AppHighlight&&)>&& completionHandler)
+void AppHighlightStorage::storeAppHighlight(Ref<StaticRange>&& rangeMoveIn, CompletionHandler<void(AppHighlight&&)>&& completionHandler)
 {
+    const Ref range = WTF::move(rangeMoveIn);
     auto data = createAppHighlightRangeData(range);
     std::optional<String> text;
 
@@ -252,8 +256,9 @@ void AppHighlightStorage::storeAppHighlight(Ref<StaticRange>&& range, Completion
     completionHandler(WTF::move(highlight));
 }
 
-void AppHighlightStorage::restoreAndScrollToAppHighlight(Ref<SharedBuffer>&& buffer, ScrollToHighlight scroll)
+void AppHighlightStorage::restoreAndScrollToAppHighlight(Ref<SharedBuffer>&& bufferMoveIn, ScrollToHighlight scroll)
 {
+    const Ref buffer = WTF::move(bufferMoveIn);
     auto appHighlightRangeData = AppHighlightRangeData::create(buffer);
     if (!appHighlightRangeData)
         return;
@@ -295,7 +300,7 @@ void AppHighlightStorage::restoreUnrestoredAppHighlights()
 {
     Vector<AppHighlightRangeData> remainingRanges;
     
-    for (auto& highlight : m_unrestoredHighlights) {
+    for (auto& highlight : borrow(m_unrestoredHighlights)) {
         if (!attemptToRestoreHighlightAndScroll(highlight, ScrollToHighlight::No))
             remainingRanges.append(highlight);
     }

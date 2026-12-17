@@ -132,7 +132,6 @@ AudioSendStream::AudioSendStream(
                       audio_state,
                       rtp_transport,
                       bitrate_allocator,
-                      suspended_rtp_state,
                       voe::CreateChannelSend(env,
                                              config.send_transport,
                                              rtcp_rtt_stats,
@@ -141,6 +140,8 @@ AudioSendStream::AudioSendStream(
                                              config.rtp.extmap_allow_mixed,
                                              config.rtcp_report_interval_ms,
                                              config.rtp.ssrc,
+                                             suspended_rtp_state,
+                                             config.rtp.mid,
                                              config.frame_transformer,
                                              rtp_transport)) {}
 
@@ -150,7 +151,6 @@ AudioSendStream::AudioSendStream(
     const scoped_refptr<webrtc::AudioState>& audio_state,
     RtpTransportControllerSendInterface* rtp_transport,
     BitrateAllocatorInterface* bitrate_allocator,
-    const std::optional<RtpState>& suspended_rtp_state,
     std::unique_ptr<voe::ChannelSendInterface> channel_send)
     : env_(env),
       allocate_audio_without_feedback_(
@@ -167,8 +167,7 @@ AudioSendStream::AudioSendStream(
           !env_.field_trials().IsDisabled("WebRTC-Audio-PriorityBitrate")),
       bitrate_allocator_(bitrate_allocator),
       rtp_transport_(rtp_transport),
-      rtp_rtcp_module_(channel_send_->GetRtpRtcp()),
-      suspended_rtp_state_(suspended_rtp_state) {
+      rtp_rtcp_module_(channel_send_->GetRtpRtcp()) {
   RTC_LOG(LS_INFO) << "AudioSendStream: " << config.rtp.ssrc;
   RTC_DCHECK(audio_state_);
   RTC_DCHECK(channel_send_);
@@ -177,26 +176,26 @@ AudioSendStream::AudioSendStream(
 
   RTC_DCHECK(rtp_rtcp_module_);
 
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   ConfigureStream(config, true, nullptr);
 }
 
 AudioSendStream::~AudioSendStream() {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   RTC_LOG(LS_INFO) << "~AudioSendStream: " << config_.rtp.ssrc;
   RTC_DCHECK(!sending_);
   channel_send_->ResetSenderCongestionControlObjects();
 }
 
 const webrtc::AudioSendStream::Config& AudioSendStream::GetConfig() const {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   return config_;
 }
 
 void AudioSendStream::Reconfigure(
     const webrtc::AudioSendStream::Config& new_config,
     SetParametersCallback callback) {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   ConfigureStream(new_config, false, std::move(callback));
 }
 
@@ -243,9 +242,7 @@ void AudioSendStream::ConfigureStream(
   RTC_DCHECK(first_time ||
              old_config.send_transport == new_config.send_transport);
   RTC_DCHECK(first_time || old_config.rtp.ssrc == new_config.rtp.ssrc);
-  if (suspended_rtp_state_ && first_time) {
-    rtp_rtcp_module_->SetRtpState(*suspended_rtp_state_);
-  }
+  RTC_DCHECK(first_time || old_config.rtp.mid == new_config.rtp.mid);
   if (first_time || old_config.rtp.c_name != new_config.rtp.c_name) {
     channel_send_->SetRTCP_CNAME(new_config.rtp.c_name);
   }
@@ -253,6 +250,10 @@ void AudioSendStream::ConfigureStream(
   // Enable the frame encryptor if a new frame encryptor has been provided.
   if (first_time || new_config.frame_encryptor != old_config.frame_encryptor) {
     channel_send_->SetFrameEncryptor(new_config.frame_encryptor);
+  }
+
+  if (first_time || new_config.sframe_options != old_config.sframe_options) {
+    channel_send_->SetSframeOptions(new_config.sframe_options);
   }
 
   if (first_time ||
@@ -313,11 +314,9 @@ void AudioSendStream::ConfigureStream(
     channel_send_->RegisterSenderCongestionControlObjects(rtp_transport_);
   }
   // MID RTP header extension.
-  if ((first_time || new_ids.mid != old_ids.mid ||
-       new_config.rtp.mid != old_config.rtp.mid) &&
-      new_ids.mid.IsSet() && !new_config.rtp.mid.empty()) {
+  if ((first_time || new_ids.mid != old_ids.mid) && new_ids.mid.IsSet() &&
+      !new_config.rtp.mid.empty()) {
     rtp_rtcp_module_->RegisterRtpHeaderExtension(RtpMid::Uri(), new_ids.mid);
-    rtp_rtcp_module_->SetMid(new_config.rtp.mid);
   }
 
   if (first_time || new_ids.abs_capture_time != old_ids.abs_capture_time) {
@@ -341,7 +340,7 @@ void AudioSendStream::ConfigureStream(
   UpdateOverheadPerPacket();
 
   channel_send_->CallEncoder([this](AudioEncoder* encoder) {
-    RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+    RTC_DCHECK_RUN_ON(&network_thread_checker_);
     if (!encoder) {
       return;
     }
@@ -359,7 +358,7 @@ void AudioSendStream::ConfigureStream(
 }
 
 void AudioSendStream::Start() {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   if (sending_) {
     return;
   }
@@ -382,7 +381,7 @@ void AudioSendStream::Start() {
 }
 
 void AudioSendStream::Stop() {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   if (!sending_) {
     return;
   }
@@ -418,14 +417,14 @@ bool AudioSendStream::SendTelephoneEvent(int payload_type,
                                          int payload_frequency,
                                          int event,
                                          int duration_ms) {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   channel_send_->SetSendTelephoneEventPayloadType(payload_type,
                                                   payload_frequency);
   return channel_send_->SendTelephoneEventOutband(event, duration_ms);
 }
 
 void AudioSendStream::SetMuted(bool muted) {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   channel_send_->SetInputMute(muted);
 }
 
@@ -435,7 +434,7 @@ webrtc::AudioSendStream::Stats AudioSendStream::GetStats() const {
 
 webrtc::AudioSendStream::Stats AudioSendStream::GetStats(
     bool has_remote_tracks) const {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   webrtc::AudioSendStream::Stats stats;
   stats.local_ssrc = config_.rtp.ssrc;
   stats.target_bitrate_bps = channel_send_->GetTargetBitrate();
@@ -497,7 +496,7 @@ webrtc::AudioSendStream::Stats AudioSendStream::GetStats(
 }
 
 void AudioSendStream::DeliverRtcp(std::span<const uint8_t> packet) {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   channel_send_->ReceivedRTCPPacket(packet.data(), packet.size());
   // Poll if overhead has changed, which it can do if ack triggers us to stop
   // sending mid/rid.
@@ -505,7 +504,7 @@ void AudioSendStream::DeliverRtcp(std::span<const uint8_t> packet) {
 }
 
 uint32_t AudioSendStream::OnBitrateUpdated(BitrateAllocationUpdate update) {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   if (transport_overhead_per_packet_bytes_ !=
       update.packet_overhead.bytes<size_t>()) {
     transport_overhead_per_packet_bytes_ =
@@ -532,7 +531,7 @@ std::optional<DataRate> AudioSendStream::GetUsedRate() const {
 }
 
 void AudioSendStream::UpdateOverheadPerPacket() {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   size_t overhead_per_packet_bytes =
       transport_overhead_per_packet_bytes_ +
       rtp_rtcp_module_->ExpectedPerPacketOverhead();
@@ -550,7 +549,7 @@ void AudioSendStream::UpdateOverheadPerPacket() {
 }
 
 size_t AudioSendStream::TestOnlyGetPerPacketOverheadBytes() const {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   return overhead_per_packet_;
 }
 
@@ -710,7 +709,7 @@ void AudioSendStream::ReconfigureANA(const Config& new_config) {
   }
   if (new_config.audio_network_adaptor_config) {
     channel_send_->CallEncoder([&](AudioEncoder* encoder) {
-      RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+      RTC_DCHECK_RUN_ON(&network_thread_checker_);
       if (encoder->EnableAudioNetworkAdaptor(
               *new_config.audio_network_adaptor_config)) {
         RTC_LOG(LS_INFO) << "Audio network adaptor enabled on SSRC "
@@ -807,7 +806,7 @@ void AudioSendStream::ReconfigureBitrateObserver(
 }
 
 void AudioSendStream::ConfigureBitrateObserver() {
-  RTC_DCHECK_RUN_ON(&worker_thread_checker_);
+  RTC_DCHECK_RUN_ON(&network_thread_checker_);
   // This either updates the current observer or adds a new observer.
   // TODO(srte): Add overhead compensation here.
   auto constraints = GetMinMaxBitrateConstraints();

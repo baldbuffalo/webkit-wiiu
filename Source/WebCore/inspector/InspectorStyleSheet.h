@@ -58,17 +58,20 @@ class Document;
 class Element;
 class InspectorStyleSheet;
 
+enum class StyleSheetMutation : uint8_t;
+
 class ParsedStyleSheet {
     WTF_MAKE_TZONE_ALLOCATED(ParsedStyleSheet);
 public:
     ParsedStyleSheet();
 
-    const String& LEGACY_NODELETE text() const { ASSERT(m_hasText); return m_text; }
+    NODELETE const String& text() const LIFETIME_BOUND { ASSERT(m_hasText); return m_text; }
     void setText(const String&);
-    bool LEGACY_NODELETE hasText() const { return m_hasText; }
-    RuleSourceDataList* LEGACY_NODELETE sourceData() const { return m_sourceData.get(); }
+    void clearText();
+    NODELETE bool hasText() const { return m_hasText; }
+    NODELETE RuleSourceDataList* sourceData() const LIFETIME_BOUND { return m_sourceData.get(); }
     void setSourceData(std::unique_ptr<RuleSourceDataList>);
-    bool LEGACY_NODELETE hasSourceData() const { return m_sourceData != nullptr; }
+    NODELETE bool hasSourceData() const { return m_sourceData != nullptr; }
     CSSRuleSourceData* ruleSourceDataAt(unsigned) const;
 
 private:
@@ -156,10 +159,10 @@ struct InspectorStyleProperty {
 
 class InspectorStyle final : public RefCounted<InspectorStyle> {
 public:
-    static Ref<InspectorStyle> LEGACY_NODELETE create(const InspectorCSSId& styleId, Ref<CSSStyleDeclaration>&&, InspectorStyleSheet* parentStyleSheet);
+    NODELETE static Ref<InspectorStyle> create(const InspectorCSSId& styleId, Ref<CSSStyleDeclaration>&&, InspectorStyleSheet* parentStyleSheet);
     ~InspectorStyle();
 
-    CSSStyleDeclaration& cssStyle() const { return m_style.get(); }
+    CSSStyleDeclaration& cssStyle() const LIFETIME_BOUND { return m_style.get(); }
     Ref<Inspector::Protocol::CSS::CSSStyle> buildObjectForStyle();
     Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSComputedStyleProperty>> buildArrayForComputedStyle();
 
@@ -191,14 +194,14 @@ public:
 
     using StyleDeclarationOrCSSRule = Variant<CSSStyleDeclaration*, CSSRule*>;
 
-    static Ref<InspectorStyleSheet> LEGACY_NODELETE create(Inspector::IdentifierRegistry&, const String& id, RefPtr<CSSStyleSheet>&& pageStyleSheet, Inspector::Protocol::CSS::StyleSheetOrigin, const String& documentURL, Listener*);
-    static String LEGACY_NODELETE styleSheetURL(CSSStyleSheet* pageStyleSheet);
+    NODELETE static Ref<InspectorStyleSheet> create(Inspector::IdentifierRegistry&, const String& id, RefPtr<CSSStyleSheet>&& pageStyleSheet, Inspector::Protocol::CSS::StyleSheetOrigin, const String& documentURL, Listener*);
+    NODELETE static String styleSheetURL(CSSStyleSheet* pageStyleSheet);
 
     virtual ~InspectorStyleSheet();
 
     String id() const { return m_id; }
     String finalURL() const;
-    CSSStyleSheet* pageStyleSheet() const { return m_pageStyleSheet.get(); }
+    CSSStyleSheet* pageStyleSheet() const LIFETIME_BOUND { return m_pageStyleSheet.get(); }
     void reparseStyleSheet(const String&);
     ExceptionOr<void> setText(const String&);
     ExceptionOr<String> ruleHeaderText(const InspectorCSSId&);
@@ -218,6 +221,9 @@ public:
     virtual ExceptionOr<String> text();
     virtual CSSStyleDeclaration* styleForId(const InspectorCSSId&) const;
     void fireStyleSheetChanged();
+    void pageStyleSheetDidMutate(StyleSheetMutation);
+    unsigned pageRuleMutationCount() const { return m_pageRuleMutationCount; }
+    unsigned pageRuleOrderMutationCount() const { return m_pageRuleOrderMutationCount; }
 
     InspectorCSSId ruleOrStyleId(StyleDeclarationOrCSSRule) const;
 
@@ -263,6 +269,11 @@ private:
     ParsedStyleSheet* m_parsedStyleSheet;
     mutable Vector<RefPtr<CSSRule>> m_flatRules;
     Listener* m_listener;
+    bool m_isMutatingPageStyleSheet { false };
+    bool m_didNotifyPageMutation { false };
+    unsigned m_pageRuleMutationCount { 0 };
+    unsigned m_pageRuleOrderMutationCount { 0 };
+    mutable std::optional<unsigned> m_pageRuleOrderMutationCountWhenRuleIdsWereGivenOut;
 };
 
 class InspectorStyleSheetForInlineStyle final : public InspectorStyleSheet {
@@ -306,11 +317,19 @@ public:
     explicit StyleSheetAction(InspectorStyleSheet* styleSheet)
         : InspectorHistory::Action()
         , m_styleSheet(styleSheet)
+        , m_pageRuleOrderMutationCount(styleSheet ? styleSheet->pageRuleOrderMutationCount() : 0)
     {
     }
 
 protected:
+    bool pageDidMoveRuleOrdinals() const
+    {
+        RefPtr styleSheet = m_styleSheet;
+        return styleSheet && styleSheet->pageRuleOrderMutationCount() != m_pageRuleOrderMutationCount;
+    }
+
     WeakPtr<InspectorStyleSheet> m_styleSheet;
+    unsigned m_pageRuleOrderMutationCount;
 };
 
 class SetStyleSheetTextAction final : public StyleSheetAction {
@@ -319,11 +338,18 @@ public:
     SetStyleSheetTextAction(InspectorStyleSheet* styleSheet, const String& text)
         : StyleSheetAction(styleSheet)
         , m_text(text)
+        , m_pageRuleMutationCount(styleSheet ? styleSheet->pageRuleMutationCount() : 0)
     {
     }
 
 private:
     bool isSetStyleSheetTextAction() const final { return true; }
+
+    bool pageDidMutateRules() const
+    {
+        RefPtr styleSheet = m_styleSheet;
+        return styleSheet && styleSheet->pageRuleMutationCount() != m_pageRuleMutationCount;
+    }
 
     ExceptionOr<void> perform() final
     {
@@ -339,6 +365,8 @@ private:
 
     ExceptionOr<void> undo() final
     {
+        if (pageDidMutateRules())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -351,6 +379,8 @@ private:
 
     ExceptionOr<void> redo() final
     {
+        if (pageDidMutateRules())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -377,6 +407,7 @@ private:
 
     String m_text;
     String m_oldText;
+    unsigned m_pageRuleMutationCount;
 };
 
 class SetStyleTextAction final : public StyleSheetAction {
@@ -396,6 +427,8 @@ public:
 
     ExceptionOr<void> undo() override
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -409,6 +442,8 @@ public:
 
     ExceptionOr<void> redo() override
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -469,6 +504,8 @@ private:
 
     ExceptionOr<void> undo() final
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -477,6 +514,8 @@ private:
 
     ExceptionOr<void> redo() final
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -497,7 +536,7 @@ public:
     {
     }
 
-    InspectorCSSId LEGACY_NODELETE newRuleId() const { return m_newId; }
+    NODELETE InspectorCSSId newRuleId() const { return m_newId; }
 
 private:
     ExceptionOr<void> perform() final
@@ -507,6 +546,8 @@ private:
 
     ExceptionOr<void> undo() final
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };
@@ -515,6 +556,8 @@ private:
 
     ExceptionOr<void> redo() final
     {
+        if (pageDidMoveRuleOrdinals())
+            return Exception { ExceptionCode::NotFoundError };
         RefPtr styleSheet = m_styleSheet.get();
         if (!styleSheet)
             return { };

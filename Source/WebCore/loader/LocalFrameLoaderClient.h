@@ -36,6 +36,7 @@
 #include <WebCore/LinkIcon.h>
 #include <WebCore/LoaderMalloc.h>
 #include <WebCore/RegistrableDomain.h>
+#include <WebCore/ResourceLoadNotifier.h>
 #include <WebCore/ResourceLoaderIdentifier.h>
 #include <wtf/Forward.h>
 #include <wtf/Platform.h>
@@ -102,11 +103,11 @@ class SubstituteData;
 class Widget;
 
 enum class LoadWillContinueInAnotherProcess : bool;
+enum class IsNavigationToCurrentFragment : bool;
 enum class LockBackForwardList : bool;
 enum class FromDownloadAttribute : bool { No , Yes };
 enum class IsSameDocumentNavigation : bool { No, Yes };
 enum class ShouldGoToHistoryItem : uint8_t { No, Yes, ItemUnknown };
-enum class ProcessSwapDisposition : uint8_t;
 enum class IFrameUnloadReason : bool { ResourceMonitor, MemoryMonitor };
 
 struct BackForwardFrameItemIdentifierType;
@@ -122,7 +123,7 @@ class WEBCORE_EXPORT LocalFrameLoaderClient : public FrameLoaderClient {
 public:
     ~LocalFrameLoaderClient();
 
-    void LEGACY_NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     virtual bool isWebLocalFrameLoaderClient() const { return false; }
@@ -150,7 +151,7 @@ public:
 
     virtual void assignIdentifierToInitialRequest(ResourceLoaderIdentifier, DocumentLoader*, const ResourceRequest&) = 0;
 
-    virtual void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse) = 0;
+    virtual void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse& redirectResponse, const std::optional<NetworkRequestDetails>&) = 0;
     virtual bool shouldUseCredentialStorage(DocumentLoader*, ResourceLoaderIdentifier) = 0;
     virtual void dispatchDidReceiveAuthenticationChallenge(DocumentLoader*, ResourceLoaderIdentifier, const AuthenticationChallenge&) = 0;
 #if USE(PROTECTION_SPACE_AUTH_CALLBACK)
@@ -167,7 +168,7 @@ public:
     virtual void dispatchDidFailLoading(DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&) = 0;
     virtual bool dispatchDidLoadResourceFromMemoryCache(DocumentLoader*, const ResourceRequest&, const ResourceResponse&, int length) = 0;
 
-    virtual void dispatchDidDispatchOnloadEvents() = 0;
+    virtual void dispatchDidDispatchOnloadEvents(DocumentWasOpenedByScript) = 0;
     virtual void dispatchDidReceiveServerRedirectForProvisionalLoad() = 0;
     virtual void dispatchDidChangeProvisionalURL() { }
     virtual void dispatchDidCancelClientRedirect() = 0;
@@ -179,7 +180,7 @@ public:
     virtual void dispatchDidChangeLocationWithinPage() = 0;
     virtual void dispatchDidPushStateWithinPage() = 0;
     virtual void dispatchDidReplaceStateWithinPage() = 0;
-    virtual void dispatchDidPopStateWithinPage() = 0;
+    virtual void dispatchDidPopStateWithinPage(IsNavigationToCurrentFragment) = 0;
     virtual void dispatchWillClose() = 0;
     virtual void dispatchDidReceiveIcon() { }
     virtual void dispatchDidStartProvisionalLoad() = 0;
@@ -235,7 +236,6 @@ public:
     virtual bool supportsAsyncShouldGoToHistoryItem() const = 0;
     virtual void shouldGoToHistoryItemAsync(HistoryItem&, CompletionHandler<void(ShouldGoToHistoryItem)>&&) const = 0;
     virtual void dispatchGoToBackForwardItemAtIndex(int steps) = 0;
-    virtual void dispatchEnqueueHistoryTraversalDelta(int delta) = 0;
     virtual void dispatchEnqueueHistoryTraversalToItem(BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&&) = 0;
 
     virtual bool shouldFallBack(const ResourceError&) const = 0;
@@ -383,6 +383,7 @@ public:
     virtual bool isParentProcessAFullWebBrowser() const { return false; }
 
     virtual void dispatchLoadEventToOwnerElementInAnotherProcess() = 0;
+    virtual void renderFallbackContentInOwnerElementInAnotherProcess();
 
     virtual void documentLoaderDetached(NavigationIdentifier, LoadWillContinueInAnotherProcess) { }
 
@@ -392,6 +393,7 @@ public:
 
 #if ENABLE(CONTENT_EXTENSIONS)
     virtual void didExceedNetworkUsageThreshold();
+    virtual void addNetworkUsageToParentFrameResourceMonitor(size_t);
 #endif
 
     virtual void applyMonitorUnloadToOwnerFrame(IFrameUnloadReason);

@@ -35,9 +35,6 @@
 #include <wtf/WeakPtrImpl.h>
 
 namespace WTF {
-// Classes that offer weak pointers should also offer RefPtr or CheckedPtr. Please do not add new exceptions.
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException : std::false_type { };
-
 enum class EnableWeakPtrThreadingAssertions : bool { No, Yes };
 
 /**
@@ -85,8 +82,8 @@ public:
     {
         static_assert(IsCompleteType<T>, "T must be a complete type (are you missing an #include?)");
         static_assert(
-            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T> || IsDeprecatedWeakRefSmartPointerException<std::remove_cv_t<T>>::value,
-            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr. Please do not add new exceptions.");
+            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T>,
+            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr.");
 
         return !m_impl.isHashTableEmptyValue() ? static_cast<T*>(m_impl->template get<T>()) : nullptr;
     }
@@ -95,8 +92,8 @@ public:
     {
         static_assert(IsCompleteType<T>, "T must be a complete type (are you missing an #include?)");
         static_assert(
-            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T> || IsDeprecatedWeakRefSmartPointerException<std::remove_cv_t<T>>::value,
-            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr. Please do not add new exceptions.");
+            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T>,
+            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr.");
 
         ASSERT_WITH_SECURITY_IMPLICATION(canSafelyBeUsed());
         auto* ptr = static_cast<T*>(m_impl->template get<T>());
@@ -108,8 +105,8 @@ public:
     {
         static_assert(IsCompleteType<T>, "T must be a complete type (are you missing an #include?)");
         static_assert(
-            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T> || IsDeprecatedWeakRefSmartPointerException<std::remove_cv_t<T>>::value,
-            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr. Please do not add new exceptions.");
+            HasRefPtrMemberFunctions<T> || HasCheckedPtrMemberFunctions<T>,
+            "Classes that offer weak pointers should also offer RefPtr or CheckedPtr.");
 
         ASSERT_WITH_SECURITY_IMPLICATION(canSafelyBeUsed());
         auto* ptr = static_cast<T*>(m_impl->template get<T>());
@@ -238,7 +235,7 @@ inline WeakRef<match_constness_t<Source, Target>, WeakPtrImpl> downcast(WeakRef<
     static_assert(!std::same_as<Source, Target>, "Unnecessary cast to same type");
     static_assert(std::derived_from<Target, Source>, "Should be a downcast");
     static_assert(std::same_as<typename Target::WeakValueType, typename Source::WeakValueType>, "Invalid weak pointer cast");
-    RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(is<Target>(source));
+    RELEASE_ASSERT(is<Target>(source));
     return WeakRef<match_constness_t<Source, Target>, WeakPtrImpl> { source.releaseImpl(), source.enableWeakPtrThreadingAssertions() };
 }
 

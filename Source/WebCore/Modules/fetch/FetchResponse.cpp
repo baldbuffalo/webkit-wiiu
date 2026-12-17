@@ -162,7 +162,7 @@ ExceptionOr<Ref<FetchResponse>> FetchResponse::redirect(ScriptExecutionContext& 
 {
     URL requestURL = context.parseURL(url);
     if (!requestURL.isValid())
-        return Exception { ExceptionCode::TypeError, makeString("Redirection URL '"_s, requestURL.string(), "' is invalid"_s) };
+        return Exception { ExceptionCode::TypeError, makeString("Redirection URL '"_s, protect(requestURL.string()), "' is invalid"_s) };
     if (requestURL.hasCredentials())
         return Exception { ExceptionCode::TypeError, "Redirection URL contains credentials"_s };
     if (!isHttpRedirectStatus(status))
@@ -224,11 +224,13 @@ ExceptionOr<Ref<FetchResponse>> FetchResponse::clone(JSDOMGlobalObject& globalOb
     clone->m_opaqueLoadIdentifier = m_opaqueLoadIdentifier;
     clone->m_bodySizeWithPadding = m_bodySizeWithPadding;
     clone->m_resourceLoaderIdentifier = m_resourceLoaderIdentifier;
+    clone->m_requestURL = m_requestURL;
     return clone;
 }
 
-void FetchResponse::addAbortSteps(Ref<AbortSignal>&& signal)
+void FetchResponse::addAbortSteps(Ref<AbortSignal>&& signalMoveIn)
 {
+    const Ref signal = WTF::move(signalMoveIn);
     m_abortSignal = signal.copyRef();
     signal->addAlgorithm([weakThis = WeakPtr { *this }](JSC::JSValue value) {
         RefPtr protectedThis = weakThis.get();
@@ -275,12 +277,13 @@ Ref<FetchResponse> FetchResponse::createFetchResponse(ScriptExecutionContext& co
     response->body().consumer().setAsLoading();
 
     response->addAbortSteps(request.signal());
+    response->m_requestURL = request.url();
 
     response->m_loader = Loader::create(response.get(), WTF::move(responseCallback), WTF::move(pendingUpload));
     return response;
 }
 
-void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request, NotificationCallback&& responseCallback, const String& initiator)
+void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request, NotificationCallback&& responseCallback, const AtomString& initiator)
 {
     RefPtr<ReadableStreamToSharedBufferSink> uploadSink;
     if (request.isReadableStreamBody()) {
@@ -307,7 +310,7 @@ void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request
     response->startLoader(context, request, initiator);
 }
 
-void FetchResponse::startLoader(ScriptExecutionContext& context, FetchRequest& request, const String& initiator)
+void FetchResponse::startLoader(ScriptExecutionContext& context, FetchRequest& request, const AtomString& initiator)
 {
     InspectorInstrumentation::willFetch(context, request.url().string());
 
@@ -451,7 +454,7 @@ void FetchResponse::Loader::didReceiveData(const SharedBuffer& buffer)
     source->resolvePullPromise();
 }
 
-bool FetchResponse::Loader::start(ScriptExecutionContext& context, const FetchRequest& request, const String& initiator)
+bool FetchResponse::Loader::start(ScriptExecutionContext& context, const FetchRequest& request, const AtomString& initiator)
 {
     m_credentials = request.fetchOptions().credentials;
     Ref loader = FetchLoader::create(*this, protect(m_response->m_body->consumer()).ptr());
@@ -724,7 +727,7 @@ void FetchResponse::didSucceed(const NetworkLoadMetrics& metrics)
 
 void FetchResponse::receivedData(Ref<SharedBuffer>&& buffer)
 {
-    protect(body().consumer())->append(buffer.get());
+    protect(body().consumer())->append(Ref { WTF::move(buffer) }.get());
 }
 
 ResourceResponse FetchResponse::resourceResponse() const

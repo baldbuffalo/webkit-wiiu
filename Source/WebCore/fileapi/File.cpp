@@ -26,18 +26,47 @@
 #include "config.h"
 #include "File.h"
 
+#include "BlobPart.h"
 #include "BlobURL.h"
+#include "ExceptionOr.h"
 #include "MIMETypeRegistry.h"
 #include <JavaScriptCore/ArrayBufferView.h>
 #include "ThreadableBlobRegistry.h"
 #include <wtf/DateMath.h>
 #include <wtf/FileSystem.h>
+#include <wtf/HashSet.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(File);
+
+static Lock registeredPathsLock;
+
+static HashSet<String>& registeredPaths() WTF_REQUIRES_LOCK(registeredPathsLock)
+{
+    static NeverDestroyed<HashSet<String>> paths;
+    return paths;
+}
+
+static void addRegisteredPath(const String& path)
+{
+    if (path.isEmpty())
+        return;
+    Locker locker { registeredPathsLock };
+    registeredPaths().add(path.isolatedCopy());
+}
+
+bool File::wasPathRegisteredByThisProcess(const String& path)
+{
+    if (path.isEmpty())
+        return false;
+    Locker locker { registeredPathsLock };
+    return registeredPaths().contains(path);
+}
 
 Ref<File> File::createWithRelativePath(ScriptExecutionContext* context, const String& path, const String& relativePath)
 {
@@ -55,6 +84,7 @@ Ref<File> File::create(ScriptExecutionContext* context, const String& path, cons
 
     auto internalURL = BlobURL::createInternalURL();
     ThreadableBlobRegistry::registerInternalFileBlobURL(internalURL, path, replacementPath, type);
+    addRegisteredPath(effectivePath);
 
     auto file = adoptRef(*new File(context, WTF::move(internalURL), WTF::move(type), WTF::move(effectivePath), WTF::move(name), fileID));
     file->suspendIfNeeded();
@@ -84,8 +114,21 @@ File::File(DeserializationContructor, ScriptExecutionContext* context, const Str
 {
 }
 
-File::File(ScriptExecutionContext& context, Vector<BlobPartVariant>&& blobPartVariants, const String& filename, const PropertyBag& propertyBag)
-    : Blob(context, WTF::move(blobPartVariants), propertyBag)
+ExceptionOr<Ref<File>> File::create(ScriptExecutionContext& context, Vector<BlobPartVariant>&& blobPartVariants, const String& filename, const PropertyBag& propertyBag)
+{
+    std::optional<Vector<BlobPartVariant>> optionalBlobPartVariants { WTF::move(blobPartVariants) };
+    auto memoryCost = memoryCostForParts(optionalBlobPartVariants);
+    auto blobData = blobDataForParts(WTF::move(optionalBlobPartVariants), propertyBag);
+    if (blobData.hasException())
+        return blobData.releaseException();
+
+    Ref file = adoptRef(*new File(context, blobData.releaseReturnValue(), memoryCost, filename, propertyBag));
+    file->suspendIfNeeded();
+    return file;
+}
+
+File::File(ScriptExecutionContext& context, Vector<BlobPart>&& blobData, size_t memoryCost, const String& filename, const PropertyBag& propertyBag)
+    : Blob(context, WTF::move(blobData), memoryCost, propertyBag)
     , m_name(filename)
     , m_lastModifiedDateOverride(propertyBag.lastModified.value_or(WallTime::now().secondsSinceEpoch().milliseconds()))
 {
@@ -118,7 +161,7 @@ int64_t File::lastModified() const
     // FIXME: This does sync-i/o on the main thread and also recalculates every time the method is called.
     // The i/o should be performed on a background thread,
     // and the result should be cached along with an asynchronous monitor for changes to the file.
-    auto modificationTime = FileSystem::fileModificationTime(m_path);
+    auto modificationTime = FileSystem::fileModificationTime(m_path.impl());
     if (modificationTime)
         result = modificationTime->secondsSinceEpoch().millisecondsAs<int64_t>();
     else
@@ -135,11 +178,10 @@ void File::computeNameAndContentType(const String& path, const String& nameOverr
         return;
     }
 #endif
-    effectiveName = nameOverride.isEmpty() ? FileSystem::pathFileName(path) : nameOverride;
-    size_t index = effectiveName.reverseFind('.');
-    if (index != notFound) {
-        callOnMainThreadAndWait([&effectiveContentType, &effectiveName, index] {
-            effectiveContentType = MIMETypeRegistry::mimeTypeForExtension(StringView(effectiveName).substring(index + 1)).isolatedCopy();
+    effectiveName = nameOverride.isEmpty() ? FileSystem::pathFileName(path.impl()) : nameOverride;
+    if (auto extension = FileSystem::pathExtension(effectiveName); !extension.isEmpty()) {
+        callOnMainThreadAndWait([&effectiveContentType, &extension] {
+            effectiveContentType = MIMETypeRegistry::mimeTypeForExtension(extension).isolatedCopy();
         });
     }
 }
@@ -156,7 +198,7 @@ String File::contentTypeForFile(const String& path)
 bool File::isDirectory() const
 {
     if (!m_isDirectory)
-        m_isDirectory = FileSystem::fileTypeFollowingSymlinks(m_path) == FileSystem::FileType::Directory;
+        m_isDirectory = FileSystem::fileTypeFollowingSymlinks(m_path.impl()) == FileSystem::FileType::Directory;
     return *m_isDirectory;
 }
 

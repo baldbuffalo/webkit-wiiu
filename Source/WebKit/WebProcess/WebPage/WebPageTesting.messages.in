@@ -27,12 +27,17 @@
 messages -> WebPageTesting {
     IsLayerTreeFrozen() -> (bool isFrozen)
     NumberOfLiveDocuments() -> (uint64_t count)
+    EnabledJSCTiers() -> (Vector<String> tiers)
     PreferredRenderingUpdateIntervalInMilliseconds() -> (double interval)
     SetPermissionLevel(String origin, bool allowed)
     IsEditingCommandEnabled(String commandName) -> (bool result) Synchronous
 
 #if PLATFORM(IOS_FAMILY)
     ScreenIsBeingCaptured() -> (bool captured)
+#endif
+
+#if USE(UICONTEXTMENU)
+    HasActiveContextMenuInteraction() -> (bool active)
 #endif
 
 #if ENABLE(NOTIFICATIONS)

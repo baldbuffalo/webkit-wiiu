@@ -330,7 +330,7 @@ const AXCoreObject::AccessibilityChildrenVector& AXIsolatedObject::children(bool
 AXIsolatedTree::CachedUnignoredChildren& AXIsolatedObject::ensureCachedUnignoredChildren()
 {
     auto& cache = tree().cachedUnignoredChildrenMap();
-    auto result = cache.ensure(objectID(), [&] {
+    return cache.ensure(objectID(), [&] {
         auto children = AXCoreObject::unignoredChildren();
         bool hasPotentialStitchable = false;
         bool hasCrossFrameChild = false;
@@ -348,8 +348,7 @@ AXIsolatedTree::CachedUnignoredChildren& AXIsolatedObject::ensureCachedUnignored
 #endif
         }
         return AXIsolatedTree::CachedUnignoredChildren { WTF::move(children), hasPotentialStitchable, hasCrossFrameChild };
-    });
-    return result.iterator->value;
+    }).iterator->value;
 }
 
 #if ENABLE(INCLUDE_IGNORED_IN_CORE_AX_TREE)
@@ -1644,7 +1643,7 @@ AffineTransform AXIsolatedObject::frameScreenTransform() const
 }
 #endif
 
-static Seconds LEGACY_NODELETE relativeFrameTimeout(bool shouldServeInitialFrame)
+NODELETE static Seconds relativeFrameTimeout(bool shouldServeInitialFrame)
 {
     // If the request demands that we don't serve the (probably somewhat inaccurate) initial frame, use a much
     // longer timeout (5 seconds). In practice, at the time of writing, this should only be true for tests.
@@ -1747,25 +1746,20 @@ FloatRect AXIsolatedObject::relativeFrame() const
         if (rectFromLabels && !rectFromLabels->isEmpty())
             relativeFrame = *rectFromLabels;
         else {
-            // InitialLocalRect stores the correct size, but not position, of the element before it is painted.
-            // We find the position of the nearest painted ancestor to use as the position until the object's frame
-            // is cached during painting.
-            relativeFrame = rectAttributeValue<FloatRect>(AXProperty::InitialLocalRect);
+            // InitialRelativeFrame is the element's frame at the time its isolated object was created, which we
+            // use until the object's frame is cached during painting.
+            relativeFrame = rectAttributeValue<FloatRect>(AXProperty::InitialRelativeFrame);
 
-            std::optional<IntRect> ancestorRelativeFrame;
-            Accessibility::findAncestor<AXIsolatedObject>(*this, false, [&] (const auto& object) {
-                ancestorRelativeFrame = object.cachedRelativeFrame();
-                return ancestorRelativeFrame;
-            });
-
-            if (ancestorRelativeFrame) {
-                if (relativeFrame.isEmpty() && !isIgnored()) {
-                    // It's possible our initial frame rect was empty too. For things exposed in the accessibility
-                    // tree (i.e. they aren't ignored), it's important to expose a non-empty frame, as some ATs
-                    // like VoiceOver will ignore elements with empty frames.
+            if (relativeFrame.isEmpty() && !isIgnored()) {
+                // For things exposed in the accessibility tree (i.e. they aren't ignored), it's important to expose
+                // a non-empty frame, as some ATs like VoiceOver will ignore elements with empty frames.
+                std::optional<IntRect> ancestorRelativeFrame;
+                Accessibility::findAncestor<AXIsolatedObject>(*this, false, [&](const auto& object) {
+                    ancestorRelativeFrame = object.cachedRelativeFrame();
+                    return ancestorRelativeFrame;
+                });
+                if (ancestorRelativeFrame)
                     relativeFrame = *ancestorRelativeFrame;
-                } else
-                    relativeFrame.setLocation(ancestorRelativeFrame->location());
             }
         }
 
@@ -2329,7 +2323,7 @@ bool AXIsolatedObject::isFrameGeometryInitialized() const
 
 #endif // ENABLE_ACCESSIBILITY_LOCAL_FRAME
 
-AXIsolatedObject* AXIsolatedObject::focusedUIElementInAnyLocalFrame() const
+RefPtr<AXCoreObject> AXIsolatedObject::focusedUIElementInAnyLocalFrame() const
 {
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
     // Each frame's isolated tree tracks focus independently in its own focusedNodeID. Follow the
@@ -2338,22 +2332,17 @@ AXIsolatedObject* AXIsolatedObject::focusedUIElementInAnyLocalFrame() const
     // inside that child frame, so descend into the child tree's focused node. Returning the deepest
     // focused node yields the actual focused element (e.g. a text field inside an iframe). This
     // mirrors the cross-frame walk in AccessibilityObject::focusedUIElementInAnyLocalFrame().
-    RefPtr<AXIsolatedTree> focusTree = &tree();
-    RefPtr focus = focusTree->focusedNode();
+    RefPtr focus = tree().focusedNode();
     while (focus) {
         RefPtr crossFrameChild = focus->crossFrameChildObject();
         if (!crossFrameChild)
             break;
-        RefPtr childTree = &crossFrameChild->tree();
-        RefPtr childFocus = childTree->focusedNode();
+        RefPtr childFocus = protect(crossFrameChild->tree())->focusedNode();
         if (!childFocus)
             break;
-        focusTree = WTF::move(childTree);
         focus = WTF::move(childFocus);
     }
-    // focusTree now holds the deepest focused node; return it via objectForID (a raw, non-lifetime-bound
-    // accessor, as parentObject() uses) so we neither leak an uncounted raw pointer nor need unsafeGet().
-    return focusTree->objectForID(focusTree->focusedNodeID());
+    return focus;
 #else
     return tree().objectForID(tree().focusedNodeID());
 #endif
@@ -2400,13 +2389,13 @@ bool AXIsolatedObject::isTableCell() const
     return false;
 }
 
-AXCoreObject* AXIsolatedObject::parentTableIfTableCell() const
+RefPtr<AXCoreObject> AXIsolatedObject::parentTableIfTableCell() const
 {
     AX_ASSERT_NOT_REACHED();
     return nullptr;
 }
 
-AXCoreObject* AXIsolatedObject::parentTable() const
+RefPtr<AXCoreObject> AXIsolatedObject::parentTable() const
 {
     AX_ASSERT_NOT_REACHED();
     return nullptr;
@@ -2418,7 +2407,7 @@ bool AXIsolatedObject::isTableRow() const
     return false;
 }
 
-AXCoreObject* AXIsolatedObject::parentTableIfExposedTableRow() const
+RefPtr<AXCoreObject> AXIsolatedObject::parentTableIfExposedTableRow() const
 {
     AX_ASSERT_NOT_REACHED();
     return nullptr;
@@ -2507,7 +2496,7 @@ AXObjectCache* AXIsolatedObject::axObjectCache() const
     return tree().axObjectCache();
 }
 
-Element* AXIsolatedObject::actionElement() const
+RefPtr<Element> AXIsolatedObject::actionElement() const
 {
     AX_ASSERT_NOT_REACHED();
     return nullptr;
@@ -2522,7 +2511,15 @@ Widget* AXIsolatedObject::widget() const
 PlatformWidget AXIsolatedObject::platformWidget() const
 {
 #if PLATFORM(COCOA)
-    return propertyValue<RetainPtr<NSView>>(AXProperty::PlatformWidget).unsafeGet();
+    size_t index = indexOfProperty(AXProperty::PlatformWidget);
+    if (index == notFound)
+        return nil;
+
+    // Return the view held in the property storage directly rather than a copy of the RetainPtr.
+    return WTF::switchOn(m_properties[index].second,
+        [](const RetainPtr<NSView>& typedValue) -> NSView * { return typedValue.get(); },
+        [](auto&) -> NSView * { return nil; }
+    );
 #else
     return m_platformWidget;
 #endif

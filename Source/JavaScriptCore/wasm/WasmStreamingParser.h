@@ -32,18 +32,18 @@
 
 #include <JavaScriptCore/WasmFormat.h>
 #include <JavaScriptCore/WasmSections.h>
-#include <wtf/CrossThreadCopier.h>
 #include <wtf/SHA1.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 struct FunctionData;
 struct ModuleInformation;
 
 enum class CompilerMode : uint8_t { FullCompile, Validation };
+enum class ValidationMode : uint8_t { Lazy, Eager };
 
 class StreamingParserClient {
 public:
@@ -86,7 +86,7 @@ public:
     State addBytes(std::span<const uint8_t> bytes) { return addBytes(bytes, IsEndOfStream::No); }
     State finalize();
 
-    String errorMessage() const { return crossThreadCopy(m_errorMessage); }
+    String errorMessage() const { return m_errorMessage; }
 
     void reportError() { moveToStateIfNotFailed(failOnState(State::FatalError)); }
 
@@ -98,12 +98,12 @@ private:
 
     State parseModuleHeader(Vector<uint8_t>&&);
     State parseSectionID(Vector<uint8_t>&&);
-    State LEGACY_NODELETE parseSectionSize(uint32_t);
-    State parseSectionPayload(Vector<uint8_t>&&);
+    NODELETE State parseSectionSize(uint32_t);
+    State parseSectionPayload(std::span<const uint8_t>, SectionPayloadLifetime);
 
     State parseCodeSectionSize(uint32_t);
     State parseFunctionSize(uint32_t);
-    State parseFunctionPayload(Vector<uint8_t>&&);
+    State parseFunctionPayload(BorrowedOrOwnedBytes&&);
 
     std::optional<Vector<uint8_t>> consume(std::span<const uint8_t> bytes, size_t&, size_t);
     std::expected<uint32_t, State> consumeVarUInt32(std::span<const uint8_t> bytes, size_t&, IsEndOfStream);
@@ -123,7 +123,7 @@ private:
     size_t m_nextOffset { 0 };
     size_t m_codeOffset { 0 };
 
-    SHA1 m_hasher;
+    WTF::SHA1 m_hasher;
 
     uint32_t m_sectionLength { 0 };
 
@@ -142,7 +142,6 @@ private:
 #endif
 };
 
-
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

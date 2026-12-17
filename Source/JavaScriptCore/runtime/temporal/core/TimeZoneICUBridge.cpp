@@ -40,8 +40,7 @@
 #include <wtf/TinyLRUCache.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 class TimeZoneCacheEntry final : public ThreadSafeRefCounted<TimeZoneCacheEntry> {
     WTF_MAKE_TZONE_ALLOCATED(TimeZoneCacheEntry);
@@ -61,11 +60,7 @@ struct TimeZoneLRUCachePolicy {
 static RefPtr<TimeZoneCacheEntry> timeZoneCacheEntry(const TimeZone& timeZone)
 {
     static Lock cacheLock;
-    static LazyNeverDestroyed<TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>> cache;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        cache.construct();
-    });
+    static NeverDestroyed<TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>> cache;
     Locker locker { cacheLock };
     return cache.get().get(timeZone);
 }
@@ -535,5 +530,4 @@ bool timeZoneEquals(const TimeZone& a, const TimeZone& b)
     return intlPrimaryTimeZoneID(a.id()) == intlPrimaryTimeZoneID(b.id());
 }
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

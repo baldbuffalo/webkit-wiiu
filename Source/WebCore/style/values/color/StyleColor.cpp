@@ -56,8 +56,7 @@
 #include "StyleRelativeColor.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Color::Color(Color::ColorKind&& color)
     : value { WTF::move(color) }
@@ -105,11 +104,6 @@ Color::Color(CSS::Keyword::White)
 }
 
 Color::Color(ResolvedColor&& color)
-    : value { WTF::move(color) }
-{
-}
-
-Color::Color(CurrentAccentColor&& color)
     : value { WTF::move(color) }
 {
 }
@@ -200,6 +194,21 @@ Color::Color(RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>&& relat
 }
 
 Color::Color(RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>&& relative)
+    : value { makeIndirectColor(WTF::move(relative)) }
+{
+}
+
+Color::Color(RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>&& relative)
+    : value { makeIndirectColor(WTF::move(relative)) }
+{
+}
+
+Color::Color(RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>&& relative)
+    : value { makeIndirectColor(WTF::move(relative)) }
+{
+}
+
+Color::Color(RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>&& relative)
     : value { makeIndirectColor(WTF::move(relative)) }
 {
 }
@@ -311,6 +320,9 @@ bool Color::isRelativeColor() const
         || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>>>(value)
         || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>>>(value)
         || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>>>(value)
+        || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>>>(value)
+        || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>>>(value)
+        || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>>>(value)
         || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedSRGBA<float>>>>>(value)
         || std::holds_alternative<UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>>>(value)
         || std::holds_alternative<UniqueRef<RelativeColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>>>(value)
@@ -396,8 +408,12 @@ auto ToStyle<CSS::Color>::operator()(const CSS::Color& value, const BuilderState
     auto resolutionState = ColorResolutionState {
         .document = builderState.document(),
         .style = builderState.style(),
+        .parentStyle = builderState.parentStyleIfExists(),
         .conversionData = builderState.cssToLengthConversionData(),
-        .forVisitedLink = forVisitedLink
+        .resolvingProperty = builderState.cssPropertyID(),
+        .forVisitedLink = forVisitedLink,
+        .bodyTextColor = builderState.bodyTextColor(),
+        .bodyTextRenderingColor = builderState.bodyTextRenderingColor()
     };
     return toStyleColor(value, resolutionState);
 }
@@ -471,5 +487,4 @@ auto Blending<Color>::blend(const Color& a, const Color& b, const Style::Compute
     return WebCore::blend(aColorResolver.colorResolvingCurrentColor(a), bColorResolver.colorResolvingCurrentColor(b), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

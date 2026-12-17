@@ -43,7 +43,7 @@
 #include <wtf/IndexSet.h>
 #include <wtf/IndexSparseSet.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -268,8 +268,8 @@ void fixSSAGlobally(Procedure& proc, IndexSet<Value*>& valuesToDelete)
 
 void demoteValues(Procedure& proc, const IndexSet<Value*>& values)
 {
-    UncheckedKeyHashMap<Value*, Variable*> map;
-    UncheckedKeyHashMap<Value*, Variable*> phiMap;
+    HashMap<Value*, Variable*> map;
+    HashMap<Value*, Variable*> phiMap;
 
     // Create stack slots.
     for (Value* value : values.values(proc.values())) {
@@ -378,7 +378,7 @@ bool fixSSA(Procedure& proc)
     return true;
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

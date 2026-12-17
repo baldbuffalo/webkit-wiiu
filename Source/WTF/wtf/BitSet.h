@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2010-2023 Apple Inc. All rights reserved.
+ *  Copyright (C) 2010-2023, 2026 Apple Inc. All rights reserved.
  *
  *  This library is free software; you can redistribute it and/or
  *  modify it under the terms of the GNU Lesser General Public
@@ -42,7 +42,9 @@ class BitSet final {
 public:
     using WordType = PassedWordType;
 
-    static_assert(sizeof(WordType) <= sizeof(UCPURegister), "WordType must not be bigger than the CPU atomic word size");
+    // The concurrent functions need atomic operations on a word.
+    static constexpr bool hasAtomicWord = sizeof(WordType) <= sizeof(UCPURegister);
+
     constexpr BitSet() = default;
 
     static constexpr size_t size()
@@ -51,13 +53,13 @@ public:
     }
 
     constexpr bool get(size_t) const;
-    constexpr bool concurrentGet(size_t, Dependency = Dependency()) const;
+    constexpr bool concurrentGet(size_t, Dependency = Dependency()) const requires hasAtomicWord;
     constexpr void set(size_t);
     constexpr void set(size_t, bool);
     constexpr bool testAndSet(size_t); // Returns the previous bit value.
     constexpr bool testAndClear(size_t); // Returns the previous bit value.
-    constexpr bool concurrentTestAndSet(size_t, Dependency = Dependency()); // Returns the previous bit value.
-    constexpr bool concurrentTestAndClear(size_t, Dependency = Dependency()); // Returns the previous bit value.
+    constexpr bool concurrentTestAndSet(size_t, Dependency = Dependency()) requires hasAtomicWord; // Returns the previous bit value.
+    constexpr bool concurrentTestAndClear(size_t, Dependency = Dependency()) requires hasAtomicWord; // Returns the previous bit value.
     constexpr size_t nextPossiblyUnset(size_t) const;
     constexpr void clear(size_t);
     constexpr void clearAll();
@@ -72,7 +74,7 @@ public:
     constexpr void filter(const BitSet&);
     constexpr void exclude(const BitSet&);
 
-    constexpr void concurrentFilter(const BitSet&);
+    constexpr void concurrentFilter(const BitSet&) requires hasAtomicWord;
     
     constexpr bool subsumes(const BitSet&) const;
     
@@ -86,7 +88,7 @@ public:
 
     constexpr size_t findBit(size_t startIndex, bool value) const;
 
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
     public:
         constexpr iterator()
@@ -139,8 +141,8 @@ public:
 
     void dump(PrintStream& out) const;
 
-    std::span<WordType> storage() LIFETIME_BOUND { return bits; }
-    std::span<const WordType> storage() const LIFETIME_BOUND { return bits; }
+    constexpr std::span<WordType> storage() LIFETIME_BOUND { return bits; }
+    constexpr std::span<const WordType> storage() const LIFETIME_BOUND { return bits; }
 
     constexpr size_t storageLengthInBytes() const { return sizeof(bits); }
 
@@ -171,9 +173,10 @@ inline constexpr bool BitSet<bitSetSize, WordType>::get(size_t n) const
 
 template<size_t bitSetSize, typename WordType>
 ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentGet(size_t n, Dependency dependency) const
+    requires hasAtomicWord
 {
     const WordType* data = dependency.consume(&bits[n / wordSize]);
-    return !!(std::bit_cast<const Atomic<WordType>*>(data)->loadRelaxed() & (one << (n % wordSize)));
+    return !!(atomicLoad<MemoryOrder::Relaxed>(const_cast<WordType*>(data)) & (one << (n % wordSize)));
 }
 
 template<size_t bitSetSize, typename WordType>
@@ -213,20 +216,22 @@ inline constexpr bool BitSet<bitSetSize, WordType>::testAndClear(size_t n)
 
 template<size_t bitSetSize, typename WordType>
 ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentTestAndSet(size_t n, Dependency dependency)
+    requires hasAtomicWord
 {
     WordType mask = one << (n % wordSize);
     size_t index = n / wordSize;
     WordType* data = dependency.consume(&bits[index]);
-    return !!(std::bit_cast<Atomic<WordType>*>(data)->exchangeOr(mask, std::memory_order_relaxed) & mask);
+    return !!(atomicExchangeOr<MemoryOrder::Relaxed>(data, mask) & mask);
 }
 
 template<size_t bitSetSize, typename WordType>
 ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentTestAndClear(size_t n, Dependency dependency)
+    requires hasAtomicWord
 {
     WordType mask = one << (n % wordSize);
     size_t index = n / wordSize;
     WordType* data = dependency.consume(&bits[index]);
-    return !!(std::bit_cast<Atomic<WordType>*>(data)->exchangeAnd(static_cast<WordType>(~mask), std::memory_order_relaxed) & mask);
+    return !!(atomicExchangeAnd<MemoryOrder::Relaxed>(data, static_cast<WordType>(~mask)) & mask);
 }
 
 template<size_t bitSetSize, typename WordType>
@@ -269,7 +274,7 @@ inline constexpr void BitSet<bitSetSize, WordType>::invert()
 template<size_t bitSetSize, typename WordType>
 inline constexpr size_t BitSet<bitSetSize, WordType>::nextPossiblyUnset(size_t start) const
 {
-    if (!~bits[start / wordSize])
+    if (!static_cast<WordType>(~bits[start / wordSize]))
         return ((start / wordSize) + 1) * wordSize;
     return start + 1;
 }
@@ -323,7 +328,7 @@ template<size_t bitSetSize, typename WordType>
 inline constexpr bool BitSet<bitSetSize, WordType>::isFull() const
 {
     for (size_t i = 0; i < words; ++i)
-        if (~bits[i]) {
+        if (static_cast<WordType>(~bits[i])) {
             if constexpr (!!(bitSetSize % wordSize)) {
                 if (i == words - 1) {
                     constexpr size_t remainingBits = bitSetSize % wordSize;
@@ -360,6 +365,7 @@ inline constexpr void BitSet<bitSetSize, WordType>::exclude(const BitSet& other)
 
 template<size_t bitSetSize, typename WordType>
 inline constexpr void BitSet<bitSetSize, WordType>::concurrentFilter(const BitSet& other)
+    requires hasAtomicWord
 {
     for (size_t i = 0; i < words; ++i) {
         for (;;) {
@@ -447,6 +453,7 @@ inline constexpr void BitSet<bitSetSize, WordType>::setAndClear(BitSet& other)
 template<size_t bitSetSize, typename WordType>
 inline void BitSet<bitSetSize, WordType>::setEachNthBit(size_t n, size_t start, size_t end)
 {
+    ASSERT(n);
     ASSERT(start <= end);
     ASSERT(end <= bitSetSize);
 
@@ -482,6 +489,7 @@ inline void BitSet<bitSetSize, WordType>::setEachNthBit(size_t n, size_t start, 
 template<size_t bitSetSize, typename WordType>
 inline void BitSet<bitSetSize, WordType>::clearEachNthBit(size_t n, size_t start, size_t end)
 {
+    ASSERT(n);
     ASSERT(start <= end);
     ASSERT(end <= bitSetSize);
 

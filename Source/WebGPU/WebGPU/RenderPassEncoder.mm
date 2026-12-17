@@ -32,6 +32,7 @@
 #import "Buffer.h"
 #import "CommandEncoder.h"
 #import "ExternalTexture.h"
+#import "Instance.h"
 #import "IsValidToUseWith.h"
 #import "Pipeline.h"
 #import "QuerySet.h"
@@ -39,11 +40,154 @@
 #import "RenderPipeline.h"
 #import "TextureOrTextureView.h"
 #import "TextureView.h"
+#import <wtf/Borrow.h>
 #import <wtf/IndexedRange.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
+#import <wtf/Variant.h>
 
 namespace WebGPU::Metal {
+
+struct RenderPassEncoder::DeferredRenderState {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(DeferredRenderState);
+    struct UseResources {
+        Vector<RetainPtr<id<MTLResource>>> retainedResources;
+        Vector<id<MTLResource>> rawResources;
+        MTLResourceUsage usage;
+        MTLRenderStages stages;
+    };
+    struct SetPipeline {
+        RetainPtr<id<MTLRenderPipelineState>> readyPSO;
+        std::shared_ptr<PendingRenderPipelineCompilation> pending;
+        RetainPtr<id<MTLDepthStencilState>> depthStencilState;
+        MTLCullMode cullMode;
+        MTLWinding frontFace;
+        MTLDepthClipMode depthClipMode;
+        float depthBias;
+        float depthBiasSlopeScale;
+        float depthBiasClamp;
+    };
+    struct SetVertexBuffer {
+        RetainPtr<id<MTLBuffer>> buffer;
+        uint32_t offset;
+        uint32_t index;
+    };
+    struct SetFragmentBuffer {
+        RetainPtr<id<MTLBuffer>> buffer;
+        uint32_t offset;
+        uint32_t index;
+    };
+    struct SetVertexBytes {
+        Vector<uint8_t, 64> bytes;
+        uint32_t index;
+    };
+    struct SetFragmentBytes {
+        Vector<uint8_t, 64> bytes;
+        uint32_t index;
+    };
+    struct SetViewport {
+        MTLViewport viewport;
+    };
+    struct SetBlendColor {
+        WebGPU::Color color;
+    };
+    struct SetStencilRef {
+        uint32_t value;
+    };
+    struct SetScissorRect {
+        MTLScissorRect rect;
+    };
+    struct Draw {
+        MTLPrimitiveType primitiveType;
+        uint32_t firstVertex;
+        uint32_t vertexCount;
+        uint32_t instanceCount;
+        uint32_t firstInstance;
+    };
+    using Command = Variant<UseResources, SetPipeline, SetVertexBuffer, SetFragmentBuffer, SetVertexBytes, SetFragmentBytes, SetViewport, SetBlendColor, SetStencilRef, SetScissorRect, Draw>;
+    Vector<Command, 16> commands;
+    std::optional<uint32_t> lastStencilRef;
+    std::optional<MTLScissorRect> lastScissorRect;
+
+    void recordRenderPassState(const std::optional<MTLViewport>& viewport, bool viewportNeedsApplying, const std::optional<WebGPU::Color>& blendColor, const std::optional<uint32_t>& stencilRef, const std::optional<MTLScissorRect>& scissorRect)
+    {
+        if (viewport && viewportNeedsApplying)
+            commands.append(SetViewport { *viewport });
+        if (blendColor)
+            commands.append(SetBlendColor { *blendColor });
+        if (stencilRef && lastStencilRef != *stencilRef) {
+            lastStencilRef = *stencilRef;
+            commands.append(SetStencilRef { *stencilRef });
+        }
+        if (scissorRect && (!lastScissorRect || lastScissorRect->x != scissorRect->x || lastScissorRect->y != scissorRect->y || lastScissorRect->width != scissorRect->width || lastScissorRect->height != scissorRect->height)) {
+            lastScissorRect = *scissorRect;
+            commands.append(SetScissorRect { *scissorRect });
+        }
+    }
+
+    void appendBindGroupResources(const BindGroup& group)
+    {
+        for (const auto& resource : group.resources()) {
+            if ((resource.renderStages & (MTLRenderStageVertex | MTLRenderStageFragment)) && resource.mtlResources.size()) {
+                UseResources cmd;
+                cmd.usage = resource.usage;
+                cmd.stages = resource.renderStages;
+                cmd.retainedResources.reserveInitialCapacity(resource.mtlResources.size());
+                cmd.rawResources.reserveInitialCapacity(resource.mtlResources.size());
+                for (id<MTLResource> res : resource.mtlResources) {
+                    cmd.retainedResources.append(res);
+                    cmd.rawResources.append(res);
+                }
+                commands.append(WTF::move(cmd));
+            }
+        }
+    }
+
+    static void applyCommand(id<MTLRenderCommandEncoder> enc, Command& command)
+    {
+        WTF::switchOn(command,
+            [&](UseResources& cmd) {
+                if (cmd.rawResources.size())
+                    [enc useResources:borrow(cmd.rawResources)->span().data() count:cmd.rawResources.size() usage:cmd.usage stages:cmd.stages];
+            },
+            [&](SetPipeline& cmd) {
+                [enc setRenderPipelineState:cmd.readyPSO.get()];
+                if (cmd.depthStencilState)
+                    [enc setDepthStencilState:cmd.depthStencilState.get()];
+                [enc setCullMode:cmd.cullMode];
+                [enc setFrontFacingWinding:cmd.frontFace];
+                [enc setDepthClipMode:cmd.depthClipMode];
+                [enc setDepthBias:cmd.depthBias slopeScale:cmd.depthBiasSlopeScale clamp:cmd.depthBiasClamp];
+            },
+            [&](SetVertexBuffer& cmd) {
+                [enc setVertexBuffer:cmd.buffer.get() offset:cmd.offset atIndex:cmd.index];
+            },
+            [&](SetFragmentBuffer& cmd) {
+                [enc setFragmentBuffer:cmd.buffer.get() offset:cmd.offset atIndex:cmd.index];
+            },
+            [&](SetVertexBytes& cmd) {
+                [enc setVertexBytes:borrow(cmd.bytes)->span().data() length:cmd.bytes.size() atIndex:cmd.index];
+            },
+            [&](SetFragmentBytes& cmd) {
+                [enc setFragmentBytes:borrow(cmd.bytes)->span().data() length:cmd.bytes.size() atIndex:cmd.index];
+            },
+            [&](SetViewport& cmd) {
+                [enc setViewport:cmd.viewport];
+            },
+            [&](SetBlendColor& cmd) {
+                [enc setBlendColorRed:cmd.color.r green:cmd.color.g blue:cmd.color.b alpha:cmd.color.a];
+            },
+            [&](SetStencilRef& cmd) {
+                [enc setStencilReferenceValue:cmd.value];
+            },
+            [&](SetScissorRect& cmd) {
+                [enc setScissorRect:cmd.rect];
+            },
+            [&](Draw& cmd) {
+                [enc drawPrimitives:cmd.primitiveType vertexStart:cmd.firstVertex vertexCount:cmd.vertexCount instanceCount:cmd.instanceCount baseInstance:cmd.firstInstance];
+            });
+    }
+};
 
 #define RETURN_IF_FINISHED() \
 if (!m_parentEncoder->isLocked() || m_parentEncoder->isFinished()) { \
@@ -68,7 +212,14 @@ else { \
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderPassEncoder);
 
-static std::pair<uint64_t, uint32_t> LEGACY_NODELETE makeKey(uint64_t bufferIdentifier, uint32_t offset)
+NODELETE static bool renderPassDefinesAttachmentMemory(std::optional<WebGPU::LoadOp> loadOp, std::optional<WebGPU::StoreOp> storeOp)
+{
+    if (storeOp == WebGPU::StoreOp::Store)
+        return true;
+    return storeOp == WebGPU::StoreOp::Discard && loadOp == WebGPU::LoadOp::Load;
+}
+
+NODELETE static std::pair<uint64_t, uint32_t> makeKey(uint64_t bufferIdentifier, uint32_t offset)
 {
     return std::make_pair(bufferIdentifier, offset);
 }
@@ -76,13 +227,21 @@ static std::pair<uint64_t, uint32_t> LEGACY_NODELETE makeKey(uint64_t bufferIden
 void RenderPassEncoder::setVertexBuffer(id<MTLRenderCommandEncoder> commandEncoder, id<MTLBuffer> buffer, uint32_t offset, uint32_t bufferIndex)
 {
     if (m_ignoreBufferCache) [[unlikely]] {
-        [commandEncoder setVertexBuffer:buffer offset:offset atIndex:bufferIndex];
+        if (m_isDeferringEncoding && m_deferredState) {
+            if (!m_parentEncoder->submitWillBeInvalid())
+                m_deferredState->commands.append(DeferredRenderState::SetVertexBuffer { buffer, offset, bufferIndex });
+        } else
+            [commandEncoder setVertexBuffer:buffer offset:offset atIndex:bufferIndex];
         return;
     }
 
     uint64_t bufferIdentifier = buffer.gpuAddress;
     if (auto key = makeKey(bufferIdentifier, offset); m_existingVertexBuffers[bufferIndex] != key || !bufferIdentifier) {
-        [commandEncoder setVertexBuffer:buffer offset:offset atIndex:bufferIndex];
+        if (m_isDeferringEncoding && m_deferredState) {
+            if (!m_parentEncoder->submitWillBeInvalid())
+                m_deferredState->commands.append(DeferredRenderState::SetVertexBuffer { buffer, offset, bufferIndex });
+        } else
+            [commandEncoder setVertexBuffer:buffer offset:offset atIndex:bufferIndex];
         m_existingVertexBuffers[bufferIndex] = key;
     }
 }
@@ -90,25 +249,47 @@ void RenderPassEncoder::setVertexBuffer(id<MTLRenderCommandEncoder> commandEncod
 void RenderPassEncoder::setFragmentBuffer(id<MTLRenderCommandEncoder> commandEncoder, id<MTLBuffer> buffer, uint32_t offset, uint32_t bufferIndex)
 {
     if (m_ignoreBufferCache) [[unlikely]] {
-        [commandEncoder setFragmentBuffer:buffer offset:offset atIndex:bufferIndex];
+        if (m_isDeferringEncoding && m_deferredState) {
+            if (!m_parentEncoder->submitWillBeInvalid())
+                m_deferredState->commands.append(DeferredRenderState::SetFragmentBuffer { buffer, offset, bufferIndex });
+        } else
+            [commandEncoder setFragmentBuffer:buffer offset:offset atIndex:bufferIndex];
         return;
     }
 
     uint64_t bufferIdentifier = buffer.gpuAddress;
     if (auto key = makeKey(bufferIdentifier, offset); m_existingFragmentBuffers[bufferIndex] != key || !bufferIdentifier) {
-        [commandEncoder setFragmentBuffer:buffer offset:offset atIndex:bufferIndex];
+        if (m_isDeferringEncoding && m_deferredState) {
+            if (!m_parentEncoder->submitWillBeInvalid())
+                m_deferredState->commands.append(DeferredRenderState::SetFragmentBuffer { buffer, offset, bufferIndex });
+        } else
+            [commandEncoder setFragmentBuffer:buffer offset:offset atIndex:bufferIndex];
         m_existingFragmentBuffers[bufferIndex] = key;
     }
 }
 
 void RenderPassEncoder::setVertexBytes(id<MTLRenderCommandEncoder> commandEncoder, std::span<const uint8_t> span, uint32_t bufferIndex)
 {
-    [commandEncoder setVertexBytes:span.data() length:span.size() atIndex:bufferIndex];
+    if (m_isDeferringEncoding && m_deferredState) {
+        if (!m_parentEncoder->submitWillBeInvalid()) {
+            Vector<uint8_t, 64> bytes;
+            bytes.append(span);
+            m_deferredState->commands.append(DeferredRenderState::SetVertexBytes { WTF::move(bytes), bufferIndex });
+        }
+    } else
+        [commandEncoder setVertexBytes:span.data() length:span.size() atIndex:bufferIndex];
     m_existingVertexBuffers[bufferIndex] = { };
 }
 void RenderPassEncoder::setFragmentBytes(id<MTLRenderCommandEncoder> commandEncoder, std::span<const uint8_t> span, uint32_t bufferIndex)
 {
-    [commandEncoder setFragmentBytes:span.data() length:span.size() atIndex:bufferIndex];
+    if (m_isDeferringEncoding && m_deferredState) {
+        if (!m_parentEncoder->submitWillBeInvalid()) {
+            Vector<uint8_t, 64> bytes;
+            bytes.append(span);
+            m_deferredState->commands.append(DeferredRenderState::SetFragmentBytes { WTF::move(bytes), bufferIndex });
+        }
+    } else
+        [commandEncoder setFragmentBytes:span.data() length:span.size() atIndex:bufferIndex];
     m_existingFragmentBuffers[bufferIndex] = { };
 }
 
@@ -131,7 +312,7 @@ RenderPassEncoder::RenderPassEncoder(id<MTLRenderCommandEncoder> renderCommandEn
     Vector<std::optional<ResolvedRenderPassColorAttachment>> colorAttachments(descriptor.colorAttachments.size(), [&](size_t i) {
         return resolvedColorAttachment(descriptor, i);
     });
-    for (auto& attachment : colorAttachments)
+    for (auto& attachment : borrow(colorAttachments))
         m_colorAttachmentViews.append(attachment ? attachment->view : TextureOrTextureView(static_cast<Texture*>(nullptr)));
     auto resolvedDepthStencil = resolvedDepthStencilAttachment(descriptor);
     auto* depthStencilAttachment = resolvedDepthStencil ? &*resolvedDepthStencil : nullptr;
@@ -150,13 +331,16 @@ RenderPassEncoder::RenderPassEncoder(id<MTLRenderCommandEncoder> renderCommandEn
         if (texture.isDestroyed())
             m_parentEncoder->makeSubmitInvalid();
 
-        texture.setPreviouslyCleared();
+        // Uninitialized loadOp:'load' color attachments are already cleared and marked provisionally
+        // cleared in CommandEncoder::beginRenderPass, so only Clear+Store needs to record a clear here.
+        if (attachment.loadOp == WebGPU::LoadOp::Clear && attachment.storeOp == WebGPU::StoreOp::Store)
+            texture.setProvisionallyCleared(m_parentEncoder);
         addResourceToActiveResources(texture, BindGroupEntryUsage::Attachment);
         m_rasterSampleCount = texture.sampleCount();
         if (attachment.resolveTarget) {
             auto texture = *attachment.resolveTarget;
             texture.setCommandEncoder(m_parentEncoder);
-            texture.setPreviouslyCleared();
+            texture.setProvisionallyCleared(m_parentEncoder);
             addResourceToActiveResources(texture, BindGroupEntryUsage::Attachment);
         }
 
@@ -180,7 +364,23 @@ RenderPassEncoder::RenderPassEncoder(id<MTLRenderCommandEncoder> renderCommandEn
 
     if (const auto* attachment = depthStencilAttachment) {
         auto textureView = attachment->view;
-        textureView.setPreviouslyCleared();
+        auto depthStencilFormat = textureView.format();
+        bool hasDepthAspect = Texture::containsDepthAspect(depthStencilFormat);
+        bool hasStencilAspect = Texture::containsStencilAspect(depthStencilFormat);
+        // Unlike color attachments, CommandEncoder::beginRenderPass only pre-clears depth/stencil
+        // Load+Discard (storeAction == DontCare), so depth/stencil Load+Store still relies on
+        // renderPassDefinesAttachmentMemory here; Queue::resolveProvisionalTextureClears ensures
+        // a prior unsubmitted encoder's provisional clear still triggers the fallback blit clear.
+        bool depthIsDefined = !hasDepthAspect || renderPassDefinesAttachmentMemory(attachment->depthLoadOp, attachment->depthStoreOp);
+        bool stencilIsDefined = !hasStencilAspect || renderPassDefinesAttachmentMemory(attachment->stencilLoadOp, attachment->stencilStoreOp);
+        // Cleared state is tracked per subresource, not per aspect, so if this pass clears both aspects
+        // of a texture that is not cleared yet and discards only one, the lazy clear of the discarded
+        // aspect would also zero the stored one. Zero the discarded aspect at the end of the pass instead.
+        bool clearsBothAspects = hasDepthAspect && hasStencilAspect && attachment->depthLoadOp == WebGPU::LoadOp::Clear && attachment->stencilLoadOp == WebGPU::LoadOp::Clear && !textureView.previouslyCleared();
+        bool zeroDiscardedDepth = clearsBothAspects && attachment->depthStoreOp == WebGPU::StoreOp::Discard && attachment->stencilStoreOp == WebGPU::StoreOp::Store;
+        bool zeroDiscardedStencil = clearsBothAspects && attachment->stencilStoreOp == WebGPU::StoreOp::Discard && attachment->depthStoreOp == WebGPU::StoreOp::Store;
+        if ((depthIsDefined || zeroDiscardedDepth) && (stencilIsDefined || zeroDiscardedStencil))
+            textureView.setProvisionallyCleared(m_parentEncoder);
         textureView.setCommandEncoder(m_parentEncoder);
         id<MTLTexture> depthTexture = textureView.isDestroyed() ? nil : textureView.texture();
         if (textureView.width() && !m_renderTargetWidth) {
@@ -191,14 +391,14 @@ RenderPassEncoder::RenderPassEncoder(id<MTLRenderCommandEncoder> renderCommandEn
 
         m_depthClearValue = attachment->depthStoreOp == WebGPU::StoreOp::Discard ? 0 : quantizedDepthValue(attachment->depthClearValue, textureView.format());
         if (!Device::isStencilOnlyFormat(depthTexture.pixelFormat)) {
-            m_clearDepthAttachment = depthTexture && attachment->depthStoreOp == WebGPU::StoreOp::Discard && attachment->depthLoadOp == WebGPU::LoadOp::Load;
+            m_clearDepthAttachment = depthTexture && attachment->depthStoreOp == WebGPU::StoreOp::Discard && (attachment->depthLoadOp == WebGPU::LoadOp::Load || zeroDiscardedDepth);
             m_depthStencilAttachmentToClear = depthTexture;
             addResourceToActiveResources(textureView, attachment->depthReadOnly ? BindGroupEntryUsage::AttachmentRead : BindGroupEntryUsage::Attachment, WebGPU::TextureAspect::DepthOnly);
         }
 
         m_stencilClearValue = attachment->stencilStoreOp == WebGPU::StoreOp::Discard ? 0 : attachment->stencilClearValue;
         if (Texture::stencilOnlyAspectMetalFormat(textureView.format())) {
-            m_clearStencilAttachment = depthTexture && attachment->stencilStoreOp == WebGPU::StoreOp::Discard && attachment->stencilLoadOp == WebGPU::LoadOp::Load;
+            m_clearStencilAttachment = depthTexture && attachment->stencilStoreOp == WebGPU::StoreOp::Discard && (attachment->stencilLoadOp == WebGPU::LoadOp::Load || zeroDiscardedStencil);
             m_depthStencilAttachmentToClear = depthTexture;
             addResourceToActiveResources(textureView, attachment->stencilReadOnly ? BindGroupEntryUsage::AttachmentRead : BindGroupEntryUsage::Attachment, WebGPU::TextureAspect::StencilOnly);
         }
@@ -206,6 +406,36 @@ RenderPassEncoder::RenderPassEncoder(id<MTLRenderCommandEncoder> renderCommandEn
 
     m_bindGroupDynamicOffsetsChanged.resize(m_device->limits().maxBindGroups);
     RELEASE_ASSERT(m_maxDynamicOffsetAtIndex.size() >= m_device->limits().maxBindGroups);
+
+#if PLATFORM(MAC)
+    if (metalDescriptor && !descriptor.timestampWrites.has_value() && !m_device->enableEncoderTimestamps() && !visibilityResultBuffer && !metalDescriptor.rasterizationRateMap && !m_attachmentsToClear.count && !m_clearDepthAttachment && !m_clearStencilAttachment) {
+        bool allAttachmentsStoreOnly = true;
+        for (NSUInteger i = 0; i < 8; ++i) {
+            MTLRenderPassColorAttachmentDescriptor *att = metalDescriptor.colorAttachments[i];
+            if (att.texture && (att.storeAction != MTLStoreActionStore || att.resolveTexture)) {
+                allAttachmentsStoreOnly = false;
+                break;
+            }
+        }
+        if (metalDescriptor.depthAttachment.texture && (metalDescriptor.depthAttachment.storeAction != MTLStoreActionStore || metalDescriptor.depthAttachment.resolveTexture))
+            allAttachmentsStoreOnly = false;
+        if (metalDescriptor.stencilAttachment.texture && (metalDescriptor.stencilAttachment.storeAction != MTLStoreActionStore || metalDescriptor.stencilAttachment.resolveTexture))
+            allAttachmentsStoreOnly = false;
+
+        if (allAttachmentsStoreOnly) {
+            m_replayPassDescriptor = adoptNS([metalDescriptor copy]);
+            for (NSUInteger i = 0; i < 8; ++i) {
+                if (m_replayPassDescriptor.get().colorAttachments[i].texture)
+                    m_replayPassDescriptor.get().colorAttachments[i].loadAction = MTLLoadActionLoad;
+            }
+            if (m_replayPassDescriptor.get().depthAttachment.texture)
+                m_replayPassDescriptor.get().depthAttachment.loadAction = MTLLoadActionLoad;
+            if (m_replayPassDescriptor.get().stencilAttachment.texture)
+                m_replayPassDescriptor.get().stencilAttachment.loadAction = MTLLoadActionLoad;
+            m_canDeferEncoding = true;
+        }
+    }
+#endif
 }
 
 double RenderPassEncoder::quantizedDepthValue(double depthClearValue, WebGPU::TextureFormat pixelFormat)
@@ -260,6 +490,9 @@ bool RenderPassEncoder::occlusionQueryIsDestroyed() const
 void RenderPassEncoder::beginOcclusionQuery(uint32_t queryIndex)
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
 
     auto initialQueryIndex = queryIndex;
     queryIndex *= sizeof(uint64_t);
@@ -288,6 +521,9 @@ void RenderPassEncoder::beginOcclusionQuery(uint32_t queryIndex)
 void RenderPassEncoder::endOcclusionQuery()
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
     if (!m_occlusionQueryActive) {
         makeInvalid(@"endOcclusionQuery - occlusion query was not active");
         return;
@@ -596,18 +832,49 @@ void RenderPassEncoder::setCachedRenderPassState(id<MTLRenderCommandEncoder> com
     }
     if (m_blendColor)
         [commandEncoder setBlendColorRed:m_blendColor->r green:m_blendColor->g blue:m_blendColor->b alpha:m_blendColor->a];
-    if (m_stencilReferenceValue) {
+    if (m_stencilReferenceValue && m_stencilReferenceValueNeedsApplying) {
         [commandEncoder setStencilReferenceValue:*m_stencilReferenceValue];
-        m_stencilReferenceValue = std::nullopt;
+        m_stencilReferenceValueNeedsApplying = false;
     }
-    if (m_scissorRect) {
+    if (m_scissorRect && m_scissorRectNeedsApplying) {
         [commandEncoder setScissorRect:*m_scissorRect];
-        m_scissorRect = std::nullopt;
+        m_scissorRectNeedsApplying = false;
     }
 }
 
-bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t instanceCount, bool passWasSplit, const Buffer* indirectBuffer, bool needsValidationLayerWorkaround)
+void RenderPassEncoder::flushDeferredStateToMetalEncoder()
 {
+    m_hasEncodedToMetalEncoder = true;
+    if (!m_isDeferringEncoding)
+        return;
+
+    auto deferredState = std::exchange(m_deferredState, nullptr);
+    m_isDeferringEncoding = false;
+    if (!deferredState)
+        return;
+
+    id<MTLRenderCommandEncoder> enc = renderCommandEncoder();
+    for (auto& command : deferredState->commands) {
+        if (auto* setPipeline = std::get_if<DeferredRenderState::SetPipeline>(&command)) {
+            if (!setPipeline->readyPSO && setPipeline->pending) {
+                setPipeline->readyPSO = setPipeline->pending->wait();
+                if (!setPipeline->readyPSO) {
+                    m_device->completeReadyPendingPipelines();
+                    makeInvalid(@"Render pipeline could not compile");
+                    return;
+                }
+            }
+        }
+        if (enc)
+            DeferredRenderState::applyCommand(enc, command);
+    }
+}
+
+bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t instanceCount, bool passWasSplit, const Buffer* indirectBuffer, bool needsValidationLayerWorkaround, bool allowDeferral)
+{
+    if (!allowDeferral && m_isDeferringEncoding)
+        flushDeferredStateToMetalEncoder();
+
     auto pipeline = m_pipeline;
     if (pipeline && needsValidationLayerWorkaround)
         pipeline = pipeline->recomputeLastStrideAsStride();
@@ -626,9 +893,25 @@ bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t 
         return false;
 
     Ref pipelineLayout = pipeline->pipelineLayout();
+    auto requiredImmediateSlots = pipeline->requiredImmediateSlots();
+    if ((m_setImmediateSlots & requiredImmediateSlots) != requiredImmediateSlots) {
+        makeInvalid(@"Missing required immediate data slots prior to draw");
+        return false;
+    }
+
     if (NSString* error = pipelineLayout->errorValidatingBindGroupCompatibility(m_bindGroups)) {
         makeInvalid(error);
         return false;
+    }
+
+    if (m_isDeferringEncoding && !pipeline->precompiledPipelineState() && !pipeline->pendingCompilation())
+        flushDeferredStateToMetalEncoder();
+
+    if (!m_isDeferringEncoding && allowDeferral && m_canDeferEncoding && !m_hasEncodedToMetalEncoder && !passWasSplit && !indirectBuffer && !needsValidationLayerWorkaround && !m_occlusionQueryActive && !m_debugGroupStackSize && !pipeline->isPipelineStateReady() && m_device->getQueue()->canDeferPass()) {
+        m_isDeferringEncoding = true;
+        m_deferredState = makeUnique<DeferredRenderState>();
+        for (auto& [_, bindGroup] : m_bindGroups)
+            m_deferredState->appendBindGroupResources(bindGroup);
     }
 
     if (indirectBuffer)
@@ -645,11 +928,12 @@ bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t 
         if (passWasSplit) {
             for (const auto& resource : group->resources()) {
                 if ((resource.renderStages & (MTLRenderStageVertex | MTLRenderStageFragment)) && resource.mtlResources.size())
-                    [renderCommandEncoder() useResources:&resource.mtlResources[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
+                    [renderCommandEncoder() useResources:&borrow(resource.mtlResources)[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
 
                 ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
                 for (size_t i = 0, sz = resource.mtlResources.size(); i < sz; ++i) {
                     auto& resourceUsage = resource.resourceUsages[i];
+                    m_parentEncoder->addResidentResource(resource.mtlResources[i]);
                     addResourceToActiveResources(resourceUsage.resource, resourceUsage.usage);
                     setCommandEncoder(resourceUsage.resource);
                 }
@@ -673,29 +957,50 @@ bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t 
             }
             group->validatedSuccessfully(groupIndex, pipelineIdentifier, m_maxDynamicOffsetAtIndex[groupIndex]);
         }
-        setVertexBuffer(commandEncoder, group->vertexArgumentBuffer(), 0, m_device->vertexBufferIndexForBindGroup(groupIndex));
-        setFragmentBuffer(commandEncoder, group->fragmentArgumentBuffer(), 0, groupIndex);
+        setVertexBuffer(commandEncoder, group->vertexArgumentBuffer(), group->vertexArgumentBufferOffset(), m_device->vertexBufferIndexForBindGroup(groupIndex));
+        setFragmentBuffer(commandEncoder, group->fragmentArgumentBuffer(), group->fragmentArgumentBufferOffset(), groupIndex);
     }
 
-    if (pipeline->renderPipelineState())
-        [commandEncoder setRenderPipelineState:pipeline->renderPipelineState()];
-    if (pipeline->depthStencilState())
-        [commandEncoder setDepthStencilState:pipeline->depthStencilState()];
-    [commandEncoder setCullMode:pipeline->cullMode()];
-    [commandEncoder setFrontFacingWinding:pipeline->frontFace()];
-    if (m_overrideDepthClipMode != MTLDepthClipModeClip)
-        [commandEncoder setDepthClipMode:m_overrideDepthClipMode];
-    else
-        [commandEncoder setDepthClipMode:pipeline->depthClipMode()];
-    [commandEncoder setDepthBias:pipeline->depthBias() slopeScale:pipeline->depthBiasSlopeScale() clamp:pipeline->depthBiasClamp()];
-    setCachedRenderPassState(commandEncoder);
+    MTLDepthClipMode effectiveDepthClipMode = m_overrideDepthClipMode != MTLDepthClipModeClip ? m_overrideDepthClipMode : pipeline->depthClipMode();
+    if (m_isDeferringEncoding) {
+        if (!m_parentEncoder->submitWillBeInvalid()) {
+            m_deferredState->commands.append(DeferredRenderState::SetPipeline {
+                pipeline->precompiledPipelineState(),
+                pipeline->pendingCompilation(),
+                pipeline->depthStencilState(),
+                pipeline->cullMode(),
+                pipeline->frontFace(),
+                effectiveDepthClipMode,
+                pipeline->depthBias(),
+                pipeline->depthBiasSlopeScale(),
+                pipeline->depthBiasClamp(),
+            });
+            m_deferredState->recordRenderPassState(m_viewport, m_viewportNeedsApplying, m_blendColor, m_stencilReferenceValue, m_scissorRect);
+        }
+        setCachedRenderPassState(nil);
+    } else {
+        if (id<MTLRenderPipelineState> renderPipelineState = pipeline->renderPipelineState())
+            [commandEncoder setRenderPipelineState:renderPipelineState];
+        else {
+            makeInvalid(@"Render pipeline could not compile");
+            return false;
+        }
+        if (pipeline->depthStencilState())
+            [commandEncoder setDepthStencilState:pipeline->depthStencilState()];
+        [commandEncoder setCullMode:pipeline->cullMode()];
+        [commandEncoder setFrontFacingWinding:pipeline->frontFace()];
+        [commandEncoder setDepthClipMode:effectiveDepthClipMode];
+        [commandEncoder setDepthBias:pipeline->depthBias() slopeScale:pipeline->depthBiasSlopeScale() clamp:pipeline->depthBiasClamp()];
+        m_hasEncodedToMetalEncoder = true;
+        setCachedRenderPassState(commandEncoder);
+    }
 
     m_queryBufferIndicesToClear.remove(m_visibilityResultBufferOffset);
 
     for (auto& kvp : m_bindGroupDynamicOffsets) {
         auto bindGroupIndex = kvp.key;
         if (m_bindGroupDynamicOffsetsChanged[bindGroupIndex]) {
-            if (!pipelineLayout->updateVertexOffsets(bindGroupIndex, kvp.value, m_vertexDynamicOffsets) || !pipelineLayout->updateFragmentOffsets(bindGroupIndex, kvp.value, m_fragmentDynamicOffsets.mutableSpan().subspan(RenderBundleEncoder::startIndexForFragmentDynamicOffsets))) {
+            if (!pipelineLayout->updateVertexOffsets(bindGroupIndex, kvp.value, borrow(m_vertexDynamicOffsets)->mutableSpan()) || !pipelineLayout->updateFragmentOffsets(bindGroupIndex, kvp.value, borrow(m_fragmentDynamicOffsets)->mutableSpan().subspan(RenderBundleEncoder::startIndexForFragmentDynamicOffsets))) {
                 makeInvalid(@"Invalid offset calculation");
                 return false;
             }
@@ -704,7 +1009,7 @@ bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t 
     }
 
     if (m_vertexDynamicOffsets.size() && m_priorVertexDynamicOffsets != m_vertexDynamicOffsets) {
-        setVertexBytes(commandEncoder, asByteSpan(m_vertexDynamicOffsets.span()), m_device->maxBuffersPlusVertexBuffersForVertexStage());
+        setVertexBytes(commandEncoder, asByteSpan(borrow(m_vertexDynamicOffsets)->span()), m_device->maxBuffersPlusVertexBuffersForVertexStage());
         m_priorVertexDynamicOffsets = m_vertexDynamicOffsets;
     }
 
@@ -713,8 +1018,17 @@ bool RenderPassEncoder::executePreDrawCommands(uint32_t firstInstance, uint32_t 
     setViewportMinMaxDepthIntoBuffer(m_fragmentDynamicOffsets, minDepth, maxDepth);
     ASSERT(m_fragmentDynamicOffsets.size());
     if (m_priorFragmentDynamicOffsets != m_fragmentDynamicOffsets) {
-        setFragmentBytes(commandEncoder, asByteSpan(m_fragmentDynamicOffsets.span()), m_device->maxBuffersForFragmentStage());
+        setFragmentBytes(commandEncoder, asByteSpan(borrow(m_fragmentDynamicOffsets)->span()), m_device->maxBuffersForFragmentStage());
         m_priorFragmentDynamicOffsets = m_fragmentDynamicOffsets;
+    }
+
+    if (pipeline->usesVertexImmediates() && m_vertexImmediatesDirty) {
+        setVertexBytes(commandEncoder, std::span<const uint8_t> { m_immediateData }, m_device->maxBuffersPlusVertexBuffersForVertexStage() + 1);
+        m_vertexImmediatesDirty = false;
+    }
+    if (pipeline->usesFragmentImmediates() && m_fragmentImmediatesDirty) {
+        setFragmentBytes(commandEncoder, std::span<const uint8_t> { m_immediateData }, m_device->maxBuffersForFragmentStage() + 1);
+        m_fragmentImmediatesDirty = false;
     }
 
     incrementDrawCount();
@@ -734,12 +1048,21 @@ void RenderPassEncoder::draw(uint32_t vertexCount, uint32_t instanceCount, uint3
 
     bool needsValidationLayerWorkaround;
     computeMininumVertexInstanceCount(needsValidationLayerWorkaround);
-    if (!executePreDrawCommands(0, 0, false, nullptr, needsValidationLayerWorkaround))
+    if (!executePreDrawCommands(0, 0, false, nullptr, needsValidationLayerWorkaround, !needsValidationLayerWorkaround))
         return;
     runVertexBufferValidation(vertexCount, instanceCount, firstVertex, firstInstance);
+    if (!isValid())
+        return;
     if (!instanceCount || !vertexCount || instanceCount + firstInstance < firstInstance || vertexCount + firstVertex < firstVertex)
         return;
 
+    if (m_isDeferringEncoding) {
+        if (m_deferredState && !m_parentEncoder->submitWillBeInvalid())
+            m_deferredState->commands.append(DeferredRenderState::Draw { m_primitiveType, firstVertex, vertexCount, instanceCount, firstInstance });
+        return;
+    }
+
+    m_hasEncodedToMetalEncoder = true;
     [renderCommandEncoder()
         drawPrimitives:m_primitiveType
         vertexStart:firstVertex
@@ -791,7 +1114,7 @@ void RenderPassEncoder::emitMemoryBarrier(id<MTLRenderCommandEncoder> renderComm
 }
 
 template <typename T>
-static T* LEGACY_NODELETE typedCast(auto& s)
+NODELETE static T* typedCast(auto& s)
 {
     return static_cast<T*>(static_cast<void*>(&s));
 }
@@ -813,7 +1136,7 @@ RenderPassEncoder::DrawIndexResult RenderPassEncoder::clampIndexBufferToValidVal
 
     auto primitiveOffset = primitiveType == MTLPrimitiveTypeLineStrip || primitiveType == MTLPrimitiveTypeTriangleStrip ? 1u : 0u;
     auto effectiveMinVertexCount = minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount ? minVertexCount : (minVertexCount - baseVertex);
-    if (auto it = apiIndexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset)) {
+    if (auto it = apiIndexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset)) {
         if (apiIndexBuffer->didReadOOB())
             return DrawIndexResult { IndexCall::Skip, nil, 0 };
 
@@ -821,9 +1144,11 @@ RenderPassEncoder::DrawIndexResult RenderPassEncoder::clampIndexBufferToValidVal
         return DrawIndexResult { IndexCall::Draw, nil, 0 };
     }
 
-    if (!apiIndexBuffer->didReadOOB() && apiIndexBuffer->allIndexValuesBelow(indexType, effectiveMinVertexCount)) {
-        apiIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, apiIndexBuffer->indexContentsGeneration());
-        if (auto it = apiIndexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset)) {
+    // A negative baseVertex additionally requires every index to be >= -baseVertex, but the buffer only
+    // tracks an upper bound on its index values, so the clamp shader is still required in that case.
+    if (!apiIndexBuffer->didReadOOB() && baseVertex >= 0 && apiIndexBuffer->allIndexValuesBelow(indexType, effectiveMinVertexCount)) {
+        apiIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, apiIndexBuffer->indexContentsGeneration());
+        if (auto it = apiIndexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset)) {
             apiIndexBuffer->skippedDrawIndexedValidation(encoder.parentEncoder(), *it);
             return DrawIndexResult { IndexCall::Draw, nil, 0 };
         }
@@ -864,12 +1189,12 @@ RenderPassEncoder::DrawIndexResult RenderPassEncoder::clampIndexBufferToValidVal
 
     auto encoderHandle = device.getQueue()->retainCounterSampleBuffer(encoder.parentEncoder());
     uint64_t validationGeneration = apiIndexBuffer->indexContentsGeneration();
-    [encoder.parentEncoder().commandBuffer() addCompletedHandler:[encoderHandle, protectedDevice = protect(device), firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration, refIndexBuffer = protect(*apiIndexBuffer), indexedIndirectBuffer, indexedIndirectBufferOffset](id<MTLCommandBuffer> completedCommandBuffer) mutable {
+    [encoder.parentEncoder().commandBuffer() addCompletedHandler:[encoderHandle, protectedDevice = protect(device), firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration, refIndexBuffer = protect(*apiIndexBuffer), indexedIndirectBuffer, indexedIndirectBufferOffset](id<MTLCommandBuffer> completedCommandBuffer) mutable {
         if (completedCommandBuffer.status != MTLCommandBufferStatusCompleted) {
             protectedDevice->getQueue()->releaseCounterSampleBuffer(encoderHandle);
             return;
         }
-        protectedDevice->getQueue()->scheduleWork([encoderHandle, protectedDevice, firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration, refIndexBuffer = WTF::move(refIndexBuffer), indexedIndirectBuffer, indexedIndirectBufferOffset]() mutable {
+        protectedDevice->getQueue()->scheduleWork([encoderHandle, protectedDevice, firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration, refIndexBuffer = WTF::move(refIndexBuffer), indexedIndirectBuffer, indexedIndirectBufferOffset]() mutable {
             protectedDevice->getQueue()->releaseCounterSampleBuffer(encoderHandle);
             if (!indexedIndirectBuffer.contents || indexedIndirectBuffer.length < sizeof(WebKitMTLDrawIndexedPrimitivesIndirectArguments) + indexedIndirectBufferOffset)
                 return;
@@ -877,7 +1202,7 @@ RenderPassEncoder::DrawIndexResult RenderPassEncoder::clampIndexBufferToValidVal
             auto* offsetContents = static_cast<uint8_t*>(indexedIndirectBuffer.contents) + indexedIndirectBufferOffset;
             auto& args = *static_cast<WebKitMTLDrawIndexedPrimitivesIndirectArguments*>(static_cast<void*>(offsetContents));
             refIndexBuffer->didReadOOB(args.lostOrOOBRead);
-            refIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration);
+            refIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration);
         });
     }];
 
@@ -904,7 +1229,7 @@ void RenderPassEncoder::trackIndirectDeviceLostCheck(id<MTLBuffer> scratch, uint
             }
             protectedDevice->getQueue()->scheduleWork([encoderHandle, checks, protectedDevice]() mutable {
                 protectedDevice->getQueue()->releaseCounterSampleBuffer(encoderHandle);
-                for (auto& entry : checks->entries) {
+                for (auto& entry : borrow(checks->entries)) {
                     id<MTLBuffer> buffer = entry.scratch.get();
                     auto checkedEnd = checkedSum<uint64_t>(entry.offset, sizeof(WebKitMTLDrawPrimitivesIndirectArguments));
                     if (!buffer.contents || checkedEnd.hasOverflowed() || checkedEnd.value() > buffer.length)
@@ -931,8 +1256,8 @@ void RenderPassEncoder::trackIndirectDeviceLostCheck(id<MTLBuffer> scratch, uint
 std::pair<id<MTLBuffer>, uint64_t> RenderPassEncoder::newZeroedIndirectScratch(Device& device, size_t size)
 {
     Vector<uint8_t, 32> zero(size);
-    zeroSpan(zero.mutableSpan());
-    return device.getQueue()->newTemporaryBufferWithBytes(zero.mutableSpan(), false);
+    zeroSpan(borrow(zero)->mutableSpan());
+    return device.getQueue()->newTemporaryBufferWithBytes(borrow(zero)->mutableSpan(), false);
 }
 
 std::pair<id<MTLBuffer>, uint64_t> RenderPassEncoder::clampIndirectIndexBufferToValidValues(Buffer* apiIndexBuffer, Buffer& indexedIndirectBuffer, MTLIndexType indexType, NSUInteger indexBufferOffsetInBytes, uint64_t indirectOffset, uint32_t minVertexCount, uint32_t minInstanceCount, MTLPrimitiveType primitiveType, Device& device, uint32_t rasterSampleCount, RenderPassEncoder& encoder, bool& splitEncoder)
@@ -1100,7 +1425,7 @@ bool RenderPassEncoder::clampIndirectIndexBufferDispatch2Batched(Buffer* apiInde
 }
 
 
-static NSUInteger LEGACY_NODELETE verticesPerPrimitive(MTLPrimitiveType primitiveType)
+NODELETE static NSUInteger verticesPerPrimitive(MTLPrimitiveType primitiveType)
 {
     switch (primitiveType) {
     case MTLPrimitiveTypePoint:
@@ -1118,6 +1443,9 @@ static NSUInteger LEGACY_NODELETE verticesPerPrimitive(MTLPrimitiveType primitiv
 void RenderPassEncoder::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance)
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
 
     auto indexSizeInBytes = (m_indexType == MTLIndexTypeUInt16 ? sizeof(uint16_t) : sizeof(uint32_t));
     auto firstIndexOffsetInBytes = checkedProduct<size_t>(firstIndex, indexSizeInBytes);
@@ -1177,6 +1505,9 @@ void RenderPassEncoder::drawIndexed(uint32_t indexCount, uint32_t instanceCount,
 void RenderPassEncoder::drawIndexedIndirect(Buffer& indirectBuffer, uint64_t indirectOffset)
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
     if (!isValidToUseWith(indirectBuffer, *this)) {
         makeInvalid(@"drawIndexedIndirect: buffer was invalid");
         return;
@@ -1235,6 +1566,7 @@ bool RenderPassEncoder::splitRenderPass()
 {
     if (m_memoryBarrierCount < m_device->baseCapabilities().memoryBarrierLimit || !m_renderCommandEncoder)
         return false;
+    flushDeferredStateToMetalEncoder();
 
     m_memoryBarrierCount = 0;
 #ifndef NDEBUG
@@ -1270,6 +1602,10 @@ bool RenderPassEncoder::splitRenderPass()
     m_existingFragmentBuffers.fill(ExistingBufferKey { });
     m_bindGroupDynamicOffsetsChanged.fill(true);
     m_maxDynamicOffsetAtIndex.fill(0);
+    if (m_setImmediateSlots) {
+        m_vertexImmediatesDirty = true;
+        m_fragmentImmediatesDirty = true;
+    }
 
     return true;
 }
@@ -1277,6 +1613,9 @@ bool RenderPassEncoder::splitRenderPass()
 void RenderPassEncoder::drawIndirect(Buffer& indirectBuffer, uint64_t indirectOffset)
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
     if (!isValidToUseWith(indirectBuffer, *this)) {
         makeInvalid(@"drawIndirect: buffer was invalid");
         return;
@@ -1373,6 +1712,7 @@ void RenderPassEncoder::endPass()
         return;
     }
 
+    RetainPtr<NSString> encoderLabel = m_renderCommandEncoder.label;
     auto endEncoder = ^{
         m_parentEncoder->endEncoding(m_renderCommandEncoder);
     };
@@ -1385,6 +1725,34 @@ void RenderPassEncoder::endPass()
         endEncoder();
 
     m_renderCommandEncoder = nil;
+    if (m_isDeferringEncoding && m_deferredState && !m_deferredState->commands.isEmpty() && m_replayPassDescriptor && !m_parentEncoder->submitWillBeInvalid()) {
+        auto deferredState = std::exchange(m_deferredState, nullptr);
+        m_isDeferringEncoding = false;
+        RetainPtr<MTLRenderPassDescriptor> replayDescriptor = m_replayPassDescriptor;
+        m_parentEncoder->addDeferredPassReplay([deferredState = WTF::move(deferredState), replayDescriptor = WTF::move(replayDescriptor), encoderLabel = WTF::move(encoderLabel)](id<MTLCommandBuffer> deferredCommandBuffer) mutable {
+            for (auto& command : deferredState->commands) {
+                if (auto* setPipeline = std::get_if<DeferredRenderState::SetPipeline>(&command)) {
+                    if (!setPipeline->readyPSO && setPipeline->pending) {
+                        setPipeline->readyPSO = setPipeline->pending->wait();
+                        if (!setPipeline->readyPSO)
+                            return;
+                    }
+                }
+            }
+
+            id<MTLRenderCommandEncoder> enc = [deferredCommandBuffer renderCommandEncoderWithDescriptor:replayDescriptor.get()];
+            if (!enc)
+                return;
+            if (encoderLabel)
+                enc.label = encoderLabel.get();
+            for (auto& command : deferredState->commands)
+                DeferredRenderState::applyCommand(enc, command);
+            [enc endEncoding];
+        });
+    } else {
+        m_deferredState = nullptr;
+        m_isDeferringEncoding = false;
+    }
     m_parentEncoder->lock(false);
 
     if (m_queryBufferIndicesToClear.size() && !occlusionQueryIsDestroyed()) {
@@ -1418,6 +1786,9 @@ bool RenderPassEncoder::setCommandEncoder(const BindGroupEntryUsageData::Resourc
 void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>> apiBundles)
 {
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
     auto bundles = WTF::map(apiBundles, [](auto& bundle) {
         return Ref { metal(bundle.get()) };
     });
@@ -1425,7 +1796,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
     // inside it, so a bundle that issues one makes the explicit zero fill in endPass unnecessary.
     // Bundles that issue no draw call have to keep it: without the fill the query would resolve to
     // whatever an earlier pass wrote to that slot rather than to zero.
-    for (auto& bundle : bundles) {
+    for (auto& bundle : borrow(bundles)) {
         if (bundle->drawCount() || bundle->renderBundlesResources().count) {
             m_queryBufferIndicesToClear.remove(m_visibilityResultBufferOffset);
             break;
@@ -1496,7 +1867,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
                     if (!indexBuffer)
                         continue;
                     auto effectiveMinVertexCount = minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount ? minVertexCount : (minVertexCount - baseVertex);
-                    if (auto it = indexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, icb.indirectCommandBuffer); it && !indexBuffer->didReadOOB(icb.indirectCommandBuffer)) {
+                    if (auto it = indexBuffer->canSkipDrawIndexedValidation(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, icb.indirectCommandBuffer); it && !indexBuffer->didReadOOB(icb.indirectCommandBuffer)) {
                         indexBuffer->skippedDrawIndexedValidation(m_parentEncoder, *it);
                         continue;
                     }
@@ -1504,7 +1875,10 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
                     id<MTLRenderPipelineState> renderPipelineState = protect(m_device)->icbCommandClampPipeline(data.indexType, m_rasterSampleCount);
                     id<MTLBuffer> indirectCommandBufferContainer = icb.indirectCommandBufferContainer;
                     CHECKED_SET_PSO(commandEncoder, m_device, renderPipelineState);
-                    setVertexBytes(commandEncoder, asByteSpan(data.indexData), 0);
+                    auto clampIndexData = data.indexData;
+                    if (minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount)
+                        clampIndexData.minVertexCount -= primitiveOffset;
+                    setVertexBytes(commandEncoder, asByteSpan(clampIndexData), 0);
                     m_parentEncoder->addBuffer(indirectCommandBufferContainer);
                     setVertexBuffer(commandEncoder, indirectCommandBufferContainer, 0, 1);
                     m_parentEncoder->addBuffer(indexBuffer->buffer());
@@ -1517,17 +1891,17 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
 
                     auto encoderHandle = m_device->getQueue()->retainCounterSampleBuffer(m_parentEncoder);
                     uint64_t validationGeneration = indexBuffer->indexContentsGeneration();
-                    [m_parentEncoder->commandBuffer() addCompletedHandler:[encoderHandle, protectedDevice = protect(m_device), firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration, refIndexBuffer = protect(*indexBuffer), icb](id<MTLCommandBuffer> completedCommandBuffer) mutable {
+                    [m_parentEncoder->commandBuffer() addCompletedHandler:[encoderHandle, protectedDevice = protect(m_device), firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration, refIndexBuffer = protect(*indexBuffer), icb](id<MTLCommandBuffer> completedCommandBuffer) mutable {
                         if (completedCommandBuffer.status != MTLCommandBufferStatusCompleted) {
                             protectedDevice->getQueue()->releaseCounterSampleBuffer(encoderHandle);
                             return;
                         }
 
-                        protectedDevice->getQueue()->scheduleWork([encoderHandle, protectedDevice, icb, firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration, refIndexBuffer = WTF::move(refIndexBuffer)]() mutable {
+                        protectedDevice->getQueue()->scheduleWork([encoderHandle, protectedDevice, icb, firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration, refIndexBuffer = WTF::move(refIndexBuffer)]() mutable {
                             protectedDevice->getQueue()->releaseCounterSampleBuffer(encoderHandle);
                             id<MTLBuffer> outOfBoundsReadFlag = icb.outOfBoundsReadFlag;
                             refIndexBuffer->didReadOOB(*static_cast<uint32_t*>(outOfBoundsReadFlag.contents), icb.indirectCommandBuffer);
-                            refIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, indexType, primitiveOffset, validationGeneration, icb.indirectCommandBuffer);
+                            refIndexBuffer->drawIndexedValidated(firstIndex, indexCount, effectiveMinVertexCount, baseVertex, indexType, primitiveOffset, validationGeneration, icb.indirectCommandBuffer);
                         });
                     }];
                     needsBarrierBeforeExecute = true;
@@ -1547,8 +1921,24 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
 
                     uint64_t indirectGeneration = indirectBuffer->contentsGeneration();
                     uint64_t indexGeneration = indexBuffer ? indexBuffer->indexContentsGeneration() : 0;
-                    if (data.encodedAtLeastOnce && data.lastIndirectGeneration == indirectGeneration && data.lastIndexGeneration == indexGeneration)
+                    // Unlike the cache above, this needs no didReadOOB() check: the slot holds arguments the
+                    // encode kernel already clamped, not app-authored counts an OOB scan had to vet, so equal
+                    // generations mean the baked command is still in bounds.
+                    if (data.encodedAtLeastOnce && data.lastIndirectGeneration == indirectGeneration && data.lastIndexGeneration == indexGeneration) {
+                        if (data.isIndexed && indexBuffer) {
+                            indexBuffer->skippedBundleIndirectDrawValidation(m_parentEncoder, ReusedIndirectIndexedDraw {
+                                .indirectBuffer = indirectBuffer,
+                                .indirectOffset = data.indirectOffset,
+                                .indexBufferOffset = data.indexBufferOffset,
+                                .indirectGeneration = indirectGeneration,
+                                .indexGeneration = indexGeneration,
+                                .minVertexCount = data.minVertexCount,
+                                .indexType = data.indexType,
+                                .primitiveType = data.primitiveType,
+                            });
+                        }
                         continue;
+                    }
 
                     bool clamps = data.isIndexed || !(data.minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount && data.minInstanceCount == RenderBundleEncoder::invalidVertexInstanceCount);
                     indirectWork.append(IndirectEncodeWork {
@@ -1569,7 +1959,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
     // Phase A: run every clamping draw's dispatch-1 (indexed) / single dispatch (non-indexed) into its own
     // per-draw scratch. Non-clamping draws read the app's raw args directly. No barriers here.
     bool anyClampDispatched = false;
-    for (auto& work : indirectWork) {
+    for (auto& work : borrow(indirectWork)) {
         if (!work.clamps)
             continue;
         commandEncoder = renderCommandEncoder();
@@ -1621,7 +2011,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
     }
 
     // Phase B: run every indexed draw's dispatch-2 (per-index bounds clamp). No barriers.
-    for (auto& work : indirectWork) {
+    for (auto& work : borrow(indirectWork)) {
         if (!work.clamps || !work.data->isIndexed || !work.intermediateScratch)
             continue;
         commandEncoder = renderCommandEncoder();
@@ -1640,7 +2030,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
 
     // Phase C: GPU-encode each indirect draw into its ICB slot, reading its clamped scratch or the app's
     // raw args. No barriers between encodes — each writes a distinct ICB slot.
-    for (auto& work : indirectWork) {
+    for (auto& work : borrow(indirectWork)) {
         commandEncoder = renderCommandEncoder();
         if (!commandEncoder)
             break;
@@ -1711,11 +2101,12 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
 
         for (const auto& resource : bundle->resources()) {
             if ((resource.renderStages & (MTLRenderStageVertex | MTLRenderStageFragment)) && resource.mtlResources.size())
-                [renderCommandEncoder() useResources:&resource.mtlResources[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
+                [renderCommandEncoder() useResources:&borrow(resource.mtlResources)[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
 
             ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
             for (size_t i = 0, resourceCount = resource.mtlResources.size(); i < resourceCount; ++i) {
                 auto& resourceUsage = resource.resourceUsages[i];
+                m_parentEncoder->addResidentResource(resource.mtlResources[i]);
                 addResourceToActiveResources(resourceUsage.resource, resourceUsage.usage);
                 setCommandEncoder(resourceUsage.resource);
             }
@@ -1739,7 +2130,7 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
         }
 
         m_ignoreBufferCache = true;
-        bundle->replayCommands(*this);
+        bundle->replayCommands(*this, minDepth, maxDepth);
         m_ignoreBufferCache = false;
     }
 
@@ -1758,6 +2149,10 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
     m_existingVertexBuffers.fill(ExistingBufferKey { });
     m_existingFragmentBuffers.fill(ExistingBufferKey { });
     m_maxDynamicOffsetAtIndex.fill(0);
+    m_immediateData.fill(0);
+    m_setImmediateSlots = 0;
+    m_vertexImmediatesDirty = false;
+    m_fragmentImmediatesDirty = false;
 }
 
 NSString* RenderPassEncoder::errorValidatingColorDepthStencilTargets(const RenderPipeline& pipeline) const
@@ -1776,6 +2171,9 @@ void RenderPassEncoder::insertDebugMarker(String&& markerLabel)
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-insertdebugmarker
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
 
     if (!prepareTheEncoderState())
         return;
@@ -1797,6 +2195,8 @@ bool RenderPassEncoder::validatePopDebugGroup() const
 void RenderPassEncoder::makeInvalid(NSString* errorString)
 {
     m_lastErrorString = errorString;
+    m_deferredState = nullptr;
+    m_isDeferringEncoding = false;
 
     Ref parentEncoder = m_parentEncoder;
 
@@ -1813,10 +2213,18 @@ void RenderPassEncoder::makeInvalid(NSString* errorString)
     m_renderCommandEncoder = nil;
 }
 
+void RenderPassEncoder::makeInvalid(String&& error)
+{
+    makeInvalid(error.createNSString().get());
+}
+
 void RenderPassEncoder::popDebugGroup()
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-popdebuggroup
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
 
     if (!prepareTheEncoderState())
         return;
@@ -1834,6 +2242,9 @@ void RenderPassEncoder::pushDebugGroup(String&& groupLabel)
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-pushdebuggroup
     RETURN_IF_FINISHED();
+    flushDeferredStateToMetalEncoder();
+    if (!isValid())
+        return;
 
     if (!prepareTheEncoderState())
         return;
@@ -1872,6 +2283,25 @@ void RenderPassEncoder::setBindGroup(uint32_t groupIndex, const WebGPU::BindGrou
     setBindGroup(groupIndex, downcast<BindGroup>(group), dynamicOffsets);
 }
 
+void RenderPassEncoder::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
+{
+    RETURN_IF_FINISHED();
+
+    auto endOffset = checkedSum<uint64_t>(rangeOffset, data.size());
+    if ((rangeOffset % 4) || (data.size() % 4) || endOffset.hasOverflowed() || endOffset.value() > m_device->limits().maxImmediateSize) {
+        makeInvalid(@"setImmediates: invalid rangeOffset or contentSize");
+        return;
+    }
+
+    if (data.size()) {
+        memcpySpan(std::span { m_immediateData }.subspan(rangeOffset, data.size()), data);
+        for (size_t slot = rangeOffset / 4, endSlot = endOffset.value() / 4; slot < endSlot; ++slot)
+            m_setImmediateSlots |= (1ull << slot);
+        m_vertexImmediatesDirty = true;
+        m_fragmentImmediatesDirty = true;
+    }
+}
+
 void RenderPassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* groupPtr, std::optional<std::span<const uint32_t>> apiDynamicOffsets)
 {
     RETURN_IF_FINISHED();
@@ -1881,7 +2311,8 @@ void RenderPassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* group
     if (apiDynamicOffsets)
         dynamicOffsets = Vector<uint32_t> { *apiDynamicOffsets };
 
-    auto dynamicOffsetCount = (groupPtr && groupPtr->bindGroupLayout()) ? groupPtr->bindGroupLayout()->dynamicBufferCount() : 0;
+    RefPtr groupLayout = groupPtr ? groupPtr->bindGroupLayout() : nullptr;
+    auto dynamicOffsetCount = groupLayout ? groupLayout->dynamicBufferCount() : 0;
     if (groupIndex >= m_device->limits().maxBindGroups || (dynamicOffsets && dynamicOffsetCount != dynamicOffsets->size())) {
         makeInvalid(@"setBindGroup: groupIndex >= limits.maxBindGroups");
         return;
@@ -1906,7 +2337,7 @@ void RenderPassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* group
         makeInvalid(@"GPURenderPassEncoder.setBindGroup: bind group is nil");
         return;
     }
-    if (NSString* error = bindGroupLayout->errorValidatingDynamicOffsets(dynamicOffsets ? dynamicOffsets->span() : std::span<const uint32_t> { }, group, m_maxDynamicOffsetAtIndex[groupIndex])) {
+    if (NSString* error = bindGroupLayout->errorValidatingDynamicOffsets(dynamicOffsets ? borrow(*dynamicOffsets)->span() : std::span<const uint32_t> { }, group, m_maxDynamicOffsetAtIndex[groupIndex])) {
         makeInvalid([NSString stringWithFormat:@"GPURenderPassEncoder.setBindGroup: %@", error]);
         return;
     }
@@ -1922,13 +2353,16 @@ void RenderPassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* group
     }
 
     auto parentEncoder = m_parentEncoder;
+    if (m_isDeferringEncoding && m_deferredState && !parentEncoder->submitWillBeInvalid())
+        m_deferredState->appendBindGroupResources(group);
     for (const auto& resource : group.resources()) {
-        if ((resource.renderStages & (MTLRenderStageVertex | MTLRenderStageFragment)) && resource.mtlResources.size())
-            [renderCommandEncoder() useResources:&resource.mtlResources[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
+        if (!m_isDeferringEncoding && (resource.renderStages & (MTLRenderStageVertex | MTLRenderStageFragment)) && resource.mtlResources.size())
+            [renderCommandEncoder() useResources:&borrow(resource.mtlResources)[0] count:resource.mtlResources.size() usage:resource.usage stages:resource.renderStages];
 
         ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
         for (size_t i = 0, sz = resource.mtlResources.size(); i < sz; ++i) {
             auto& resourceUsage = resource.resourceUsages[i];
+            parentEncoder->addResidentResource(resource.mtlResources[i]);
             addResourceToActiveResources(resourceUsage.resource, resourceUsage.usage);
             setCommandEncoder(resourceUsage.resource);
         }
@@ -2041,17 +2475,20 @@ void RenderPassEncoder::setScissorRect(uint32_t x, uint32_t y, uint32_t width, u
             std::min(screenSize.width, static_cast<NSUInteger>(roundf(scissorEnd.x - scissorStart.x))),
             std::min(screenSize.height, static_cast<NSUInteger>(roundf(scissorEnd.y - scissorStart.y))),
         };
+        m_scissorRectNeedsApplying = true;
 
         return;
     }
 
     m_scissorRect = MTLScissorRect { x, y, width, height };
+    m_scissorRectNeedsApplying = true;
 }
 
 void RenderPassEncoder::setStencilReference(uint32_t reference)
 {
     RETURN_IF_FINISHED();
     m_stencilReferenceValue = reference & 0xFF;
+    m_stencilReferenceValueNeedsApplying = true;
 }
 
 void RenderPassEncoder::setVertexBuffer(uint32_t slot, const Buffer* optionalBuffer, uint64_t offset, std::optional<uint64_t> optionalSize)
@@ -2113,11 +2550,26 @@ void RenderPassEncoder::setViewport(float x, float y, float width, float height,
         makeInvalid(@"GPURenderPassEncoder.setViewport: viewport is out of bounds");
         return;
     }
+    auto originX = x;
+    auto originY = y;
+    auto viewportWidth = width;
+    auto viewportHeight = height;
+
+    if (id<MTLRasterizationRateMap> map = m_rasterizationRateMap) {
+        MTLSize physicalSize = [map physicalSizeForLayer:0];
+        MTLCoordinate2D start = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(std::min<float>(physicalSize.width, x), std::min<float>(physicalSize.height, y)) forLayer:0];
+        MTLCoordinate2D end = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(std::min<float>(physicalSize.width, x + width), std::min<float>(physicalSize.height, y + height)) forLayer:0];
+        originX = start.x;
+        originY = start.y;
+        viewportWidth = end.x - start.x;
+        viewportHeight = end.y - start.y;
+    }
+
     m_viewport = MTLViewport {
-        .originX = x,
-        .originY = y,
-        .width = width,
-        .height = height,
+        .originX = originX,
+        .originY = originY,
+        .width = viewportWidth,
+        .height = viewportHeight,
         .znear = minDepth,
         .zfar = maxDepth
     };
@@ -2133,127 +2585,3 @@ void RenderPassEncoder::setLabel(String&& label)
 #undef RETURN_IF_FINISHED
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-void LEGACY_NODELETE wgpuRenderPassEncoderAddRef(WGPURenderPassEncoder renderPassEncoder)
-{
-    WebGPU::Metal::fromAPI(renderPassEncoder).ref();
-}
-
-void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder renderPassEncoder)
-{
-    WebGPU::Metal::fromAPI(renderPassEncoder).deref();
-}
-
-void wgpuRenderPassEncoderBeginOcclusionQuery(WGPURenderPassEncoder renderPassEncoder, uint32_t queryIndex)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->beginOcclusionQuery(queryIndex);
-}
-
-void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->draw(vertexCount, instanceCount, firstVertex, firstInstance);
-}
-
-void wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder renderPassEncoder, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
-}
-
-void wgpuRenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer indirectBuffer, uint64_t indirectOffset)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndexedIndirect(protect(WebGPU::Metal::fromAPI(indirectBuffer)), indirectOffset);
-}
-
-void wgpuRenderPassEncoderDrawIndirect(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer indirectBuffer, uint64_t indirectOffset)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndirect(protect(WebGPU::Metal::fromAPI(indirectBuffer)), indirectOffset);
-}
-
-void wgpuRenderPassEncoderEndOcclusionQuery(WGPURenderPassEncoder renderPassEncoder)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->endOcclusionQuery();
-}
-
-void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder renderPassEncoder)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->endPass();
-}
-
-void wgpuRenderPassEncoderExecuteBundles(WGPURenderPassEncoder renderPassEncoder, size_t bundlesCount, const WGPURenderBundle* bundles)
-{
-    auto apiBundles = WTF::map(unsafeMakeSpan(bundles, bundlesCount), [](auto bundle) {
-        return Ref { WebGPU::fromAPI(bundle) };
-    });
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->executeBundles(apiBundles.span());
-}
-
-void wgpuRenderPassEncoderInsertDebugMarker(WGPURenderPassEncoder renderPassEncoder, WGPUStringView markerLabel)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->insertDebugMarker(WebGPU::Metal::fromAPI(markerLabel));
-}
-
-void wgpuRenderPassEncoderPopDebugGroup(WGPURenderPassEncoder renderPassEncoder)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->popDebugGroup();
-}
-
-void wgpuRenderPassEncoderPushDebugGroup(WGPURenderPassEncoder renderPassEncoder, WGPUStringView groupLabel)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->pushDebugGroup(WebGPU::Metal::fromAPI(groupLabel));
-}
-
-// No dynamic offsets is std::nullopt.
-void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder renderPassEncoder, uint32_t groupIndex, WGPUBindGroup group, size_t dynamicOffsetCount, const uint32_t* dynamicOffsets)
-{
-    auto offsets = dynamicOffsetCount ? std::optional { unsafeMakeSpan(dynamicOffsets, dynamicOffsetCount) } : std::nullopt;
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setBindGroup(groupIndex, group ? protect(WebGPU::Metal::fromAPI(group)).ptr() : nullptr, offsets);
-}
-
-void wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncoder renderPassEncoder, const WGPUColor* color)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setBlendConstant(WebGPU::Metal::fromAPI(*color));
-}
-
-void wgpuRenderPassEncoderSetIndexBuffer(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer buffer, WGPUIndexFormat format, uint64_t offset, uint64_t size)
-{
-    Ref protectedRenderPassEncoder = WebGPU::Metal::fromAPI(renderPassEncoder);
-    auto apiFormat = WebGPU::Metal::fromAPI(format);
-    if (!apiFormat)
-        return protectedRenderPassEncoder->makeInvalid(@"setIndexBuffer: invalid index format");
-    protectedRenderPassEncoder->setIndexBuffer(protect(WebGPU::Metal::fromAPI(buffer)), *apiFormat, offset, size == WGPU_WHOLE_SIZE ? std::nullopt : std::optional { size });
-}
-
-void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder renderPassEncoder, WGPURenderPipeline pipeline)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setPipeline(protect(WebGPU::Metal::fromAPI(pipeline)));
-}
-
-void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder renderPassEncoder, uint32_t x, uint32_t y, uint32_t width, uint32_t height)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setScissorRect(x, y, width, height);
-}
-
-void wgpuRenderPassEncoderSetStencilReference(WGPURenderPassEncoder renderPassEncoder, uint32_t reference)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setStencilReference(reference);
-}
-
-void wgpuRenderPassEncoderSetVertexBuffer(WGPURenderPassEncoder renderPassEncoder, uint32_t slot, WGPUBuffer buffer, uint64_t offset, uint64_t size)
-{
-    RefPtr<WebGPU::Metal::Buffer> optionalBuffer;
-    if (buffer)
-        optionalBuffer = protect(WebGPU::Metal::fromAPI(buffer)).ptr();
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setVertexBuffer(slot, optionalBuffer.get(), offset, size == WGPU_WHOLE_SIZE ? std::nullopt : std::optional { size });
-}
-
-void wgpuRenderPassEncoderSetViewport(WGPURenderPassEncoder renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setViewport(x, y, width, height, minDepth, maxDepth);
-}
-
-void wgpuRenderPassEncoderSetLabel(WGPURenderPassEncoder renderPassEncoder, WGPUStringView label)
-{
-    protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setLabel(WebGPU::Metal::fromAPI(label));
-}

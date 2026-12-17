@@ -66,6 +66,43 @@ static id toMenuIdentifierWebAPI(const String& identifier)
     return identifier.createNSString().autorelease();
 }
 
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPIMenus::contextType()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/menus/ContextType
+
+    static NSDictionary *types = @{
+        @"ALL": allKey,
+        @"PAGE": pageKey,
+        @"FRAME": frameKey,
+        @"SELECTION": selectionKey,
+        @"LINK": linkKey,
+        @"EDITABLE": editableKey,
+        @"IMAGE": imageKey,
+        @"VIDEO": videoKey,
+        @"AUDIO": audioKey,
+        @"ACTION": actionKey,
+        @"BROWSER_ACTION": browserActionKey,
+        @"PAGE_ACTION": pageActionKey,
+        @"TAB": tabKey,
+    };
+
+    return types;
+}
+
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPIMenus::itemType()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/menus/ItemType
+
+    static NSDictionary *types = @{
+        @"NORMAL": normalKey,
+        @"CHECKBOX": checkboxKey,
+        @"RADIO": radioKey,
+        @"SEPARATOR": separatorKey,
+    };
+
+    return types;
+}
+
 bool WebExtensionAPIMenus::parseCreateAndUpdateProperties(ForUpdate forUpdate, NSDictionary *properties, const URL& baseURL, std::optional<WebExtensionMenuItemParameters>& outParameters, RefPtr<WebExtensionCallbackHandler>& outClickCallback, NSString **outExceptionString)
 {
     static NSArray<NSString *> *requiredKeys = @[
@@ -407,7 +444,7 @@ void WebExtensionAPIMenus::removeAll(Ref<WebExtensionCallbackHandler>&& callback
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIEvent& WebExtensionAPIMenus::onClicked()
+WebExtensionAPIEvent& WebExtensionAPIMenus::onClicked() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/menus/onClicked
 
@@ -439,7 +476,7 @@ void WebExtensionContextProxy::dispatchMenusClickedEvent(const WebExtensionMenuI
         info[selectionTextKey] = contextParameters.selectionString.createNSString().get();
 
     if (!contextParameters.sourceURL.isNull()) {
-        info[srcURLKey] = contextParameters.sourceURL.string().createNSString().get();
+        info[srcURLKey] = createNSString(contextParameters.sourceURL.string()).get();
 
         if (contextParameters.types.contains(WebExtensionMenuItemContextType::Audio))
             info[mediaTypeKey] = audioKey;
@@ -450,7 +487,7 @@ void WebExtensionContextProxy::dispatchMenusClickedEvent(const WebExtensionMenuI
     }
 
     if (!contextParameters.linkURL.isNull())
-        info[linkURLKey] = contextParameters.linkURL.string().createNSString().get();
+        info[linkURLKey] = createNSString(contextParameters.linkURL.string()).get();
 
     if (!contextParameters.linkText.isNull())
         info[linkTextKey] = contextParameters.linkText.createNSString().get();
@@ -460,9 +497,9 @@ void WebExtensionContextProxy::dispatchMenusClickedEvent(const WebExtensionMenuI
         info[frameIDKey] = @(toWebAPI(contextParameters.frameIdentifier.value()));
 
         if (isMainFrame(contextParameters.frameIdentifier))
-            info[pageURLKey] = contextParameters.frameURL.string().createNSString().get();
+            info[pageURLKey] = createNSString(contextParameters.frameURL.string()).get();
         else
-            info[@"frameUrl"] = contextParameters.frameURL.string().createNSString().get();
+            info[@"frameUrl"] = createNSString(contextParameters.frameURL.string()).get();
     }
 
     auto *tab = tabParameters ? toWebAPI(tabParameters.value()) : nil;

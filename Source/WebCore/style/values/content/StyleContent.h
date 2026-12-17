@@ -145,7 +145,11 @@ struct Content {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
 
-    WTF::String LEGACY_NODELETE altText() const;
+    NODELETE WTF::String altText() const;
+
+    // css-content-3 <content-replacement>: a single image and nothing else.
+    // Whether the box is actually replaced depends on what it is, see ComputedStyle::contentReplacementImage().
+    NODELETE Style::Image* tryReplacementImage() const;
 
     bool operator==(const Content&) const = default;
 
@@ -154,7 +158,7 @@ private:
     Variant<CSS::Keyword::None, CSS::Keyword::Normal, Data> m_value;
 };
 
-template<size_t I> const auto& get(const Content::Data& value)
+template<size_t I> const auto& get(const Content::Data& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.visible;

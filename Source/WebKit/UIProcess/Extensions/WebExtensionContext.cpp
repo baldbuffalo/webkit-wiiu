@@ -125,7 +125,7 @@ Vector<Ref<API::Error>> WebExtensionContext::errors()
 
 void WebExtensionContext::didEncounterScriptError(const String& message, const String& sourceURL, uint32_t lineNumber, uint32_t columnNumber, WebExtensionContentWorldType)
 {
-    auto path = sourceURL.isEmpty() ? String() : URL(sourceURL).path().toString();
+    auto path = sourceURL.isEmpty() ? String() : URL(sourceURL.impl()).path().toString();
     if (path.startsWith('/'))
         path = path.substring(1);
     auto location = !path.isEmpty() ? (columnNumber ? makeString(path, ':', lineNumber, ':', columnNumber) : makeString(path, ':', lineNumber)) : String();
@@ -161,7 +161,17 @@ bool WebExtensionContext::isURLForThisExtension(const URL& url) const
     return url.isValid() && protocolHostAndPortAreEqual(baseURL(), url);
 }
 
-bool WebExtensionContext::canOpenURLInNewTabOrWindow(const URL& url) const
+bool WebExtensionContext::hasResource(const String& path) const
+{
+    URL url { baseURL(), path.impl() };
+    if (!isURLForThisExtension(url))
+        return false;
+
+    // The path excludes any query or fragment.
+    return protect(extension())->hasResourceForPath(url.path().toString());
+}
+
+bool WebExtensionContext::canNavigateToURL(const URL& url) const
 {
     if (url.protocolIsJavaScript())
         return false;
@@ -172,11 +182,10 @@ bool WebExtensionContext::canOpenURLInNewTabOrWindow(const URL& url) const
     return true;
 }
 
-String WebExtensionContext::unsupportedURLForNewTabOrWindowMessage(const URL& url) const
+String WebExtensionContext::unsupportedNavigationURLMessage(const URL& url) const
 {
     if (url.protocolIsJavaScript())
         return "it cannot be a JavaScript URL"_s;
-
     return "it cannot be a local file URL"_s;
 }
 
@@ -211,14 +220,14 @@ RefPtr<API::Data> WebExtensionContext::localizedResourceData(const RefPtr<API::D
     if (!equalLettersIgnoringASCIICase(mimeType, "text/css"_s) || !resourceData)
         return resourceData;
 
-    RefPtr decoder = WebCore::TextResourceDecoder::create(mimeType, PAL::UTF8Encoding());
+    RefPtr decoder = WebCore::TextResourceDecoder::create(WebCore::TextResourceDecoder::contentTypeForMIMEType(mimeType), PAL::UTF8Encoding());
     auto stylesheetContents = decoder->decode(resourceData->span());
 
     auto localizedString = localizedResourceString(stylesheetContents, mimeType);
     if (localizedString == stylesheetContents)
         return resourceData;
 
-    return API::Data::create(localizedString.utf8().span());
+    return API::Data::create(utf8Bytes(localizedString));
 }
 
 String WebExtensionContext::localizedResourceString(const String& resourceContents, const String& mimeType)
@@ -247,7 +256,7 @@ URL WebExtensionContext::optionsPageURL() const
     RefPtr extension = m_extension;
     if (!extension->hasOptionsPage())
         return { };
-    return { m_baseURL, extension->optionsPagePath() };
+    return { m_baseURL, extension->optionsPagePath().impl() };
 }
 
 URL WebExtensionContext::overrideNewTabPageURL() const
@@ -255,7 +264,7 @@ URL WebExtensionContext::overrideNewTabPageURL() const
     RefPtr extension = m_extension;
     if (!extension->hasOverrideNewTabPage())
         return { };
-    return { m_baseURL, extension->overrideNewTabPagePath() };
+    return { m_baseURL, extension->overrideNewTabPagePath().impl() };
 }
 
 void WebExtensionContext::setHasAccessToPrivateData(bool hasAccess)
@@ -264,6 +273,12 @@ void WebExtensionContext::setHasAccessToPrivateData(bool hasAccess)
         return;
 
     m_hasAccessToPrivateData = hasAccess;
+
+#if PLATFORM(COCOA)
+    // The delegate leaves out private windows while access is off, so ask for the open windows again.
+    if (m_hasAccessToPrivateData && isLoaded())
+        populateWindowsAndTabs();
+#endif
 
     if (!safeToInjectContent())
         return;
@@ -317,14 +332,14 @@ const WebExtensionContext::PermissionsMap& WebExtensionContext::grantedPermissio
 void WebExtensionContext::setGrantedPermissions(PermissionsMap&& grantedPermissions)
 {
     PermissionsSet removedPermissions;
-    for (auto& entry : m_grantedPermissions)
+    for (auto& entry : borrow(m_grantedPermissions))
         removedPermissions.add(entry.key);
 
     m_nextGrantedPermissionsExpirationDate = WallTime::nan();
     m_grantedPermissions = removeExpired(grantedPermissions, m_nextGrantedPermissionsExpirationDate);
 
     PermissionsSet addedPermissions;
-    for (auto& entry : m_grantedPermissions) {
+    for (auto& entry : borrow(m_grantedPermissions)) {
         if (removedPermissions.contains(entry.key)) {
             removedPermissions.remove(entry.key);
             continue;
@@ -350,14 +365,14 @@ const WebExtensionContext::PermissionsMap& WebExtensionContext::deniedPermission
 void WebExtensionContext::setDeniedPermissions(PermissionsMap&& deniedPermissions)
 {
     PermissionsSet removedPermissions;
-    for (auto& entry : m_deniedPermissions)
+    for (auto& entry : borrow(m_deniedPermissions))
         removedPermissions.add(entry.key);
 
     m_nextDeniedPermissionsExpirationDate = WallTime::nan();
     m_deniedPermissions = removeExpired(deniedPermissions, m_nextDeniedPermissionsExpirationDate);
 
     PermissionsSet addedPermissions;
-    for (auto& entry : m_deniedPermissions) {
+    for (auto& entry : borrow(m_deniedPermissions)) {
         if (removedPermissions.contains(entry.key)) {
             removedPermissions.remove(entry.key);
             continue;
@@ -383,14 +398,14 @@ const WebExtensionContext::PermissionMatchPatternsMap& WebExtensionContext::gran
 void WebExtensionContext::setGrantedPermissionMatchPatterns(PermissionMatchPatternsMap&& grantedPermissionMatchPatterns, EqualityOnly equalityOnly)
 {
     MatchPatternSet removedMatchPatterns;
-    for (auto& entry : m_grantedPermissionMatchPatterns)
+    for (auto& entry : borrow(m_grantedPermissionMatchPatterns))
         removedMatchPatterns.add(entry.key);
 
     m_nextGrantedPermissionMatchPatternsExpirationDate = WallTime::nan();
     m_grantedPermissionMatchPatterns = removeExpired(grantedPermissionMatchPatterns, m_nextGrantedPermissionMatchPatternsExpirationDate);
 
     MatchPatternSet addedMatchPatterns;
-    for (auto& entry : m_grantedPermissionMatchPatterns) {
+    for (auto& entry : borrow(m_grantedPermissionMatchPatterns)) {
         if (removedMatchPatterns.contains(entry.key)) {
             removedMatchPatterns.remove(entry.key);
             continue;
@@ -411,14 +426,14 @@ void WebExtensionContext::setGrantedPermissionMatchPatterns(PermissionMatchPatte
 void WebExtensionContext::setDeniedPermissionMatchPatterns(PermissionMatchPatternsMap&& deniedPermissionMatchPatterns, EqualityOnly equalityOnly)
 {
     MatchPatternSet removedMatchPatterns;
-    for (auto& entry : m_deniedPermissionMatchPatterns)
+    for (auto& entry : borrow(m_deniedPermissionMatchPatterns))
         removedMatchPatterns.add(entry.key);
 
     m_nextDeniedPermissionMatchPatternsExpirationDate = WallTime::nan();
     m_deniedPermissionMatchPatterns = removeExpired(deniedPermissionMatchPatterns, m_nextDeniedPermissionMatchPatternsExpirationDate);
 
     MatchPatternSet addedMatchPatterns;
-    for (auto& entry : m_deniedPermissionMatchPatterns) {
+    for (auto& entry : borrow(m_deniedPermissionMatchPatterns)) {
         if (removedMatchPatterns.contains(entry.key)) {
             removedMatchPatterns.remove(entry.key);
             continue;
@@ -618,8 +633,12 @@ bool WebExtensionContext::removeGrantedPermissionMatchPatterns(MatchPatternSet& 
             continue;
 
         for (auto& pattern : matchPatternsToRemove) {
-            if (temporaryPattern->matchesPattern(pattern))
+            if (pattern->matchesPattern(*temporaryPattern, WebExtensionMatchPattern::Options::IgnorePaths)) {
                 tab->setTemporaryPermissionMatchPattern(nullptr);
+                removeInjectedContent(tab);
+                temporaryPermissionMatchPatternsDidChange(PermissionNotification::GrantedPermissionMatchPatternsWereRemoved, MatchPatternSet { *temporaryPattern }, tab);
+                break;
+            }
         }
     }
 #endif
@@ -972,12 +991,12 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
         return pattern.matchesURL(url, fileOptions);
     };
 
-    for (auto& deniedPermissionEntry : deniedPermissionMatchPatterns) {
+    for (auto& deniedPermissionEntry : borrow(deniedPermissionMatchPatterns)) {
         if (urlMatchesPatternIgnoringWildcardHostPatterns(protect(deniedPermissionEntry.key)))
             return cacheResultAndReturn(PermissionState::DeniedExplicitly);
     }
 
-    for (auto& grantedPermissionEntry : grantedPermissionMatchPatterns) {
+    for (auto& grantedPermissionEntry : borrow(grantedPermissionMatchPatterns)) {
         if (urlMatchesPatternIgnoringWildcardHostPatterns(protect(grantedPermissionEntry.key)))
             return cacheResultAndReturn(PermissionState::GrantedExplicitly);
     }
@@ -991,12 +1010,12 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
         return pattern.matchesURL(url, fileOptions);
     };
 
-    for (auto& deniedPermissionEntry : deniedPermissionMatchPatterns) {
+    for (auto& deniedPermissionEntry : borrow(deniedPermissionMatchPatterns)) {
         if (urlMatchesWildcardHostPatterns(protect(deniedPermissionEntry.key)))
             return cacheResultAndReturn(PermissionState::DeniedImplicitly);
     }
 
-    for (auto& grantedPermissionEntry : grantedPermissionMatchPatterns) {
+    for (auto& grantedPermissionEntry : borrow(grantedPermissionMatchPatterns)) {
         if (urlMatchesWildcardHostPatterns(protect(grantedPermissionEntry.key)))
             return cacheResultAndReturn(PermissionState::GrantedImplicitly);
     }
@@ -1070,12 +1089,12 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
         return pattern.matchesPattern(otherPattern, fileOptions);
     };
 
-    for (auto& deniedPermissionEntry : deniedPermissionMatchPatterns) {
+    for (auto& deniedPermissionEntry : borrow(deniedPermissionMatchPatterns)) {
         if (urlMatchesPatternIgnoringWildcardHostPatterns(protect(deniedPermissionEntry.key)))
             return PermissionState::DeniedExplicitly;
     }
 
-    for (auto& grantedPermissionEntry : grantedPermissionMatchPatterns) {
+    for (auto& grantedPermissionEntry : borrow(grantedPermissionMatchPatterns)) {
         if (urlMatchesPatternIgnoringWildcardHostPatterns(protect(grantedPermissionEntry.key)))
             return PermissionState::GrantedExplicitly;
     }
@@ -1090,12 +1109,12 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
         return pattern.matchesPattern(otherPattern, fileOptions);
     };
 
-    for (auto& deniedPermissionEntry : deniedPermissionMatchPatterns) {
+    for (auto& deniedPermissionEntry : borrow(deniedPermissionMatchPatterns)) {
         if (urlMatchesWildcardHostPatterns(protect(deniedPermissionEntry.key)))
             return PermissionState::DeniedImplicitly;
     }
 
-    for (auto& grantedPermissionEntry : grantedPermissionMatchPatterns) {
+    for (auto& grantedPermissionEntry : borrow(grantedPermissionMatchPatterns)) {
         if (urlMatchesWildcardHostPatterns(protect(grantedPermissionEntry.key)))
             return PermissionState::GrantedImplicitly;
     }
@@ -1216,7 +1235,7 @@ WebExtensionContext::InjectedContentVector WebExtensionContext::injectedContents
 {
     InjectedContentVector result = protect(extension())->staticInjectedContents();
 
-    for (auto& entry : m_registeredScriptsMap)
+    for (auto& entry : borrow(m_registeredScriptsMap))
         result.append(entry.value->injectedContent());
 
     return result;
@@ -1225,23 +1244,8 @@ WebExtensionContext::InjectedContentVector WebExtensionContext::injectedContents
 bool WebExtensionContext::hasInjectedContentForURL(const URL& url)
 {
     for (auto& injectedContent : injectedContents()) {
-        // FIXME: <https://webkit.org/b/246492> Add support for exclude globs.
-        bool isExcluded = false;
-        for (auto& excludeMatchPattern : injectedContent.excludeMatchPatterns) {
-            if (excludeMatchPattern->matchesURL(url)) {
-                isExcluded = true;
-                break;
-            }
-        }
-
-        if (isExcluded)
-            continue;
-
-        // FIXME: <https://webkit.org/b/246492> Add support for include globs.
-        for (auto& includeMatchPattern : injectedContent.includeMatchPatterns) {
-            if (includeMatchPattern->matchesURL(url))
-                return true;
-        }
+        if (injectedContent.matchesURL(url))
+            return true;
     }
 
     return false;
@@ -1292,10 +1296,10 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
         // Since we are granting "all hosts" we want to remove any previously added content since
         // "all hosts" will cover any hosts previously added, and we don't want duplicate scripts.
         MatchPatternSet patternsToRemove;
-        for (auto& entry : m_injectedScriptsPerPatternMap)
+        for (auto& entry : borrow(m_injectedScriptsPerPatternMap))
             patternsToRemove.add(entry.key);
 
-        for (auto& entry : m_injectedStyleSheetsPerPatternMap)
+        for (auto& entry : borrow(m_injectedStyleSheetsPerPatternMap))
             patternsToRemove.add(entry.key);
 
         for (auto& pattern : patternsToRemove)
@@ -1306,7 +1310,7 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
         addInjectedContent(injectedContents, pattern);
 }
 
-static WebCore::UserScriptInjectionTime LEGACY_NODELETE toImpl(WebExtension::InjectionTime injectionTime)
+NODELETE static WebCore::UserScriptInjectionTime toImpl(WebExtension::InjectionTime injectionTime)
 {
     switch (injectionTime) {
     case WebExtension::InjectionTime::DocumentStart:
@@ -1341,7 +1345,81 @@ API::ContentWorld& WebExtensionContext::toContentWorld(WebExtensionContentWorldT
     return API::ContentWorld::pageContentWorldSingleton();
 }
 
+HashSet<String> WebExtensionContext::deniedHostMatchPatternStrings(const WebExtensionMatchPattern* limitToPattern)
+{
+    OptionSet<WebExtensionMatchPattern::Options> expandOptions;
+    if (m_hasAccessToFileURLs)
+        expandOptions.add(WebExtensionMatchPattern::Options::AllowFileScheme);
+
+    HashSet<String> result;
+
+    auto& deniedMatchPatterns = deniedPermissionMatchPatterns();
+    for (auto& deniedEntry : borrow(deniedMatchPatterns)) {
+        // Granted host patterns always win over revoked host patterns. Skip any revoked "all hosts" patterns.
+        // This supports the case where "all hosts" is revoked and a handful of specific hosts are granted.
+        Ref deniedMatchPattern = deniedEntry.key;
+        if (deniedMatchPattern->matchesAllHosts())
+            continue;
+
+        // Only revoked patterns that match the limiting pattern need to be included. This limits
+        // the size of the exclude match patterns list to speed up processing.
+        if (limitToPattern && !limitToPattern->matchesPattern(deniedMatchPattern, { WebExtensionMatchPattern::Options::IgnorePaths, WebExtensionMatchPattern::Options::MatchBidirectionally }))
+            continue;
+
+        for (const auto& deniedMatchPatternString : deniedMatchPattern->expandedStrings(expandOptions))
+            result.add(deniedMatchPatternString);
+    }
+
+    return result;
+}
+
+HashSet<String> WebExtensionContext::grantedHostMatchPatternStrings(WebExtensionTab* tab)
+{
+    OptionSet<WebExtensionMatchPattern::Options> expandOptions;
+    if (m_hasAccessToFileURLs)
+        expandOptions.add(WebExtensionMatchPattern::Options::AllowFileScheme);
+
+    HashSet<String> result;
+
+    auto addPattern = [&](const WebExtensionMatchPattern& pattern) {
+        for (const auto& patternString : pattern.expandedStrings(expandOptions))
+            result.add(patternString);
+    };
+
+    auto& grantedMatchPatterns = grantedPermissionMatchPatterns();
+    for (auto& grantedEntry : borrow(grantedMatchPatterns)) {
+        Ref grantedPattern = grantedEntry.key;
+        addPattern(grantedPattern);
+    }
+
+    if (tab) {
+        if (RefPtr temporaryPattern = tab->temporaryPermissionMatchPattern())
+            addPattern(*temporaryPattern);
+    }
+
+    // The extension always has access to its own pages (permissionState() grants this implicitly).
+    if (RefPtr extensionBaseURLPattern = WebExtensionMatchPattern::getOrCreate(baseURL()))
+        addPattern(*extensionBaseURLPattern);
+
+    return result;
+}
+
 void WebExtensionContext::addInjectedContent(const InjectedContentVector& injectedContents, WebExtensionMatchPattern& pattern)
+{
+    auto& originInjectedScripts = m_injectedScriptsPerPatternMap.add(pattern, UserScriptVector { }).iterator->value;
+    auto& originInjectedStyleSheets = m_injectedStyleSheetsPerPatternMap.add(pattern, UserStyleSheetVector { }).iterator->value;
+
+    addInjectedContent(injectedContents, pattern, originInjectedScripts, originInjectedStyleSheets, nullptr);
+}
+
+void WebExtensionContext::addInjectedContent(const InjectedContentVector& injectedContents, WebExtensionMatchPattern& pattern, const TabInjectionTarget& injectionTarget)
+{
+    auto& tabContent = m_temporaryInjectedContentPerTabMap.add(injectionTarget.tabIdentifier, TabInjectedContent { }).iterator->value;
+
+    addInjectedContent(injectedContents, pattern, tabContent.userScripts, tabContent.userStyleSheets, injectionTarget.page.ptr(), &tabContent);
+}
+
+void WebExtensionContext::addInjectedContent(const InjectedContentVector& injectedContents, WebExtensionMatchPattern& pattern, UserScriptVector& originInjectedScripts, UserStyleSheetVector& originInjectedStyleSheets, RefPtr<WebPageProxy> page, TabInjectedContent* tabContent)
 {
     if (!safeToInjectContent())
         return;
@@ -1350,35 +1428,7 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
     if (m_hasAccessToFileURLs)
         expandOptions.add(WebExtensionMatchPattern::Options::AllowFileScheme);
 
-    auto scriptAddResult = m_injectedScriptsPerPatternMap.ensure(pattern, [&] {
-        return UserScriptVector { };
-    });
-
-    auto styleSheetAddResult = m_injectedStyleSheetsPerPatternMap.ensure(pattern, [&] {
-        return UserStyleSheetVector { };
-    });
-
-    auto& originInjectedScripts = scriptAddResult.iterator->value;
-    auto& originInjectedStyleSheets = styleSheetAddResult.iterator->value;
-
-    HashSet<String> baseExcludeMatchPatternsSet;
-
-    auto& deniedMatchPatterns = deniedPermissionMatchPatterns();
-    for (auto& deniedEntry : deniedMatchPatterns) {
-        // Granted host patterns always win over revoked host patterns. Skip any revoked "all hosts" patterns.
-        // This supports the case where "all hosts" is revoked and a handful of specific hosts are granted.
-        Ref deniedMatchPattern = deniedEntry.key;
-        if (deniedMatchPattern->matchesAllHosts())
-            continue;
-
-        // Only revoked patterns that match the granted pattern need to be included. This limits
-        // the size of the exclude match patterns list to speed up processing.
-        if (!pattern.matchesPattern(deniedMatchPattern, { WebExtensionMatchPattern::Options::IgnorePaths, WebExtensionMatchPattern::Options::MatchBidirectionally }))
-            continue;
-
-        for (const auto& deniedMatchPatternString : deniedMatchPattern->expandedStrings(expandOptions))
-            baseExcludeMatchPatternsSet.add(deniedMatchPatternString);
-    }
+    auto baseExcludeMatchPatternsSet = deniedHostMatchPatternStrings(&pattern);
 
     auto& userContentControllers = this->userContentControllers();
 
@@ -1451,13 +1501,23 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
 
             auto scriptString = scriptStringResult.value();
 
-            Ref userScript = API::UserScript::create(WebCore::UserScript { WTF::move(scriptString), URL { m_baseURL, scriptPath }, Vector { includeMatchPatterns }, Vector { excludeMatchPatterns }, injectionTime, injectedFrames, matchParentFrame }, executionWorld);
+            Ref userScript = API::UserScript::create(WebCore::UserScript { WTF::move(scriptString), URL { m_baseURL, scriptPath.impl() }, Vector { includeMatchPatterns }, Vector { excludeMatchPatterns }, injectionTime, injectedFrames, matchParentFrame }, executionWorld, page.get());
             originInjectedScripts.append(userScript);
 
-            for (Ref userContentController : userContentControllers)
-                userContentController->addUserScript(userScript, InjectUserScriptImmediately::Yes);
+            // Content for an activeTab grant is tagged with the page ID, so WebCore injects it only into that page even if the controller is shared.
+            // Other content is added to every controller.
+            if (page)
+                page->userContentController().addUserScript(userScript, InjectUserScriptImmediately::Yes);
+            else {
+                for (Ref userContentController : userContentControllers)
+                    userContentController->addUserScript(userScript, InjectUserScriptImmediately::Yes);
+            }
 
-            if (isRegisteredScript) {
+            // If temporary, keep track of the registered script for the tab.
+            bool isTemporaryRegisteredScript = isRegisteredScript && tabContent;
+            if (isTemporaryRegisteredScript)
+                tabContent->registeredUserScripts.add(scriptID, UserScriptVector { }).iterator->value.append(userScript);
+            else if (isRegisteredScript) {
                 RefPtr registeredScript = m_registeredScriptsMap.get(scriptID);
                 ASSERT(registeredScript);
                 if (!registeredScript)
@@ -1476,13 +1536,24 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
 
             auto styleSheetString = localizedResourceString(styleSheetStringResult.value(), "text/css"_s);
 
-            Ref userStyleSheet = API::UserStyleSheet::create(WebCore::UserStyleSheet { WTF::move(styleSheetString), URL { m_baseURL, styleSheetPath }, Vector { includeMatchPatterns }, Vector { excludeMatchPatterns }, injectedFrames, matchParentFrame, styleLevel, std::nullopt }, executionWorld);
+            // A style sheet for an activeTab grant belongs to one page, and has to be reapplied to that page's later documents, like after a reload.
+            bool persistsAcrossDocuments = !!page;
+
+            Ref userStyleSheet = API::UserStyleSheet::create(WebCore::UserStyleSheet { WTF::move(styleSheetString), URL { m_baseURL, styleSheetPath.impl() }, Vector { includeMatchPatterns }, Vector { excludeMatchPatterns }, injectedFrames, matchParentFrame, styleLevel, std::nullopt, persistsAcrossDocuments }, executionWorld, page.get());
             originInjectedStyleSheets.append(userStyleSheet);
 
-            for (Ref userContentController : userContentControllers)
-                userContentController->addUserStyleSheet(userStyleSheet);
+            if (page)
+                page->userContentController().addUserStyleSheet(userStyleSheet);
+            else {
+                for (Ref userContentController : userContentControllers)
+                    userContentController->addUserStyleSheet(userStyleSheet);
+            }
 
-            if (isRegisteredScript) {
+            // If temporary, keep track of the registered stylesheet for the tab.
+            bool isTemporaryRegisteredScript = isRegisteredScript && tabContent;
+            if (isTemporaryRegisteredScript)
+                tabContent->registeredUserStyleSheets.add(scriptID, UserStyleSheetVector { }).iterator->value.append(userStyleSheet);
+            else if (isRegisteredScript) {
                 RefPtr registeredScript = m_registeredScriptsMap.get(scriptID);
                 ASSERT(registeredScript);
                 if (!registeredScript)
@@ -1499,12 +1570,12 @@ void WebExtensionContext::addInjectedContent(WebUserContentControllerProxy& user
     if (!safeToInjectContent())
         return;
 
-    for (auto& entry : m_injectedScriptsPerPatternMap) {
+    for (auto& entry : borrow(m_injectedScriptsPerPatternMap)) {
         for (auto& userScript : borrow(entry.value))
             userContentController.addUserScript(userScript, InjectUserScriptImmediately::Yes);
     }
 
-    for (auto& entry : m_injectedStyleSheetsPerPatternMap) {
+    for (auto& entry : borrow(m_injectedStyleSheetsPerPatternMap)) {
         for (auto& userStyleSheet : borrow(entry.value))
             userContentController.addUserStyleSheet(userStyleSheet);
     }
@@ -1538,12 +1609,12 @@ void WebExtensionContext::removeInjectedContent()
     // Use all user content controllers in case the extension was briefly allowed in private browsing
     // and content was injected into any of those content controllers.
     for (Ref userContentController : extensionController()->allUserContentControllers()) {
-        for (auto& entry : m_injectedScriptsPerPatternMap) {
+        for (auto& entry : borrow(m_injectedScriptsPerPatternMap)) {
             for (auto& userScript : borrow(entry.value))
                 userContentController->removeUserScript(userScript);
         }
 
-        for (auto& entry : m_injectedStyleSheetsPerPatternMap) {
+        for (auto& entry : borrow(m_injectedStyleSheetsPerPatternMap)) {
             for (auto& userStyleSheet : borrow(entry.value))
                 userContentController->removeUserStyleSheet(userStyleSheet);
         }
@@ -1551,6 +1622,43 @@ void WebExtensionContext::removeInjectedContent()
 
     m_injectedScriptsPerPatternMap.clear();
     m_injectedStyleSheetsPerPatternMap.clear();
+}
+
+void WebExtensionContext::removeTemporaryInjectedContent(const String& scriptID)
+{
+    for (auto& entry : borrow(m_temporaryInjectedContentPerTabMap)) {
+        auto& tabContent = entry.value;
+
+        auto userScripts = tabContent.registeredUserScripts.take(scriptID);
+        auto userStyleSheets = tabContent.registeredUserStyleSheets.take(scriptID);
+        removeInjectedContent(userScripts, userStyleSheets);
+
+        tabContent.userScripts.removeAllMatching([&](auto& userScript) {
+            return userScripts.containsIf([&](auto& removedUserScript) {
+                return removedUserScript.ptr() == userScript.ptr();
+            });
+        });
+
+        tabContent.userStyleSheets.removeAllMatching([&](auto& userStyleSheet) {
+            return userStyleSheets.containsIf([&](auto& removedUserStyleSheet) {
+                return removedUserStyleSheet.ptr() == userStyleSheet.ptr();
+            });
+        });
+    }
+}
+
+void WebExtensionContext::removeAllInjectedContent()
+{
+    if (!isLoaded())
+        return;
+
+    // Content for tabs with a temporary grant is only removed here, when unloading, so changing the content for patterns leaves it alone.
+    for (auto& entry : borrow(m_temporaryInjectedContentPerTabMap))
+        removeInjectedContent(entry.value.userScripts, entry.value.userStyleSheets);
+
+    m_temporaryInjectedContentPerTabMap.clear();
+
+    removeInjectedContent();
 }
 
 void WebExtensionContext::removeInjectedContent(const MatchPatternSet& removedMatchPatterns)
@@ -1575,28 +1683,42 @@ void WebExtensionContext::removeInjectedContent(WebExtensionMatchPattern& patter
     const Vector originInjectedScripts = m_injectedScriptsPerPatternMap.take(pattern);
     const Vector originInjectedStyleSheets = m_injectedStyleSheetsPerPatternMap.take(pattern);
 
-    if (originInjectedScripts.isEmpty() && originInjectedStyleSheets.isEmpty())
+    removeInjectedContent(originInjectedScripts, originInjectedStyleSheets);
+}
+
+void WebExtensionContext::removeInjectedContent(WebExtensionTab& tab)
+{
+    if (!isLoaded())
+        return;
+
+    auto tabContent = m_temporaryInjectedContentPerTabMap.take(tab.identifier());
+    removeInjectedContent(tabContent.userScripts, tabContent.userStyleSheets);
+}
+
+void WebExtensionContext::removeInjectedContent(const UserScriptVector& userScripts, const UserStyleSheetVector& userStyleSheets)
+{
+    if (userScripts.isEmpty() && userStyleSheets.isEmpty())
         return;
 
     // Use all user content controllers in case the extension was briefly allowed in private browsing
     // and content was injected into any of those content controllers.
     for (Ref userContentController : extensionController()->allUserContentControllers()) {
-        for (auto& userScript : originInjectedScripts)
+        for (auto& userScript : borrow(userScripts))
             userContentController->removeUserScript(userScript);
 
-        for (auto& userStyleSheet : originInjectedStyleSheets)
+        for (auto& userStyleSheet : borrow(userStyleSheets))
             userContentController->removeUserStyleSheet(userStyleSheet);
     }
 }
 
 void WebExtensionContext::removeInjectedContent(WebUserContentControllerProxy& userContentController)
 {
-    for (auto& entry : m_injectedScriptsPerPatternMap) {
+    for (auto& entry : borrow(m_injectedScriptsPerPatternMap)) {
         for (auto& userScript : borrow(entry.value))
             userContentController.removeUserScript(userScript);
     }
 
-    for (auto& entry : m_injectedStyleSheetsPerPatternMap) {
+    for (auto& entry : borrow(m_injectedStyleSheetsPerPatternMap)) {
         for (auto& userStyleSheet : borrow(entry.value))
             userContentController.removeUserStyleSheet(userStyleSheet);
     }
@@ -1606,7 +1728,7 @@ void WebExtensionContext::removeInjectedContent(WebUserContentControllerProxy& u
 void WebExtensionContext::handleContentRuleListMatchedRule(WebExtensionTab& tab, WebCore::ContentRuleListMatchedRule& matchedRule)
 {
     // FIXME: <158147119> Figure out the permissions story for onRuleMatchedDebug
-    if (!(hasPermission(WebExtensionPermission::declarativeNetRequestFeedback()) && hasPermission(WebExtensionPermission::declarativeNetRequest()) && hasPermission(URL { matchedRule.request.url }, &tab)))
+    if (!(hasPermission(WebExtensionPermission::declarativeNetRequestFeedback()) && hasPermission(WebExtensionPermission::declarativeNetRequest()) && hasPermission(URL { matchedRule.request.url.impl() }, &tab)))
         return;
 
     wakeUpBackgroundContentIfNecessaryToFireEvents({ WebExtensionEventListenerType::DeclarativeNetRequestOnRuleMatchedDebug }, [=, this, protectedThis = Ref { *this }] {
@@ -1676,7 +1798,7 @@ void WebExtensionContext::addDeclarativeNetRequestRulesToPrivateUserContentContr
     });
 }
 
-static HashMap<WebExtensionContextIdentifier, WeakRef<WebExtensionContext>>& LEGACY_NODELETE webExtensionContexts()
+NODELETE static HashMap<WebExtensionContextIdentifier, WeakRef<WebExtensionContext>>& webExtensionContexts()
 {
     static NeverDestroyed<HashMap<WebExtensionContextIdentifier, WeakRef<WebExtensionContext>>> contexts;
     return contexts;
@@ -1725,6 +1847,7 @@ WebExtensionContextParameters WebExtensionContext::parameters(IncludePrivilegedI
         extension->serializeLocalization(),
         extension->serializeManifest(),
         extension->manifestVersion(),
+        extension->usesStructuredCloneMessageSerialization(),
         m_storageAccessLevels,
         protect(extensionController()->configuration())->defaultWebsiteDataStore().sessionID(),
         backgroundPageIdentifier(destinationProcess),
@@ -1768,8 +1891,9 @@ WebExtensionContext::WebProcessProxySet WebExtensionContext::processes(EventList
 
     for (auto type : typeSet) {
         for (auto contentWorldType : contentWorldTypeSet) {
-            auto pagesEntry = m_eventListenerFrames.find({ type, contentWorldType });
-            if (pagesEntry == m_eventListenerFrames.end())
+            Borrow eventListenerFrames { m_eventListenerFrames };
+            auto pagesEntry = eventListenerFrames->find({ type, contentWorldType });
+            if (pagesEntry == eventListenerFrames->end())
                 continue;
 
             for (auto entry : pagesEntry->value) {
@@ -1798,7 +1922,7 @@ WebExtensionContext::WebProcessProxySet WebExtensionContext::processes(EventList
 
 String WebExtensionContext::processDisplayName()
 {
-    return WEB_UI_FORMAT_STRING("%s Web Extension", "Extension's process name that appears in Activity Monitor where the parameter is the name of the extension", protect(extension())->displayShortName().utf8());
+    return WEB_UI_FORMAT_STRING("%s Web Extension", "Extension's process name that appears in Activity Monitor where the parameter is the name of the extension", makeUTF8CString(protect(extension())->displayShortName()));
 }
 
 Vector<String> WebExtensionContext::corsDisablingPatterns()
@@ -1806,7 +1930,7 @@ Vector<String> WebExtensionContext::corsDisablingPatterns()
     Vector<String> patterns;
 
     auto grantedMatchPatterns = grantedPermissionMatchPatterns();
-    for (auto& entry : grantedMatchPatterns) {
+    for (auto& entry : borrow(grantedMatchPatterns)) {
         Ref pattern = entry.key;
         patterns.appendVector(pattern->expandedStrings());
     }
@@ -1821,7 +1945,7 @@ URL WebExtensionContext::backgroundContentURL()
     RefPtr extension = m_extension;
     if (!extension->hasBackgroundContent())
         return { };
-    return { m_baseURL, extension->backgroundContentPath() };
+    return { m_baseURL, extension->backgroundContentPath().impl() };
 }
 
 void WebExtensionContext::loadBackgroundContent(CompletionHandler<void(RefPtr<API::Error>)>&& completionHandler)
@@ -1878,6 +2002,14 @@ void WebExtensionContext::scheduleBackgroundContentToUnload()
     m_unloadBackgroundWebViewTimer->startOneShot(delayBeforeUnloading);
 }
 
+bool WebExtensionContext::backgroundContentIsStillLoading() const
+{
+    // Give up on a load that never finishes.
+    static constexpr auto maximumLoadDuration = 1_min;
+
+    return !m_backgroundContentIsLoaded && !m_backgroundContentLoadError && MonotonicTime::now() - m_backgroundContentLoadStartTime < maximumLoadDuration;
+}
+
 bool WebExtensionContext::isBackgroundPage(WebCore::FrameIdentifier frameIdentifier) const
 {
     RefPtr frame = WebFrameProxy::webFrame(frameIdentifier);
@@ -1891,15 +2023,15 @@ bool WebExtensionContext::isBackgroundPage(WebCore::FrameIdentifier frameIdentif
     return isBackgroundPage(page->identifier());
 }
 
-const String& WebExtensionContext::backgroundWebViewInspectionName()
+const String& WebExtensionContext::backgroundWebViewInspectionName() LIFETIME_BOUND
 {
     if (!m_backgroundWebViewInspectionName.isEmpty())
         return m_backgroundWebViewInspectionName;
 
     if (protect(extension())->backgroundContentIsServiceWorker())
-        m_backgroundWebViewInspectionName = WEB_UI_FORMAT_STRING("%s — Extension Service Worker", "Label for an inspectable Web Extension service worker", protect(extension())->displayShortName().utf8());
+        m_backgroundWebViewInspectionName = WEB_UI_FORMAT_STRING("%s — Extension Service Worker", "Label for an inspectable Web Extension service worker", makeUTF8CString(protect(extension())->displayShortName()));
     else
-        m_backgroundWebViewInspectionName = WEB_UI_FORMAT_STRING("%s — Extension Background Page", "Label for an inspectable Web Extension background page", protect(extension())->displayShortName().utf8());
+        m_backgroundWebViewInspectionName = WEB_UI_FORMAT_STRING("%s — Extension Background Page", "Label for an inspectable Web Extension background page", makeUTF8CString(protect(extension())->displayShortName()));
 
     return m_backgroundWebViewInspectionName;
 }
@@ -1963,7 +2095,7 @@ URL WebExtensionContext::inspectorBackgroundPageURL() const
     RefPtr extension = m_extension;
     if (!extension->hasInspectorBackgroundPage())
         return { };
-    return { m_baseURL, extension->inspectorBackgroundPagePath() };
+    return { m_baseURL, extension->inspectorBackgroundPagePath().impl() };
 }
 
 RefPtr<WebInspectorUIProxy> WebExtensionContext::inspector(const API::InspectorExtension& inspectorExtension) const
@@ -1979,6 +2111,19 @@ RefPtr<WebInspectorUIProxy> WebExtensionContext::inspector(const API::InspectorE
     return nullptr;
 }
 #endif // ENABLE(INSPECTOR_EXTENSIONS)
+
+void WebExtensionContext::setStorageAccessLevel(WebExtensionDataType dataType, WebExtensionStorageAccessLevel accessLevel)
+{
+    m_storageAccessLevels.set(dataType, accessLevel);
+
+    saveStorageAccessLevelsToStorage();
+
+    if (!isLoaded())
+        return;
+
+    if (RefPtr extensionController = this->extensionController())
+        extensionController->sendToAllProcesses(Messages::WebExtensionContextProxy::SetStorageAccessLevel(dataType, accessLevel), identifier());
+}
 
 size_t WebExtensionContext::quotaForStorageType(WebExtensionDataType storageType)
 {
@@ -2035,6 +2180,157 @@ Ref<WebExtensionRegisteredScriptsSQLiteStore> WebExtensionContext::registeredCon
     if (!m_registeredContentScriptsStorage)
         m_registeredContentScriptsStorage = WebExtensionRegisteredScriptsSQLiteStore::create(m_uniqueIdentifier, storageDirectory(), !storageIsPersistent());
     return *m_registeredContentScriptsStorage;
+}
+
+void WebExtensionContext::reloadBackgroundContentForTesting()
+{
+    ASSERT(isLoaded() && inTestingMode());
+    if (!isLoaded() || !inTestingMode())
+        return;
+
+    unloadBackgroundWebView();
+    loadBackgroundWebViewIfNeeded();
+}
+
+void WebExtensionContext::unloadBackgroundContentForTesting()
+{
+    ASSERT(isLoaded() && inTestingMode());
+    if (!isLoaded() || !inTestingMode())
+        return;
+
+    unloadBackgroundWebView();
+}
+
+void WebExtensionContext::sendTestMessage(const String& message, const String& argument)
+{
+    ASSERT(isLoaded() && inTestingMode());
+    if (!isLoaded() || !inTestingMode())
+        return;
+
+    constexpr auto eventType = WebExtensionEventListenerType::TestOnMessage;
+
+    if (!hasTestEventListeners(eventType)) {
+        addTestMessageToQueue(message, argument, eventType);
+        return;
+    }
+
+    sendToProcesses(processes(eventType, WebExtensionContentWorldType::WebPage), Messages::WebExtensionContextProxy::DispatchTestMessageEvent(message, argument, WebExtensionContentWorldType::WebPage));
+
+    sendToContentScriptProcessesForEvent(eventType, Messages::WebExtensionContextProxy::DispatchTestMessageEvent(message, argument, WebExtensionContentWorldType::ContentScript));
+
+    wakeUpBackgroundContentIfNecessaryToFireEvents({ eventType }, [=, this, protectedThis = Ref { *this }] {
+        sendToProcessesForEvent(eventType, Messages::WebExtensionContextProxy::DispatchTestMessageEvent(message, argument, WebExtensionContentWorldType::Main));
+    });
+}
+
+void WebExtensionContext::sendTestStarted(const String& argument)
+{
+    ASSERT(isLoaded() && inTestingMode());
+    if (!isLoaded() || !inTestingMode())
+        return;
+
+    constexpr auto type = WebExtensionEventListenerType::TestOnTestStarted;
+
+    if (!hasTestEventListeners(type)) {
+        addTestMessageToQueue(nullString(), argument, type);
+        return;
+    }
+
+    sendToProcesses(processes(type, WebExtensionContentWorldType::WebPage), Messages::WebExtensionContextProxy::DispatchTestStartedEvent(argument, WebExtensionContentWorldType::WebPage));
+
+    sendToContentScriptProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchTestStartedEvent(argument, WebExtensionContentWorldType::ContentScript));
+
+    wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [=, this, protectedThis = Ref { *this }] {
+        sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchTestStartedEvent(argument, WebExtensionContentWorldType::Main));
+    });
+}
+
+void WebExtensionContext::sendTestFinished(const String& argument)
+{
+    ASSERT(isLoaded() && inTestingMode());
+    if (!isLoaded() || !inTestingMode())
+        return;
+
+    constexpr auto type = WebExtensionEventListenerType::TestOnTestFinished;
+
+    if (!hasTestEventListeners(type)) {
+        addTestMessageToQueue(nullString(), argument, type);
+        return;
+    }
+
+    sendToProcesses(processes(type, WebExtensionContentWorldType::WebPage), Messages::WebExtensionContextProxy::DispatchTestFinishedEvent(argument, WebExtensionContentWorldType::WebPage));
+
+    sendToContentScriptProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchTestFinishedEvent(argument, WebExtensionContentWorldType::ContentScript));
+
+    wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [=, this, protectedThis = Ref { *this }] {
+        sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchTestFinishedEvent(argument, WebExtensionContentWorldType::Main));
+    });
+}
+
+void WebExtensionContext::addTestMessageToQueue(const String& message, const String& argument, WebExtensionEventListenerType type)
+{
+    switch (type) {
+    case WebExtensionEventListenerType::TestOnMessage:
+        m_testMessageQueue.append({ message, argument });
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestStarted:
+        m_testStartedQueue.append({ message, argument });
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestFinished:
+        m_testFinishedQueue.append({ message, argument });
+        break;
+
+    default:
+        ASSERT_NOT_REACHED();
+        return;
+    }
+}
+
+void WebExtensionContext::sendQueuedTestMessagesIfNeeded(WebExtensionEventListenerType type)
+{
+    switch (type) {
+    case WebExtensionEventListenerType::TestOnMessage:
+        while (!m_testMessageQueue.isEmpty()) {
+            const auto& testMessage = m_testMessageQueue.takeFirst();
+            sendTestMessage(testMessage.message, testMessage.argument);
+        }
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestStarted:
+        while (!m_testStartedQueue.isEmpty()) {
+            const auto& testMessage = m_testStartedQueue.takeFirst();
+            sendTestStarted(testMessage.argument);
+        }
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestFinished:
+        while (!m_testFinishedQueue.isEmpty()) {
+            const auto& testMessage = m_testFinishedQueue.takeFirst();
+            sendTestFinished(testMessage.argument);
+        }
+        break;
+
+    default:
+        ASSERT_NOT_REACHED();
+        return;
+    }
+}
+
+bool WebExtensionContext::hasTestEventListeners(WebExtensionEventListenerType type)
+{
+    switch (type) {
+    case WebExtensionEventListenerType::TestOnMessage:
+        return m_testMessageListenersCount;
+    case WebExtensionEventListenerType::TestOnTestStarted:
+        return m_testStartedListenersCount;
+    case WebExtensionEventListenerType::TestOnTestFinished:
+        return m_testFinishedListenersCount;
+
+    default:
+        return false;
+    }
 }
 
 } // namespace WebKit

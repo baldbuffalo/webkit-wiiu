@@ -43,7 +43,7 @@
 #include "PutByStatus.h"
 #include "StructureCache.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 static bool isZeroBigInt(JSValue& value)
 {
@@ -225,6 +225,8 @@ private:
                     }
                 }
 
+                if (tryNarrowUntypedCompare(node))
+                    changed = true;
                 break;
             }
 
@@ -241,10 +243,15 @@ private:
                     if (isNonStringAndNonBigIntCellConstant(child1Constant)) {
                         node->convertToCompareEqPtr(m_graph.freezeStrong(child1Constant.asCell()), node->child2());
                         changed = true;
-                    } else if (isNonStringAndNonBigIntCellConstant(child2Constant)) {
+                        break;
+                    }
+                    if (isNonStringAndNonBigIntCellConstant(child2Constant)) {
                         node->convertToCompareEqPtr(m_graph.freezeStrong(child2Constant.asCell()), node->child1());
                         changed = true;
+                        break;
                     }
+                    if (tryNarrowUntypedCompare(node))
+                        changed = true;
                 }
                 break;
             }
@@ -432,6 +439,10 @@ private:
             case CheckArray:
             case Arrayify: {
                 if (!node->arrayMode().alreadyChecked(m_graph, node, m_state.forNode(node->child1())))
+                    break;
+                // The type check can be redundant while the view can still be resizable. Out-of-bounds needs that check.
+                if (node->op() == CheckArray && node->arrayMode().isSomeTypedArrayView() && !node->arrayMode().mayBeResizableOrGrowableSharedTypedArray()
+                    && !m_graph.isNeverResizableOrGrowableSharedTypedArrayIncludingDataView(m_state.forNode(node->child1())))
                     break;
                 node->remove(m_graph);
                 eliminated = true;
@@ -879,7 +890,7 @@ private:
                             RELEASE_ASSERT(impl);
                             m_graph.freezeStrong(string);
                             m_graph.identifiers().ensure(const_cast<UniquedStringImpl*>(static_cast<const UniquedStringImpl*>(impl)));
-                            m_insertionSet.insertCheck(indexInBlock, node->origin, m_graph.child(node, 0));
+                            m_insertionSet.insertCheck(m_graph, indexInBlock, node);
                             node->convertToInByIdMaybeMegamorphic(m_graph, CacheableIdentifier::createFromCell(string));
                             changed = true;
                             break;
@@ -891,7 +902,8 @@ private:
 
             case GetByVal:
             case GetByValMegamorphic: {
-                if (m_graph.child(node, 0).useKind() == ObjectUse && node->arrayMode().type() == Array::Generic) {
+                UseKind baseUseKind = m_graph.child(node, 0).useKind();
+                if ((baseUseKind == ObjectUse || (node->op() == GetByValMegamorphic && baseUseKind == CellUse)) && node->arrayMode().type() == Array::Generic) {
                     AbstractValue& property = m_state.forNode(m_graph.child(node, 1));
                     if (JSValue constant = property.value()) {
                         if (constant.isString()) {
@@ -901,11 +913,19 @@ private:
                                 RELEASE_ASSERT(impl);
                                 m_graph.freezeStrong(string);
                                 m_graph.identifiers().ensure(const_cast<UniquedStringImpl*>(static_cast<const UniquedStringImpl*>(impl)));
-                                m_insertionSet.insertCheck(indexInBlock, node->origin, m_graph.child(node, 0));
+                                m_insertionSet.insertCheck(m_graph, indexInBlock, node);
                                 node->convertToGetByIdMaybeMegamorphic(m_graph, CacheableIdentifier::createFromCell(string));
                                 changed = true;
                                 break;
                             }
+                        } else if (constant.isSymbol() && !asSymbol(constant)->uid().isPrivate()) {
+                            Symbol* symbol = asSymbol(constant);
+                            m_graph.freezeStrong(symbol);
+                            m_graph.identifiers().ensure(&symbol->uid());
+                            m_insertionSet.insertCheck(m_graph, indexInBlock, node);
+                            node->convertToGetByIdMaybeMegamorphic(m_graph, CacheableIdentifier::createFromCell(symbol));
+                            changed = true;
+                            break;
                         }
                     }
                 }
@@ -924,8 +944,7 @@ private:
                                 RELEASE_ASSERT(impl);
                                 m_graph.freezeStrong(string);
                                 m_graph.identifiers().ensure(const_cast<UniquedStringImpl*>(static_cast<const UniquedStringImpl*>(impl)));
-                                m_insertionSet.insertCheck(indexInBlock, node->origin, m_graph.child(node, 0));
-                                m_insertionSet.insertCheck(indexInBlock, node->origin, m_graph.child(node, 1));
+                                m_insertionSet.insertCheck(m_graph, indexInBlock, node);
                                 node->convertToPutByIdMaybeMegamorphic(m_graph, CacheableIdentifier::createFromCell(string));
                                 changed = true;
                                 break;
@@ -994,7 +1013,7 @@ private:
                                     if (structure->hasPolyProto()) {
                                         StorageAccessData* data = m_graph.m_storageAccessData.add();
                                         data->offset = knownPolyProtoOffset;
-                                        data->identifierNumber = m_graph.identifiers().ensure(m_graph.m_vm.propertyNames->builtinNames().polyProtoName().impl());
+                                        data->identifierNumber = m_graph.identifiers().ensure(Identifiers::polyProtoPrivateName().impl());
                                         NodeOrigin origin = node->origin.withInvalidExit();
                                         Node* prototypeNode = m_insertionSet.insertConstant(
                                             indexInBlock + 1, origin, m_graph.freeze(prototype));
@@ -1146,6 +1165,58 @@ private:
                 break;
             }
 
+            case NewArray: {
+                // Splitting a small literal array into a butterfly, an array, and initializing stores
+                // is the form object allocation sinking can eliminate.
+                constexpr unsigned maxNewArraySizeToSplitForSinking = 8;
+                if (!m_graph.m_plan.isFTL() || m_graph.m_form != SSA)
+                    break;
+                if (!Options::useObjectAllocationSinking() || !Options::useArrayAllocationSinking())
+                    break;
+                unsigned length = node->numChildren();
+                if (!length || length > maxNewArraySizeToSplitForSinking || node->indexingType() != ArrayWithContiguous)
+                    break;
+
+                bool hasOnlyUntypedValues = true;
+                for (unsigned i = 0; i < length; ++i) {
+                    if (m_graph.varArgChild(node, i).useKind() != UntypedUse) {
+                        hasOnlyUntypedValues = false;
+                        break;
+                    }
+                }
+                if (!hasOnlyUntypedValues)
+                    break;
+                if (!m_graph.isWatchingHavingABadTimeWatchpoint(node) || !m_graph.isWatchingArrayPrototypeChainIsSaneWatchpoint(node))
+                    break;
+
+                m_interpreter.execute(indexInBlock);
+                alreadyHandled = true;
+
+                Node* size = m_insertionSet.insertConstant(indexInBlock, node->origin, jsNumber(length));
+                Edge sizeEdge(size, Int32Use, IsProved);
+                Node* butterfly = m_insertionSet.insertNode(indexInBlock, SpecNone, NewButterflyWithSize, node->origin, OpInfo(node->indexingType()), OpInfo(node->vectorLengthHint()), sizeEdge);
+
+                NodeOrigin storeOrigin = node->origin.withInvalidExit();
+                ArrayMode mode(Array::Contiguous, Array::Array, Array::Write);
+                for (unsigned i = 0; i < length; ++i) {
+                    Edge value = m_graph.varArgChild(node, i);
+                    Node* index = m_insertionSet.insertConstant(indexInBlock + 1, storeOrigin, jsNumber(i));
+                    unsigned start = m_graph.m_varArgChildren.size();
+                    m_graph.m_varArgChildren.append(Edge(node, KnownCellUse));
+                    m_graph.m_varArgChildren.append(Edge(index, KnownInt32Use));
+                    m_graph.m_varArgChildren.append(value);
+                    m_graph.m_varArgChildren.append(Edge(butterfly, KnownStorageUse));
+                    m_graph.m_varArgChildren.constructAndAppend();
+                    m_insertionSet.insertNode(indexInBlock + 1, SpecNone, Node::VarArg, PutByValDirectResolved, storeOrigin,
+                        OpInfo(mode.asWord()), OpInfo(ECMAMode::strict()), start, m_graph.m_varArgChildren.size() - start);
+                }
+                node->convertToNewArrayWithButterfly(sizeEdge, butterfly);
+                if (node->origin.exitOK)
+                    m_insertionSet.insertNode(indexInBlock + 1, SpecNone, ExitOK, node->origin);
+                changed = true;
+                break;
+            }
+
             case NewArrayWithSize: {
                 if (m_graph.isWatchingHavingABadTimeWatchpoint(node)) {
                     if (node->child1().useKind() == Int32Use && node->child1()->isInt32Constant()) {
@@ -1157,7 +1228,7 @@ private:
                                 alreadyHandled = true; // Don't allow the default constant folder to do things to this.
 
                                 Node* butterfly = m_insertionSet.insertNode(indexInBlock, SpecNone, NewButterflyWithSize, node->origin, OpInfo(node->indexingType()), OpInfo(node->vectorLengthHint()), node->child1());
-                                node->convertToNewArrayWithButterfly(m_graph, butterfly);
+                                node->convertToNewArrayWithButterfly(node->child1(), butterfly);
                                 changed = true;
                         }
                     }
@@ -1296,7 +1367,6 @@ private:
                     break;
 
                 JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                VM& vm = m_graph.m_vm;
 
                 AbstractValue& descriptor = m_state.forNode(node->child3());
                 RegisteredStructure registered = descriptor.m_structure.onlyStructure();
@@ -1326,12 +1396,12 @@ private:
                     break;
 
                 std::array<UniquedStringImpl*, Node::numberOfDescriptorSlots> descriptorKeyImpls = {
-                    vm.propertyNames->enumerable.impl(),
-                    vm.propertyNames->configurable.impl(),
-                    vm.propertyNames->value.impl(),
-                    vm.propertyNames->writable.impl(),
-                    vm.propertyNames->get.impl(),
-                    vm.propertyNames->set.impl(),
+                    Identifiers::enumerableAtom().impl(),
+                    Identifiers::configurableAtom().impl(),
+                    Identifiers::valueAtom().impl(),
+                    Identifiers::writableAtom().impl(),
+                    Identifiers::getAtom().impl(),
+                    Identifiers::setAtom().impl(),
                 };
 
                 std::array<PropertyOffset, Node::numberOfDescriptorSlots> offsets;
@@ -2022,7 +2092,7 @@ private:
                 auto& structureSet = argument.m_structure;
                 if (argument.isType(~SpecPromiseObject) && structureSet.isFinite() && structureSet.size() == 1) {
                     JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                    auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(m_graph.m_vm.propertyNames->then.impl()));
+                    auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(Identifiers::thenAtom().impl()));
                     if (conditionSet.isValid()) {
                         if (m_graph.watchConditions(conditionSet)) {
                             node->setOpAndDefaultFlags(FulfillPromiseFirstResolving);
@@ -2049,7 +2119,7 @@ private:
                 auto& structureSet = argument.m_structure;
                 if (structureSet.isFinite() && structureSet.size() == 1) {
                     JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                    auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(m_graph.m_vm.propertyNames->then.impl()));
+                    auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(Identifiers::thenAtom().impl()));
                     if (conditionSet.isValid()) {
                         if (m_graph.watchConditions(conditionSet)) {
                             node->setResolvedValueKnownNonThenable();
@@ -2095,7 +2165,7 @@ private:
                             auto& structureSet = argument.m_structure;
                             if (structureSet.isFinite() && structureSet.size() == 1) {
                                 JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                                auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(m_graph.m_vm.propertyNames->then.impl()));
+                                auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(Identifiers::thenAtom().impl()));
                                 if (conditionSet.isValid()) {
                                     if (m_graph.watchConditions(conditionSet)) {
                                         m_interpreter.execute(indexInBlock); // Push CFA over this node after we get the state before.
@@ -2475,6 +2545,41 @@ private:
         addBaseCheck(indexInBlock, node, baseValue, *m_graph.addStructureSet(set));
     }
 
+    bool tryNarrowUntypedCompare(Node* node)
+    {
+        if (!node->isBinaryUseKind(UntypedUse))
+            return false;
+
+        const AbstractValue& value1 = m_state.forNode(node->child1());
+        const AbstractValue& value2 = m_state.forNode(node->child2());
+
+        auto canNarrowTo = [&](Edge edge, const AbstractValue& value, auto predicate) {
+            if (predicate(value.m_type))
+                return true;
+            return node->origin.exitOK && predicate(edge->prediction() & value.m_type);
+        };
+
+        auto narrow = [&](UseKind useKind) {
+            node->child1().setUseKind(useKind);
+            node->child2().setUseKind(useKind);
+            if (node->op() == SameValue)
+                node->setOpAndDefaultFlags(CompareStrictEq);
+            node->clearFlags(NodeMustGenerate);
+            return true;
+        };
+
+        if ((node->op() == CompareEq || node->op() == CompareStrictEq || node->op() == SameValue)
+            && canNarrowTo(node->child1(), value1, isBooleanSpeculation)
+            && canNarrowTo(node->child2(), value2, isBooleanSpeculation))
+            return narrow(BooleanUse);
+
+        if (canNarrowTo(node->child1(), value1, isInt32Speculation)
+            && canNarrowTo(node->child2(), value2, isInt32Speculation))
+            return narrow(Int32Use);
+
+        return false;
+    }
+
     void addBaseCheck(
         unsigned indexInBlock, Node* node, const AbstractValue& baseValue, const RegisteredStructureSet& set)
     {
@@ -2731,7 +2836,7 @@ bool performConstantFolding(Graph& graph)
     return runPhase<ConstantFoldingPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

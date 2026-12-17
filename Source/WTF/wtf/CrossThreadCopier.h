@@ -177,17 +177,70 @@ template<typename T> struct CrossThreadCopierBase<false, true, Ref<T>> {
     }
 };
 
-// Default specialization for AtomString of CrossThreadCopyable classes.
-template<> struct CrossThreadCopierBase<false, false, AtomString> {
+// Strings can be shared across threads as is: StringImpl's refcounting, its lazily set hash and flags, and its destruction
+// are all thread-safe, including for atoms, since all threads share the atom string table.
+template<> struct CrossThreadCopierBase<false, false, String> {
     using Type = String;
-    static constexpr bool IsNeeded = true;
+    static constexpr bool IsNeeded = false;
+    static Type copy(const String& source)
+    {
+        return source;
+    }
+    static Type copy(String&& source)
+    {
+        return WTF::move(source);
+    }
+};
+
+template<> struct CrossThreadCopierBase<false, false, AtomString> {
+    using Type = AtomString;
+    static constexpr bool IsNeeded = false;
     static Type copy(const AtomString& source)
     {
-        return source.string().isolatedCopy();
+        return source;
     }
     static Type copy(AtomString&& source)
     {
-        return source.releaseString().isolatedCopy();
+        return WTF::move(source);
+    }
+};
+
+template<typename T> requires std::same_as<T, StringImpl> || std::same_as<T, AtomStringImpl>
+struct CrossThreadCopierBase<false, false, RefPtr<T>> {
+    using Type = RefPtr<T>;
+    static constexpr bool IsNeeded = false;
+    static Type copy(const Type& source)
+    {
+        return source;
+    }
+    static Type copy(Type&& source)
+    {
+        return WTF::move(source);
+    }
+};
+
+template<typename T> requires std::same_as<T, StringImpl> || std::same_as<T, AtomStringImpl>
+struct CrossThreadCopierBase<false, false, Ref<T>> {
+    using Type = Ref<T>;
+    static constexpr bool IsNeeded = false;
+    static Type copy(const Type& source)
+    {
+        return source;
+    }
+    static Type copy(Type&& source)
+    {
+        return WTF::move(source);
+    }
+};
+
+// Raw string pointers become owning pointers, like raw pointers to ThreadSafeRefCounted objects.
+template<typename T> requires std::same_as<T, StringImpl> || std::same_as<T, AtomStringImpl>
+struct CrossThreadCopierBase<false, false, T*> {
+    using Type = RefPtr<T>;
+    static constexpr bool IsNeeded = false;
+    static Type copy(T* source)
+    {
+        return source;
     }
 };
 
@@ -197,6 +250,20 @@ template<> struct CrossThreadCopierBase<false, false, WTF::ASCIILiteral> {
     static Type copy(const Type& source)
     {
         return source;
+    }
+};
+
+// CString's buffer is thread-safe ref-counted and copy-on-write, so it can be shared across threads as is.
+template<typename CharacterType> struct CrossThreadCopierBase<false, false, CString<CharacterType>> {
+    using Type = CString<CharacterType>;
+    static constexpr bool IsNeeded = false;
+    static Type copy(const Type& source)
+    {
+        return source;
+    }
+    static Type copy(Type&& source)
+    {
+        return WTF::move(source);
     }
 };
 
@@ -232,8 +299,8 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 };
 
 // Default specialization for HashSets of CrossThreadCopyable classes
-template<typename T, typename HashFunctions, typename Traits, typename TableTraits, ShouldValidateKey shouldValidateKey> struct CrossThreadCopierBase<false, false, HashSet<T, HashFunctions, Traits, TableTraits, shouldValidateKey>> {
-    using Type = HashSet<T, HashFunctions, Traits, TableTraits, shouldValidateKey>;
+template<typename T, typename HashFunctions, typename Traits, typename TableTraits> struct CrossThreadCopierBase<false, false, HashSet<T, HashFunctions, Traits, TableTraits>> {
+    using Type = HashSet<T, HashFunctions, Traits, TableTraits>;
     static constexpr bool IsNeeded = CrossThreadCopier<T>::IsNeeded;
     static Type copy(const Type& source)
     {
@@ -260,10 +327,38 @@ struct CrossThreadCopierBase<false, false, HashSet<ObjectIdentifierGeneric<T, U>
     static Type copy(Type&& identifiers) { return WTF::move(identifiers); }
 };
 
+// Default specialization for ListHashSets of CrossThreadCopyable classes.
+template<typename T, typename HashFunctions> struct CrossThreadCopierBase<false, false, ListHashSet<T, HashFunctions>> {
+    using Type = ListHashSet<T, HashFunctions>;
+    static constexpr bool IsNeeded = CrossThreadCopier<T>::IsNeeded;
+    static Type copy(const Type& source)
+    {
+        if constexpr (!IsNeeded)
+            return source;
+        else {
+            Type destination;
+            for (auto& object : source)
+                destination.add(CrossThreadCopier<T>::copy(object));
+            return destination;
+        }
+    }
+    static Type copy(Type&& source)
+    {
+        if constexpr (!IsNeeded)
+            return WTF::move(source);
+        else {
+            Type destination;
+            while (!source.isEmpty())
+                destination.add(CrossThreadCopier<T>::copy(source.takeFirst()));
+            return destination;
+        }
+    }
+};
+
 // Default specialization for HashMaps of CrossThreadCopyable classes
-template<typename KeyArg, typename MappedArg, typename HashArg, typename KeyTraitsArg, typename MappedTraitsArg, typename TableTraitsArg, ShouldValidateKey shouldValidateKey>
-struct CrossThreadCopierBase<false, false, HashMap<KeyArg, MappedArg, HashArg, KeyTraitsArg, MappedTraitsArg, TableTraitsArg, shouldValidateKey>> {
-    using Type = HashMap<KeyArg, MappedArg, HashArg, KeyTraitsArg, MappedTraitsArg, TableTraitsArg, shouldValidateKey>;
+template<typename KeyArg, typename MappedArg, typename HashArg, typename KeyTraitsArg, typename MappedTraitsArg, typename TableTraitsArg>
+struct CrossThreadCopierBase<false, false, HashMap<KeyArg, MappedArg, HashArg, KeyTraitsArg, MappedTraitsArg, TableTraitsArg>> {
+    using Type = HashMap<KeyArg, MappedArg, HashArg, KeyTraitsArg, MappedTraitsArg, TableTraitsArg>;
     static constexpr bool IsNeeded = CrossThreadCopier<KeyArg>::IsNeeded || CrossThreadCopier<MappedArg>::IsNeeded;
     static Type copy(const Type& source)
     {

@@ -66,7 +66,7 @@ struct SameSizeAsElementData : public RefCounted<SameSizeAsElementData> {
 
 static_assert(sizeof(ElementData) == sizeof(SameSizeAsElementData), "element attribute data should stay small");
 
-static size_t LEGACY_NODELETE sizeForShareableElementDataWithAttributeCount(unsigned count)
+NODELETE static size_t sizeForShareableElementDataWithAttributeCount(unsigned count)
 {
     return sizeof(ShareableElementData) + sizeof(Attribute) * count;
 }
@@ -131,11 +131,14 @@ UniqueElementData::UniqueElementData() = default;
 
 UniqueElementData::UniqueElementData(const UniqueElementData& other)
     : ElementData(other, true)
-    , m_presentationalHintStyle(other.m_presentationalHintStyle)
     , m_attributeVector(other.m_attributeVector)
 {
     if (other.m_inlineStyle)
-        m_inlineStyle = protect(other.m_inlineStyle)->mutableCopy();
+        m_inlineStyle = protect(other.m_inlineStyle)->immutableCopyIfNeeded();
+    // Rebuild the presentational hint style instead of copying it. A copied style would become mutable when the copy's
+    // attributes are notified as changed, which stops it from being shared and fully cached.
+    if (other.m_presentationalHintStyle)
+        setPresentationalHintStyleIsDirty(true);
 }
 
 UniqueElementData::UniqueElementData(const ShareableElementData& other)
@@ -177,7 +180,7 @@ bool ElementData::isEquivalent(const ElementData* other) const
     return true;
 }
 
-Attribute* LEGACY_NODELETE UniqueElementData::findAttributeByName(const QualifiedName& name)
+NODELETE Attribute* UniqueElementData::findAttributeByName(const QualifiedName& name)
 {
     for (auto& attribute : m_attributeVector) {
         if (attribute.name().matches(name))

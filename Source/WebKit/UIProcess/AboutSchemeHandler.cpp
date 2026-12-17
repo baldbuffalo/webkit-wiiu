@@ -53,7 +53,7 @@ void AboutSchemeHandler::platformStartTask(WebPageProxy&, WebURLSchemeTask& task
     auto url = task.request().url();
 
     if (auto* handler = handlerForURL(url)) {
-        handler->loadContent(url, [task = Ref { task }](auto&& response, auto&& buffer) mutable {
+        handler->loadContent(WTF::move(url), [task = Ref { task }](auto&& response, auto&& buffer) mutable {
             task->didReceiveResponse(WTF::move(response));
             task->didReceiveData(WTF::move(buffer));
             task->didComplete({ });
@@ -79,8 +79,8 @@ void AboutSchemeHandler::platformInitialize()
 
 void AboutSchemeHandler::registerHandler(const String& opaquePath, std::unique_ptr<OpaquePathHandler>&& handler)
 {
-    auto addResult = m_handlers.set(opaquePath, WTF::move(handler));
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = m_handlers.set(opaquePath, WTF::move(handler)).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 }
 
 } // namespace WebKit

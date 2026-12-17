@@ -36,6 +36,7 @@
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ClassChangeInvalidation.h"
+#include "CommonAtomStrings.h"
 #include "ComposedTreeAncestorIterator.h"
 #include "ComposedTreeIterator.h"
 #include "ComputedStylePropertyMapReadOnly.h"
@@ -97,6 +98,7 @@
 #include "JSCustomElementRegistry.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSLazyEventListener.h"
+#include "JSNodeCustom.h"
 #include "KeyboardEvent.h"
 #include "KeyframeAnimationOptions.h"
 #include "KeyframeEffect.h"
@@ -219,13 +221,19 @@ static_assert(sizeof(Element) == sizeof(SameSizeAsElement), "Element should stay
 using namespace HTMLNames;
 using namespace XMLNames;
 
-static HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, Vector<Ref<Attr>>>& LEGACY_NODELETE attrNodeListMap()
+struct AttrNodeList {
+    Vector<Ref<Attr>> nodes;
+    // Attributes below this index were created in the element's realm, before it was adopted into another realm.
+    unsigned attributeCountInElementRealm { 0 };
+};
+
+NODELETE static HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, AttrNodeList>& attrNodeListMap()
 {
-    static NeverDestroyed<HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, Vector<Ref<Attr>>>> map;
+    static NeverDestroyed<HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, AttrNodeList>> map;
     return map;
 }
 
-static Vector<Ref<Attr>>* LEGACY_NODELETE attrNodeListForElement(Element& element)
+NODELETE static AttrNodeList* attrNodeListForElement(Element& element)
 {
     if (!element.hasSyntheticAttrChildNodes())
         return nullptr;
@@ -233,7 +241,7 @@ static Vector<Ref<Attr>>* LEGACY_NODELETE attrNodeListForElement(Element& elemen
     return &attrNodeListMap().find(element)->value;
 }
 
-static Vector<Ref<Attr>>& ensureAttrNodeListForElement(Element& element)
+static AttrNodeList& ensureAttrNodeListForElement(Element& element)
 {
     if (element.hasSyntheticAttrChildNodes()) {
         ASSERT(attrNodeListMap().contains(element));
@@ -241,7 +249,7 @@ static Vector<Ref<Attr>>& ensureAttrNodeListForElement(Element& element)
     }
     ASSERT(!attrNodeListMap().contains(element));
     element.setHasSyntheticAttrChildNodes(true);
-    return attrNodeListMap().add(element, Vector<Ref<Attr>>()).iterator->value;
+    return attrNodeListMap().add(element, AttrNodeList { }).iterator->value;
 }
 
 static void removeAttrNodeListForElement(Element& element)
@@ -252,13 +260,27 @@ static void removeAttrNodeListForElement(Element& element)
     element.setHasSyntheticAttrChildNodes(false);
 }
 
-static Attr* LEGACY_NODELETE findAttrNodeInList(Vector<Ref<Attr>>& attrNodeList, const QualifiedName& name)
+static void removeAttrNodeListForElementIfEmpty(Element& element, AttrNodeList& attrNodeList)
+{
+    if (attrNodeList.nodes.isEmpty() && !attrNodeList.attributeCountInElementRealm)
+        removeAttrNodeListForElement(element);
+}
+
+NODELETE static Attr* findAttrNodeInList(Vector<Ref<Attr>>& attrNodeList, const QualifiedName& name)
 {
     for (auto& node : attrNodeList) {
         if (node->qualifiedName().matches(name))
             return node.ptr();
     }
     return nullptr;
+}
+
+static Ref<Attr> createDetachedAttr(Element& element, unsigned attributeIndex, const QualifiedName& name, const AtomString& value)
+{
+    Ref attr = Attr::create(protect(element.document()), name, value);
+    if (auto* attrNodeList = attrNodeListForElement(element); attrNodeList && attributeIndex < attrNodeList->attributeCountInElementRealm)
+        createAttrWrapperInElementRealmSlowCase(attr, element);
+    return attr;
 }
 
 // Insertion steps from https://html.spec.whatwg.org/multipage/interaction.html#the-autofocus-attribute
@@ -346,6 +368,16 @@ inline ElementRareData& Element::ensureElementRareData()
 {
     // Node::materializeRareData() always creates ElementRareData for Elements.
     return uncheckedDowncast<ElementRareData>(ensureRareData());
+}
+
+Vector<QualifiedName>* Element::dirtyPresentationalHintAttributes() const
+{
+    return hasRareData() ? &elementRareData()->dirtyPresentationalHintAttributes() : nullptr;
+}
+
+Vector<QualifiedName>& Element::ensureDirtyPresentationalHintAttributes()
+{
+    return ensureElementRareData().dirtyPresentationalHintAttributes();
 }
 
 void Element::setTabIndexExplicitly(std::optional<int> tabIndex)
@@ -487,7 +519,7 @@ bool Element::shouldUseInputMethod()
     return computeEditability(UserSelectAllTreatment::NotEditable, ShouldUpdateStyle::Update) != Editability::ReadOnly;
 }
 
-static bool LEGACY_NODELETE isForceEvent(const PlatformMouseEvent& platformEvent)
+NODELETE static bool isForceEvent(const PlatformMouseEvent& platformEvent)
 {
     return platformEvent.type() == PlatformEvent::Type::MouseForceChanged || platformEvent.type() == PlatformEvent::Type::MouseForceDown || platformEvent.type() == PlatformEvent::Type::MouseForceUp;
 }
@@ -527,8 +559,27 @@ static ShouldIgnoreMouseEvent dispatchPointerEventIfNeeded(Element& element, con
         // dispatched upstream by other compat paths."
         // That state should live in PointerCaptureController, not be inferred from event tags.
         // Migrating there would make this short circuit unnecessary.
-        if (platformEvent.syntheticClickType() != SyntheticClickType::NoTap && !isAnyClick(mouseEvent) && mouseEvent.type() != eventNames().contextmenuEvent && platformEvent.inputSource() != MouseEventInputSource::Automation)
+        bool isSyntheticTouchEvent = [&] {
+            // Except on the macOS touch screen, where a tap's pointer events come from its synthetic click.
+            if (platformEvent.syntheticClickType() != SyntheticClickType::NoTap && platformEvent.inputSource() != MouseEventInputSource::Touch)
+                return true;
+#if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
+            if (element.document().settings().isTouchEventEmulationEnabled())
+                return true;
+#endif
+#if PLATFORM(GTK)
+            if (platformEvent.isTouchEvent())
+                return true;
+#endif
+            return false;
+        }();
+        if (isSyntheticTouchEvent && !isAnyClick(mouseEvent) && mouseEvent.type() != eventNames().contextmenuEvent) {
+#if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
+            if (isCompatibilityMouseEvent(mouseEvent) && pointerCaptureController.preventsCompatibilityMouseEventsForPrimaryTouch())
+                return ShouldIgnoreMouseEvent::Yes;
+#endif
             return ShouldIgnoreMouseEvent::No;
+        }
 
         if (RefPtr pointerEvent = pointerCaptureController.pointerEventForMouseEvent(mouseEvent, platformEvent.pointerId(), platformEvent.pointerType())) {
             pointerCaptureController.dispatchEvent(*pointerEvent, &element);
@@ -673,13 +724,14 @@ bool Element::dispatchSimulatedClick(Event* underlyingEvent, SimulatedClickMouse
 Ref<Node> Element::cloneNodeInternal(Document& document, CloningOperation type, CustomElementRegistry* fallbackRegistry) const
 {
     switch (type) {
-    case CloningOperation::SelfOnly:
-    case CloningOperation::SelfWithTemplateContent: {
+    case CloningOperation::SelfWithShadowTree: {
         Ref clone = cloneElementWithoutChildren(document, fallbackRegistry);
         ScriptDisallowedScope::EventAllowedScope eventAllowedScope { clone };
         cloneShadowTreeIfPossible(clone);
         return clone;
     }
+    case CloningOperation::SelfWithTemplateContent:
+        return cloneElementWithoutChildren(document, fallbackRegistry);
     case CloningOperation::Everything:
         break;
     }
@@ -692,7 +744,9 @@ std::optional<ShadowRoot> Element::serializeShadowRoot() const
     RefPtr oldShadowRoot = this->shadowRoot();
     if (!oldShadowRoot || !oldShadowRoot->isClonable())
         return std::nullopt;
-    return std::get<ShadowRoot>(oldShadowRoot->serializeNode(Node::CloningOperation::SelfWithTemplateContent).data);
+    auto shadowRoot = std::get<ShadowRoot>(oldShadowRoot->serializeNode(Node::CloningOperation::SelfWithTemplateContent).data);
+    shadowRoot.children = oldShadowRoot->serializeChildNodes();
+    return shadowRoot;
 }
 template std::optional<SerializedNode::ShadowRoot> Element::serializeShadowRoot() const;
 
@@ -708,11 +762,15 @@ template Vector<SerializedNode::Element::Attribute> Element::serializeAttributes
 SerializedNode Element::serializeNode(CloningOperation type) const
 {
     Vector<SerializedNode> children;
+    std::optional<SerializedNode::ShadowRoot> shadowRoot;
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
+        shadowRoot = serializeShadowRoot<SerializedNode::ShadowRoot>();
+        break;
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
+        shadowRoot = serializeShadowRoot<SerializedNode::ShadowRoot>();
         children = serializeChildNodes();
         break;
     }
@@ -721,11 +779,11 @@ SerializedNode Element::serializeNode(CloningOperation type) const
         { WTF::move(children) },
         { tagQName() },
         serializeAttributes<SerializedNode::Element::Attribute>(),
-        serializeShadowRoot<SerializedNode::ShadowRoot>()
+        WTF::move(shadowRoot)
     } };
 }
 
-void Element::cloneShadowTreeIfPossible(Element& newHost) const
+void Element::cloneShadowTreeIfPossible(Element& newHost, ShouldCloneChild shouldCloneChild) const
 {
     RefPtr oldShadowRoot = this->shadowRoot();
     if (!oldShadowRoot || !oldShadowRoot->isClonable())
@@ -735,18 +793,11 @@ void Element::cloneShadowTreeIfPossible(Element& newHost) const
         Ref clone = oldShadowRoot->cloneNodeInternal(protect(newHost.document()), Node::CloningOperation::SelfWithTemplateContent, nullptr);
         return downcast<ShadowRoot>(WTF::move(clone));
     }();
-    if (oldShadowRoot->usesNullCustomElementRegistry())
-        clonedShadowRoot->setUsesNullCustomElementRegistry(); // Set this flag for Element::insertionSteps.
-    else {
-        clonedShadowRoot->clearUsesNullCustomElementRegistry(); // Unset flag potentially set by DocumentFragment constructor
-        if (RefPtr registry = oldShadowRoot->customElementRegistry()) {
-            if (!registry->isScoped())
-                registry = newHost.document().effectiveGlobalCustomElementRegistry();
-            clonedShadowRoot->setCustomElementRegistry(WTF::move(registry));
-        }
-    }
     newHost.addShadowRoot(clonedShadowRoot.copyRef());
-    oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot);
+    if (shouldCloneChild)
+        oldShadowRoot->cloneChildNodes(protect(newHost.document()), clonedShadowRoot, shouldCloneChild);
+    else
+        oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot);
 }
 
 Ref<Element> Element::cloneElementWithChildren(Document& document, CustomElementRegistry* fallbackRegistry) const
@@ -761,9 +812,9 @@ Ref<Element> Element::cloneElementWithChildren(Document& document, CustomElement
 Ref<Element> Element::cloneElementWithoutChildren(Document& document, CustomElementRegistry* fallbackRegistry) const
 {
     RefPtr registry = CustomElementRegistry::registryForElement(*this);
-    if (!registry)
+    if (!registry && !keepsCustomElementRegistryNull())
         registry = fallbackRegistry;
-    if (registry && !registry->isScoped())
+    if (registry && !registry->isScoped() && registry != document.customElementRegistry())
         registry = document.effectiveGlobalCustomElementRegistry();
 
     Ref clone = cloneElementWithoutAttributesAndChildren(document, registry.get());
@@ -774,7 +825,10 @@ Ref<Element> Element::cloneElementWithoutChildren(Document& document, CustomElem
 
     clone->cloneDataFromElement(*this);
 
-    if (usesNullCustomElementRegistry() && !registry)
+    if (keepsCustomElementRegistryNull()) [[unlikely]] {
+        clone->setUsesNullCustomElementRegistry();
+        clone->setKeepsCustomElementRegistryNull();
+    } else if (!registry && document.customElementRegistry())
         clone->setUsesNullCustomElementRegistry();
 
     return clone;
@@ -795,7 +849,7 @@ Ref<Attr> Element::detachAttribute(unsigned index)
     if (attrNode)
         detachAttrNodeFromElementWithValue(attrNode.get(), attribute.value());
     else
-        attrNode = Attr::create(protect(document()), attribute.name(), attribute.value());
+        attrNode = createDetachedAttr(*this, index, attribute.name(), attribute.value());
 
     removeAttributeInternal(index, InSynchronizationOfLazyAttribute::No);
     return attrNode.releaseNonNull();
@@ -863,6 +917,9 @@ ALWAYS_INLINE void Element::synchronizeAttribute(const QualifiedName& name) cons
         return;
     }
 
+    if (!elementData()->animatedSVGAttributesAreDirty())
+        return;
+
     if (auto* svgElement = dynamicDowncast<SVGElement>(*this)) {
         const_cast<SVGElement&>(*svgElement).synchronizeAttribute(name);
     }
@@ -886,6 +943,9 @@ ALWAYS_INLINE void Element::synchronizeAttribute(const AtomString& localName) co
         uncheckedDowncast<StyledElement>(*this).synchronizeStyleAttributeInternal();
         return;
     }
+
+    if (!elementData()->animatedSVGAttributesAreDirty())
+        return;
 
     if (auto* svgElement = dynamicDowncast<SVGElement>(*this)) {
         const_cast<SVGElement&>(*svgElement).synchronizeAttribute(QualifiedName(nullAtom(), localName, nullAtom()));
@@ -948,6 +1008,31 @@ bool Element::hasFocusableStyle() const
     return isFocusableStyle(style.get());
 }
 
+// https://w3c.github.io/svgwg/svg2-draft/render.html#TermNeverRenderedElement
+// https://drafts.csswg.org/filter-effects-1/#FilterElement
+static bool isNeverRenderedSVGElement(const Element& element)
+{
+    switch (element.elementName()) {
+    case ElementNames::SVG::clipPath:
+    case ElementNames::SVG::defs:
+    case ElementNames::SVG::desc:
+    case ElementNames::SVG::filter:
+    case ElementNames::SVG::linearGradient:
+    case ElementNames::SVG::marker:
+    case ElementNames::SVG::mask:
+    case ElementNames::SVG::metadata:
+    case ElementNames::SVG::pattern:
+    case ElementNames::SVG::radialGradient:
+    case ElementNames::SVG::script:
+    case ElementNames::SVG::style:
+    case ElementNames::SVG::symbol:
+    case ElementNames::SVG::title:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool Element::isFocusable() const
 {
     if (!isConnected() || !supportsFocus())
@@ -961,11 +1046,15 @@ bool Element::isFocusable() const
             return false;
     }
 
-    // Never-rendered SVG elements (e.g. <defs>, <clipPath>, <symbol>) and any
-    // elements inside them are never rendered and should not be focusable per
-    // the SVG spec. Walk from this element's own renderer upwards so that both
-    // a hidden container and its descendants are rejected.
     // https://w3c.github.io/svgwg/svg2-draft/render.html#Rendered-vs-NonRendered
+    if (is<SVGElement>(*this)) {
+        for (auto* ancestor = parentElementInComposedTree(); ancestor; ancestor = ancestor->parentElementInComposedTree()) {
+            if (isNeverRenderedSVGElement(*ancestor))
+                return false;
+        }
+    }
+
+    // Children of a display: none <g> keep renderers, inside a hidden container.
     for (auto* ancestor = renderer(); ancestor; ancestor = ancestor->parent()) {
         if (ancestor->isRenderSVGHiddenContainer() || ancestor->isLegacyRenderSVGHiddenContainer())
             return false;
@@ -976,16 +1065,23 @@ bool Element::isFocusable() const
 
 bool Element::isInsideDrawableCanvas() const
 {
-    RefPtr canvasElement = ancestorsOfType<HTMLCanvasElement>(*this).first();
-    if (!canvasElement)
-        return false;
-
-    return canvasElement->hasDrawableContent();
+    if (RefPtr canvasAncestor = ancestorsOfType<HTMLCanvasElement>(*this).first())
+        return canvasAncestor->hasDrawableContent();
+    return false;
 }
 
 bool Element::isCanvasDrawable() const
 {
     return isDrawable() && isInsideDrawableCanvas();
+}
+
+bool Element::isCanvasDrawableIntoCanvas(const HTMLCanvasElement& canvasElement) const
+{
+    if (!isDrawable())
+        return false;
+    if (RefPtr canvasAncestor = ancestorsOfType<HTMLCanvasElement>(*this).first())
+        return canvasAncestor == &canvasElement && canvasAncestor->hasDrawableContent();
+    return false;
 }
 
 bool Element::isUserActionElementInActiveChain() const
@@ -1153,7 +1249,7 @@ void Element::setBeingDragged(bool value)
     document().userActionElements().setBeingDragged(*this, value);
 }
 
-inline ScrollAlignment LEGACY_NODELETE toScrollAlignmentForInlineDirection(std::optional<ScrollLogicalPosition> position, WritingMode writingMode)
+NODELETE inline ScrollAlignment toScrollAlignmentForInlineDirection(std::optional<ScrollLogicalPosition> position, WritingMode writingMode)
 {
     switch (position.value_or(ScrollLogicalPosition::Nearest)) {
     case ScrollLogicalPosition::Start: {
@@ -1196,7 +1292,7 @@ inline ScrollAlignment LEGACY_NODELETE toScrollAlignmentForInlineDirection(std::
     }
 }
 
-inline ScrollAlignment LEGACY_NODELETE toScrollAlignmentForBlockDirection(std::optional<ScrollLogicalPosition> position, WritingMode writingMode)
+NODELETE inline ScrollAlignment toScrollAlignmentForBlockDirection(std::optional<ScrollLogicalPosition> position, WritingMode writingMode)
 {
     switch (position.value_or(ScrollLogicalPosition::Start)) {
     case ScrollLogicalPosition::Start: {
@@ -1239,7 +1335,7 @@ inline ScrollAlignment LEGACY_NODELETE toScrollAlignmentForBlockDirection(std::o
     }
 }
 
-static HTMLSelectElement* LEGACY_NODELETE owningSelectElement(const Element& element)
+NODELETE static HTMLSelectElement* owningSelectElement(const Element& element)
 {
     if (auto* optionElement = dynamicDowncast<HTMLOptionElement>(element))
         return optionElement->ownerSelectElement();
@@ -1250,7 +1346,7 @@ static HTMLSelectElement* LEGACY_NODELETE owningSelectElement(const Element& ele
     return nullptr;
 }
 
-static HTMLSelectElement* LEGACY_NODELETE listBoxSelectElement(const Element& element)
+NODELETE static HTMLSelectElement* listBoxSelectElement(const Element& element)
 {
     auto* selectElement = owningSelectElement(element);
     return selectElement && is<RenderListBox>(selectElement->renderer()) ? selectElement : nullptr;
@@ -1281,12 +1377,12 @@ void Element::scrollIntoView(Variant<bool, ScrollIntoViewOptions>&& arg)
 
     document->updateLayoutIgnorePendingStylesheets(LayoutOptions::UpdateCompositingLayers);
 
-    SingleThreadWeakPtr<RenderElement> renderer;
+    CheckedPtr<RenderElement> renderer;
     bool insideFixed = false;
     LayoutRect absoluteBounds;
 
     if (auto listBoxScrollResult = listBoxElementScrollIntoView(*this)) {
-        renderer = WTF::move(listBoxScrollResult->first);
+        renderer = listBoxScrollResult->first.get();
         absoluteBounds = listBoxScrollResult->second;
 
         auto listBoxAbsoluteBounds = renderer->absoluteAnchorRectWithScrollMargin(&insideFixed).marginRect;
@@ -1507,7 +1603,7 @@ void Element::scrollTo(double x, double y)
     scrollTo(ScrollToOptions { { ScrollBehavior::Auto }, x, y });
 }
 
-static double LEGACY_NODELETE localZoomForRenderer(const RenderElement& renderer)
+NODELETE static double localZoomForRenderer(const RenderElement& renderer)
 {
     // FIXME: This does the wrong thing if two opposing zooms are in effect and canceled each
     // other out, but the alternative is that we'd have to crawl up the whole render tree every
@@ -1938,7 +2034,7 @@ inline RefPtr<const SVGElement> elementWithSVGLayoutBox(const Element& element)
 // The walk stops at the SVG root: hidden containers only exist inside an SVG fragment, and
 // <foreignObject> gets no renderer at all under one (SVGForeignObjectElement::rendererIsNeeded),
 // so there is no hidden container to find above a root.
-inline bool LEGACY_NODELETE isInNonRenderedSVGSubtree(const Element& element)
+NODELETE inline bool isInNonRenderedSVGSubtree(const Element& element)
 {
     if (!element.isSVGElement())
         return false;
@@ -1957,7 +2053,7 @@ inline bool LEGACY_NODELETE isInNonRenderedSVGSubtree(const Element& element)
     return false;
 }
 
-inline bool LEGACY_NODELETE shouldObtainBoundsFromBoxModel(const Element* element)
+NODELETE inline bool shouldObtainBoundsFromBoxModel(const Element* element)
 {
     ASSERT(element);
     if (!element->renderer())
@@ -1972,29 +2068,44 @@ inline bool LEGACY_NODELETE shouldObtainBoundsFromBoxModel(const Element* elemen
     return false;
 }
 
-IntRect Element::boundsInRootViewSpace()
+static std::optional<IntRect> elementBoundingBox(Element& element)
 {
-    Ref document = this->document();
+    Ref document = element.document();
     document->updateLayoutIgnorePendingStylesheets();
 
-    RefPtr view = document->view();
-    if (!view)
-        return IntRect();
+    if (!document->view())
+        return std::nullopt;
 
-    if (isInNonRenderedSVGSubtree(*this))
-        return IntRect();
+    if (isInNonRenderedSVGSubtree(element))
+        return std::nullopt;
 
     Vector<FloatQuad> quads;
 
-    if (RefPtr svgElement = elementWithSVGLayoutBox(*this)) {
+    if (RefPtr svgElement = elementWithSVGLayoutBox(element)) {
         if (auto localRect = svgElement->getBoundingBox())
-            quads.append(protect(renderer())->localToAbsoluteQuad(*localRect));
-    } else if (shouldObtainBoundsFromBoxModel(this)) {
+            quads.append(protect(element.renderer())->localToAbsoluteQuad(*localRect));
+    } else if (shouldObtainBoundsFromBoxModel(&element)) {
         // Get the bounding rectangle from the box model.
-        protect(renderer())->absoluteQuads(quads);
+        protect(element.renderer())->absoluteQuads(quads);
     }
 
-    return view->contentsToRootView(enclosingIntRect(unitedBoundingBoxes(quads)));
+    return enclosingIntRect(unitedBoundingBoxes(quads));
+}
+
+IntRect Element::boundsInRootViewSpace()
+{
+    auto bounds = elementBoundingBox(*this);
+    if (!bounds)
+        return IntRect();
+    return protect(document().view())->contentsToRootView(*bounds);
+}
+
+IntRect Element::boundsInMainFrameViewSpace()
+{
+    auto bounds = elementBoundingBox(*this);
+    if (!bounds)
+        return IntRect();
+    return protect(document().view())->contentsToMainFrameView(*bounds);
 }
 
 IntRect Element::boundingBoxInRootViewCoordinates() const
@@ -2035,7 +2146,7 @@ static bool layoutOverflowRectContainsAllDescendants(const RenderBox& renderBox)
     }
 
     // This renderer may have positioned descendants whose containing block is some ancestor.
-    if (auto* containingBlock = RenderObject::containingBlockForPositionType(PositionType::Absolute, renderBox)) {
+    if (auto* containingBlock = RenderObject::containingBlockForPositionType(Style::PositionType::Absolute, renderBox)) {
         if (auto* outOfFlowBoxes = containingBlock->outOfFlowBoxes()) {
             for (auto& outOfFlowBox : *outOfFlowBoxes) {
                 if (&outOfFlowBox == &renderBox)
@@ -2076,8 +2187,7 @@ LayoutRect Element::absoluteEventBounds(bool& boundsIncludeAllDescendantElements
                     // FIXME: this doesn't handle nested columns.
                     if (CheckedPtr multicolContainer = dynamicDowncast<RenderBox>(fragmentedFlow->parent())) {
                         auto overflowRect = multicolContainer->layoutOverflowRect();
-                        // FIXME: Remove suppression once rdar://189998444 is fixed.
-                        SUPPRESS_MEMORY_UNSAFE_CAST result = LayoutRect(multicolContainer->localToAbsoluteQuad(FloatRect(overflowRect), MapCoordinatesMode::UseTransforms, &includesFixedPositionElements).boundingBox());
+                        result = LayoutRect(multicolContainer->localToAbsoluteQuad(FloatRect(overflowRect), MapCoordinatesMode::UseTransforms, &includesFixedPositionElements).boundingBox());
                         computedBounds = true;
                     }
                 }
@@ -2085,8 +2195,7 @@ LayoutRect Element::absoluteEventBounds(bool& boundsIncludeAllDescendantElements
 
             if (!computedBounds) {
                 LayoutRect overflowRect = box->layoutOverflowRect();
-                // FIXME: Remove suppression once rdar://189998444 is fixed.
-                SUPPRESS_MEMORY_UNSAFE_CAST result = LayoutRect(box->localToAbsoluteQuad(FloatRect(overflowRect), MapCoordinatesMode::UseTransforms, &includesFixedPositionElements).boundingBox());
+                result = LayoutRect(box->localToAbsoluteQuad(FloatRect(overflowRect), MapCoordinatesMode::UseTransforms, &includesFixedPositionElements).boundingBox());
                 boundsIncludeAllDescendantElements = layoutOverflowRectContainsAllDescendants(*box);
             }
         } else
@@ -2218,9 +2327,13 @@ Ref<DOMRect> Element::getBoundingClientRect()
 
 IntRect Element::screenRect() const
 {
-    if (CheckedPtr renderer = this->renderer())
-        return protect(document().view())->contentsToScreen(renderer->absoluteBoundingBoxRect());
-    return IntRect();
+    CheckedPtr renderer = this->renderer();
+    RefPtr page = document().page();
+    if (!renderer || !page)
+        return IntRect();
+    if (RefPtr view = document().view(); view && view->platformWidget())
+        return view->contentsToScreen(renderer->absoluteBoundingBoxRect());
+    return page->chrome().rootViewToScreen(boundingBoxInMainFrameViewCoordinates());
 }
 
 const AtomString& Element::getAttribute(const AtomString& qualifiedName) const
@@ -2312,7 +2425,7 @@ ExceptionOr<void> Element::setAttribute(const AtomString& qualifiedName, const T
     else {
         AttributeTypeAndSink type;
         if (protect(document().contextDocument())->requiresTrustedTypes())
-            type = trustedTypeForAttribute(nodeName(), name.localName().convertToASCIILowercase(), this->namespaceURI(), name.namespaceURI());
+            type = trustedTypeForAttribute(nodeName(), name.localName(), this->namespaceURI(), name.namespaceURI());
         auto compliantValue = trustedTypesCompliantAttributeValue(protect(document().contextDocument()), type.attributeType, value, type.sink);
 
         if (compliantValue.hasException())
@@ -2486,6 +2599,8 @@ void Element::attributeChanged(const QualifiedName& name, const AtomString& oldV
             Style::IdChangeInvalidation styleInvalidation(*this, oldId, newId);
             protect(m_elementData)->setIdForStyleResolution(newId);
         }
+        if (newId != newValue)
+            m_elementData->setIdOrClassMayBeFoldedForQuirksMode(true);
 
         if (CheckedPtr observerRegistry = treeScope().idTargetObserverRegistryIfExists()) {
             if (!oldValue.isEmpty())
@@ -2545,8 +2660,12 @@ void Element::attributeChanged(const QualifiedName& name, const AtomString& oldV
         break;
     }
     case AttributeNames::customelementregistryAttr:
-        if (reason == AttributeModificationReason::Parser && !isDefinedCustomElement())
+        if (reason == AttributeModificationReason::Parser && isHTMLElement() && !isDefinedCustomElement()) {
+            if (usesScopedCustomElementRegistryMap())
+                CustomElementRegistry::removeFromScopedCustomElementRegistryMap(*this);
             setUsesNullCustomElementRegistry();
+            setKeepsCustomElementRegistryNull();
+        }
         break;
     default: {
         Ref document = this->document();
@@ -2655,12 +2774,13 @@ void Element::setElementAttribute(const QualifiedName& attributeName, Element* e
         return;
     }
 
+    AtomString oldValue = getAttribute(attributeName);
     setAttribute(attributeName, emptyAtom());
 
     explicitlySetAttrElementsMap().set(attributeName, Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>> { element });
-    
+
     if (CheckedPtr cache = document().existingAXObjectCache())
-        cache->updateRelations(*this, attributeName);
+        cache->handleReflectedElementAttributeChange(*this, attributeName, oldValue);
 }
 
 std::optional<Vector<Ref<Element>>> Element::elementsArrayForAttributeInternal(const QualifiedName& attributeName) const
@@ -2738,13 +2858,14 @@ void Element::setElementsArrayAttribute(const QualifiedName& attributeName, std:
         return;
     }
 
+    AtomString oldValue = getAttribute(attributeName);
     setAttribute(attributeName, emptyAtom());
 
     auto newElements = copyToVectorOf<WeakPtr<Element, WeakPtrImplWithEventTargetData>>(*elements);
     explicitlySetAttrElementsMap().set(attributeName, WTF::move(newElements));
 
     if (CheckedPtr cache = document().existingAXObjectCache())
-        cache->updateRelations(*this, attributeName);
+        cache->handleReflectedElementAttributeChange(*this, attributeName, oldValue);
 }
 
 void Element::classAttributeChanged(const AtomString& newClassString, AttributeModificationReason reason)
@@ -2766,6 +2887,8 @@ void Element::classAttributeChanged(const AtomString& newClassString, AttributeM
             return;
         auto shouldFoldCase = document().inQuirksMode() ? SpaceSplitString::ShouldFoldCase::Yes : SpaceSplitString::ShouldFoldCase::No;
         SpaceSplitString newClassNames(newClassString, shouldFoldCase);
+        if (!newClassNames.isEmpty() && newClassNames.keyString() != newClassString)
+            m_elementData->setIdOrClassMayBeFoldedForQuirksMode(true);
         protect(m_elementData)->setClassNames(WTF::move(newClassNames));
         return;
     }
@@ -2774,6 +2897,8 @@ void Element::classAttributeChanged(const AtomString& newClassString, AttributeM
     SpaceSplitString newClassNames(newClassString, shouldFoldCase);
     Style::ClassChangeInvalidation styleInvalidation(*this, elementData()->classNames(), newClassNames);
     protect(document())->invalidateQuerySelectorResultsForClassAttributeChange(*this, elementData()->classNames(), newClassNames);
+    if (!newClassNames.isEmpty() && newClassNames.keyString() != newClassString)
+        m_elementData->setIdOrClassMayBeFoldedForQuirksMode(true);
     protect(m_elementData)->setClassNames(WTF::move(newClassNames));
 }
 
@@ -2838,7 +2963,7 @@ Style::Resolver& Element::styleResolver()
     if (RefPtr shadowRoot = containingShadowRoot())
         return protect(shadowRoot->styleScope())->resolver();
 
-    return document().styleScope().resolver();
+    return protect(document().styleScope())->resolver();
 }
 
 Style::UnadjustedStyle Element::resolveStyle(const Style::ResolutionContext& resolutionContext)
@@ -2864,6 +2989,12 @@ void Element::invalidateStyleForSubtree()
 void Element::invalidateStyleAndRenderersForSubtree()
 {
     Node::invalidateStyle(Style::Validity::SubtreeInvalid, Style::InvalidationMode::RebuildRenderer);
+}
+
+void Element::invalidateStyleAndRenderersAfterSlotReassignment()
+{
+    // The ancestors on the new composed tree path need marking even if the element is already invalid.
+    Node::invalidateStyle(Style::Validity::SubtreeInvalid, Style::InvalidationMode::InsertedIntoAncestor);
 }
 
 void Element::invalidateRenderer()
@@ -3014,8 +3145,8 @@ void Element::didMoveToNewDocument(Document& oldDocument, Document& newDocument)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(&document() == &newDocument);
 
-    if (oldDocument.inQuirksMode() != document().inQuirksMode()) {
-        ensureUniqueElementData();
+    if (oldDocument.inQuirksMode() != document().inQuirksMode() && idOrClassMayNeedCaseFoldingUpdate()) {
+        ensureUniqueElementData().setIdOrClassMayBeFoldedForQuirksMode(false);
         // ElementData::m_classNames or ElementData::m_idForStyleResolution need to be updated with the right case.
         if (hasID())
             notifyAttributeChanged(idAttr, nullAtom(), getIdAttribute());
@@ -3027,10 +3158,11 @@ void Element::didMoveToNewDocument(Document& oldDocument, Document& newDocument)
         CustomElementReactionQueue::enqueueAdoptedCallbackIfNeeded(*this, oldDocument, newDocument);
 
     if (auto* observerData = intersectionObserverDataIfExists()) {
-        for (const auto& observer : observerData->observers) {
+        for (const auto& weakObserver : observerData->observers) {
+            Ref observer = *weakObserver;
             if (observer->hasObservationTargets()) {
-                oldDocument.removeIntersectionObserver(*observer);
-                newDocument.addIntersectionObserver(*observer);
+                oldDocument.removeIntersectionObserver(observer);
+                newDocument.addIntersectionObserver(observer);
             }
         }
     }
@@ -3041,6 +3173,24 @@ void Element::didMoveToNewDocument(Document& oldDocument, Document& newDocument)
     }
 
     updateEffectiveLangState();
+}
+
+static bool isUnchangedByASCIILowercasing(char16_t character)
+{
+    return !isASCIIUpper(character);
+}
+
+bool Element::idOrClassMayNeedCaseFoldingUpdate() const
+{
+    if (!elementData())
+        return false;
+    if (!document().inQuirksMode())
+        return elementData()->idOrClassMayBeFoldedForQuirksMode();
+    // The class attribute can lag behind an SVG className change.
+    if (elementData()->animatedSVGAttributesAreDirty())
+        return true;
+    return (hasID() && !getIdAttribute().string().containsOnly<isUnchangedByASCIILowercasing>())
+        || (hasClass() && !attributeWithoutSynchronization(classAttr).string().containsOnly<isUnchangedByASCIILowercasing>());
 }
 
 bool Element::hasValidTextDirectionState() const
@@ -3131,10 +3281,8 @@ void Element::updateEffectiveLangState()
         return;
     }
 
-    if (hasLangAttrKnownToMatchDocumentElement()) {
-        // Unable to protect the document as it may have started destruction.
-        document().removeElementWithLangAttrMatchingDocumentElement(*this);
-    }
+    if (hasLangAttrKnownToMatchDocumentElement())
+        protect(document())->removeElementWithLangAttrMatchingDocumentElement(*this);
 
     setEffectiveLangKnownToMatchDocumentElement(false);
     ensureElementRareData().setEffectiveLang(lang);
@@ -3193,33 +3341,42 @@ bool Element::rendererIsNeeded(const Style::ComputedStyle& style)
     return style.display().doesGenerateBox();
 }
 
-RenderPtr<RenderElement> Element::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> Element::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return RenderElement::createFor(*this, WTF::move(style));
 }
 
 static void preserveCustomElementRegistryAfterLeavingTreeScope(Element& element, ContainerNode& oldParent)
 {
-    if (!oldParent.isInShadowTree())
+    if (!oldParent.isInShadowTree() || element.usesNullCustomElementRegistry())
         return;
     if (RefPtr registry = oldParent.treeScope().customElementRegistry()) {
-        if (registry->isScoped() && !element.usesScopedCustomElementRegistryMap()) [[unlikely]]
+        if (registry->isScoped() && !element.usesScopedCustomElementRegistryMap() && !element.usesGlobalCustomElementRegistry()) [[unlikely]]
             CustomElementRegistry::addToScopedCustomElementRegistryMap(element, *registry);
     }
 }
 
 static void preserveCustomElementRegistryAfterEnteringTreeScope(Element& element)
 {
+    if (element.isInUserAgentShadowTree())
+        return;
     if (element.usesScopedCustomElementRegistryMap()) {
         if (CustomElementRegistry::registryForElement(element) == element.treeScope().customElementRegistry())
             CustomElementRegistry::removeFromScopedCustomElementRegistryMap(element);
     } else if (!element.usesNullCustomElementRegistry()) {
         if (element.treeScope().customElementRegistry() != element.document().customElementRegistry()) [[unlikely]] {
-            // This element was moved into a shadow tree with a scoped custom element registry.
-            // Keep using the document's non-scoped custom element registry.
-            if (RefPtr window = element.document().window())
-                CustomElementRegistry::addToScopedCustomElementRegistryMap(element, protect(window->ensureCustomElementRegistry()));
-        }
+            // This element was moved into a shadow tree with a different custom element registry.
+            // Keep using the document's custom element registry.
+            RefPtr registry = element.document().customElementRegistry();
+            if (!registry)
+                element.setUsesNullCustomElementRegistry();
+            else if (registry->isScoped()) [[unlikely]] {
+                // This happens when initialize() was called on a document without a browsing context.
+                CustomElementRegistry::addToScopedCustomElementRegistryMap(element, *registry);
+            } else
+                element.setUsesGlobalCustomElementRegistry();
+        } else if (element.usesGlobalCustomElementRegistry())
+            element.resetCustomElementRegistryType();
     }
 }
 
@@ -3413,6 +3570,15 @@ void Element::movingSteps(MovingType movingType, ContainerNode& oldParent)
 
     updateIsInSelectOrDataListSubtree();
 
+    if (movingType.isSubtreeRoot) {
+        if (RefPtr shadowRoot = oldParent.shadowRoot())
+            shadowRoot->hostChildElementDidChange(*this);
+        if (RefPtr newParent = parentNode(); newParent != &oldParent) {
+            if (RefPtr shadowRoot = newParent->shadowRoot())
+                shadowRoot->hostChildElementDidChange(*this);
+        }
+    }
+
     if (!movingType.isSubtreeRoot || !hasFocusWithin())
         return;
 
@@ -3460,12 +3626,6 @@ void Element::setInvokedPopover(RefPtr<Element>&& element)
     invalidateStyle();
 }
 
-inline void ShadowRoot::setHost(Element* host)
-{
-    m_host = host;
-    m_shadowIncludingRoot = host ? &host->shadowIncludingRoot() : this;
-}
-
 void Element::addShadowRoot(Ref<ShadowRoot>&& newShadowRoot)
 {
     ASSERT(!newShadowRoot->hasChildNodes());
@@ -3480,7 +3640,7 @@ void Element::addShadowRoot(Ref<ShadowRoot>&& newShadowRoot)
 
         m_shadowRoot = WTF::move(newShadowRoot);
 
-        shadowRoot->setHost(this);
+        shadowRoot->setHost(*this);
         shadowRoot->setParentTreeScope(protect(treeScope()));
 
         NodeVector postInsertionNotificationTargets;
@@ -3517,6 +3677,11 @@ void Element::removeShadowRootSlow(ShadowRoot& oldRoot)
 
     oldRoot.setHost(nullptr);
     oldRoot.setParentTreeScope(protect(document()));
+
+    if (oldRoot.refCount() > 1)
+        oldRoot.updateShadowIncludingRootForSubtree();
+    else
+        oldRoot.resetShadowIncludingRoot();
 }
 
 static bool canAttachAuthorShadowRoot(const Element& element)
@@ -3550,10 +3715,9 @@ static bool canAttachAuthorShadowRoot(const Element& element)
         break;
     }
 
-    if (auto localName = element.localName(); Document::validateCustomElementName(localName) == CustomElementNameValidationStatus::Valid) {
-        if (auto* window = element.document().window()) {
-            auto* registry = window->customElementRegistry();
-            if (registry && registry->isShadowDisabled(localName))
+    if (auto localName = element.localName(); NameValidation::validateCustomElementName(localName) == CustomElementNameValidationStatus::Valid) {
+        if (auto* registry = CustomElementRegistry::registryForElement(element)) {
+            if (registry->isShadowDisabled(localName))
                 return false;
         }
 
@@ -3585,34 +3749,22 @@ ExceptionOr<ShadowRoot&> Element::attachShadow(const ShadowRootInit& init, std::
         registry = *init.customElementRegistry;
         if (registry && !registry->isScoped() && registry != document().customElementRegistry())
             return Exception { ExceptionCode::NotSupportedError };
-        if (!registry)
-            registryKind = CustomElementRegistryKind::Null;
-    }
-    auto scopedRegistry = ShadowRootScopedCustomElementRegistry::No;
-    if (!registryKind)
-        registryKind = CustomElementRegistryKind::Window;
-    if (registryKind == CustomElementRegistryKind::Null) {
-        ASSERT(!registry);
-        scopedRegistry = ShadowRootScopedCustomElementRegistry::Yes;
-    } else if (registry) {
-        ASSERT(registryKind == CustomElementRegistryKind::Window);
-        scopedRegistry = ShadowRootScopedCustomElementRegistry::Yes;
-    } else
+    } else if (registryKind != CustomElementRegistryKind::Null)
         registry = document().customElementRegistry();
+    // Only declarative shadow roots pass a kind, and those with a null registry keep it null.
+    auto keepsRegistryNull = registryKind == CustomElementRegistryKind::Null ? ShadowRootKeepsCustomElementRegistryNull::Yes : ShadowRootKeepsCustomElementRegistryNull::No;
     Ref shadow = ShadowRoot::create(protect(document()), init.mode, init.slotAssignment,
         init.delegatesFocus ? ShadowRootDelegatesFocus::Yes : ShadowRootDelegatesFocus::No,
         init.clonable ? ShadowRoot::Clonable::Yes : ShadowRoot::Clonable::No,
         init.serializable ? ShadowRootSerializable::Yes : ShadowRootSerializable::No,
         isPrecustomizedOrDefinedCustomElement() ? ShadowRootAvailableToElementInternals::Yes : ShadowRootAvailableToElementInternals::No,
-        WTF::move(registry), scopedRegistry);
-    if (registryKind == CustomElementRegistryKind::Null)
-        shadow->setUsesNullCustomElementRegistry(); // Set this flag for Element::insertionSteps.
+        WTF::move(registry), keepsRegistryNull);
     shadow->setReferenceTarget(AtomString(init.referenceTarget));
     addShadowRoot(shadow.copyRef());
     return shadow.get();
 }
 
-ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, ShadowRootDelegatesFocus delegatesFocus, ShadowRootClonable clonable, ShadowRootSerializable serializable, SlotAssignmentMode slotAssignment, String referenceTarget, CustomElementRegistryKind registryKind)
+ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, ShadowRootDelegatesFocus delegatesFocus, ShadowRootClonable clonable, ShadowRootSerializable serializable, SlotAssignmentMode slotAssignment, String&& referenceTarget, CustomElementRegistryKind registryKind)
 {
     if (this->shadowRoot())
         return Exception { ExceptionCode::NotSupportedError };
@@ -3623,7 +3775,7 @@ ExceptionOr<ShadowRoot&> Element::attachDeclarativeShadow(ShadowRootMode mode, S
         serializable == ShadowRootSerializable::Yes,
         slotAssignment,
         std::nullopt,
-        referenceTarget,
+        WTF::move(referenceTarget),
     }, registryKind);
     if (exceptionOrShadowRoot.hasException())
         return exceptionOrShadowRoot.releaseException();
@@ -3647,7 +3799,11 @@ RefPtr<ShadowRoot> Element::shadowRootForBindings(JSC::JSGlobalObject& lexicalGl
 
 RefPtr<ShadowRoot> Element::openOrClosedShadowRoot() const
 {
-    return shadowRoot();
+    RefPtr shadow = shadowRoot();
+    if (!shadow || shadow->mode() == ShadowRootMode::UserAgent)
+        return nullptr;
+
+    return shadow;
 }
 
 RefPtr<Element> Element::resolveReferenceTarget() const
@@ -3695,10 +3851,8 @@ ShadowRoot& Element::ensureUserAgentShadowRoot()
 ShadowRoot& Element::createUserAgentShadowRoot()
 {
     ASSERT(!userAgentShadowRoot());
-    Ref newShadow = ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent);
-    SUPPRESS_UNCHECKED_LOCAL auto& shadow = newShadow.unsafeGet();
-    addShadowRoot(WTF::move(newShadow));
-    return shadow;
+    addShadowRoot(ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent));
+    return *userAgentShadowRoot();
 }
 
 inline void Node::setCustomElementState(CustomElementState state)
@@ -3778,20 +3932,15 @@ CustomElementReactionQueue* Element::reactionQueue() const
 
 CustomElementRegistry* Element::customElementRegistry() const
 {
-    if (RefPtr window = document().window())
-        window->ensureCustomElementRegistry(); // Create the global registry before querying since registryForElement doesn't ensure it.
     return CustomElementRegistry::registryForElement(*this);
 }
 
 CustomElementDefaultARIA& Element::customElementDefaultARIA()
 {
     ASSERT(isPrecustomizedOrDefinedCustomElement());
-    CheckedPtr defaultARIA = elementRareData()->customElementDefaultARIA();
-    if (!defaultARIA) {
+    if (!elementRareData()->customElementDefaultARIA())
         elementRareData()->initializeCustomElementDefaultARIA(makeUnique<CustomElementDefaultARIA>());
-        defaultARIA = elementRareData()->customElementDefaultARIA();
-    }
-    return *defaultARIA.unsafeGet();
+    return *elementRareData()->customElementDefaultARIA();
 }
 
 CustomElementDefaultARIA* Element::customElementDefaultARIAIfExists() const
@@ -3824,8 +3973,7 @@ void Element::childrenChanged(const ChildChange& change)
         case ChildChange::Type::ElementRemoved:
         case ChildChange::Type::ElementMovedFrom:
         case ChildChange::Type::ElementMovedInto:
-            // For elements, we notify shadowRoot in Element::insertionSteps and Element::removingSteps.
-            // FIXME(321178): Need to notify shadowRoot when elements are moved.
+            // For elements, we notify shadowRoot in Element::insertionSteps, Element::removingSteps, and Element::movingSteps.
             break;
         case ChildChange::Type::AllChildrenRemoved:
         case ChildChange::Type::AllChildrenReplaced:
@@ -3837,7 +3985,7 @@ void Element::childrenChanged(const ChildChange& change)
         case ChildChange::Type::TextChanged:
         case ChildChange::Type::TextMovedFrom:
         case ChildChange::Type::TextMovedInto:
-            shadowRoot->didMutateTextNodesOfShadowHost();
+            shadowRoot->didMutateTextNodesOfShadowHost(change.type);
             break;
         case ChildChange::Type::NonContentsChildInserted:
         case ChildChange::Type::NonContentsChildRemoved:
@@ -3954,7 +4102,7 @@ String Element::debugDescription() const
 const Vector<Ref<Attr>>& Element::attrNodeList()
 {
     ASSERT(hasSyntheticAttrChildNodes());
-    return *attrNodeListForElement(*this);
+    return attrNodeListForElement(*this)->nodes;
 }
 
 void Element::attachAttributeNodeIfNeeded(Attr& attrNode)
@@ -3966,7 +4114,7 @@ void Element::attachAttributeNodeIfNeeded(Attr& attrNode)
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
     attrNode.attachToElement(*this);
-    ensureAttrNodeListForElement(*this).append(attrNode);
+    ensureAttrNodeListForElement(*this).nodes.append(attrNode);
 }
 
 ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
@@ -3977,7 +4125,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
 
     if (protect(document().contextDocument())->requiresTrustedTypes()) {
         auto& name = attrNode.qualifiedName();
-        auto type = trustedTypeForAttribute(nodeName(), name.localName().convertToASCIILowercase(), this->namespaceURI(), name.namespaceURI());
+        auto type = trustedTypeForAttribute(nodeName(), name.localName(), this->namespaceURI(), name.namespaceURI());
         auto compliantValue = trustedTypesCompliantAttributeValue(protect(document().contextDocument()), type.attributeType, attrNodeValue, type.sink);
 
         if (compliantValue.hasException())
@@ -4011,7 +4159,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
         if (oldAttrNode)
             detachAttrNodeFromElementWithValue(oldAttrNode.get(), attribute.value());
         else
-            oldAttrNode = Attr::create(protect(document()), attrNode.qualifiedName(), attribute.value());
+            oldAttrNode = createDetachedAttr(*this, existingAttributeIndex, attrNode.qualifiedName(), attribute.value());
 
         attachAttributeNodeIfNeeded(attrNode);
 
@@ -4067,7 +4215,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNodeNS(Attr& attrNode)
             if (oldAttrNode)
                 detachAttrNodeFromElementWithValue(oldAttrNode.get(), elementData->attributeAt(index).value());
             else
-                oldAttrNode = Attr::create(protect(document()), attrNode.qualifiedName(), elementData->attributeAt(index).value());
+                oldAttrNode = createDetachedAttr(*this, index, attrNode.qualifiedName(), elementData->attributeAt(index).value());
         }
     }
 
@@ -4142,6 +4290,11 @@ void Element::removeAttributeInternal(unsigned index, InSynchronizationOfLazyAtt
 
     if (RefPtr attrNode = attrIfExists(name))
         detachAttrNodeFromElementWithValue(attrNode.get(), elementData->attributeAt(index).value());
+
+    if (auto* attrNodeList = attrNodeListForElement(*this); attrNodeList && index < attrNodeList->attributeCountInElementRealm) {
+        --attrNodeList->attributeCountInElementRealm;
+        removeAttrNodeListForElementIfEmpty(*this, *attrNodeList);
+    }
 
     if (inSynchronizationOfLazyAttribute == InSynchronizationOfLazyAttribute::Yes) {
         elementData->removeAttributeAt(index);
@@ -4459,7 +4612,7 @@ void Element::blur()
 {
     if (treeScope().focusedElementInScope() == this) {
         if (RefPtr frame = document().frame())
-            frame->page()->focusController().setFocusedElement(nullptr, frame.get());
+            protect(frame->page()->focusController())->setFocusedElement(nullptr, frame.get());
         else
             protect(document())->setFocusedElement(nullptr);
     }
@@ -4547,7 +4700,7 @@ bool Element::dispatchMouseForceWillBegin()
     if (!frame)
         return false;
 
-    PlatformMouseEvent platformMouseEvent { frame->eventHandler().lastKnownMousePosition(), frame->eventHandler().lastKnownMouseGlobalPosition(), MouseButton::None, PlatformEvent::Type::NoType, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven };
+    PlatformMouseEvent platformMouseEvent { frame->eventHandler().lastKnownMousePosition(), frame->eventHandler().lastKnownMouseGlobalPosition(), std::unexpected { MouseButtonState::None }, PlatformEvent::Type::NoType, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default };
     auto mouseForceWillBeginEvent = MouseEvent::create(eventNames().webkitmouseforcewillbeginEvent, document().windowProxy(), platformMouseEvent, { }, { }, 0, nullptr);
     mouseForceWillBeginEvent->setTarget(Ref { *this });
     dispatchEvent(mouseForceWillBeginEvent);
@@ -4807,8 +4960,7 @@ void Element::removeFromTopLayer()
         }
     }
 
-    // Unable to protect the document as it may have started destruction.
-    document().removeTopLayerElement(*this);
+    protect(document())->removeTopLayerElement(*this);
     clearEventTargetFlag(EventTargetFlag::IsInTopLayer);
 
     // User-action pseudo-classes should now propagate past this element since it is
@@ -4832,7 +4984,7 @@ void Element::removeFromTopLayer()
         renderer->establishesTopLayerDidChange();
 }
 
-static PseudoElement* LEGACY_NODELETE beforeOrAfterPseudoElement(const Element& host, PseudoElementType pseudoElementSpecifier)
+NODELETE static PseudoElement* beforeOrAfterPseudoElement(const Element& host, PseudoElementType pseudoElementSpecifier)
 {
     switch (pseudoElementSpecifier) {
     case PseudoElementType::Before:
@@ -4855,6 +5007,13 @@ const Style::ComputedStyle* Element::existingComputedStyle() const
         return elementRareData()->displayContentsOrNoneStyle();
 
     return renderOrDisplayContentsStyle();
+}
+
+const Style::ComputedStyle* Element::renderOrDisplayContentsOrNoneStyle() const
+{
+    if (auto* style = renderStyle())
+        return style;
+    return hasRareData() ? elementRareData()->displayContentsOrNoneStyle() : nullptr;
 }
 
 const Style::ComputedStyle* Element::renderOrDisplayContentsStyle() const
@@ -4994,10 +5153,9 @@ const Style::ComputedStyle& Element::resolvePseudoElementStyle(const Style::Pseu
         style->setPseudoElementIdentifier(pseudoElementIdentifier);
     }
 
-    CheckedPtr computedStyle = style.get();
     const_cast<Style::ComputedStyle*>(parentStyle.get())->addPseudoElementStyle(WTF::move(style));
     ASSERT(parentStyle->pseudoElementStyle(pseudoElementIdentifier));
-    return *computedStyle.unsafeGet();
+    return *parentStyle->pseudoElementStyle(pseudoElementIdentifier);
 }
 
 const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier)
@@ -5011,17 +5169,19 @@ const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::Ps
     }
 
     // FIXME: This should call resolveComputedStyle() unconditionally so we check if the style is valid.
+    if (!pseudoElementIdentifier) {
+        if (auto* style = existingComputedStyle())
+            return style;
+        return resolveComputedStyle();
+    }
+
     CheckedPtr style = existingComputedStyle();
     if (!style)
         style = resolveComputedStyle();
 
-    if (pseudoElementIdentifier) {
-        if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
-            return cachedPseudoStyle;
-        return &resolvePseudoElementStyle(*pseudoElementIdentifier);
-    }
-
-    return style.unsafeGet();
+    if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
+        return cachedPseudoStyle;
+    return &resolvePseudoElementStyle(*pseudoElementIdentifier);
 }
 
 // FIXME: The caller should be able to just use computedStyle().
@@ -5052,16 +5212,6 @@ void Element::setChildIndex(unsigned index)
 {
     ElementRareData& rareData = ensureElementRareData();
     rareData.setChildIndex(index);
-}
-
-bool Element::hasFlagsSetDuringStylingOfChildren() const
-{
-    return childrenAffectedByFirstChildRules()
-        || childrenAffectedByLastChildRules()
-        || childrenAffectedByForwardPositionalRules()
-        || descendantsAffectedByForwardPositionalRules()
-        || childrenAffectedByBackwardPositionalRules()
-        || descendantsAffectedByBackwardPositionalRules();
 }
 
 unsigned Element::rareDataChildIndex() const
@@ -5117,7 +5267,7 @@ void Element::normalizeAttributes()
     // Copy the Attr Vector because Node::normalize() can fire synchronous JS
     // events (e.g. DOMSubtreeModified) and a JS listener could add / remove
     // attributes while we are iterating.
-    auto copyOfAttrNodeList = *attrNodeList;
+    auto copyOfAttrNodeList = attrNodeList->nodes;
     for (auto& attrNode : copyOfAttrNodeList)
         attrNode->normalize();
 }
@@ -5332,8 +5482,9 @@ void Element::webkitRequestFullscreen()
 }
 
 // FIXME: Only KeyboardLock option is currently considered.
-void Element::requestFullscreen(FullscreenOptions&& options, RefPtr<DeferredPromise>&& promise)
+void Element::requestFullscreen(FullscreenOptions&& options, RefPtr<DeferredPromise>&& promiseMoveIn)
 {
+    RefPtr promise = WTF::move(promiseMoveIn);
 #if PLATFORM(IOS_FAMILY)
     bool optionsEnabled = document().settings().fullScreenKeyboardLock() && PAL::currentUserInterfaceIdiomIsDesktop();
 #else
@@ -5416,8 +5567,9 @@ bool Element::hasPointerCapture(int32_t pointerId)
 
 #if ENABLE(POINTER_LOCK)
 
-void Element::requestPointerLock(PointerLockOptions&& options, Ref<DeferredPromise>&& promise)
+void Element::requestPointerLock(PointerLockOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr page = document().page();
     if (!page) {
         promise->resolve();
@@ -5437,8 +5589,8 @@ void Element::disconnectFromIntersectionObserversSlow(IntersectionObserverData& 
     }
     observerData.registrations.clear();
 
-    for (const auto& observer : observerData.observers) {
-        if (observer)
+    for (const auto& weakObserver : observerData.observers) {
+        if (RefPtr observer = weakObserver)
             observer->rootDestroyed();
     }
     observerData.observers.clear();
@@ -5480,7 +5632,7 @@ AtomString Element::viewTransitionCapturedName(const std::optional<Style::Pseudo
     return hasRareData() ? elementRareData()->viewTransitionCapturedName(pseudoElementIdentifier) : nullAtom();
 }
 
-void Element::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, AtomString captureName)
+void Element::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, const AtomString& captureName)
 {
     return ensureElementRareData().setViewTransitionCapturedName(pseudoElementIdentifier, captureName);
 }
@@ -5607,6 +5759,23 @@ void Element::setHasPropertiesOverridenAfterAnimation(const std::optional<Style:
         ensureAnimationRareData(pseudoElementIdentifier).setHasPropertiesOverridenAfterAnimation(true);
 }
 
+bool Element::hasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier) const
+{
+    if (auto* animationData = animationRareData(pseudoElementIdentifier))
+        return animationData->hasDisplayAffectedByAnimations();
+    return false;
+}
+
+void Element::setHasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, bool value)
+{
+    if (auto* animationData = animationRareData(pseudoElementIdentifier)) {
+        animationData->setHasDisplayAffectedByAnimations(value);
+        return;
+    }
+    if (value)
+        ensureAnimationRareData(pseudoElementIdentifier).setHasDisplayAffectedByAnimations(true);
+}
+
 void Element::cssAnimationsDidUpdate(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier)
 {
     ensureAnimationRareData(pseudoElementIdentifier).cssAnimationsDidUpdate();
@@ -5623,8 +5792,9 @@ bool Element::hasPendingKeyframesUpdate(const std::optional<Style::PseudoElement
     return data && data->hasPendingKeyframesUpdate();
 }
 
-void Element::disconnectFromResizeObserversSlow(ResizeObserverData& observerData)
+void Element::disconnectFromResizeObserversSlow()
 {
+    auto& observerData = *resizeObserverDataIfExists();
     for (RefPtr observer : observerData.observers)
         observer->targetDestroyed(*this);
     observerData.observers.clear();
@@ -5690,6 +5860,35 @@ void Element::clearLastRememberedLogicalHeight()
     if (!hasRareData())
         return;
     elementRareData()->clearLastRememberedLogicalHeight();
+}
+
+std::optional<TransformationMatrix> Element::canvasTransform() const
+{
+    return hasRareData() ? elementRareData()->canvasTransform() : std::nullopt;
+}
+
+void Element::setCanvasTransform(const std::optional<TransformationMatrix>& transform)
+{
+    auto canvasTransform = transform;
+
+    if (canvasTransform && canvasTransform->isIdentity())
+        canvasTransform = std::nullopt;
+
+    if (!hasRareData() && !canvasTransform)
+        return;
+
+    // FIXME: Should areEssentiallyEqual() be used?
+    if (canvasTransform == ensureElementRareData().canvasTransform())
+        return;
+
+    ensureElementRareData().setCanvasTransform(canvasTransform);
+
+    // FIXME: invalidate() and setNeedsLayout() are needed only when this is reached from the
+    // explicit HTMLCanvasElement::updateElementGeometry() via updateElementCanvasTransform().
+    invalidateStyleAndLayerComposition();
+
+    if (CheckedPtr renderer = this->renderer())
+        renderer->setNeedsLayout();
 }
 
 bool Element::isSpellCheckingEnabled() const
@@ -6021,20 +6220,39 @@ void Element::setSavedLayerScrollPositionSlow(const ScrollPosition& position)
 RefPtr<Attr> Element::attrIfExists(const QualifiedName& name)
 {
     if (auto* attrNodeList = attrNodeListForElement(*this))
-        return findAttrNodeInList(*attrNodeList, name);
+        return findAttrNodeInList(attrNodeList->nodes, name);
     return nullptr;
 }
 
 Ref<Attr> Element::ensureAttr(const QualifiedName& name)
 {
     auto& attrNodeList = ensureAttrNodeListForElement(*this);
-    if (auto* attrNode = findAttrNodeInList(attrNodeList, name))
+    if (auto* attrNode = findAttrNodeInList(attrNodeList.nodes, name))
         return *attrNode;
 
     Ref attrNode = Attr::create(*this, name);
     attrNode->setTreeScopeRecursively(protect(treeScope()));
-    attrNodeList.append(attrNode);
+    attrNodeList.nodes.append(attrNode);
+    if (attrNodeList.attributeCountInElementRealm && elementData()->findAttributeIndexByName(name) < attrNodeList.attributeCountInElementRealm)
+        createAttrWrapperInElementRealmSlowCase(attrNode, *this);
     return attrNode;
+}
+
+void Element::willMoveToAnotherRealm()
+{
+    if (!hasAttributes())
+        return;
+
+    unsigned attributeCount = this->attributeCount();
+    if (isNodeInDocumentRealm(*this, document())) {
+        ensureAttrNodeListForElement(*this).attributeCountInElementRealm = attributeCount;
+        return;
+    }
+
+    // Attributes from this index on were created in this document's realm. Moving the tree wraps their Attr nodes in it.
+    auto* attrNodeList = attrNodeListForElement(*this);
+    for (unsigned index = attrNodeList ? attrNodeList->attributeCountInElementRealm : 0; index < attributeCount; ++index)
+        ensureAttr(attributeAt(index).name());
 }
 
 void Element::detachAttrNodeFromElementWithValue(Attr* attrNode, const AtomString& value)
@@ -6043,12 +6261,11 @@ void Element::detachAttrNodeFromElementWithValue(Attr* attrNode, const AtomStrin
     attrNode->detachFromElementWithValue(value);
 
     auto& attrNodeList = *attrNodeListForElement(*this);
-    bool found = attrNodeList.removeFirstMatching([attrNode](auto& attribute) {
+    bool found = attrNodeList.nodes.removeFirstMatching([attrNode](auto& attribute) {
         return attribute->qualifiedName() == attrNode->qualifiedName();
     });
     ASSERT_UNUSED(found, found);
-    if (attrNodeList.isEmpty())
-        removeAttrNodeListForElement(*this);
+    removeAttrNodeListForElementIfEmpty(*this, attrNodeList);
 }
 
 void Element::detachAllAttrNodesFromElement()
@@ -6057,7 +6274,7 @@ void Element::detachAllAttrNodesFromElement()
     ASSERT(attrNodeList);
 
     for (auto& attribute : attributes()) {
-        if (RefPtr<Attr> attrNode = findAttrNodeInList(*attrNodeList, attribute.name()))
+        if (RefPtr attrNode = findAttrNodeInList(attrNodeList->nodes, attribute.name()))
             attrNode->detachFromElementWithValue(attribute.value());
     }
 
@@ -6069,21 +6286,14 @@ void Element::resetComputedStyle()
     if (!hasRareData() || !elementRareData()->computedStyle())
         return;
 
-    auto reset = [](Element& element) {
-        // FIXME: This fires whenever computed style is cleared, even if the new
-        // style ends up identical, so observers may do redundant work.
-        if (element.hasCustomStyleResolveCallbacks() && !element.renderer())
-            element.willResetComputedStyle();
-        element.elementRareData()->setComputedStyle(nullptr);
-    };
-    reset(*this);
+    elementRareData()->setComputedStyle(nullptr);
     for (Ref descendant : composedTreeDescendants(*this)) {
         RefPtr child = dynamicDowncast<Element>(descendant.get());
         if (!child)
             continue;
         if (!child->hasRareData() || !child->elementRareData()->computedStyle() || child->hasDisplayContents() || child->hasDisplayNone())
             continue;
-        reset(*child);
+        child->elementRareData()->setComputedStyle(nullptr);
     }
 }
 
@@ -6094,33 +6304,11 @@ void Element::resetStyleRelations()
     elementRareData()->setChildIndex(0);
 }
 
-void Element::resetChildStyleRelations()
+void Element::resetStyleResolutionFlags()
 {
-    clearStyleFlags({
-        NodeStyleFlag::ChildrenAffectedByFirstChildRules,
-        NodeStyleFlag::ChildrenAffectedByLastChildRules,
-        NodeStyleFlag::ChildrenAffectedByForwardPositionalRules,
-        NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules
-    });
-}
-
-void Element::resetAllDescendantStyleRelations()
-{
-    resetChildStyleRelations();
-
-    clearStyleFlags({
-        NodeStyleFlag::DescendantsAffectedByForwardPositionalRules,
-        NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules
-    });
-}
-
-void Element::resetHasSiblingFlags()
-{
-    clearStyleFlags({
-        NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship,
-        NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship,
-        NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship,
-    });
+    clearStateFlag(StateFlag::StyleUsesViewportUnits);
+    clearStateFlag(StateFlag::StyleHasExplicitlyInheritedProperties);
+    clearStateFlag(StateFlag::StyleDisallowsFastPathInheritance);
 }
 
 void Element::clearHoverAndActiveStatusBeforeDetachingRenderer()
@@ -6145,9 +6333,11 @@ void Element::didRecalcStyle(OptionSet<Style::Change>)
     ASSERT(hasCustomStyleResolveCallbacks());
 }
 
-void Element::willResetComputedStyle()
+void Element::invalidateRendererState()
 {
-    ASSERT(hasCustomStyleResolveCallbacks());
+    if (!renderer())
+        return;
+    protect(document())->updateRendererState(*this);
 }
 
 void Element::willAttachRenderers()
@@ -6263,7 +6453,7 @@ String Element::resolveURLStringIfNeeded(const String& urlString, ResolveURLs re
         return urlString;
 
     static MainThreadNeverDestroyed<const AtomString> maskedURLStringForBindings(document().maskedURLStringForBindings());
-    URL completeURL = base.isNull() ? protect(document())->encodingParseURL(urlString) : URL(base, urlString);
+    URL completeURL = base.isNull() ? protect(document())->encodingParseURL(urlString) : URL(base, urlString.impl());
 
     switch (resolveURLs) {
     case ResolveURLs::Yes:
@@ -6272,7 +6462,7 @@ String Element::resolveURLStringIfNeeded(const String& urlString, ResolveURLs re
     case ResolveURLs::YesExcludingURLsForPrivacy: {
         if (protect(document())->shouldMaskURLForBindings(completeURL))
             return maskedURLStringForBindings.get();
-#if PLATFORM(GTK)
+#if PLATFORM(GTK) || PLATFORM(WPE)
         return protect(document())->url().protocolIsFile() ? urlString : completeURL.string();
 #else
         return completeURL.string();
@@ -6380,7 +6570,7 @@ static ExceptionOr<Ref<Element>> contextElementForInsertion(const String& where,
     RefPtr contextElement = dynamicDowncast<Element>(contextNode.get());
     if (!contextElement || (contextNode->document().isHTMLDocument() && is<HTMLHtmlElement>(contextNode.get()))) {
         Ref bodyElement = HTMLBodyElement::create(protect(contextNode->document()));
-        if (contextNode->usesNullCustomElementRegistry())
+        if (contextNode->usesNullCustomElementRegistry() && contextNode->document().customElementRegistry())
             bodyElement->setUsesNullCustomElementRegistry();
         return Ref<Element> { WTF::move(bodyElement) };
     }
@@ -6831,16 +7021,13 @@ const AtomString& Element::ariaAtomic() const
     const AtomString& value = getAttribute(aria_atomicAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6854,10 +7041,9 @@ const AtomString& Element::ariaAutoComplete() const
         static MainThreadNeverDestroyed<const AtomString> inlineValue("inline"_s);
         static MainThreadNeverDestroyed<const AtomString> listValue("list"_s);
         static MainThreadNeverDestroyed<const AtomString> bothValue("both"_s);
-        static MainThreadNeverDestroyed<const AtomString> noneValue("none"_s);
 
         if (value.isNull())
-            return noneValue.get();
+            return noneAtom();
         if (equalLettersIgnoringASCIICase(value, "inline"_s))
             return inlineValue.get();
         if (equalLettersIgnoringASCIICase(value, "list"_s))
@@ -6865,8 +7051,8 @@ const AtomString& Element::ariaAutoComplete() const
         if (equalLettersIgnoringASCIICase(value, "both"_s))
             return bothValue.get();
         if (equalLettersIgnoringASCIICase(value, "none"_s))
-            return noneValue.get();
-        return noneValue.get();
+            return noneAtom();
+        return noneAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6877,16 +7063,13 @@ const AtomString& Element::ariaBusy() const
     const AtomString& value = getAttribute(aria_busyAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6897,18 +7080,14 @@ const AtomString& Element::ariaChecked() const
     const AtomString& value = getAttribute(aria_checkedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-        static MainThreadNeverDestroyed<const AtomString> mixedValue("mixed"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "mixed"_s))
-            return mixedValue.get();
+            return mixedAtom();
         return nullAtom();
     }
 
@@ -6923,13 +7102,9 @@ const AtomString& Element::ariaCurrent() const
         static MainThreadNeverDestroyed<const AtomString> pageValue("page"_s);
         static MainThreadNeverDestroyed<const AtomString> stepValue("step"_s);
         static MainThreadNeverDestroyed<const AtomString> locationValue("location"_s);
-        static MainThreadNeverDestroyed<const AtomString> dateValue("date"_s);
-        static MainThreadNeverDestroyed<const AtomString> timeValue("time"_s);
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
 
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "page"_s))
             return pageValue.get();
         if (equalLettersIgnoringASCIICase(value, "step"_s))
@@ -6937,14 +7112,14 @@ const AtomString& Element::ariaCurrent() const
         if (equalLettersIgnoringASCIICase(value, "location"_s))
             return locationValue.get();
         if (equalLettersIgnoringASCIICase(value, "date"_s))
-            return dateValue.get();
+            return dateAtom();
         if (equalLettersIgnoringASCIICase(value, "time"_s))
-            return timeValue.get();
+            return timeAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s) || value.isEmpty())
-            return falseValue.get();
-        return trueValue.get();
+            return falseAtom();
+        return trueAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6955,16 +7130,13 @@ const AtomString& Element::ariaDisabled() const
     const AtomString& value = getAttribute(aria_disabledAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6975,15 +7147,12 @@ const AtomString& Element::ariaExpanded() const
     const AtomString& value = getAttribute(aria_expandedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         return nullAtom();
     }
 
@@ -6995,8 +7164,6 @@ const AtomString& Element::ariaHasPopup() const
     const AtomString& value = getAttribute(aria_haspopupAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
         static MainThreadNeverDestroyed<const AtomString> menuValue("menu"_s);
         static MainThreadNeverDestroyed<const AtomString> dialogValue("dialog"_s);
         static MainThreadNeverDestroyed<const AtomString> listboxValue("listbox"_s);
@@ -7006,9 +7173,9 @@ const AtomString& Element::ariaHasPopup() const
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "menu"_s))
             return menuValue.get();
         if (equalLettersIgnoringASCIICase(value, "dialog"_s))
@@ -7019,7 +7186,7 @@ const AtomString& Element::ariaHasPopup() const
             return treeValue.get();
         if (equalLettersIgnoringASCIICase(value, "grid"_s))
             return gridValue.get();
-        return falseValue.get();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7030,16 +7197,13 @@ const AtomString& Element::ariaHidden() const
     const AtomString& value = getAttribute(aria_hiddenAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7052,20 +7216,18 @@ const AtomString& Element::ariaInvalid() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> grammarValue("grammar"_s);
         static MainThreadNeverDestroyed<const AtomString> spellingValue("spelling"_s);
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
 
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "grammar"_s))
             return grammarValue.get();
         if (equalLettersIgnoringASCIICase(value, "spelling"_s))
             return spellingValue.get();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s) || value.isEmpty())
-            return falseValue.get();
-        return trueValue.get();
+            return falseAtom();
+        return trueAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7078,17 +7240,16 @@ const AtomString& Element::ariaLive() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> politeValue("polite"_s);
         static MainThreadNeverDestroyed<const AtomString> assertiveValue("assertive"_s);
-        static MainThreadNeverDestroyed<const AtomString> offValue("off"_s);
 
         if (value.isNull())
-            return offValue.get();
+            return offAtom();
         if (equalLettersIgnoringASCIICase(value, "polite"_s))
             return politeValue.get();
         if (equalLettersIgnoringASCIICase(value, "assertive"_s))
             return assertiveValue.get();
         if (equalLettersIgnoringASCIICase(value, "off"_s))
-            return offValue.get();
-        return offValue.get();
+            return offAtom();
+        return offAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7099,16 +7260,13 @@ const AtomString& Element::ariaModal() const
     const AtomString& value = getAttribute(aria_modalAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7119,16 +7277,13 @@ const AtomString& Element::ariaMultiLine() const
     const AtomString& value = getAttribute(aria_multilineAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7139,16 +7294,13 @@ const AtomString& Element::ariaMultiSelectable() const
     const AtomString& value = getAttribute(aria_multiselectableAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7179,18 +7331,14 @@ const AtomString& Element::ariaPressed() const
     const AtomString& value = getAttribute(aria_pressedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-        static MainThreadNeverDestroyed<const AtomString> mixedValue("mixed"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "mixed"_s))
-            return mixedValue.get();
+            return mixedAtom();
         return nullAtom();
     }
 
@@ -7202,16 +7350,13 @@ const AtomString& Element::ariaReadOnly() const
     const AtomString& value = getAttribute(aria_readonlyAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7222,16 +7367,13 @@ const AtomString& Element::ariaRequired() const
     const AtomString& value = getAttribute(aria_requiredAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7242,15 +7384,12 @@ const AtomString& Element::ariaSelected() const
     const AtomString& value = getAttribute(aria_selectedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         return nullAtom();
     }
 
@@ -7264,20 +7403,18 @@ const AtomString& Element::ariaSort() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> ascendingValue("ascending"_s);
         static MainThreadNeverDestroyed<const AtomString> descendingValue("descending"_s);
-        static MainThreadNeverDestroyed<const AtomString> otherValue("other"_s);
-        static MainThreadNeverDestroyed<const AtomString> noneValue("none"_s);
 
         if (value.isNull())
-            return noneValue.get();
+            return noneAtom();
         if (equalLettersIgnoringASCIICase(value, "ascending"_s))
             return ascendingValue.get();
         if (equalLettersIgnoringASCIICase(value, "descending"_s))
             return descendingValue.get();
         if (equalLettersIgnoringASCIICase(value, "other"_s))
-            return otherValue.get();
+            return otherAtom();
         if (equalLettersIgnoringASCIICase(value, "none"_s))
-            return noneValue.get();
-        return noneValue.get();
+            return noneAtom();
+        return noneAtom();
     }
 
     return value.isNull() ? nullAtom() : value;

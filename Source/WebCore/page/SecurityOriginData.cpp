@@ -61,7 +61,7 @@ String SecurityOriginData::toString() const
 
 URL SecurityOriginData::toURL() const
 {
-    return URL { toString() };
+    return URL { toString().impl() };
 }
 
 SecurityOriginData SecurityOriginData::fromLocalFrame(LocalFrame* frame)
@@ -118,7 +118,7 @@ String SecurityOriginData::databaseIdentifier() const
     if (equalLettersIgnoringASCIICase(protocol, "file"_s))
         return "file__0"_s;
 
-    return makeString(protocol, separatorCharacter, FileSystem::encodeForFileName(host()), separatorCharacter, port().value_or(0));
+    return makeString(protocol, separatorCharacter, FileSystem::encodeForFileName(host().impl()), separatorCharacter, port().value_or(0));
 }
 
 String SecurityOriginData::optionalDatabaseIdentifier() const

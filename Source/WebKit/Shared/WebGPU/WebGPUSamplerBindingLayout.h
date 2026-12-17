@@ -25,17 +25,14 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include <WebCore/WebGPUCppAPI.h>
-#include <optional>
 
 namespace WebKit::WebGPU {
 
-struct SamplerBindingLayout {
-    ::WebGPU::SamplerBindingType type { ::WebGPU::SamplerBindingType::Filtering };
-};
+using SamplerBindingLayout = ::WebGPU::SamplerBindingLayout;
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

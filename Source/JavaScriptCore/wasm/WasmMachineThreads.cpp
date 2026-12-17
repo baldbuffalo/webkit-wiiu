@@ -31,16 +31,11 @@
 #include "MachineStackMarker.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace JSC { namespace Wasm {
-
+namespace JSC::Wasm {
 
 inline MachineThreads& wasmThreads()
 {
-    static LazyNeverDestroyed<MachineThreads> threads;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        threads.construct();
-    });
+    static NeverDestroyed<MachineThreads> threads;
 
     return threads;
 }
@@ -57,12 +52,17 @@ void barrierInstructionCacheOnAllThreads()
     return;
 #else
     Locker locker { wasmThreads().getLock() };
-    for (auto& thread : wasmThreads().threads(locker))
+    Thread& currentThread = Thread::currentSingleton();
+    for (auto& thread : wasmThreads().threads(locker)) {
+        if (thread.ptr() == &currentThread) {
+            WTF::crossModifyingCodeFence();
+            continue;
+        }
         thread->barrierInstructionCache();
+    }
 #endif
 }
 
-    
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

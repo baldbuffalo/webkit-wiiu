@@ -41,11 +41,10 @@
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 #include "CSSPropertyNames.h"
 #include "CSSPropertyParserConsumer+LengthDefinitions.h"
-#include "CSSPropertyParserConsumer+MetaConsumer.h"
+#include "CSSPropertyParserConsumer+MetaParser.h"
 #include "CSSPropertyParserState.h"
 #include "CSSSerializationContext.h"
 #include "CSSStyleImageValue.h"
-#include "CSSTokenizer.h"
 #include "CachedImage.h"
 #include "CanvasDrawImageSizing.h"
 #include "CanvasFilterContextSwitcher.h"
@@ -58,12 +57,16 @@
 #include "CanvasLayerContextSwitcher.h"
 #include "CanvasPattern.h"
 #include "CanvasPatternSizing.h"
+#include "CanvasPrintRecorder.h"
 #include "CanvasTextRendering.h"
 #include "ColorConversion.h"
 #include "ColorSerialization.h"
 #include "DOMMatrix.h"
 #include "DOMMatrix2DInit.h"
 #include "Document.h"
+#include "DocumentPage.h"
+#include "DocumentQuirks.h"
+#include "DrawableImage.h"
 #include "FloatQuad.h"
 #include "FontCascadeFonts.h"
 #include "FontCascadeInlines.h"
@@ -92,17 +95,17 @@
 #include "RenderImage.h"
 #include "RenderLayer.h"
 #include "RenderTheme.h"
-#include "SVGImage.h"
 #include "SVGImageElement.h"
 #include "ScriptDisallowedScope.h"
+#include "ScriptExecutionContext.h"
 #include "ScriptTrackingPrivacyCategory.h"
 #include "SecurityOrigin.h"
 #include "Settings.h"
-#include "SizedImage.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleLengthResolution.h"
 #include "StyleProperties.h"
 #include "StyleResolver.h"
+#include "StyleShadow.h"
 #include "TextMetrics.h"
 #include "TextRun.h"
 #include "TextShapingResultAndDisplayList.h"
@@ -132,7 +135,7 @@ static constexpr ASCIILiteral DefaultFont = "10px sans-serif"_s;
 // putImageData data smaller than this is cached in anticipation for next getImageData.
 static constexpr unsigned putImageDataCacheAreaLimit = 60 * 60;
 
-static CanvasLineCap LEGACY_NODELETE toCanvasLineCap(LineCap lineCap)
+NODELETE static CanvasLineCap toCanvasLineCap(LineCap lineCap)
 {
     switch (lineCap) {
     case LineCap::Butt:
@@ -146,7 +149,7 @@ static CanvasLineCap LEGACY_NODELETE toCanvasLineCap(LineCap lineCap)
     return CanvasLineCap::Butt;
 }
 
-static LineCap LEGACY_NODELETE fromCanvasLineCap(CanvasLineCap canvasLineCap)
+NODELETE static LineCap fromCanvasLineCap(CanvasLineCap canvasLineCap)
 {
     switch (canvasLineCap) {
     case CanvasLineCap::Butt:
@@ -160,7 +163,7 @@ static LineCap LEGACY_NODELETE fromCanvasLineCap(CanvasLineCap canvasLineCap)
     return LineCap::Butt;
 }
 
-static CanvasLineJoin LEGACY_NODELETE toCanvasLineJoin(LineJoin lineJoin)
+NODELETE static CanvasLineJoin toCanvasLineJoin(LineJoin lineJoin)
 {
     switch (lineJoin) {
     case LineJoin::Round:
@@ -174,7 +177,7 @@ static CanvasLineJoin LEGACY_NODELETE toCanvasLineJoin(LineJoin lineJoin)
     return CanvasLineJoin::Round;
 }
 
-static LineJoin LEGACY_NODELETE fromCanvasLineJoin(CanvasLineJoin canvasLineJoin)
+NODELETE static LineJoin fromCanvasLineJoin(CanvasLineJoin canvasLineJoin)
 {
     switch (canvasLineJoin) {
     case CanvasLineJoin::Round:
@@ -188,7 +191,7 @@ static LineJoin LEGACY_NODELETE fromCanvasLineJoin(CanvasLineJoin canvasLineJoin
     return LineJoin::Round;
 }
 
-static CanvasTextAlign LEGACY_NODELETE toCanvasTextAlign(TextAlign textAlign)
+NODELETE static CanvasTextAlign toCanvasTextAlign(TextAlign textAlign)
 {
     switch (textAlign) {
     case StartTextAlign:
@@ -206,7 +209,7 @@ static CanvasTextAlign LEGACY_NODELETE toCanvasTextAlign(TextAlign textAlign)
     return CanvasTextAlign::Start;
 }
 
-static TextAlign LEGACY_NODELETE fromCanvasTextAlign(CanvasTextAlign canvasTextAlign)
+NODELETE static TextAlign fromCanvasTextAlign(CanvasTextAlign canvasTextAlign)
 {
     switch (canvasTextAlign) {
     case CanvasTextAlign::Start:
@@ -224,7 +227,7 @@ static TextAlign LEGACY_NODELETE fromCanvasTextAlign(CanvasTextAlign canvasTextA
     return StartTextAlign;
 }
 
-static CanvasTextBaseline LEGACY_NODELETE toCanvasTextBaseline(TextBaseline textBaseline)
+NODELETE static CanvasTextBaseline toCanvasTextBaseline(TextBaseline textBaseline)
 {
     switch (textBaseline) {
     case TopTextBaseline:
@@ -244,7 +247,7 @@ static CanvasTextBaseline LEGACY_NODELETE toCanvasTextBaseline(TextBaseline text
     return CanvasTextBaseline::Top;
 }
 
-static TextBaseline LEGACY_NODELETE fromCanvasTextBaseline(CanvasTextBaseline canvasTextBaseline)
+NODELETE static TextBaseline fromCanvasTextBaseline(CanvasTextBaseline canvasTextBaseline)
 {
     switch (canvasTextBaseline) {
     case CanvasTextBaseline::Top:
@@ -266,7 +269,7 @@ static TextBaseline LEGACY_NODELETE fromCanvasTextBaseline(CanvasTextBaseline ca
 
 static Color parseColorWithOverrideAlpha(const String& colorString, float alpha, CanvasBase& canvasBase)
 {
-    auto color = parseColor(colorString, canvasBase);
+    auto color = parseColor(colorString, canvasBase).color();
     if (!color.isValid())
         return color;
     return color.colorWithAlpha(alpha);
@@ -277,12 +280,17 @@ CanvasRenderingContext2DBase::CanvasRenderingContext2DBase(CanvasBase& canvas, C
     , m_stateStack(1)
     , m_usesCSSCompatibilityParseMode(usesCSSCompatibilityParseMode)
     , m_settings(WTF::move(settings))
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+    , m_canStoreEDRContent(allowExtendedColorSpace(pixelFormat()) == AllowExtendedColorSpace::Yes)
+    , m_shouldShowEDRContent(m_settings.toneMapping.mode != CanvasToneMappingMode::Standard)
+#endif
 {
     ASSERT(is2dBase());
 }
 
 CanvasRenderingContext2DBase::~CanvasRenderingContext2DBase()
 {
+    stopRecordingForPrinting();
     m_unrealizedSaveCount = 0;
     size_t restoreCount = m_stateStack.size() - 1;
     for (size_t i = 0; i < restoreCount; ++i)
@@ -347,11 +355,50 @@ void CanvasRenderingContext2DBase::flushDeferredOperations()
         buffer->flushDrawingContextAsync();
 }
 
+bool CanvasRenderingContext2DBase::drawRecordingForPrinting(GraphicsContext& context, const FloatRect& destination)
+{
+    return m_printRecorder && m_printRecorder->drawRecording(context, destination);
+}
+
+void CanvasRenderingContext2DBase::stopRecordingForPrinting()
+{
+    m_printRecorder = nullptr;
+}
+
+bool CanvasRenderingContext2DBase::shouldRecordForPrinting() const
+{
+    RefPtr canvas = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvas)
+        return false;
+    Ref document = canvas->document();
+    RefPtr page = document->page();
+    return page && (page->isDispatchingBeforePrintEvent() || document->printing()) && document->quirks().needsCanvasPrintDisplayListQuirk();
+}
+
+void CanvasRenderingContext2DBase::startRecordingForPrinting()
+{
+    stopRecordingForPrinting();
+
+    // Don't record when a clip or a layer kept the clear from covering the whole canvas.
+    for (auto& savedState : m_stateStack) {
+        if (savedState.hasClip || savedState.targetSwitcher)
+            return;
+    }
+
+    RefPtr page = protect(downcast<HTMLCanvasElement>(canvasBase()))->document().page();
+    RefPtr buffer = this->buffer();
+    if (!page || !buffer)
+        return;
+    m_printRecorder = CanvasPrintRecorder::create(*buffer);
+    page->addCanvasRecordingForPrinting(*this);
+}
+
 void CanvasRenderingContext2DBase::reset()
 {
     // CanvasRenderingContext2D.reset() behaves exactly like width/height self-assignment,
     // `ctx.width = ctx.width`.
     didUpdateCanvasSizeProperties(false);
+    notifyCanvasEntireContentsWillChange(ShouldApplyPostProcessingToDirtyRect::No);
 }
 
 void CanvasRenderingContext2DBase::clearContentsFromLayer()
@@ -362,12 +409,15 @@ void CanvasRenderingContext2DBase::clearContentsFromLayer()
 
 void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChanged)
 {
+    stopRecordingForPrinting();
+
     m_unrealizedSaveCount = 0;
     size_t restoreCount = m_stateStack.size() - 1;
     for (size_t i = 0; i < restoreCount; ++i)
         restore();
     m_stateStack.first() = State();
     m_path.clear();
+    m_hasInvertibleTransform = state().transformInverse.has_value();
     m_bufferNativeImage = nullptr;
     m_cachedContents.emplace<CachedContentsTransparent>();
     m_hasDeferredOperations = false;
@@ -389,6 +439,9 @@ void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChange
         context.clearRect(FloatRect { { }, canvasBase().size() });
     }
     canvasBase().setOriginClean();
+
+    if (shouldRecordForPrinting()) [[unlikely]]
+        startRecordingForPrinting();
 }
 
 CanvasRenderingContext2DBase::State::State()
@@ -414,17 +467,30 @@ CanvasRenderingContext2DBase::State::State()
     , filter { CSS::Keyword::None { } }
     , letterSpacing("0px"_s)
     , wordSpacing("0px"_s)
+    , lang("inherit"_s)
     , unparsedFont(DefaultFont)
+    , font(FontProxy::create())
 {
+}
+
+auto CanvasRenderingContext2DBase::State::clone() const -> State
+{
+    State cloned = *this;
+
+    // FIXME: implement copy-on-write so we only clone when it's changed.
+    cloned.font = protect(this->font)->clone();
+
+    return cloned;
 }
 
 String CanvasRenderingContext2DBase::State::fontString() const
 {
-    if (!font.realized())
+    Ref fontProxy = this->font;
+    if (!fontProxy->realized())
         return DefaultFont;
 
     StringBuilder serializedFont;
-    const auto& font = this->font.fontDescription();
+    const auto& font = fontProxy->fontDescription();
 
     auto italic = font.fontStyleSlope() ? "italic "_s : ""_s;
     auto smallCaps = font.variantCaps() == FontVariantCaps::Small ? "small-caps "_s : ""_s;
@@ -627,30 +693,34 @@ static CanvasTextRendering toCanvasTextRendering(TextRenderingMode textRendering
 
 CanvasFontKerning CanvasRenderingContext2DBase::State::canvasFontKerning() const
 {
-    if (!font.realized())
+    Ref font = this->font;
+    if (!font->realized())
         return CanvasFontKerning::Auto;
-    return toCanvasFontKerning(font.fontDescription().kerning());
+    return toCanvasFontKerning(font->fontDescription().kerning());
 }
 
 CanvasTextRendering CanvasRenderingContext2DBase::State::canvasTextRendering() const
 {
-    if (!font.realized())
+    Ref font = this->font;
+    if (!font->realized())
         return CanvasTextRendering::Auto;
-    return toCanvasTextRendering(font.fontDescription().textRenderingMode());
+    return toCanvasTextRendering(font->fontDescription().textRenderingMode());
 }
 
 CanvasFontStretch CanvasRenderingContext2DBase::State::canvasFontStretch() const
 {
-    if (!font.realized())
+    Ref font = this->font;
+    if (!font->realized())
         return CanvasFontStretch::Normal;
-    return toCanvasFontStretch(font.fontDescription().width());
+    return toCanvasFontStretch(font->fontDescription().width());
 }
 
 CanvasFontVariantCaps CanvasRenderingContext2DBase::State::canvasFontVariantCaps() const
 {
-    if (!font.realized())
+    Ref font = this->font;
+    if (!font->realized())
         return CanvasFontVariantCaps::Normal;
-    return toCanvasFontVariantCaps(font.fontDescription().variantCaps());
+    return toCanvasFontVariantCaps(font->fontDescription().variantCaps());
 }
 
 String CanvasRenderingContext2DBase::State::globalCompositeOperationString() const
@@ -663,6 +733,16 @@ String CanvasRenderingContext2DBase::State::shadowColorString() const
     return serializationForHTML(shadowColor);
 }
 
+Ref<CanvasRenderingContext2DBase::FontProxy> CanvasRenderingContext2DBase::FontProxy::create()
+{
+    return adoptRef(*new CanvasRenderingContext2DBase::FontProxy());
+}
+
+Ref<CanvasRenderingContext2DBase::FontProxy> CanvasRenderingContext2DBase::FontProxy::clone() const
+{
+    return adoptRef(*new CanvasRenderingContext2DBase::FontProxy(*this));
+}
+
 CanvasRenderingContext2DBase::FontProxy::~FontProxy()
 {
     if (realized())
@@ -670,7 +750,7 @@ CanvasRenderingContext2DBase::FontProxy::~FontProxy()
 }
 
 CanvasRenderingContext2DBase::FontProxy::FontProxy(const FontProxy& other)
-    : m_font(protect(other.m_font))
+    : m_font(other.m_font)
 {
     if (realized())
         protect(m_font.fontSelector())->registerForInvalidationCallbacks(*this);
@@ -681,7 +761,7 @@ auto CanvasRenderingContext2DBase::FontProxy::operator=(const FontProxy& other) 
     if (realized())
         protect(m_font.fontSelector())->unregisterForInvalidationCallbacks(*this);
 
-    m_font = CheckedRef { other.m_font };
+    m_font = other.m_font;
 
     if (realized())
         protect(m_font.fontSelector())->registerForInvalidationCallbacks(*this);
@@ -720,7 +800,7 @@ void CanvasRenderingContext2DBase::FontProxy::initialize(FontSelector& fontSelec
     protect(m_font.fontSelector())->registerForInvalidationCallbacks(*this);
 }
 
-void CanvasRenderingContext2DBase::FontProxy::update(NOESCAPE const Invocable<void(FontCascadeDescription&)> auto& function)
+void CanvasRenderingContext2DBase::FontProxy::update(NOESCAPE const ScopedLambda<void(FontCascadeDescription&)>& function)
 {
     ASSERT(realized());
     RefPtr fontSelector = m_font.fontSelector();
@@ -744,12 +824,12 @@ const FontCascadeDescription& CanvasRenderingContext2DBase::FontProxy::fontDescr
 
 float CanvasRenderingContext2DBase::FontProxy::width(const TextRun& textRun, GlyphOverflow* overflow) const
 {
-    return m_font.width(textRun, 0, overflow);
+    return m_font.width(textRun, overflow);
 }
 
 void CanvasRenderingContext2DBase::FontProxy::drawBidiText(GraphicsContext& context, const TextRun& run, const FloatPoint& point, FontCascade::CustomFontNotReadyAction action) const
 {
-    context.drawBidiText(m_font, run, point, action);
+    m_font.drawBidiText(context, run, point, action);
 }
 
 void CanvasRenderingContext2DBase::realizeSaves()
@@ -768,11 +848,14 @@ void CanvasRenderingContext2DBase::realizeSavesLoop()
 {
     ASSERT(m_unrealizedSaveCount);
     ASSERT(m_stateStack.size() >= 1);
+    // Set the brushes to match the styles before the saves, so that they still match after the restores. Otherwise
+    // each draw between repeated save(), fill/stroke...(), restore() would set them again.
+    effectiveDrawingContext();
     GraphicsContext* context = drawingContext();
     do {
         if (m_stateStack.size() > MaxSaveCount)
             break;
-        m_stateStack.append(state());
+        m_stateStack.append(state().clone());
         if (context)
             context->save();
     } while (--m_unrealizedSaveCount);
@@ -787,7 +870,8 @@ void CanvasRenderingContext2DBase::restore()
     ASSERT(m_stateStack.size() >= 1);
     if (m_stateStack.size() <= 1)
         return;
-    m_path.transform(state().transform);
+    if (hasInvertibleTransform())
+        m_path.transform(state().transform);
     m_stateStack.removeLast();
     auto& state = this->state();
     m_hasInvertibleTransform = state.transformInverse.has_value();
@@ -797,10 +881,14 @@ void CanvasRenderingContext2DBase::restore()
     if (!c)
         return;
     c->restore();
+    if (m_printRecorder) [[unlikely]]
+        m_printRecorder->didRestore();
 }
 
 void CanvasRenderingContext2DBase::beginLayer()
 {
+    // Keep CanvasLayerContextSwitcher from holding the recorder, which can be destroyed while the layer is open.
+    stopRecordingForPrinting();
     save();
     realizeSaves();
 
@@ -848,10 +936,9 @@ void CanvasRenderingContext2DBase::setStrokeColorImpl(Color&& color, String&& un
         return;
 
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setStrokeColor(color);
     auto& state = modifiableState();
     state.strokeStyle = color;
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedStrokeColor = WTF::move(unparsedColor);
 }
 
@@ -862,10 +949,9 @@ void CanvasRenderingContext2DBase::setFillColorImpl(Color&& color, String&& unpa
         return;
 
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setFillColor(color);
     auto& state = modifiableState();
     state.fillStyle = color;
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedFillColor = WTF::move(unparsedColor);
 }
 
@@ -988,7 +1074,7 @@ void CanvasRenderingContext2DBase::setShadowBlur(float blur)
 
 void CanvasRenderingContext2DBase::setShadowColor(const String& colorString)
 {
-    Color color = parseColor(colorString, protect(canvasBase()));
+    Color color = parseColor(colorString, protect(canvasBase())).color();
     if (!color.isValid())
         return;
     if (state().shadowColor == color)
@@ -998,7 +1084,7 @@ void CanvasRenderingContext2DBase::setShadowColor(const String& colorString)
     applyShadow();
 }
 
-static bool LEGACY_NODELETE lineDashSequenceIsValid(const Vector<double>& dash)
+NODELETE static bool lineDashSequenceIsValid(std::span<const double> dash)
 {
     for (size_t i = 0; i < dash.size(); i++) {
         if (!std::isfinite(dash[i]) || dash[i] < 0)
@@ -1046,7 +1132,7 @@ void CanvasRenderingContext2DBase::setLineDashOffset(double offset)
 
 void CanvasRenderingContext2DBase::applyLineDash() const
 {
-    GraphicsContext* c = effectiveDrawingContext();
+    GraphicsContext* c = effectiveDrawingContextNoSync();
     if (!c)
         return;
     auto& state = this->state();
@@ -1054,6 +1140,45 @@ void CanvasRenderingContext2DBase::applyLineDash() const
     for (size_t i = 0; i < state.lineDash.size(); ++i)
         convertedLineDash[i] = static_cast<DashArrayElement>(state.lineDash[i]);
     c->setLineDash(convertedLineDash, state.lineDashOffset);
+}
+
+// Sets the brushes to match the styles. The setters of the styles and CanvasGradient::addColorStop() and
+// CanvasPattern::setTransform() leave the brushes as they are, and the context may also hold older brushes after
+// restore(). The version is only recorded without a target switcher. A switcher's context lives only during a draw
+// or a layer, and the base context can be restored when the switcher ends: TransparencyLayerContextSwitcher draws
+// into the base context between a save() and a restore(). The version is recorded without realizeSaves(), because
+// unrealized saves share both the state and the drawing context state with the level below.
+GraphicsContext* CanvasRenderingContext2DBase::effectiveDrawingContextSync()
+{
+    auto* context = effectiveDrawingContextNoSync();
+    if (!context)
+        return nullptr;
+    const auto& fillStyle = state().fillStyle;
+    if (RefPtr canvasGradient = fillStyle.canvasGradient()) {
+        if (Ref gradient = canvasGradient->gradient(); context->fillGradient() != gradient.ptr())
+            context->setFillGradient(WTF::move(gradient));
+    } else if (RefPtr canvasPattern = fillStyle.canvasPattern()) {
+        if (Ref pattern = canvasPattern->pattern(); context->fillPattern() != pattern.ptr())
+            context->setFillPattern(WTF::move(pattern));
+    } else
+        context->setFillColor(fillStyle.color());
+    const auto& strokeStyle = state().strokeStyle;
+    if (RefPtr canvasGradient = strokeStyle.canvasGradient()) {
+        if (Ref gradient = canvasGradient->gradient(); context->strokeGradient() != gradient.ptr())
+            context->setStrokeGradient(WTF::move(gradient));
+    } else if (RefPtr canvasPattern = strokeStyle.canvasPattern()) {
+        if (Ref pattern = canvasPattern->pattern(); context->strokePattern() != pattern.ptr())
+            context->setStrokePattern(WTF::move(pattern));
+    } else
+        context->setStrokeColor(strokeStyle.color());
+    if (!state().targetSwitcher)
+        m_stateStack.last().drawingContextStyleVersion = CanvasStyle::gradientPatternVersion();
+    return context;
+}
+
+void CanvasRenderingContext2DBase::setTargetSwitcherForDraw(RefPtr<CanvasLayerContextSwitcher>&& targetSwitcher)
+{
+    m_stateStack.last().targetSwitcher = WTF::move(targetSwitcher);
 }
 
 void CanvasRenderingContext2DBase::setGlobalAlpha(double alpha)
@@ -1253,12 +1378,18 @@ void CanvasRenderingContext2DBase::setStrokeColor(String&& colorString, std::opt
         setStrokeColorImpl(WTF::move(color));
         return;
     }
+
     if (colorString == state().unparsedStrokeColor)
         return;
-    auto color = parseColor(colorString, protect(canvasBase()));
-    if (!color.isValid())
+
+    auto parsedColor = parseColor(colorString, protect(canvasBase()));
+    if (!parsedColor.color().isValid())
         return;
-    setStrokeColorImpl(WTF::move(color), WTF::move(colorString));
+
+    if (!parsedColor.isCacheable())
+        colorString = WTF::nullString();
+
+    setStrokeColorImpl(WTF::move(parsedColor).color(), WTF::move(colorString));
 }
 
 void CanvasRenderingContext2DBase::setStrokeColor(float grayLevel, float alpha)
@@ -1288,12 +1419,18 @@ void CanvasRenderingContext2DBase::setFillColor(String&& colorString, std::optio
         setFillColorImpl(WTF::move(color));
         return;
     }
+
     if (colorString == state().unparsedFillColor)
         return;
-    auto color = parseColor(colorString, protect(canvasBase()));
-    if (!color.isValid())
+
+    auto parsedColor = parseColor(colorString, protect(canvasBase()));
+    if (!parsedColor.color().isValid())
         return;
-    setFillColorImpl(WTF::move(color), WTF::move(colorString));
+
+    if (!parsedColor.isCacheable())
+        colorString = WTF::nullString();
+
+    setFillColorImpl(WTF::move(parsedColor).color(), WTF::move(colorString));
 }
 
 void CanvasRenderingContext2DBase::setFillColor(float grayLevel, float alpha)
@@ -1317,7 +1454,7 @@ void CanvasRenderingContext2DBase::beginPath()
     m_path.clear();
 }
 
-static bool LEGACY_NODELETE validateRectForCanvas(double& x, double& y, double& width, double& height)
+NODELETE static bool validateRectForCanvas(double& x, double& y, double& width, double& height)
 {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height))
         return false;
@@ -1338,7 +1475,7 @@ static bool LEGACY_NODELETE validateRectForCanvas(double& x, double& y, double& 
     return true;
 }
 
-static bool LEGACY_NODELETE isFullCanvasCompositeMode(CompositeOperator op)
+NODELETE static bool isFullCanvasCompositeMode(CompositeOperator op)
 {
     // See 4.8.11.1.3 Compositing
     // CompositeOperator::SourceAtop and CompositeOperator::DestinationOut are not listed here as the platforms already
@@ -1346,7 +1483,7 @@ static bool LEGACY_NODELETE isFullCanvasCompositeMode(CompositeOperator op)
     return op == CompositeOperator::SourceIn || op == CompositeOperator::SourceOut || op == CompositeOperator::DestinationIn || op == CompositeOperator::DestinationAtop;
 }
 
-static WindRule LEGACY_NODELETE toWindRule(CanvasFillRule rule)
+NODELETE static WindRule toWindRule(CanvasFillRule rule)
 {
     return rule == CanvasFillRule::Nonzero ? WindRule::NonZero : WindRule::EvenOdd;
 }
@@ -1429,10 +1566,10 @@ void CanvasRenderingContext2DBase::fillInternal(const Path& path, CanvasFillRule
     } else {
 #if !USE(COORDINATED_GRAPHICS)
         if (isEntireBackingStoreDirty())
-            willUpdateContents(std::nullopt);
+            willUpdateContents(*c, std::nullopt);
         else
 #endif
-            willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : path.fastBoundingRect());
+            willUpdateContents(*c, targetSwitcher ? targetSwitcher->expandedBounds() : path.fastBoundingRect());
         c->fillPath(path);
     }
 
@@ -1470,10 +1607,10 @@ void CanvasRenderingContext2DBase::strokeInternal(const Path& path)
     } else {
 #if !USE(COORDINATED_GRAPHICS)
         if (isEntireBackingStoreDirty())
-            willUpdateContents(std::nullopt);
+            willUpdateContents(*c, std::nullopt);
         else
 #endif
-            willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : inflatedStrokeRect(path.fastBoundingRect()));
+            willUpdateContents(*c, targetSwitcher ? targetSwitcher->expandedBounds() : inflatedStrokeRect(path.fastBoundingRect()));
         c->strokePath(path);
     }
 }
@@ -1488,6 +1625,7 @@ void CanvasRenderingContext2DBase::clipInternal(const Path& path, CanvasFillRule
 
     realizeSaves();
     c->clipPath(path, toWindRule(windingRule));
+    modifiableState().hasClip = true;
 }
 
 void CanvasRenderingContext2DBase::beginCompositeLayer()
@@ -1602,6 +1740,13 @@ void CanvasRenderingContext2DBase::clearRect(double x, double y, double width, d
     context->clearRect(rect);
     if (saved)
         context->restore();
+
+    if (rectContainsCanvas(rect)) {
+        if (shouldRecordForPrinting()) [[unlikely]]
+            startRecordingForPrinting();
+        else
+            stopRecordingForPrinting();
+    }
 }
 
 void CanvasRenderingContext2DBase::fillRect(double x, double y, double width, double height)
@@ -1699,7 +1844,7 @@ void CanvasRenderingContext2DBase::setShadow(float width, float height, float bl
 
     Color color = Color::transparentBlack;
     if (!colorString.isNull()) {
-        color = parseColor(colorString, protect(canvasBase()));
+        color = parseColor(colorString, protect(canvasBase())).color();
         if (!color.isValid())
             return;
     }
@@ -1781,7 +1926,7 @@ static ConcreteObjectSize size(SVGImageElement& element, FloatSize outputBitmapS
     return imageElementSize(element, outputBitmapSize, applyImageDevicePixelRatio);
 }
 
-static inline FloatSize LEGACY_NODELETE size(CanvasBase& canvas)
+NODELETE static inline FloatSize size(CanvasBase& canvas)
 {
     return canvas.size();
 }
@@ -1795,8 +1940,15 @@ static inline FloatSize size(CanvasElementImageSource& source)
 {
     return WTF::switchOn(source,
         [&](Ref<Element>& element) -> FloatSize {
-            if (CheckedPtr renderer = element->renderer())
-                return renderer->absoluteBoundingBoxRect().size();
+            if (CheckedPtr renderer = element->renderer()) {
+                auto boundingRect = renderer->absoluteBoundingBoxRect();
+
+                // Cancel out the element's canvasTransform so the size reflects
+                // the renderer before it was drawn.
+                if (auto inverseCanvasTransform = renderer->inverseCanvasTransform())
+                    boundingRect = inverseCanvasTransform->mapRect(boundingRect);
+                return boundingRect.size();
+            }
             return FloatSize();
         },
         [&](Ref<CanvasElementImage>& elementImage) {
@@ -1831,7 +1983,7 @@ static inline ConcreteObjectSize size(CSSStyleImageValue& image, FloatSize outpu
 }
 
 #if ENABLE(WEB_CODECS)
-static inline FloatSize LEGACY_NODELETE size(const WebCodecsVideoFrame& frame)
+NODELETE static inline FloatSize size(const WebCodecsVideoFrame& frame)
 {
     return FloatSize { static_cast<float>(frame.displayWidth()), static_cast<float>(frame.displayHeight()) };
 }
@@ -1908,15 +2060,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(HTMLImageElement& imag
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto orientation = imageElement.orientationForSourceImage();
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode, orientation);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -1939,13 +2087,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -1954,18 +2100,12 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CSSStyleImageValue& image, const FloatRect& srcRect, const FloatRect& dstRect)
 {
-    RefPtr cachedImage = image.image();
-    if (!cachedImage)
-        return { };
     RefPtr imageDocument = image.document();
-    if (!imageDocument)
+    auto drawableImage = image.drawableImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!imageDocument || !drawableImage)
         return { };
-    RefPtr sourceImage = cachedImage->image();
-    if (!sourceImage)
-        return { };
-    auto concreteObjectSize = size(image, FloatSize { canvasBase().size() });
 
-    auto result = drawImage(*imageDocument, *sourceImage, concreteObjectSize, srcRect, dstRect, state().globalComposite, state().globalBlend);
+    auto result = drawImage(*imageDocument, *drawableImage, srcRect, dstRect, state().globalComposite, state().globalBlend);
 
     if (!result.hasException())
         checkOrigin(image);
@@ -1987,32 +2127,57 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(WebCodecsVideoFrame& f
     auto* context = effectiveDrawingContext();
     if (!context)
         return { };
+    if (!hasInvertibleTransform()) [[unlikely]]
+        return { };
 
-    auto internalFrame = frame.internalFrame();
+    RefPtr scriptContext = protect(canvasBase())->scriptExecutionContext();
+    if (!scriptContext)
+        return { };
+
+    RefPtr internalFrame = frame.internalFrameForRendering(*scriptContext);
     if (!internalFrame)
         return { };
 
     auto normalizedDstRect = normalizeRect(dstRect);
-    // FIXME: Can we avoid post-processing in any cases?
-    if (rectContainsCanvas(normalizedDstRect))
-        willUpdateEntireContents();
-    else
-        willUpdateContents(normalizedDstRect);
+    auto compositeOperator = state().globalComposite;
 
-    ImageDrawingOptions options = {
+    RasterDrawingOptions options = {
+        internalFrame->orientation(),
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-        (isHDR() && usesITUR2100TF(internalFrame->colorSpace())) ? DrawsHDRContent::Yes : DrawsHDRContent::No
+        (canStoreEDRContent() && usesITUR2100TF(internalFrame->colorSpace())) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
 #endif
+        compositeOperator,
+        state().globalBlend
     };
 
-    // FIXME: Add support for srcRect
-    context->drawVideoFrame(*internalFrame, dstRect, ShouldDiscardAlpha::No, options);
+    auto draw = [&](GraphicsContext& drawingContext, const FloatRect& destination, RasterDrawingOptions drawingOptions) {
+        // FIXME: Add support for srcRect
+        drawingContext.drawVideoFrame(*internalFrame, destination, ShouldDiscardAlpha::No, drawingOptions);
+    };
+
+    // FIXME: Can we avoid post-processing in any cases?
+    if (rectContainsCanvas(normalizedDstRect)) {
+        willUpdateEntireContents();
+        draw(*context, normalizedDstRect, options);
+    } else if (isFullCanvasCompositeMode(compositeOperator)) {
+        willUpdateEntireContents();
+        fullCanvasCompositedDraw(normalizedDstRect, compositeOperator, [&](GraphicsContext& bufferContext, const FloatRect& destination) {
+            draw(bufferContext, destination, { options, CompositeOperator::SourceOver, BlendMode::Normal });
+        });
+    } else if (compositeOperator == CompositeOperator::Copy) {
+        willUpdateEntireContents();
+        clearCanvas();
+        draw(*context, normalizedDstRect, options);
+    } else {
+        willUpdateContents(normalizedDstRect);
+        draw(*context, normalizedDstRect, options);
+    }
 
     return { };
 }
 #endif
 
-ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Image& sourceImage, ConcreteObjectSize concreteObjectSize, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode, ImageOrientation orientation)
+ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, const DrawableImage& drawableImage, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode)
 {
     if (!std::isfinite(dstRect.x()) || !std::isfinite(dstRect.y()) || !std::isfinite(dstRect.width()) || !std::isfinite(dstRect.height())
         || !std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height()))
@@ -2041,62 +2206,91 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
     if (!hasInvertibleTransform()) [[unlikely]]
         return { };
 
-    RefPtr<Image> image = &sourceImage;
+    Ref sourceImage = drawableImage.image;
+    auto orientation = drawableImage.descriptor.orientation;
+    ImageObserverDisableScope imageObserverDisabler(sourceImage, sourceImage->isSVGImage());
 
-    ImageObserverDisableScope imageObserverDisabler(*image, image->isSVGImage());
+    RefPtr<NativeImage> firstFrame;
     auto shouldPostProcess { true };
 
-    if (RefPtr bitmapImage = dynamicDowncast<BitmapImage>(*image)) {
+    if (RefPtr bitmapImage = dynamicDowncast<BitmapImage>(sourceImage)) {
         // Drawing an animated image to a canvas should draw the first frame (except for a few layout tests)
-        if (image->isAnimated() && !document.settings().animatedImageDebugCanvasDrawingEnabled()) {
-            // FIXME: This draws the SDR base image, so an animated HDR image loses its HDR
-            // content: the copy is backed by a NativeImageSource, which never reports a gain
-            // map and always prefers DecodingDestination::Base.
-            bitmapImage = BitmapImage::create(bitmapImage->nativeImage());
-            if (!bitmapImage)
+        if (bitmapImage->isAnimated() && !document.settings().animatedImageDebugCanvasDrawingEnabled()) {
+            // FIXME: This draws the SDR base image, so an animated HDR image loses its HDR content.
+            firstFrame = bitmapImage->nativeImage();
+            if (!firstFrame)
                 return { };
-            image = bitmapImage.copyRef();
+
+            // FIXME: This ignores the orientation of the first frame.
+            if (orientation == ImageOrientation::Orientation::FromImage)
+                orientation = ImageOrientation::Orientation::None;
         }
 
         shouldPostProcess = false;
     }
 
-    ImageDrawingOptions options = {
+    ImageDrawDescriptor descriptor {
+        drawableImage.descriptor,
         op,
         blendMode,
         orientation,
         document.settings().imageSubsamplingEnabled() ? AllowImageSubsampling::Yes : AllowImageSubsampling::No,
-        document.settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        ,
-        InvertContent::No
+        document.settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No,
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        InvertContent::No,
 #endif
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-        ,
-        (isHDR() && image->hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
-        document.settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No
+        (canStoreEDRContent() && !firstFrame && sourceImage->hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
+        document.settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
 #endif
+    };
+
+    auto draw = [&](GraphicsContext& context, const FloatRect& destination, const ImageDrawDescriptor& descriptor) {
+        if (!firstFrame)
+            sourceImage->draw(context, descriptor, destination, normalizedSrcRect);
+        else if (auto color = firstFrame->singlePixelSolidColor())
+            Image::fillWithSolidColor(context, destination, *color, descriptor.compositeOperator);
+        else
+            context.drawNativeImage(*firstFrame, destination, normalizedSrcRect, descriptor.rasterDrawingOptions());
     };
 
     auto willUpdateContentsOptions = shouldPostProcess ? defaultWillUpdateContentsOptions() : defaultWillUpdateContentsOptionsWithoutPostProcessing();
 
     if (rectContainsCanvas(normalizedDstRect)) {
         willUpdateEntireContents(willUpdateContentsOptions);
-        c->drawImage(*image, concreteObjectSize, normalizedDstRect, normalizedSrcRect, options);
+        draw(*c, normalizedDstRect, descriptor);
     } else if (isFullCanvasCompositeMode(op)) {
         willUpdateEntireContents(willUpdateContentsOptions);
-        auto sizedImage = SizedImage { *image, concreteObjectSize };
-        fullCanvasCompositedDrawImage(sizedImage, normalizedDstRect, normalizedSrcRect, op, options);
+        fullCanvasCompositedDraw(normalizedDstRect, op, [&](GraphicsContext& context, const FloatRect& destination) {
+            draw(context, destination, { descriptor, CompositeOperator::SourceOver });
+        });
     } else if (op == CompositeOperator::Copy) {
         willUpdateEntireContents(willUpdateContentsOptions);
         clearCanvas();
-        c->drawImage(*image, concreteObjectSize, normalizedDstRect, normalizedSrcRect, options);
+        draw(*c, normalizedDstRect, descriptor);
     } else {
         willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : normalizedDstRect, willUpdateContentsOptions);
-        c->drawImage(*image, concreteObjectSize, normalizedDstRect, normalizedSrcRect, options);
+        draw(*c, normalizedDstRect, descriptor);
     }
 
     return { };
+}
+
+// "When the source rectangle is outside the source image, the source rectangle must be clipped to the source image
+// and the destination rectangle must be clipped in the same proportion."
+// Both rects must be normalized. Returns false if the source rect is entirely outside the source image.
+static bool clipToSourceImage(FloatRect& srcRect, FloatRect& dstRect, const FloatSize& sourceImageSize)
+{
+    auto clippedSrcRect = intersection(srcRect, FloatRect { { }, sourceImageSize });
+    if (clippedSrcRect.isEmpty())
+        return false;
+    if (clippedSrcRect == srcRect)
+        return true;
+
+    auto scale = dstRect.size() / srcRect.size();
+    dstRect = { dstRect.location() + (clippedSrcRect.location() - srcRect.location()) * scale, clippedSrcRect.size() * scale };
+    srcRect = clippedSrcRect;
+    return true;
 }
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CanvasBase& sourceCanvas, const FloatRect& srcRect, const FloatRect& dstRect)
@@ -2122,6 +2316,9 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CanvasBase& sourceCanv
     if (normalizedDstRect.isEmpty())
         return { };
 
+    if (!clipToSourceImage(normalizedSrcRect, normalizedDstRect, FloatSize { sourceCanvas.size() }))
+        return { };
+
     auto targetSwitcher = CanvasFilterContextSwitcher::create(*this, normalizedDstRect);
 
     GraphicsContext* c = effectiveDrawingContext();
@@ -2145,7 +2342,7 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CanvasBase& sourceCanv
         copy = createCompatibleImageBuffer(*c, normalizedSrcRect.size());
         if (!copy)
             return { };
-        copy->context().drawNativeImage(*image, { -normalizedSrcRect.location(), FloatSize { image->size() } }, { { }, FloatSize { image->size() } });
+        copy->context().drawNativeImage(*image, FloatRect { -normalizedSrcRect.location(), FloatSize { image->size() } }, FloatRect { { }, FloatSize { image->size() } });
         image = copy->copyNativeImage();
         if (!image)
             return { };
@@ -2161,7 +2358,9 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CanvasBase& sourceCanv
         c->drawNativeImage(*image, normalizedDstRect, normalizedImageSrcRect, { state().globalComposite, state().globalBlend });
     } else if (isFullCanvasCompositeMode(state().globalComposite)) {
         willUpdateEntireContents(willUpdateContentsOptions);
-        fullCanvasCompositedDrawImage(*image, normalizedDstRect, normalizedImageSrcRect, state().globalComposite);
+        fullCanvasCompositedDraw(normalizedDstRect, state().globalComposite, [&](GraphicsContext& context, const FloatRect& destination) {
+            context.drawNativeImage(*image, destination, normalizedImageSrcRect);
+        });
     } else if (state().globalComposite == CompositeOperator::Copy) {
         willUpdateEntireContents(willUpdateContentsOptions);
         clearCanvas();
@@ -2215,27 +2414,58 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(HTMLVideoElement& vide
 
     checkOrigin(&video);
 
-    if (rectContainsCanvas(normalizedDstRect))
-        willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
-    else
-        willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : normalizedDstRect, defaultWillUpdateContentsOptionsWithoutPostProcessing());
-
+    auto draw = [&](GraphicsContext& drawingContext, const FloatRect& destination, RasterDrawingOptions options) {
 #if USE(CG)
-    if (c->hasPlatformContext() && video.shouldGetNativeImageForCanvasDrawing()) {
-        if (auto image = video.nativeImageForCurrentTime()) {
-            c->drawNativeImage(*image, normalizedDstRect, normalizedSrcRect);
-            return { };
+        if (drawingContext.hasPlatformContext() && video.shouldGetNativeImageForCanvasDrawing()) {
+            if (auto image = video.nativeImageForCurrentTime()) {
+                drawingContext.drawNativeImage(*image, destination, normalizedSrcRect, options);
+                return;
+            }
         }
-    }
 #endif
 
-    GraphicsContextStateSaver stateSaver(*c);
-    c->clip(normalizedDstRect);
-    c->translate(normalizedDstRect.location());
-    c->scale(FloatSize(normalizedDstRect.width() / normalizedSrcRect.width(), normalizedDstRect.height() / normalizedSrcRect.height()));
-    c->translate(-normalizedSrcRect.location());
-    video.paintCurrentFrameInContext(*c, FloatRect(FloatPoint(), size(video)));
-    stateSaver.restore();
+        auto paintCurrentFrame = [&](GraphicsContext& targetContext, const FloatRect& targetDestination) {
+            GraphicsContextStateSaver stateSaver(targetContext);
+            targetContext.clip(targetDestination);
+            targetContext.translate(targetDestination.location());
+            targetContext.scale(FloatSize(targetDestination.width() / normalizedSrcRect.width(), targetDestination.height() / normalizedSrcRect.height()));
+            targetContext.translate(-normalizedSrcRect.location());
+            video.paintCurrentFrameInContext(targetContext, FloatRect(FloatPoint(), size(video)));
+        };
+
+        if (options.compositeOperator() == CompositeOperator::SourceOver && options.blendMode() == BlendMode::Normal) {
+            paintCurrentFrame(drawingContext, destination);
+            return;
+        }
+
+        // paintCurrentFrameInContext() always draws with source-over, so draw the frame into a buffer, and draw that with options.
+        auto bufferSize = destination.size().expandedTo({ 1, 1 });
+        RefPtr buffer = createCompatibleImageBuffer(drawingContext, bufferSize);
+        if (!buffer)
+            return;
+        paintCurrentFrame(buffer->context(), FloatRect { { }, bufferSize });
+        drawingContext.drawImageBuffer(*buffer, destination, FloatRect { { }, bufferSize }, options);
+    };
+
+    auto compositeOperator = state().globalComposite;
+    RasterDrawingOptions options = { compositeOperator, state().globalBlend };
+
+    if (rectContainsCanvas(normalizedDstRect)) {
+        willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
+        draw(*c, normalizedDstRect, options);
+    } else if (isFullCanvasCompositeMode(compositeOperator)) {
+        willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
+        fullCanvasCompositedDraw(normalizedDstRect, compositeOperator, [&](GraphicsContext& bufferContext, const FloatRect& destination) {
+            draw(bufferContext, destination, { });
+        });
+    } else if (compositeOperator == CompositeOperator::Copy) {
+        willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
+        clearCanvas();
+        draw(*c, normalizedDstRect, options);
+    } else {
+        willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : normalizedDstRect, defaultWillUpdateContentsOptionsWithoutPostProcessing());
+        draw(*c, normalizedDstRect, options);
+    }
 
     return { };
 }
@@ -2254,16 +2484,18 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(ImageBitmap& imageBitm
         return { };
 
     auto normalizedSrcRect = normalizeRect(srcRect);
+    auto normalizedDstRect = normalizeRect(dstRect);
 
     if (normalizedSrcRect.isEmpty())
         return { };
 
-    FloatRect srcBitmapRect = FloatRect(FloatPoint(), FloatSize(imageBitmap.width(), imageBitmap.height()));
-
-    if (!srcBitmapRect.contains(normalizedSrcRect) || !dstRect.width() || !dstRect.height())
+    if (normalizedDstRect.isEmpty())
         return { };
 
-    auto targetSwitcher = CanvasFilterContextSwitcher::create(*this, dstRect);
+    if (!clipToSourceImage(normalizedSrcRect, normalizedDstRect, FloatSize(imageBitmap.width(), imageBitmap.height())))
+        return { };
+
+    auto targetSwitcher = CanvasFilterContextSwitcher::create(*this, normalizedDstRect);
 
     GraphicsContext* c = effectiveDrawingContext();
     if (!c)
@@ -2277,19 +2509,21 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(ImageBitmap& imageBitm
 
     checkOrigin(&imageBitmap);
 
-    if (rectContainsCanvas(dstRect)) {
+    if (rectContainsCanvas(normalizedDstRect)) {
         willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
-        c->drawImageBuffer(*buffer, dstRect, srcRect, { state().globalComposite, state().globalBlend });
+        c->drawImageBuffer(*buffer, normalizedDstRect, normalizedSrcRect, { state().globalComposite, state().globalBlend });
     } else if (isFullCanvasCompositeMode(state().globalComposite)) {
         willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
-        fullCanvasCompositedDrawImage(*buffer, dstRect, srcRect, state().globalComposite);
+        fullCanvasCompositedDraw(normalizedDstRect, state().globalComposite, [&](GraphicsContext& context, const FloatRect& destination) {
+            context.drawImageBuffer(*buffer, destination, normalizedSrcRect);
+        });
     } else if (state().globalComposite == CompositeOperator::Copy) {
         willUpdateEntireContents(defaultWillUpdateContentsOptionsWithoutPostProcessing());
         clearCanvas();
-        c->drawImageBuffer(*buffer, dstRect, srcRect, { state().globalComposite, state().globalBlend });
+        c->drawImageBuffer(*buffer, normalizedDstRect, normalizedSrcRect, { state().globalComposite, state().globalBlend });
     } else {
-        willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : dstRect, defaultWillUpdateContentsOptionsWithoutPostProcessing());
-        c->drawImageBuffer(*buffer, dstRect, srcRect, { state().globalComposite, state().globalBlend });
+        willUpdateContents(targetSwitcher ? targetSwitcher->expandedBounds() : normalizedDstRect, defaultWillUpdateContentsOptionsWithoutPostProcessing());
+        c->drawImageBuffer(*buffer, normalizedDstRect, normalizedSrcRect, { state().globalComposite, state().globalBlend });
     }
 
     return { };
@@ -2297,11 +2531,17 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(ImageBitmap& imageBitm
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementImageSource&& source, float dx, float dy, std::optional<CanvasDrawElementImageOptions> options)
 {
-    FloatSize sourceSize = size(source);
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvasElement)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: Canvas is disconnected."_s };
+
+    auto sourceSize = size(source);
+    auto paintSize = sourceSize * canvasElement->paintScaleFactor();
+
     return drawElementImage(
         WTF::move(source),
         FloatRect { 0.0f, 0.0f, sourceSize.width(), sourceSize.height() },
-        FloatRect { dx, dy, sourceSize.width(), sourceSize.height() },
+        FloatRect { dx, dy, paintSize.width(), paintSize.height() },
         options);
 }
 
@@ -2334,61 +2574,102 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementIm
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementImageSource&& source, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions> options)
 {
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvasElement)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: canvas is disconnected."_s };
+
     return WTF::switchOn(source,
         [&](Ref<Element>& element) -> ExceptionOr<void> {
-            if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase())) {
-                if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
-                    return drawSnapshot(*snapshot, srcRect, dstRect, options);
-            }
-            return Exception { ExceptionCode::InvalidStateError, "CanvasRenderingContext2DBase failed to get a snapshot for a drawableElement."_s };
+            if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
+                return drawElementSnapshot(canvasElement.releaseNonNull(), Ref { element }, *snapshot, srcRect, dstRect, options);
+            return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element is not canvas drawable."_s };
         },
         [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
-            return drawSnapshot(elementImage->snapshot(), srcRect, dstRect, options);
+            const auto& snapshot = elementImage->snapshot();
+            if (!snapshot)
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: elementImage is closed."_s };
+            RefPtr element = elementImage->element();
+            if (!element)
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element of elementImage was deleted."_s };
+            if (!element->isCanvasDrawableIntoCanvas(*canvasElement))
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element of elementImage is not canvas drawable."_s };
+            return drawElementSnapshot(canvasElement.releaseNonNull(), element.releaseNonNull(), *snapshot, srcRect, dstRect, options);
         }
     );
 }
 
-ExceptionOr<void> CanvasRenderingContext2DBase::drawSnapshot(const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>)
+ExceptionOr<void> CanvasRenderingContext2DBase::drawElementSnapshot(Ref<HTMLCanvasElement>&& canvasElement, Ref<Element>&& element, const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions> options)
 {
-    auto* c = effectiveDrawingContext();
-    if (!c)
-        return Exception { ExceptionCode::InvalidStateError, "CanvasRenderingContext2DBase failed to create a drawing context."_s };
+    auto isValidRect = [](const FloatRect& rect) {
+        return std::isfinite(rect.x())
+            && std::isfinite(rect.y())
+            && std::isfinite(rect.width())
+            && std::isfinite(rect.height())
+            && rect.width()
+            && rect.height();
+    };
 
-    if (!std::isfinite(dstRect.x()) || !std::isfinite(dstRect.y()) || !std::isfinite(dstRect.width()) || !std::isfinite(dstRect.height())
-        || !std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height()))
+    if (!isValidRect(srcRect))
         return { };
 
-    if (!srcRect.width() || !srcRect.height())
+    if (!isValidRect(dstRect))
         return { };
 
-    if (!dstRect.width() || !dstRect.height())
-        return { };
-
-    auto snapshotRect = FloatRect { { }, snapshot.size };
-    auto normalizedSrcRect = normalizeRect(intersection(srcRect, snapshotRect));
     auto normalizedDstRect = normalizeRect(dstRect);
-
-    if (normalizedSrcRect.isEmpty())
-        return { };
-
     if (normalizedDstRect.isEmpty())
         return { };
 
-    auto scale = normalizedDstRect.size() / normalizedSrcRect.size();
+    auto snapshotRect = FloatRect { { }, snapshot.size };
+    auto normalizedSrcRect = intersection(normalizeRect(srcRect), snapshotRect);
+    if (normalizedSrcRect.isEmpty())
+        return { };
 
-    if (rectContainsCanvas(normalizedDstRect))
+    auto localCanvasTransform = drawElementSnapshot(snapshot, normalizedSrcRect, normalizedDstRect);
+    if (localCanvasTransform.hasException())
+        return localCanvasTransform.releaseException();
+
+    if (options && options->preserveElementGeometry)
+        return { };
+
+    auto paintScaleFactor = canvasElement->paintScaleFactor();
+
+    // FIXME: Handle the CSS used zoom in the effective canvasTransform.
+    auto canvasTransform = [&] {
+        auto canvasTransform = AffineTransform::makeScale(1 / paintScaleFactor);
+        canvasTransform.multiply(state().transform);
+        canvasTransform.multiply(localCanvasTransform.releaseReturnValue());
+        return canvasTransform;
+    }();
+
+    // FIXME: Pass the canvasClip also to updateElementGeometry().
+    return canvasElement->updateElementGeometry(element, canvasTransform);
+}
+
+ExceptionOr<AffineTransform> CanvasRenderingContext2DBase::drawElementSnapshot(const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect)
+{
+    auto* c = effectiveDrawingContext();
+    if (!c)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: failed to create a drawing context."_s };
+
+    auto scale = dstRect.size() / srcRect.size();
+
+    if (rectContainsCanvas(dstRect))
         willUpdateEntireContents();
     else
-        willUpdateContents(normalizedDstRect);
+        willUpdateContents(dstRect);
+
+    AffineTransform localCanvasTransform;
+    localCanvasTransform.translate(dstRect.location());
+    localCanvasTransform.scale(scale);
+    localCanvasTransform.translate(-srcRect.location());
 
     c->save();
-    c->clip(normalizedDstRect);
-    c->translate(dstRect.location() - toFloatSize(normalizedSrcRect.location()) * scale);
-    c->scale(scale);
+    c->clip(dstRect);
+    c->concatCTM(localCanvasTransform);
     c->drawDisplayList(snapshot.displayList);
     c->restore();
 
-    return { };
+    return localCanvasTransform;
 }
 
 void CanvasRenderingContext2DBase::clearCanvas()
@@ -2419,9 +2700,11 @@ Path CanvasRenderingContext2DBase::transformAreaToDevice(const FloatRect& rect) 
 
 bool CanvasRenderingContext2DBase::rectContainsCanvas(const FloatRect& rect) const
 {
-    FloatQuad quad(rect);
-    FloatQuad canvasQuad(backingStoreBounds());
-    return state().transform.mapQuad(quad).containsQuad(canvasQuad);
+    auto& transform = state().transform;
+    // FloatQuad::containsQuad() can reject a quad equal to its own, so compare rects when possible.
+    if (transform.preservesAxisAlignment())
+        return transform.mapRect(rect).contains(backingStoreBounds());
+    return transform.mapQuad(FloatQuad(rect)).containsQuad(FloatQuad(backingStoreBounds()));
 }
 
 template<class T> IntRect CanvasRenderingContext2DBase::calculateCompositingBufferRect(const T& area, IntSize* croppedOffset)
@@ -2458,22 +2741,7 @@ void CanvasRenderingContext2DBase::compositeBuffer(ImageBuffer& buffer, const In
     c->restore();
 }
 
-static void drawImageToContext(const SizedImage& sizedImage, GraphicsContext& context, const FloatRect& dest, const FloatRect& src, ImageDrawingOptions options)
-{
-    context.drawImage(sizedImage.image, sizedImage.concreteObjectSize, dest, src, options);
-}
-
-static void drawImageToContext(ImageBuffer& imageBuffer, GraphicsContext& context, const FloatRect& dest, const FloatRect& src, ImageDrawingOptions options)
-{
-    context.drawImageBuffer(imageBuffer, dest, src, options);
-}
-
-static void drawImageToContext(NativeImage& image, GraphicsContext& context, const FloatRect& dest, const FloatRect& src, ImageDrawingOptions options)
-{
-    context.drawNativeImage(image, dest, src, options);
-}
-
-template<class T> void CanvasRenderingContext2DBase::fullCanvasCompositedDrawImage(T& image, const FloatRect& dest, const FloatRect& src, CompositeOperator op, ImageDrawingOptions options)
+void CanvasRenderingContext2DBase::fullCanvasCompositedDraw(const FloatRect& dest, CompositeOperator op, const auto& draw)
 {
     ASSERT(isFullCanvasCompositeMode(op));
 
@@ -2499,7 +2767,7 @@ template<class T> void CanvasRenderingContext2DBase::fullCanvasCompositedDrawIma
     buffer->context().translate(-transformedAdjustedRect.location());
     buffer->context().translate(croppedOffset);
     buffer->context().concatCTM(effectiveTransform);
-    drawImageToContext(image, buffer->context(), adjustedDest, src, { options, CompositeOperator::SourceOver });
+    draw(buffer->context(), adjustedDest);
 
     compositeBuffer(*buffer, bufferRect, op);
 }
@@ -2523,20 +2791,22 @@ void CanvasRenderingContext2DBase::setStrokeStyle(String&& colorString)
     if (colorString == state().unparsedStrokeColor)
         return;
 
-    auto color = parseColor(colorString, protect(canvasBase()));
-    if (!color.isValid())
+    auto parsedColor = parseColor(colorString, protect(canvasBase()));
+    if (!parsedColor.color().isValid())
         return;
 
-    setStrokeColorImpl(WTF::move(color), WTF::move(colorString));
+    if (!parsedColor.isCacheable())
+        colorString = WTF::nullString();
+
+    setStrokeColorImpl(WTF::move(parsedColor).color(), WTF::move(colorString));
 }
 
 void CanvasRenderingContext2DBase::setStrokeStyle(Ref<CanvasGradient>&& gradient)
 {
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setStrokeGradient(gradient->gradient());
     auto& state = modifiableState();
     state.strokeStyle = WTF::move(gradient);
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedStrokeColor = String();
 }
 
@@ -2544,10 +2814,9 @@ void CanvasRenderingContext2DBase::setStrokeStyle(Ref<CanvasPattern>&& pattern)
 {
     checkOrigin(pattern.ptr());
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setStrokePattern(pattern->pattern());
     auto& state = modifiableState();
     state.strokeStyle = WTF::move(pattern);
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedStrokeColor = String();
 }
 
@@ -2561,20 +2830,22 @@ void CanvasRenderingContext2DBase::setFillStyle(String&& colorString)
     if (colorString == state().unparsedFillColor)
         return;
 
-    auto color = parseColor(colorString, protect(canvasBase()));
-    if (!color.isValid())
+    auto parsedColor = parseColor(colorString, protect(canvasBase()));
+    if (!parsedColor.color().isValid())
         return;
 
-    setFillColorImpl(WTF::move(color), WTF::move(colorString));
+    if (!parsedColor.isCacheable())
+        colorString = WTF::nullString();
+
+    setFillColorImpl(WTF::move(parsedColor).color(), WTF::move(colorString));
 }
 
 void CanvasRenderingContext2DBase::setFillStyle(Ref<CanvasGradient>&& gradient)
 {
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setFillGradient(gradient->gradient());
     auto& state = modifiableState();
     state.fillStyle = WTF::move(gradient);
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedFillColor = String();
 }
 
@@ -2582,10 +2853,9 @@ void CanvasRenderingContext2DBase::setFillStyle(Ref<CanvasPattern>&& pattern)
 {
     checkOrigin(pattern.ptr());
     realizeSaves();
-    if (auto* c = effectiveDrawingContext())
-        c->setFillPattern(pattern->pattern());
     auto& state = modifiableState();
     state.fillStyle = WTF::move(pattern);
+    state.drawingContextStyleVersion = std::nullopt;
     state.unparsedFillColor = String();
 }
 
@@ -2631,7 +2901,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(C
     );
 }
 
-ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(Image& image, ConcreteObjectSize concreteObjectSize, bool originClean, bool repeatX, bool repeatY)
+ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(const DrawableImage& drawableImage, bool originClean, bool repeatX, bool repeatY)
 {
     // FIXME: SVG images with animations can switch between clean and dirty (leaking cross-origin
     // data). We should either:
@@ -2639,19 +2909,15 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(I
     //      the origin is clean.
     //   2) Dynamically verify the origin checks at draw time, and dirty the canvas accordingly.
     // To be on the safe side, taint the origin for all patterns containing SVG images for now.
-    if (image.isSVGImage())
+    Ref image = drawableImage.image;
+    if (image->isSVGImage())
         originClean = false;
 
-    RefPtr nativeImage = image.nativeImage(concreteObjectSize);
+    RefPtr nativeImage = image->nativeImage(drawableImage.descriptor);
     if (!nativeImage)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, originClean) };
-}
-
-static ConcreteObjectSize concreteObjectSizeForPattern(Image& image)
-{
-    return CanvasPatternSizing { }.resolve(image.naturalDimensions());
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(HTMLImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2665,16 +2931,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(SVGImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2688,16 +2954,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(S
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(CanvasBase& canvas, bool repeatX, bool repeatY)
@@ -2715,7 +2981,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(C
     if (!nativeImage)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, canvas.originClean()) };
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, canvas.originClean()) };
 }
 
 #if ENABLE(VIDEO)
@@ -2736,7 +3002,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
 
 #if USE(CG)
     if (auto nativeImage = videoElement.nativeImageForCurrentTime())
-        return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, originClean) };
+        return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 #endif
 
     auto renderingMode = drawingContext() ? drawingContext()->renderingMode() : RenderingMode::Unaccelerated;
@@ -2746,7 +3012,11 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
 
     videoElement.paintCurrentFrameInContext(imageBuffer->context(), FloatRect(FloatPoint(), size(videoElement)));
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ imageBuffer.releaseNonNull() }, repeatX, repeatY, originClean) };
+    RefPtr nativeImage = ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
+    if (!nativeImage)
+        return nullptr;
+
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 }
 
 #endif
@@ -2773,11 +3043,15 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(I
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr<ImageBuffer> buffer = imageBitmap.buffer();
+    RefPtr buffer = imageBitmap.buffer();
     if (!buffer)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ buffer.releaseNonNull() }, repeatX, repeatY, imageBitmap.originClean()) };
+    RefPtr nativeImage = buffer->copyNativeImage();
+    if (!nativeImage)
+        return Exception { ExceptionCode::InvalidStateError };
+
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, imageBitmap.originClean()) };
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(CSSStyleImageValue&, bool, bool)
@@ -2800,20 +3074,40 @@ void CanvasRenderingContext2DBase::willUpdateEntireContents(OptionSet<WillUpdate
 
 void CanvasRenderingContext2DBase::willUpdateContents(std::optional<FloatRect> rect, OptionSet<WillUpdateContentsOption> options)
 {
+    auto* context = effectiveDrawingContext();
+    if (!context) {
+        invalidateCachedContents(options);
+        return;
+    }
+    willUpdateContents(*context, rect, options);
+}
+
+void CanvasRenderingContext2DBase::invalidateCachedContents(OptionSet<WillUpdateContentsOption> options)
+{
     m_bufferNativeImage = nullptr;
     if (!options.contains(WillUpdateContentsOption::PreserveCachedContents))
         m_cachedContents.emplace<CachedContentsUnknown>();
+}
 
-    auto* context = effectiveDrawingContext();
-    if (!context)
+void CanvasRenderingContext2DBase::notifyCanvasEntireContentsWillChange(ShouldApplyPostProcessingToDirtyRect shouldApplyPostProcessing)
+{
+    // Skip repeats until the canvas is next prepared for display.
+    if (isInPreparationForDisplayOrFlush() && canvasBase().hasPendingEntireContentsUpdate(shouldApplyPostProcessing))
         return;
+    protect(canvasBase())->willUpdateContents(std::nullopt, shouldApplyPostProcessing);
+}
+
+void CanvasRenderingContext2DBase::willUpdateContents(GraphicsContext& context, std::optional<FloatRect> rect, OptionSet<WillUpdateContentsOption> options)
+{
+    ASSERT(&context == effectiveDrawingContext());
+    invalidateCachedContents(options);
 
     m_hasDeferredOperations = true;
 
     auto shouldApplyPostProcessing = options.contains(WillUpdateContentsOption::ApplyPostProcessing) ? ShouldApplyPostProcessingToDirtyRect::Yes : ShouldApplyPostProcessingToDirtyRect::No;
 
     if (!rect) {
-        protect(canvasBase())->willUpdateContents(std::nullopt, shouldApplyPostProcessing);
+        notifyCanvasEntireContentsWillChange(shouldApplyPostProcessing);
         return;
     }
 
@@ -2828,22 +3122,22 @@ void CanvasRenderingContext2DBase::willUpdateContents(std::optional<FloatRect> r
     }
 
     if (options.contains(WillUpdateContentsOption::ApplyShadow) && state().shadowColor.isVisible()) {
-        // The shadow gets applied after transformation
+        // The shadow gets applied after transformation.
         auto shadowRect = dirtyRect;
         shadowRect.move(state().shadowOffset);
-        shadowRect.inflate(state().shadowBlur);
+        shadowRect.inflate(Style::paintingExtent(state().shadowBlur));
         dirtyRect.unite(shadowRect);
     }
 
 #if !USE(COORDINATED_GRAPHICS)
     // FIXME: This does not apply the clip because we have no way of reading the clip out of the GraphicsContext.
     if (m_dirtyRect.contains(dirtyRect))
-        protect(canvasBase())->willUpdateContents(std::nullopt, shouldApplyPostProcessing);
+        notifyCanvasEntireContentsWillChange(shouldApplyPostProcessing);
     else
 #endif
     {
         // Inflate dirty rect to cover antialiasing on image buffers.
-        if (context->shouldAntialias())
+        if (context.shouldAntialias())
             dirtyRect.inflate(1);
 #if USE(COORDINATED_GRAPHICS)
         // In COORDINATED_GRAPHICS graphics layer is tiled and tiling logic handles dirty rects
@@ -2881,12 +3175,14 @@ GraphicsContext* CanvasRenderingContext2DBase::drawingContext() const
 {
     if (auto* paintContext = dynamicDowncast<PaintRenderingContext2D>(*this)) [[unlikely]]
         return paintContext->drawingContext();
+    if (m_printRecorder) [[unlikely]]
+        return m_printRecorder.get();
     if (SUPPRESS_UNCOUNTED_LOCAL auto* buffer = this->buffer())
         return &buffer->context();
     return nullptr;
 }
 
-GraphicsContext* CanvasRenderingContext2DBase::effectiveDrawingContext() const
+GraphicsContext* CanvasRenderingContext2DBase::effectiveDrawingContextNoSync() const
 {
     auto context = drawingContext();
     if (!context)
@@ -2937,6 +3233,9 @@ ExceptionOr<Ref<ImageData>> CanvasRenderingContext2DBase::createImageData(int sw
     if (!sw || !sh)
         return Exception { ExceptionCode::IndexSizeError };
 
+    if (RefPtr context = protect(canvasBase())->scriptExecutionContext(); context && settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, *context))
+        return unsupportedPredefinedColorSpaceException();
+
     return ImageData::create(std::abs(sw), std::abs(sh), m_settings.colorSpace, settings);
 }
 
@@ -2971,8 +3270,8 @@ RefPtr<ArrayPixelBuffer> CanvasRenderingContext2DBase::cacheImageDataIfPossible(
     // This computation can be used for cache retrieval as well as the real putImageData.
     // We're not doing RGBA -> BGRA swizzle here, as that is not needed for cache retrieval and
     // the swizzle copy can be made at the putImageData copy site.
-    auto colorSpace = toColorSpace(imageData.colorSpace());
     auto pixelFormat = toPixelFormat(imageData.pixelFormat());
+    auto colorSpace = toColorSpace(imageData.colorSpace(), allowExtendedColorSpace(pixelFormat));
     unsigned bytesPerRow = static_cast<unsigned>(size.width()) * PixelBuffer::bytesPerPixel(pixelFormat);
     PixelBufferFormat cachedFormat { AlphaPremultiplication::Premultiplied, pixelFormat, colorSpace };
     auto cachedBuffer = ArrayPixelBuffer::tryCreate(cachedFormat, size);
@@ -3041,6 +3340,9 @@ ExceptionOr<Ref<ImageData>> CanvasRenderingContext2DBase::getImageData(int sx, i
         return Exception { ExceptionCode::IndexSizeError };
 
     RefPtr scriptContext = protect(canvasBase())->scriptExecutionContext();
+    if (scriptContext && settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, *scriptContext))
+        return unsupportedPredefinedColorSpaceException();
+
     if (!canvasBase().originClean()) {
         static NeverDestroyed<String> consoleMessage(MAKE_STATIC_STRING_IMPL("Unable to get image data from canvas because the canvas has been tainted by cross-origin data."));
         scriptContext->addConsoleMessage(MessageSource::Security, MessageLevel::Error, consoleMessage);
@@ -3140,6 +3442,7 @@ void CanvasRenderingContext2DBase::putImageData(ImageData& data, int dx, int dy,
         pixelBuffer = data.byteArrayPixelBuffer();
 #endif
     willUpdateContents(FloatRect { destRect }, options);
+    stopRecordingForPrinting();
     buffer->putPixelBuffer(*pixelBuffer, sourceRect, destOffset);
 }
 
@@ -3148,18 +3451,12 @@ FloatRect CanvasRenderingContext2DBase::inflatedStrokeRect(const FloatRect& rect
     // Fast approximation of the stroke's bounding rect.
     // This yields a slightly oversized rect but is very fast
     // compared to Path::strokeBoundingRect().
-    static constexpr float root2 = std::numbers::sqrt2_v<float>;
-    float delta = state().lineWidth / 2;
-    if (state().lineJoin == LineJoin::Miter)
-        delta *= state().miterLimit;
-    else if (state().lineCap == LineCap::Square)
-        delta *= root2;
     auto inflatedStrokeRect = rect;
-    inflatedStrokeRect.inflate(delta);
+    inflatedStrokeRect.inflate(strokeOutsetScale(state().lineCap, state().lineJoin, state().miterLimit) * state().lineWidth / 2);
     return inflatedStrokeRect;
 }
 
-static inline InterpolationQuality LEGACY_NODELETE smoothingToInterpolationQuality(ImageSmoothingQuality quality)
+NODELETE static inline InterpolationQuality smoothingToInterpolationQuality(ImageSmoothingQuality quality)
 {
     switch (quality) {
     case ImageSmoothingQuality::Low:
@@ -3240,7 +3537,7 @@ void CanvasRenderingContext2DBase::setDirection(Direction direction)
 
 bool CanvasRenderingContext2DBase::canDrawText(double x, double y, bool fill, std::optional<double> maxWidth)
 {
-    if (!fontProxy()->realized())
+    if (!protect(fontProxy())->realized())
         return false;
 
     auto* c = effectiveDrawingContext();
@@ -3261,7 +3558,7 @@ bool CanvasRenderingContext2DBase::canDrawText(double x, double y, bool fill, st
     return true;
 }
 
-static inline bool LEGACY_NODELETE isSpaceThatNeedsReplacing(char16_t c)
+NODELETE static inline bool isSpaceThatNeedsReplacing(char16_t c)
 {
     // According to specification all space characters should be replaced with 0x0020 space character.
     // http://www.whatwg.org/specs/web-apps/current-work/multipage/the-canvas-element.html#text-preparation-algorithm
@@ -3314,17 +3611,19 @@ static bool canUseCachedShapedText(const TextRun& textRun)
 
 void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, double x, double y, bool fill, std::optional<double> maxWidth)
 {
+    RefPtr fontProxy = this->fontProxy();
+    auto& fontCascade = fontProxy->fontCascade();
+
     auto* cachedShapedText = [&]() -> TextShapingResultAndDisplayList* {
         if (!canUseCachedShapedText(textRun))
             return nullptr;
 
-        CheckedRef fontCascade = fontProxy()->fontCascade();
-        RefPtr fonts = fontCascade->fonts();
+        RefPtr fonts = fontCascade.fonts();
         ASSERT(fonts);
         return fonts->getOrCreateCachedShapedText(textRun, fontCascade, 0, std::nullopt, ForTextEmphasis::No);
     }();
 
-    float fontWidth = cachedShapedText ? cachedShapedText->textShapingResult.width : protect(fontProxy()->fontCascade())->width(textRun);
+    float fontWidth = cachedShapedText ? cachedShapedText->textShapingResult.width : fontCascade.width(textRun);
 
     bool useMaxWidth = maxWidth && maxWidth.value() < fontWidth;
     float width = useMaxWidth ? maxWidth.value() : fontWidth;
@@ -3333,7 +3632,7 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
 
     // The slop built in to this mask rect matches the heuristic used in FontCGWin.cpp for GDI text.
     FloatRect textRect = [&] () {
-        const auto& fontMetrics = fontProxy()->metricsOfPrimaryFont();
+        const auto& fontMetrics = fontProxy->metricsOfPrimaryFont();
         return FloatRect(
             location.x() - fontMetrics.intHeight() / 2,
             location.y() - fontMetrics.intAscent() - fontMetrics.intLineGap(),
@@ -3351,7 +3650,7 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
     bool cachedDisplayListNeedsStateSave = false;
     // Any shadow could add display list items to draw glyphs a 2nd time with different context attributes.
     if (cachedShapedText && !cachedShapedText->displayList && !cachedShapedText->textShapingResult.glyphBuffer.isEmpty() && !c->dropShadow()) {
-        cachedShapedText->displayList = protect(fontProxy()->fontCascade())->displayListForGlyphBuffer(*c, cachedShapedText->textShapingResult.glyphBuffer, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
+        cachedShapedText->displayList = fontCascade.displayListForGlyphBuffer(*c, cachedShapedText->textShapingResult.glyphBuffer, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
 
         if (cachedShapedText->displayList) {
             for (auto& item : cachedShapedText->displayList->items()) {
@@ -3380,45 +3679,17 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
                     }
                 } else {
                     FloatPoint startPoint = point + WebCore::size(glyphBuffer.initialAdvance());
-                    protect(fontProxy()->fontCascade())->drawGlyphBuffer(context, glyphBuffer, startPoint, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
+                    fontCascade.drawGlyphBuffer(context, glyphBuffer, startPoint, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
                 }
             }
         } else
-            fontProxy()->drawBidiText(context, textRun, point, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
+            fontProxy->drawBidiText(context, textRun, point, FontCascade::CustomFontNotReadyAction::UseFallbackIfFontNotReady);
     };
 
 #if USE(CG)
     const CanvasStyle& drawStyle = fill ? state().fillStyle : state().strokeStyle;
     if (drawStyle.isGradientOrPattern()) {
         IntRect maskRect = enclosingIntRect(textRect);
-
-        willUpdateContents(FloatRect { maskRect });
-
-        // If we have a shadow, we need to draw it before the mask operation.
-        // Follow a procedure similar to paintTextWithShadows in TextPainter.
-
-        if (shouldDrawShadows()) {
-            GraphicsContextStateSaver stateSaver(*c);
-
-            FloatSize offset(0, 2 * maskRect.height());
-
-            auto shadow = c->dropShadow();
-            ASSERT(shadow);
-
-            FloatRect shadowRect(maskRect);
-            shadowRect.inflate(shadow->radius * 1.4);
-            shadowRect.move(shadow->offset * -1);
-            c->clip(shadowRect);
-
-            c->setDropShadow({ shadow->offset + offset, shadow->radius, shadow->color, ShadowRadiusMode::Legacy });
-
-            if (fill)
-                c->setFillColor(Color::black);
-            else
-                c->setStrokeColor(Color::black);
-
-            drawText(*c, location + offset);
-        }
 
         auto maskImage = c->createAlignedImageBuffer(maskRect.size());
         if (!maskImage)
@@ -3445,13 +3716,59 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
             drawText(maskImageContext, location);
         }
 
-        GraphicsContextStateSaver stateSaver(*c);
-        c->clipToImageBuffer(*maskImage, maskRect);
-        if (RefPtr gradient = drawStyle.canvasGradient())
-            c->setFillGradient(gradient->gradient());
-        else
-            c->setFillPattern(drawStyle.canvasPattern()->pattern());
-        c->fillRect(maskRect);
+        RefPtr maskNativeImage = ImageBuffer::sinkIntoNativeImage(WTF::move(maskImage));
+        if (!maskNativeImage)
+            return;
+
+        auto drawShadowAndMaskedFill = [&] {
+            // If we have a shadow, we need to draw it before the mask operation.
+            // Follow a procedure similar to paintTextWithShadows in TextPainter.
+
+            if (shouldDrawShadows()) {
+                GraphicsContextStateSaver stateSaver(*c);
+
+                FloatSize offset(0, 2 * maskRect.height());
+
+                auto shadow = c->dropShadow();
+                ASSERT(shadow);
+
+                FloatRect shadowRect(maskRect);
+                shadowRect.inflate(shadow->radius * 1.4);
+                shadowRect.move(shadow->offset * -1);
+                c->clip(shadowRect);
+
+                c->setDropShadow({ shadow->offset + offset, shadow->radius, shadow->color, ShadowRadiusMode::Legacy });
+
+                if (fill)
+                    c->setFillColor(Color::black);
+                else
+                    c->setStrokeColor(Color::black);
+
+                drawText(*c, location + offset);
+            }
+
+            GraphicsContextStateSaver stateSaver(*c);
+            c->clipToNativeImage(*maskNativeImage, maskRect);
+            if (RefPtr gradient = drawStyle.canvasGradient())
+                c->setFillGradient(gradient->gradient());
+            else
+                c->setFillPattern(drawStyle.canvasPattern()->pattern());
+            c->fillRect(maskRect);
+        };
+
+        if (isFullCanvasCompositeMode(state().globalComposite)) {
+            willUpdateEntireContents();
+            beginCompositeLayer();
+            drawShadowAndMaskedFill();
+            endCompositeLayer();
+        } else if (state().globalComposite == CompositeOperator::Copy) {
+            willUpdateEntireContents();
+            clearCanvas();
+            drawShadowAndMaskedFill();
+        } else {
+            willUpdateContents(FloatRect { maskRect });
+            drawShadowAndMaskedFill();
+        }
         return;
     }
 #endif
@@ -3484,14 +3801,6 @@ void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, dou
     }
 }
 
-Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const String& text)
-{
-    String normalizedText = normalizeSpaces(text);
-    auto direction = (state().direction == Direction::Rtl) ? TextDirection::RTL : TextDirection::LTR;
-    TextRun textRun(normalizedText, 0, 0, ExpansionBehavior::allowRightOnly(), direction, false, true);
-    return measureTextInternal(textRun);
-}
-
 static std::pair<float, float> emHeightAscentAndDescent(const FontCascade& font)
 {
     auto& fontMetrics = font.metricsOfPrimaryFont();
@@ -3506,20 +3815,20 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
 {
     Ref<TextMetrics> metrics = TextMetrics::create();
 
-    auto* fontProxy = this->fontProxy();
+    RefPtr fontProxy = this->fontProxy();
     if (!fontProxy->realized())
         return metrics;
 
-    auto& font = *fontProxy;
-    auto& fontMetrics = font.metricsOfPrimaryFont();
-
     GlyphOverflow glyphOverflow;
     glyphOverflow.computeBounds = true;
-    float fontWidth = font.width(textRun, &glyphOverflow);
+    float fontWidth = fontProxy->width(textRun, &glyphOverflow);
     metrics->setWidth(fontWidth);
 
     FloatPoint offset = textOffset(fontWidth, textRun.direction());
-    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(font.fontCascade()));
+    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(fontProxy->fontCascade());
+
+    // Bind the primary font's metrics only after width() has run, since it can rebuild the font cache.
+    auto& fontMetrics = fontProxy->metricsOfPrimaryFont();
 
     metrics->setActualBoundingBoxAscent(glyphOverflow.top - offset.y());
     metrics->setActualBoundingBoxDescent(glyphOverflow.bottom + offset.y());
@@ -3540,14 +3849,19 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
 void CanvasRenderingContext2DBase::updateStateTransform(const AffineTransform& transform)
 {
     auto& state = modifiableState();
+    auto inverse = transform.inverse();
+    // m_path is kept in user space while the transform is invertible, and in device space otherwise.
+    if (m_hasInvertibleTransform && !inverse)
+        m_path.transform(state.transform);
     state.transform = transform;
-    state.transformInverse = transform.inverse();
-    m_hasInvertibleTransform = state.transformInverse.has_value();
+    state.transformInverse = inverse;
+    m_hasInvertibleTransform = inverse.has_value();
 }
 
 FloatPoint CanvasRenderingContext2DBase::textOffset(float width, TextDirection direction)
 {
-    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(fontProxy()->fontCascade()));
+    auto [emHeightAscent, emHeightDescent] = emHeightAscentAndDescent(protect(fontProxy())->fontCascade());
+
     FloatPoint offset;
 
     switch (state().textBaseline) {
@@ -3601,7 +3915,7 @@ PixelFormat CanvasRenderingContext2DBase::pixelFormat() const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static constexpr AllowExtendedColorSpace LEGACY_NODELETE allowExtendedColorSpace(CanvasRenderingContext2DSettings::ColorType colorType)
+NODELETE static constexpr AllowExtendedColorSpace allowExtendedColorSpace(CanvasRenderingContext2DSettings::ColorType colorType)
 {
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
     if (colorType == CanvasRenderingContext2DSettings::ColorType::Float16)
@@ -3639,31 +3953,53 @@ struct DisplayEDRState {
 
 static DisplayEDRState displayEDRState(const CanvasBase& canvas)
 {
-#if HAVE(SUPPORT_HDR_DISPLAY)
     RefPtr document = dynamicDowncast<Document>(canvas.scriptExecutionContext());
-    if (RefPtr page = document ? document->page() : nullptr)
-        return { currentEDRHeadroomForDisplay(page->displayID()), suppressEDRForDisplay(page->displayID()) };
-#else
-    UNUSED_PARAM(canvas);
+    RefPtr page = document ? document->page() : nullptr;
+    if (!page)
+        return { };
+
+    DisplayEDRState state;
+    state.suppressEDR = page->shouldSuppressHDR();
+#if HAVE(SUPPORT_HDR_DISPLAY)
+    state.headroom = currentEDRHeadroomForDisplay(page->displayID());
+    state.suppressEDR |= suppressEDRForDisplay(page->displayID());
 #endif
-    return { };
+    return state;
+}
+
+PlatformDynamicRangeLimit CanvasRenderingContext2DBase::effectiveDynamicRangeLimit() const
+{
+    return WebCore::effectiveDynamicRangeLimit(m_dynamicRangeLimit, displayEDRState(protect(canvasBase())).suppressEDR);
 }
 
 std::optional<double> CanvasRenderingContext2DBase::getEffectiveDynamicRangeLimitValue() const
 {
-    return effectiveDynamicRangeLimit(m_dynamicRangeLimit, displayEDRState(protect(canvasBase())).suppressEDR).value();
+    return effectiveDynamicRangeLimit().value();
 }
 
-ImageDrawingOptions CanvasRenderingContext2DBase::drawingOptionsForDisplay() const
+bool CanvasRenderingContext2DBase::isHDR() const
 {
-    if (!isHDR() || m_dynamicRangeLimit == PlatformDynamicRangeLimit::noLimit())
+    // The displayed headroom is the lesser of the bitmap's (none with "standard" tone mapping) and the one
+    // allowed by the dynamic range limit (none with "standard").
+    // https://html.spec.whatwg.org/multipage/canvas.html#colour-spaces-and-colour-correction
+    // The display state is only queried for canvases that could be HDR.
+    return canStoreEDRContent() && shouldShowEDRContent() && effectiveDynamicRangeLimit() > PlatformDynamicRangeLimit::standard();
+}
+
+RasterDrawingOptions CanvasRenderingContext2DBase::drawingOptionsForDisplay() const
+{
+    if (!canStoreEDRContent())
+        return { };
+
+    auto dynamicRangeLimit = isHDR() ? m_dynamicRangeLimit : PlatformDynamicRangeLimit::standard();
+    if (dynamicRangeLimit == PlatformDynamicRangeLimit::noLimit())
         return { };
 
     auto display = displayEDRState(protect(canvasBase()));
 
     return {
-        Headroom(headroomForDynamicRangeLimit(m_dynamicRangeLimit, display.headroom, display.suppressEDR)),
-        m_dynamicRangeLimit,
+        Headroom(headroomForDynamicRangeLimit(dynamicRangeLimit, display.headroom, display.suppressEDR)),
+        dynamicRangeLimit,
         DrawsHDRContent::Yes
     };
 }
@@ -3686,7 +4022,7 @@ std::optional<CanvasRenderingContext2DBase::RenderingMode> CanvasRenderingContex
 
 // FIXME: The HTML spec currently doesn't define how <length> units should be resolved, so we only
 // allow units where the resolution is straightforward. See https://github.com/whatwg/html/issues/10893.
-static bool LEGACY_NODELETE unitAllowedForSpacing(CSS::LengthUnit lenghtUnit)
+NODELETE static bool unitAllowedForSpacing(CSS::LengthUnit lenghtUnit)
 {
     using enum CSS::LengthUnit;
 
@@ -3754,14 +4090,10 @@ void CanvasRenderingContext2DBase::setLetterSpacing(const String& letterSpacing)
     if (state().letterSpacing == letterSpacing)
         return;
     realizeSaves();
-    CSSTokenizer tokenizer(letterSpacing);
-    auto tokenRange = tokenizer.tokenRange();
-    tokenRange.consumeWhitespace();
-
     auto parserContext = CSSParserContext { HTMLStandardMode };
     auto parserState = CSS::PropertyParserState { .context = parserContext, .pool = protect(protect(canvasBase())->scriptExecutionContext())->cssValuePool() };
 
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::Length<>>::consume(tokenRange, parserState);
+    auto parsedValue = CSSPropertyParserHelpers::MetaParser<CSS::Length<>>::parse(letterSpacing, parserState);
     if (!parsedValue)
         return;
     auto rawLength = parsedValue->raw();
@@ -3770,11 +4102,15 @@ void CanvasRenderingContext2DBase::setLetterSpacing(const String& letterSpacing)
     if (!unitAllowedForSpacing(rawLength->unit))
         return;
 
-    CheckedRef fontCascade = fontProxy()->fontCascade();
-    double pixels = Style::resolveLength(rawLength->value, rawLength->unit, CSSPropertyID::LetterSpacing, fontCascade, nullptr);
+    RefPtr fontProxy = this->fontProxy();
+    auto& fontCascade = fontProxy->fontCascade();
+    // FIXME: Passing the context's font as the root font means root font relative units ('rem', 'rex', ...) still
+    //        resolve against the font of the context here, even though unitAllowedForSpacing() admits
+    //        them. Fixing it needs this setter to update style first, so it is done separately.
+    double pixels = Style::resolveLength(rawLength->value, rawLength->unit, CSSPropertyID::LetterSpacing, fontCascade, fontCascade, nullptr);
 
     modifiableState().letterSpacing = CSS::serializationForCSS(CSS::defaultSerializationContext(), *rawLength);
-    modifiableState().font.setLetterSpacing(pixels);
+    protect(modifiableState().font)->setLetterSpacing(pixels);
 }
 
 void CanvasRenderingContext2DBase::setWordSpacing(const String& wordSpacing)
@@ -3782,14 +4118,10 @@ void CanvasRenderingContext2DBase::setWordSpacing(const String& wordSpacing)
     if (state().wordSpacing == wordSpacing)
         return;
     realizeSaves();
-    CSSTokenizer tokenizer(wordSpacing);
-    auto tokenRange = tokenizer.tokenRange();
-    tokenRange.consumeWhitespace();
-
     auto parserContext = CSSParserContext { HTMLStandardMode };
     auto parserState = CSS::PropertyParserState { .context = parserContext, .pool = protect(protect(canvasBase())->scriptExecutionContext())->cssValuePool() };
 
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::Length<>>::consume(tokenRange, parserState);
+    auto parsedValue = CSSPropertyParserHelpers::MetaParser<CSS::Length<>>::parse(wordSpacing, parserState);
     if (!parsedValue)
         return;
     auto rawLength = parsedValue->raw();
@@ -3798,11 +4130,15 @@ void CanvasRenderingContext2DBase::setWordSpacing(const String& wordSpacing)
     if (!unitAllowedForSpacing(rawLength->unit))
         return;
 
-    CheckedRef fontCascade = fontProxy()->fontCascade();
-    double pixels = Style::resolveLength(rawLength->value, rawLength->unit, CSSPropertyID::WordSpacing, fontCascade, nullptr);
+    RefPtr fontProxy = this->fontProxy();
+    auto& fontCascade = fontProxy->fontCascade();
+    // FIXME: Passing the context's font as the root font means root font relative units ('rem', 'rex', ...) still
+    //        resolve against the font of the context here, even though unitAllowedForSpacing() admits
+    //        them. Fixing it needs this setter to update style first, so it is done separately.
+    double pixels = Style::resolveLength(rawLength->value, rawLength->unit, CSSPropertyID::WordSpacing, fontCascade, fontCascade, nullptr);
 
     modifiableState().wordSpacing = CSS::serializationForCSS(CSS::defaultSerializationContext(), *rawLength);
-    modifiableState().font.setWordSpacing(pixels);
+    protect(modifiableState().font)->setWordSpacing(pixels);
 }
 
 void CanvasRenderingContext2DBase::carryOverKerningAndTextRendering(FontCascadeDescription& description) const
@@ -3811,14 +4147,36 @@ void CanvasRenderingContext2DBase::carryOverKerningAndTextRendering(FontCascadeD
     description.setTextRenderingMode(toTextRenderingMode(state().canvasTextRendering()));
 }
 
+AtomString CanvasRenderingContext2DBase::effectiveLanguage() const
+{
+    return state().lang == "inherit"_s ? inheritedLanguage() : AtomString { state().lang };
+}
+
+void CanvasRenderingContext2DBase::setLang(const String& lang)
+{
+    if (state().lang == lang)
+        return;
+
+    realizeSaves();
+    modifiableState().lang = lang;
+    if (!protect(state().font)->realized())
+        return;
+
+    protect(modifiableState().font)->update([language = effectiveLanguage()](FontCascadeDescription& description) {
+        description.setComputedLocale(language);
+    });
+}
+
 void CanvasRenderingContext2DBase::setFontKerning(CanvasFontKerning fontKerning)
 {
     if (state().canvasFontKerning() == fontKerning)
         return;
-    if (!fontProxy()->realized())
+
+    if (!protect(fontProxy())->realized())
         return;
+
     realizeSaves();
-    modifiableState().font.update([&](FontCascadeDescription& description) {
+    protect(modifiableState().font)->update([&](FontCascadeDescription& description) {
         description.setKerning(toKerning(fontKerning));
     });
 }
@@ -3827,10 +4185,12 @@ void CanvasRenderingContext2DBase::setTextRendering(CanvasTextRendering textRend
 {
     if (state().canvasTextRendering() == textRendering)
         return;
-    if (!fontProxy()->realized())
+
+    if (!protect(fontProxy())->realized())
         return;
+
     realizeSaves();
-    modifiableState().font.update([&](FontCascadeDescription& description) {
+    protect(modifiableState().font)->update([&](FontCascadeDescription& description) {
         description.setTextRenderingMode(toTextRenderingMode(textRendering));
     });
 }
@@ -3839,10 +4199,13 @@ void CanvasRenderingContext2DBase::setFontStretch(CanvasFontStretch fontStretch)
 {
     if (state().canvasFontStretch() == fontStretch)
         return;
-    if (!fontProxy()->realized())
+
+    if (!protect(fontProxy())->realized())
         return;
+
     realizeSaves();
-    modifiableState().font.update([&](FontCascadeDescription& description) {
+
+    protect(modifiableState().font)->update([&](FontCascadeDescription& description) {
         description.setWidth(fontSelectionWidthValue(fontStretch));
     });
 }
@@ -3851,10 +4214,12 @@ void CanvasRenderingContext2DBase::setFontVariantCaps(CanvasFontVariantCaps font
 {
     if (state().canvasFontVariantCaps() == fontVariantCaps)
         return;
-    if (!fontProxy()->realized())
+
+    if (!protect(fontProxy())->realized())
         return;
+
     realizeSaves();
-    modifiableState().font.update([&](FontCascadeDescription& description) {
+    protect(modifiableState().font)->update([&](FontCascadeDescription& description) {
         description.setVariantCaps(toFontVariantCaps(fontVariantCaps));
     });
 }

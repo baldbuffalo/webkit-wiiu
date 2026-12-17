@@ -26,17 +26,20 @@
 #import "config.h"
 #import "AttributedString.h"
 
-#import "BitmapImage.h"
 #import "ColorCocoa.h"
 #import "Font.h"
 #import "LoaderNSURLExtras.h"
 #import "Logging.h"
+#import "NativeImage.h"
 #import "PlatformNSAdaptiveImageGlyph.h"
+#import "ShareableBitmap.h"
 #import "UTIRegistry.h"
 #import "WebCoreTextAttachment.h"
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <pal/spi/cocoa/UIFoundationSPI.h>
+#import <wtf/BlockObjCExceptions.h>
+#import <wtf/Borrow.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -114,6 +117,50 @@ bool AttributedString::rangesAreSafe(const String& string, const Vector<std::pai
     return true;
 }
 
+static void setTextBlockWidth(NSTextBlock *block, CGFloat width, NSTextBlockLayer layer, CGRectEdge edge)
+{
+#if HAVE(NSTEXTBLOCK_RECT_EDGE_API)
+    [block setWidth:width type:NSTextBlockValueTypeAbsolute forLayer:layer rectEdge:edge];
+#else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    [block setWidth:width type:NSTextBlockValueTypeAbsolute forLayer:layer edge:static_cast<NSRectEdge>(edge)];
+ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
+}
+
+static CGFloat textBlockWidth(NSTextBlock *block, NSTextBlockLayer layer, CGRectEdge edge)
+{
+#if HAVE(NSTEXTBLOCK_RECT_EDGE_API)
+    return [block widthForLayer:layer rectEdge:edge];
+#else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    return [block widthForLayer:layer edge:static_cast<NSRectEdge>(edge)];
+ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
+}
+
+static void setTextBlockBorderColor(NSTextBlock *block, PlatformColor *color, CGRectEdge edge)
+{
+#if HAVE(NSTEXTBLOCK_RECT_EDGE_API)
+    [block setBorderColor:color rectEdge:edge];
+#else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    [block setBorderColor:color forEdge:static_cast<NSRectEdge>(edge)];
+ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
+}
+
+static PlatformColor *textBlockBorderColor(NSTextBlock *block, CGRectEdge edge)
+{
+#if HAVE(NSTEXTBLOCK_RECT_EDGE_API)
+    return [block borderColorForRectEdge:edge];
+#else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    return [block borderColorForEdge:static_cast<NSRectEdge>(edge)];
+ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
+}
+
 inline static void configureNSTextBlockFromParagraphStyleCommonTableAttributes(NSTextBlock* table, const ParagraphStyleCommonTableAttributes& item)
 {
     [table setValue:item.width type:NSTextBlockValueTypeAbsolute forDimension:NSTextBlockDimensionWidth];
@@ -122,37 +169,35 @@ inline static void configureNSTextBlockFromParagraphStyleCommonTableAttributes(N
     [table setValue:item.minimumHeight type:NSTextBlockValueTypeAbsolute forDimension:NSTextBlockDimensionMinimumHeight];
     [table setValue:item.maximumHeight type:NSTextBlockValueTypeAbsolute forDimension:NSTextBlockDimensionMaximumHeight];
 
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    [table setWidth:item.paddingMinXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinX];
-    [table setWidth:item.paddingMinYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinY];
-    [table setWidth:item.paddingMaxXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxX];
-    [table setWidth:item.paddingMaxYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxY];
+    setTextBlockWidth(table, item.paddingMinXEdge, NSTextBlockLayerPadding, CGRectMinXEdge);
+    setTextBlockWidth(table, item.paddingMinYEdge, NSTextBlockLayerPadding, CGRectMinYEdge);
+    setTextBlockWidth(table, item.paddingMaxXEdge, NSTextBlockLayerPadding, CGRectMaxXEdge);
+    setTextBlockWidth(table, item.paddingMaxYEdge, NSTextBlockLayerPadding, CGRectMaxYEdge);
 
-    [table setWidth:item.borderMinXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinX];
-    [table setWidth:item.borderMinYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinY];
-    [table setWidth:item.borderMaxXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxX];
-    [table setWidth:item.borderMaxYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxY];
+    setTextBlockWidth(table, item.borderMinXEdge, NSTextBlockLayerBorder, CGRectMinXEdge);
+    setTextBlockWidth(table, item.borderMinYEdge, NSTextBlockLayerBorder, CGRectMinYEdge);
+    setTextBlockWidth(table, item.borderMaxXEdge, NSTextBlockLayerBorder, CGRectMaxXEdge);
+    setTextBlockWidth(table, item.borderMaxYEdge, NSTextBlockLayerBorder, CGRectMaxYEdge);
 
-    [table setWidth:item.marginMinXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinX];
-    [table setWidth:item.marginMinYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinY];
-    [table setWidth:item.marginMaxXEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxX];
-    [table setWidth:item.marginMaxYEdge type:NSTextBlockValueTypeAbsolute forLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxY];
+    setTextBlockWidth(table, item.marginMinXEdge, NSTextBlockLayerMargin, CGRectMinXEdge);
+    setTextBlockWidth(table, item.marginMinYEdge, NSTextBlockLayerMargin, CGRectMinYEdge);
+    setTextBlockWidth(table, item.marginMaxXEdge, NSTextBlockLayerMargin, CGRectMaxXEdge);
+    setTextBlockWidth(table, item.marginMaxYEdge, NSTextBlockLayerMargin, CGRectMaxYEdge);
 
     if (item.backgroundColor)
         [table setBackgroundColor:item.backgroundColor.get()];
 
     if (item.borderMinXEdgeColor)
-        [table setBorderColor:item.borderMinXEdgeColor.get() forEdge:NSRectEdgeMinX];
+        setTextBlockBorderColor(table, item.borderMinXEdgeColor, CGRectMinXEdge);
 
     if (item.borderMinYEdgeColor)
-        [table setBorderColor:item.borderMinYEdgeColor.get() forEdge:NSRectEdgeMinY];
+        setTextBlockBorderColor(table, item.borderMinYEdgeColor, CGRectMinYEdge);
 
     if (item.borderMaxXEdgeColor)
-        [table setBorderColor:item.borderMaxXEdgeColor.get() forEdge:NSRectEdgeMaxX];
+        setTextBlockBorderColor(table, item.borderMaxXEdgeColor, CGRectMaxXEdge);
 
     if (item.borderMaxYEdgeColor)
-        [table setBorderColor:item.borderMaxYEdgeColor.get() forEdge:NSRectEdgeMaxY];
-ALLOW_DEPRECATED_DECLARATIONS_END
+        setTextBlockBorderColor(table, item.borderMaxYEdgeColor, CGRectMaxYEdge);
 }
 
 inline static NSTextAlignment reconstructNSTextAlignment(ParagraphStyleAlignment alignment)
@@ -173,7 +218,7 @@ inline static NSTextAlignment reconstructNSTextAlignment(ParagraphStyleAlignment
     return NSTextAlignmentLeft;
 }
 
-inline static NSTextBlockVerticalAlignment LEGACY_NODELETE reconstructNSTextBlockVerticalAlignment(TextTableBlockVerticalAlignment alignment)
+NODELETE inline static NSTextBlockVerticalAlignment reconstructNSTextBlockVerticalAlignment(TextTableBlockVerticalAlignment alignment)
 {
     switch (alignment) {
     case TextTableBlockVerticalAlignment::Top:
@@ -189,7 +234,7 @@ inline static NSTextBlockVerticalAlignment LEGACY_NODELETE reconstructNSTextBloc
     return NSTextBlockVerticalAlignmentTop;
 }
 
-inline static NSTextTableLayoutAlgorithm LEGACY_NODELETE reconstructNSTextTableLayoutAlgorithm(TextTableLayoutAlgorithm layout)
+NODELETE inline static NSTextTableLayoutAlgorithm reconstructNSTextTableLayoutAlgorithm(TextTableLayoutAlgorithm layout)
 {
     switch (layout) {
     case TextTableLayoutAlgorithm::Automatic:
@@ -201,7 +246,7 @@ inline static NSTextTableLayoutAlgorithm LEGACY_NODELETE reconstructNSTextTableL
     return NSTextTableLayoutAlgorithmAutomatic;
 }
 
-inline static NSWritingDirection LEGACY_NODELETE reconstructNSWritingDirection(ParagraphStyleWritingDirection writingDirection)
+NODELETE inline static NSWritingDirection reconstructNSWritingDirection(ParagraphStyleWritingDirection writingDirection)
 {
     switch (writingDirection) {
     case ParagraphStyleWritingDirection::LeftToRight:
@@ -217,7 +262,7 @@ inline static NSWritingDirection LEGACY_NODELETE reconstructNSWritingDirection(P
 
 inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle& style, IdentifierToTableMap& tables, IdentifierToTableBlockMap& tableBlocks, IdentifierToListMap& lists)
 {
-    for (const auto& item : style.textLists) {
+    for (const auto& item : borrow(style.textLists)) {
         lists.ensure(item.thisID, [&] {
             RetainPtr list = adoptNS([[PlatformNSTextList alloc] initWithMarkerFormat:item.markerFormat.createNSString().get() options:0]);
             [list setStartingItemNumber:item.startingItemNumber];
@@ -225,9 +270,9 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
         });
     }
 
-    for (const auto& item : style.textTables) {
+    for (const auto& item : borrow(style.textTables)) {
         tables.ensure(item.thisID, [&] {
-            RetainPtr table = adoptNS([PlatformNSTextTable new]);
+            RetainPtr table = checked_objc_cast<NSTextTable>(adoptNS([PlatformNSTextTable new]));
             [table setNumberOfColumns:item.numberOfColumns];
             [table setLayoutAlgorithm:reconstructNSTextTableLayoutAlgorithm(item.layout)];
             [table setCollapsesBorders:item.collapsesBorders];
@@ -237,15 +282,15 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
         });
     };
 
-    for (const auto& item : style.textTableBlocks) {
+    for (const auto& item : borrow(style.textTableBlocks)) {
         tableBlocks.ensure(item.thisID, [&] {
-            auto foundTable = tables.find(item.tableID);
-            if (foundTable == tables.end()) {
+            auto foundTable = tables.getOptional(item.tableID);
+            if (!foundTable) {
                 RELEASE_LOG_ERROR(Editing, "Table not found when trying to reconstruct NSParagraphStyle");
                 return adoptNS([PlatformNSTextTableBlock new]);
             }
 
-            RetainPtr tableBlock = adoptNS([[PlatformNSTextTableBlock alloc] initWithTable:foundTable->value.get() startingRow:item.startingRow rowSpan:item.rowSpan startingColumn:item.startingColumn columnSpan:item.columnSpan]);
+            RetainPtr tableBlock = adoptNS([[PlatformNSTextTableBlock alloc] initWithTable:foundTable->get() startingRow:item.startingRow rowSpan:item.rowSpan startingColumn:item.startingColumn columnSpan:item.columnSpan]);
             [tableBlock setVerticalAlignment:reconstructNSTextBlockVerticalAlignment(item.verticalAlignment)];
             configureNSTextBlockFromParagraphStyleCommonTableAttributes(checked_objc_cast<NSTextTableBlock>(tableBlock.get()), item);
             return tableBlock;
@@ -279,8 +324,8 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
     }
 
     if (!style.textTabs.isEmpty()) {
-        for (const auto& item : style.textTabs)
-            [mutableStyle addTabStop:adoptNS([[PlatformNSTextTab alloc] initWithTextAlignment:reconstructNSTextAlignment(item.alignment) location:item.location options:@{ }]).get()];
+        for (const auto& item : borrow(style.textTabs))
+            [mutableStyle addTabStop:checked_objc_cast<NSTextTab>(adoptNS([[PlatformNSTextTab alloc] initWithTextAlignment:reconstructNSTextAlignment(item.alignment) location:item.location options:@{ }]))];
     }
 
     return mutableStyle;
@@ -303,8 +348,7 @@ static MultiRepresentationHEICAttachmentData toMultiRepresentationHEICAttachment
 
     for (NSEmojiImageStrike *strike in attachment.strikes) {
         MultiRepresentationHEICAttachmentSingleImage image;
-        RefPtr nativeImage = NativeImage::create(strike.cgImage);
-        image.image = BitmapImage::create(WTF::move(nativeImage));
+        image.image = NativeImage::create(strike.cgImage);
         image.size = FloatSize { strike.alignmentInset };
         attachmentData.images.append(image);
     }
@@ -315,6 +359,15 @@ static MultiRepresentationHEICAttachmentData toMultiRepresentationHEICAttachment
     return attachmentData;
 }
 
+static RetainPtr<CGImageRef> createStrikeImageSnapshot(NativeImage& image)
+{
+    RefPtr snapshot = ShareableBitmap::createFromImagePixels(image);
+    if (!snapshot)
+        return nullptr;
+
+    return snapshot->createPlatformImage(DontCopyBackingStore);
+}
+
 static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(const MultiRepresentationHEICAttachmentData& attachmentData)
 {
     if (RetainPtr<NSData> data = attachmentData.data ? bridge_cast((attachmentData.data).get()) : nil) {
@@ -322,6 +375,11 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
         if (attachment)
             return attachment;
     }
+
+    if (!attachmentData.isValid())
+        return nil;
+
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
 
     RetainPtr identifier = attachmentData.identifier.createNSString();
     RetainPtr description = attachmentData.description.createNSString();
@@ -333,7 +391,7 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
 
     RetainPtr credit = attachmentData.credit.createNSString();
     RetainPtr digitalSourceType = attachmentData.digitalSourceType.createNSString();
-    if (identifier.get().length && digitalSourceType.get().length) {
+    if (credit.get().length && digitalSourceType.get().length) {
         [provenanceInfo setObject:credit.get() forKey:bridge_cast(kCGImagePropertyIPTCCredit)];
         [provenanceInfo setObject:digitalSourceType.get() forKey:bridge_cast(kCGImagePropertyIPTCExtDigitalSourceType)];
     }
@@ -341,12 +399,20 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
 
     NSMutableArray *images = [NSMutableArray arrayWithCapacity:attachmentData.images.size()];
     for (auto& singleImage : attachmentData.images) {
+        RefPtr image = singleImage.image;
+        if (!image)
+            return nil;
+
+        RetainPtr strikeImage = createStrikeImageSnapshot(*image);
+        if (!strikeImage)
+            return nil;
+
 #if HAVE(NS_EMOJI_IMAGE_STRIKE_PROVENANCE)
-        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:singleImage.image->nativeImage()->platformImage().get() alignmentInset:singleImage.size provenanceInfo:provenanceInfo.get()]);
+        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:strikeImage.get() alignmentInset:singleImage.size provenanceInfo:provenanceInfo.get()]);
 #else
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:singleImage.image->nativeImage()->platformImage().get() alignmentInset:singleImage.size]);
-ALLOW_DEPRECATED_DECLARATIONS_END
+        ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:strikeImage.get() alignmentInset:singleImage.size]);
+        ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
         [images addObject:strike.get()];
@@ -356,10 +422,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         return nil;
 
     RetainPtr asset = adoptNS([[CTEmojiImageAsset alloc] initWithContentIdentifier:identifier.get() shortDescription:description.get() strikeImages:images]);
-    if (![asset imageData])
+    RetainPtr imageContent = [asset imageData];
+    if (!imageContent)
         return nil;
 
-    return adoptNS([[PlatformNSAdaptiveImageGlyph alloc] initWithImageContent:[asset imageData]]);
+    return adoptNS([[PlatformNSAdaptiveImageGlyph alloc] initWithImageContent:imageContent.get()]);
+
+    END_BLOCK_OBJC_EXCEPTIONS
+
+    return nil;
 }
 
 #endif
@@ -425,7 +496,7 @@ static String cacheKeyForInstalledFont(const InstalledFont& font)
                 }
                 if (attributes.variations) {
                     builder.append("|v|"_s);
-                    for (auto& pair : *attributes.variations)
+                    for (auto& pair : borrow(*attributes.variations))
                         builder.append(stringifyCFNumber(pair.first.get()), '=', stringifyCFNumber(pair.second.get()), ',');
                 }
                 return builder.toString();
@@ -519,7 +590,7 @@ static RetainPtr<id> toNSObject(const AttributedString::AttributeValue& value, I
 static RetainPtr<NSDictionary> toNSDictionary(const HashMap<String, AttributedString::AttributeValue>& map, IdentifierToTableMap& tables, IdentifierToTableBlockMap& tableBlocks, IdentifierToListMap& lists, InstalledFontToCTFontCache& fontCache)
 {
     auto result = adoptNS([[NSMutableDictionary alloc] initWithCapacity:map.size()]);
-    for (auto& pair : map) {
+    for (auto& pair : borrow(map)) {
         if (auto nsObject = toNSObject(pair.value, tables, tableBlocks, lists, fontCache))
             [result setObject:nsObject.get() forKey:pair.key.createNSString().get()];
     }
@@ -569,7 +640,7 @@ RetainPtr<NSAttributedString> AttributedString::nsAttributedString() const
     IdentifierToListMap lists;
     InstalledFontToCTFontCache fontCache;
     RetainPtr result = adoptNS([[NSMutableAttributedString alloc] initWithString:string.createNSString().get()]);
-    for (auto& pair : attributes) {
+    for (auto& pair : borrow(attributes)) {
         auto& map = pair.second;
         auto& range = pair.first;
         [result addAttributes:toNSDictionary(map, tables, tableBlocks, lists, fontCache).get() range:NSMakeRange(range.location, range.length)];
@@ -583,10 +654,8 @@ static std::optional<AttributedString::AttributeValue> extractArray(NSArray *arr
     if (!arrayLength)
         return { { { Vector<String>() } } };
     if ([array[0] isKindOfClass:NSString.class]) {
-        Vector<String> result;
-        result.reserveInitialCapacity(arrayLength);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL id element in array) {
+        Vector<String> result(ReserveCapacityTag { }, arrayLength);
+        for (id element in array) {
             if (RetainPtr string = dynamic_objc_cast<NSString>(element))
                 result.append(string.get());
             else
@@ -595,10 +664,8 @@ static std::optional<AttributedString::AttributeValue> extractArray(NSArray *arr
         return { { { WTF::move(result) } } };
     }
     if ([array[0] isKindOfClass:NSNumber.class]) {
-        Vector<double> result;
-        result.reserveInitialCapacity(arrayLength);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL id element in array) {
+        Vector<double> result(ReserveCapacityTag { }, arrayLength);
+        for (id element in array) {
             if ([element isKindOfClass:NSNumber.class])
                 result.append([(NSNumber *)element doubleValue]);
             else
@@ -611,7 +678,7 @@ static std::optional<AttributedString::AttributeValue> extractArray(NSArray *arr
     return std::nullopt;
 }
 
-inline static ParagraphStyleAlignment LEGACY_NODELETE extractParagraphStyleAlignment(NSTextAlignment alignment)
+NODELETE inline static ParagraphStyleAlignment extractParagraphStyleAlignment(NSTextAlignment alignment)
 {
     switch (alignment) {
     case NSTextAlignmentLeft:
@@ -629,7 +696,7 @@ inline static ParagraphStyleAlignment LEGACY_NODELETE extractParagraphStyleAlign
     return ParagraphStyleAlignment::Left;
 }
 
-inline static TextTableBlockVerticalAlignment LEGACY_NODELETE extractTextTableBlockVerticalAlignment(NSTextBlockVerticalAlignment verticalAlignment)
+NODELETE inline static TextTableBlockVerticalAlignment extractTextTableBlockVerticalAlignment(NSTextBlockVerticalAlignment verticalAlignment)
 {
     switch (verticalAlignment) {
     case NSTextBlockVerticalAlignmentTop:
@@ -645,7 +712,7 @@ inline static TextTableBlockVerticalAlignment LEGACY_NODELETE extractTextTableBl
     return TextTableBlockVerticalAlignment::Top;
 }
 
-inline static TextTableLayoutAlgorithm LEGACY_NODELETE extractTextTableLayoutAlgorithm(NSTextTableLayoutAlgorithm layout)
+NODELETE inline static TextTableLayoutAlgorithm extractTextTableLayoutAlgorithm(NSTextTableLayoutAlgorithm layout)
 {
     switch (layout) {
     case NSTextTableLayoutAlgorithmAutomatic:
@@ -657,7 +724,7 @@ inline static TextTableLayoutAlgorithm LEGACY_NODELETE extractTextTableLayoutAlg
     return TextTableLayoutAlgorithm::Automatic;
 }
 
-inline static ParagraphStyleWritingDirection LEGACY_NODELETE extractParagraphStyleWritingDirection(NSWritingDirection writingDirection)
+NODELETE inline static ParagraphStyleWritingDirection extractParagraphStyleWritingDirection(NSWritingDirection writingDirection)
 {
     switch (writingDirection) {
     case NSWritingDirectionLeftToRight:
@@ -679,17 +746,17 @@ inline static ParagraphStyle extractParagraphStyle(NSParagraphStyle *style, Tabl
     Vector<ParagraphStyleTextList> newTextLists;
     Vector<TextTab> newTextTabs;
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTextList *list in style.textLists) {
+    for (NSTextList *list in style.textLists) {
         if (![list isKindOfClass:PlatformNSTextList])
             return { };
 
-        auto listResult = listIDs.ensure(list, [] {
+        bool isNewList = false;
+        auto listID = listIDs.ensure(list, [&] {
+            isNewList = true;
             return AttributedString::TextListID::generate();
-        });
-        auto listID = listResult.iterator->value;
+        }).iterator->value;
 
-        if (listResult.isNewEntry) {
+        if (isNewList) {
             newTextLists.append(ParagraphStyleTextList {
                 listID,
                 list.markerFormat,
@@ -699,8 +766,7 @@ inline static ParagraphStyle extractParagraphStyle(NSParagraphStyle *style, Tabl
         sentTextListIDs.append(listID);
     }
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTextTableBlock* item in style.textBlocks) {
+    for (NSTextTableBlock* item in style.textBlocks) {
         if (![item isKindOfClass:PlatformNSTextTableBlock])
             return { };
 
@@ -708,21 +774,22 @@ inline static ParagraphStyle extractParagraphStyle(NSParagraphStyle *style, Tabl
         if (![tableBlock table])
             return { };
 
-        auto tableBlockEnsureResult = tableBlockIDs.ensure(tableBlock.get(), [&] {
+        bool isNewTableBlock = false;
+        auto tableBlockID = tableBlockIDs.ensure(tableBlock.get(), [&] {
+            isNewTableBlock = true;
             return AttributedString::TextTableBlockID::generate();
-        });
-        auto tableBlockID = tableBlockEnsureResult.iterator->value;
+        }).iterator->value;
 
         sentTextTableBlockIDs.append(tableBlockID);
 
         RetainPtr<NSTextTable> nsTable = [tableBlock table];
-        auto tableEnsureResults = tableIDs.ensure(nsTable.get(), [&] {
+        bool isNewTable = false;
+        auto tableID = tableIDs.ensure(nsTable.get(), [&] {
+            isNewTable = true;
             return AttributedString::TextTableID::generate();
-        });
-        auto tableID = tableEnsureResults.iterator->value;
+        }).iterator->value;
 
-        if (tableEnsureResults.isNewEntry) {
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+        if (isNewTable) {
             newTextTables.append(TextTable {
                 {
                     [nsTable valueForDimension:NSTextBlockDimensionWidth],
@@ -731,26 +798,26 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
                     [nsTable valueForDimension:NSTextBlockDimensionMinimumHeight],
                     [nsTable valueForDimension:NSTextBlockDimensionMaximumHeight],
 
-                    [nsTable widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinX],
-                    [nsTable widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinY],
-                    [nsTable widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxX],
-                    [nsTable widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxY],
+                    textBlockWidth(nsTable, NSTextBlockLayerPadding, CGRectMinXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerPadding, CGRectMinYEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerPadding, CGRectMaxXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerPadding, CGRectMaxYEdge),
 
-                    [nsTable widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinX],
-                    [nsTable widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinY],
-                    [nsTable widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxX],
-                    [nsTable widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxY],
+                    textBlockWidth(nsTable, NSTextBlockLayerBorder, CGRectMinXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerBorder, CGRectMinYEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerBorder, CGRectMaxXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerBorder, CGRectMaxYEdge),
 
-                    [nsTable widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinX],
-                    [nsTable widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinY],
-                    [nsTable widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxX],
-                    [nsTable widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxY],
+                    textBlockWidth(nsTable, NSTextBlockLayerMargin, CGRectMinXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerMargin, CGRectMinYEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerMargin, CGRectMaxXEdge),
+                    textBlockWidth(nsTable, NSTextBlockLayerMargin, CGRectMaxYEdge),
 
                     [nsTable backgroundColor],
-                    [nsTable borderColorForEdge:NSRectEdgeMinX],
-                    [nsTable borderColorForEdge:NSRectEdgeMinY],
-                    [nsTable borderColorForEdge:NSRectEdgeMaxX],
-                    [nsTable borderColorForEdge:NSRectEdgeMaxY]
+                    textBlockBorderColor(nsTable, CGRectMinXEdge),
+                    textBlockBorderColor(nsTable, CGRectMinYEdge),
+                    textBlockBorderColor(nsTable, CGRectMaxXEdge),
+                    textBlockBorderColor(nsTable, CGRectMaxYEdge)
                 },
                 tableID,
                 static_cast<uint64_t>([nsTable numberOfColumns]),
@@ -760,7 +827,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
             });
         }
 
-        if (tableBlockEnsureResult.isNewEntry) {
+        if (isNewTableBlock) {
             newTextTableBlocks.append(TextTableBlock {
                 {
                     [item valueForDimension:NSTextBlockDimensionWidth],
@@ -769,26 +836,26 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
                     [item valueForDimension:NSTextBlockDimensionMinimumHeight],
                     [item valueForDimension:NSTextBlockDimensionMaximumHeight],
 
-                    [item widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinX],
-                    [item widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMinY],
-                    [item widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxX],
-                    [item widthForLayer:NSTextBlockLayerPadding edge:NSRectEdgeMaxY],
+                    textBlockWidth(item, NSTextBlockLayerPadding, CGRectMinXEdge),
+                    textBlockWidth(item, NSTextBlockLayerPadding, CGRectMinYEdge),
+                    textBlockWidth(item, NSTextBlockLayerPadding, CGRectMaxXEdge),
+                    textBlockWidth(item, NSTextBlockLayerPadding, CGRectMaxYEdge),
 
-                    [item widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinX],
-                    [item widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMinY],
-                    [item widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxX],
-                    [item widthForLayer:NSTextBlockLayerBorder edge:NSRectEdgeMaxY],
+                    textBlockWidth(item, NSTextBlockLayerBorder, CGRectMinXEdge),
+                    textBlockWidth(item, NSTextBlockLayerBorder, CGRectMinYEdge),
+                    textBlockWidth(item, NSTextBlockLayerBorder, CGRectMaxXEdge),
+                    textBlockWidth(item, NSTextBlockLayerBorder, CGRectMaxYEdge),
 
-                    [item widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinX],
-                    [item widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMinY],
-                    [item widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxX],
-                    [item widthForLayer:NSTextBlockLayerMargin edge:NSRectEdgeMaxY],
+                    textBlockWidth(item, NSTextBlockLayerMargin, CGRectMinXEdge),
+                    textBlockWidth(item, NSTextBlockLayerMargin, CGRectMinYEdge),
+                    textBlockWidth(item, NSTextBlockLayerMargin, CGRectMaxXEdge),
+                    textBlockWidth(item, NSTextBlockLayerMargin, CGRectMaxYEdge),
 
                     [item backgroundColor],
-                    [item borderColorForEdge:NSRectEdgeMinX],
-                    [item borderColorForEdge:NSRectEdgeMinY],
-                    [item borderColorForEdge:NSRectEdgeMaxX],
-                    [item borderColorForEdge:NSRectEdgeMaxY]
+                    textBlockBorderColor(item, CGRectMinXEdge),
+                    textBlockBorderColor(item, CGRectMinYEdge),
+                    textBlockBorderColor(item, CGRectMaxXEdge),
+                    textBlockBorderColor(item, CGRectMaxYEdge)
                 },
                 tableBlockID,
                 tableID,
@@ -799,13 +866,11 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
                 extractTextTableBlockVerticalAlignment([item verticalAlignment]),
             });
         }
-ALLOW_DEPRECATED_DECLARATIONS_END
     };
 
     RetainPtr<NSArray<NSTextTab *>> tabStops = [style tabStops];
     newTextTabs.reserveInitialCapacity([tabStops count]);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSTextTab *textTab : tabStops.get()) {
+    for (NSTextTab *textTab : tabStops.get()) {
         newTextTabs.append(TextTab {
             [textTab location],
             extractParagraphStyleAlignment([textTab alignment])
@@ -835,31 +900,31 @@ static std::optional<AttributedString::AttributeValue> extractValue(id value, Ta
 {
     if (CFGetTypeID((CFTypeRef)value) == CGColorGetTypeID())
         return { { AttributedString::ColorFromCGColor  { Color::createAndPreserveColorSpace((CGColorRef) value) } } };
-    if (auto* number = dynamic_objc_cast<NSNumber>(value))
-        return { { { number.doubleValue } } };
-    if (auto* string = dynamic_objc_cast<NSString>(value))
+    if (RetainPtr number = dynamic_objc_cast<NSNumber>(value))
+        return { { { [number doubleValue] } } };
+    if (RetainPtr string = dynamic_objc_cast<NSString>(value))
         return { { { String { string } } } };
-    if (auto* url = dynamic_objc_cast<NSURL>(value))
+    if (RetainPtr url = dynamic_objc_cast<NSURL>(value))
         return { { { URL { url } } } };
-    if (auto* array = dynamic_objc_cast<NSArray>(value))
+    if (RetainPtr array = dynamic_objc_cast<NSArray>(value))
         return extractArray(array);
-    if (auto* date = dynamic_objc_cast<NSDate>(value))
-        return { { { protect(date) } } };
-    if (auto* shadow = dynamic_objc_cast<NSShadow>(value))
-        return { { { protect(shadow) } } };
+    if (RetainPtr date = dynamic_objc_cast<NSDate>(value))
+        return { { { WTF::move(date) } } };
+    if (RetainPtr shadow = dynamic_objc_cast<NSShadow>(value))
+        return { { { WTF::move(shadow) } } };
     if ([value isKindOfClass:PlatformNSParagraphStyle]) {
-        auto style = static_cast<NSParagraphStyle *>(value);
+        RetainPtr style = static_cast<NSParagraphStyle *>(value);
         return { { extractParagraphStyle(style, tableIDs, tableBlockIDs, listIDs) } };
     }
-    if (auto* intent = dynamic_objc_cast<NSPresentationIntent>(value))
-        return { { { protect(intent) } } };
+    if (RetainPtr intent = dynamic_objc_cast<NSPresentationIntent>(value))
+        return { { { WTF::move(intent) } } };
 #if ENABLE(MULTI_REPRESENTATION_HEIC)
     if ([value isKindOfClass:PlatformNSAdaptiveImageGlyph]) {
         auto attachment = static_cast<NSAdaptiveImageGlyph *>(value);
         return { { toMultiRepresentationHEICAttachmentData(attachment) } };
     }
 #endif
-    if (auto* attachment = dynamic_objc_cast<NSTextAttachment>(value)) {
+    if (RetainPtr attachment = dynamic_objc_cast<NSTextAttachment>(value)) {
         if (isWebCoreTextAttachmentMissingPlatformImage(static_cast<CocoaImage*>(retainPtr([attachment image]).get())))
             return { { TextAttachmentMissingImage() } };
         TextAttachmentFileWrapper textAttachment;
@@ -880,8 +945,11 @@ static std::optional<AttributedString::AttributeValue> extractValue(id value, Ta
     }
     if ([value isKindOfClass:PlatformFontClass]) {
         RetainPtr ctFont = bridge_cast((PlatformFont *)value);
-        if (auto it = fontCache.find(ctFont); it != fontCache.end())
-            return AttributedString::AttributeValue { *it->value };
+        {
+            Borrow borrowedFontCache { fontCache };
+            if (auto* cachedFont = borrowedFontCache->get(ctFont))
+                return AttributedString::AttributeValue { *cachedFont };
+        }
         ++s_encodeFontCacheMisses;
         auto installedFont = Font::create(FontPlatformData(ctFont.get(), [(PlatformFont *)value pointSize]))->toSerializableInstalledFont();
         if (!installedFont)

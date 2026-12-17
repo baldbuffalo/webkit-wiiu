@@ -28,6 +28,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "CCallHelpers.h"
 #include "LinkBuffer.h"
 #include "WasmBBQPlan.h"
 #include "WasmCallee.h"
@@ -36,7 +37,7 @@
 #include "WasmModuleInformation.h"
 #include "WasmWorklist.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 Ref<CalleeGroup> CalleeGroup::createFromIPInt(VM& vm, MemoryMode mode, ModuleInformation& moduleInformation, Ref<IPIntCallees>&& ipintCallees)
 {
@@ -53,10 +54,11 @@ CalleeGroup::CalleeGroup(MemoryMode mode, const CalleeGroup& other)
     , m_mode(mode)
     , m_ipintCallees(other.m_ipintCallees)
     , m_callers(m_calleeCount)
-    , m_wasmIndirectCallEntrypoints(other.m_wasmIndirectCallEntrypoints)
-    , m_wasmIndirectCallWasmCallees(other.m_wasmIndirectCallWasmCallees)
     , m_wasmToWasmExitStubs(other.m_wasmToWasmExitStubs)
 {
+    // This group tiers up independently of the other one, so it needs entrypoints (and gates) of its own.
+    if (!initializeEntrypoints()) [[unlikely]]
+        m_errorMessage = "Out of executable memory"_s;
     {
         Locker otherLocker { other.m_jsToWasmCalleesLock };
         m_jsToWasmCallees = other.m_jsToWasmCallees;
@@ -80,12 +82,10 @@ CalleeGroup::CalleeGroup(VM& vm, MemoryMode mode, ModuleInformation& moduleInfor
             return;
         }
 
-        m_wasmIndirectCallEntrypoints = FixedVector<CodePtr<WasmEntryPtrTag>>(m_calleeCount);
-        m_wasmIndirectCallWasmCallees = FixedVector<RefPtr<Wasm::IPIntCallee>>(m_calleeCount);
-
-        for (unsigned i = 0; i < m_calleeCount; ++i) {
-            m_wasmIndirectCallEntrypoints[i] = m_ipintCallees->at(i)->entrypoint();
-            m_wasmIndirectCallWasmCallees[i] = m_ipintCallees->at(i).ptr();
+        if (!initializeEntrypoints()) [[unlikely]] {
+            m_errorMessage = "Out of executable memory"_s;
+            setCompilationFinished();
+            return;
         }
 
         m_wasmToWasmExitStubs = m_plan->takeWasmToWasmExitStubs();
@@ -106,7 +106,84 @@ CalleeGroup::CalleeGroup(VM& vm, MemoryMode mode, ModuleInformation& moduleInfor
 
 CalleeGroup::~CalleeGroup() = default;
 
-JSToWasmCallee& CalleeGroup::ensureJSToWasmCallee(const ModuleInformation& moduleInformation, FunctionSpaceIndex functionIndexSpace)
+bool CalleeGroup::initializeEntrypoints()
+{
+    m_wasmIndirectCallEntrypoints = FixedVector<CodePtr<WasmEntryPtrTag>>(m_calleeCount);
+    m_wasmIndirectCallWasmCallees = FixedVector<RefPtr<Wasm::IPIntCallee>>(m_calleeCount);
+    for (unsigned i = 0; i < m_calleeCount; ++i)
+        m_wasmIndirectCallWasmCallees[i] = m_ipintCallees->at(i).ptr();
+
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+    if (m_calleeCount && Options::useJIT() && (Options::useBBQJIT() || Options::useOMGJIT())) {
+        if (tryCreateEntryGates())
+            return true;
+        // Without gates no tier can be published, so the functions stay in the interpreter. That is only
+        // possible if the interpreter can run every one of them.
+        if (!Options::useWasmIPInt() || !Options::useWasmIPIntSIMD())
+            return false;
+    }
+#endif
+
+    // The functions never tier up, so their interpreter entrypoints are already final.
+    for (unsigned i = 0; i < m_calleeCount; ++i)
+        m_wasmIndirectCallEntrypoints[i] = m_ipintCallees->at(i)->entrypoint();
+    return true;
+}
+
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+// Each function gets a gate: one unconditional jump to the function's current tier, initially the interpreter.
+// The gate's address is the function's entrypoint for this group's lifetime, so callers may store it or call
+// it directly, and tiering up only repatches the gate's jump (see updateCallsitesToCallUs()).
+//
+// On ARM64 this lets a tier be published without synchronizing other threads. A thread that branches to new
+// code through a pointer it loaded may execute stale instructions unless it first executes an instruction
+// synchronization barrier (ISB). A direct branch (B or BL) encodes its target, so the target is fetched only
+// after the branch itself, and the architecture allows such a branch to be rewritten while other threads run
+// it. If the target is written and flushed before the branch is patched, a thread that executes the patched
+// branch sees the new code, and a thread that executes the old branch enters the previous tier, which stays
+// valid until it is reclaimed. See "Caches and Self-Modifying Code: Working with Threads" from Arm:
+// https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-working-with-threads
+//
+// The gates themselves are entered by indirect branches, so every thread synchronizes with them once, below,
+// before any entrypoint is handed out.
+bool CalleeGroup::tryCreateEntryGates()
+{
+    CCallHelpers jit;
+    Vector<CCallHelpers::Label> labels;
+    Vector<CCallHelpers::Call> calls;
+    labels.reserveInitialCapacity(m_calleeCount);
+    calls.reserveInitialCapacity(m_calleeCount);
+    for (unsigned i = 0; i < m_calleeCount; ++i) {
+#if CPU(X86_64)
+        // threadSafePatchableNearTailCall() aligns the jump's displacement with padding before the jump. Pad
+        // here instead, so the gate is entered at the jump itself rather than at the padding.
+        constexpr size_t jumpOpcodeSize = 1;
+        while ((jit.debugOffset() + jumpOpcodeSize) % sizeof(int32_t))
+            jit.nop();
+#endif
+        labels.append(jit.label());
+        calls.append(jit.threadSafePatchableNearTailCall());
+    }
+
+    LinkBuffer linkBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk, JITCompilationCanFail);
+    if (linkBuffer.didFailToAllocate()) [[unlikely]]
+        return false;
+
+    FixedVector<CodeLocationNearCall<WasmEntryPtrTag>> gates(m_calleeCount);
+    for (unsigned i = 0; i < m_calleeCount; ++i) {
+        linkBuffer.link<WasmEntryPtrTag>(calls[i], m_ipintCallees->at(i)->entrypoint());
+        gates[i] = linkBuffer.locationOfNearCall<WasmEntryPtrTag>(calls[i]);
+        m_wasmIndirectCallEntrypoints[i] = linkBuffer.locationOf<WasmEntryPtrTag>(labels[i]);
+    }
+    m_entryGatesCode = FINALIZE_WASM_CODE(linkBuffer, WasmEntryPtrTag, nullptr, "Wasm entry gates");
+    m_entryGates = WTF::move(gates);
+
+    barrierInstructionCacheOnAllThreads();
+    return true;
+}
+#endif
+
+JSToWasmCallee& CalleeGroup::ensureJSToWasmCallee(FunctionSpaceIndex functionIndexSpace)
 {
     ASSERT(runnable());
     ASSERT(functionIndexSpace >= functionImportCount());
@@ -115,8 +192,7 @@ JSToWasmCallee& CalleeGroup::ensureJSToWasmCallee(const ModuleInformation& modul
     Locker locker { m_jsToWasmCalleesLock };
     auto addResult = m_jsToWasmCallees.ensure(calleeIndex, [&] {
         auto& ipintCallee = m_ipintCallees->at(calleeIndex).get();
-        bool usesSIMD = moduleInformation.usesSIMD(FunctionCodeIndex(calleeIndex));
-        auto callee = JSToWasmCallee::create(Ref<const RTT> { ipintCallee.signatureRTT() }, usesSIMD);
+        auto callee = JSToWasmCallee::create(Ref<const RTT> { ipintCallee.signatureRTT() });
         callee->setWasmCallee(CalleeBits::encodeNativeCallee(&ipintCallee));
         return callee;
     });
@@ -186,14 +262,29 @@ RefPtr<BBQCallee> CalleeGroup::tryGetBBQCalleeForLoopOSRConcurrently(VM& vm, Fun
     return bbqCallee;
 }
 
+bool CalleeGroup::hasLiveBBQCalleeConcurrently(FunctionCodeIndex functionIndex)
+{
+    if (m_optimizedCallees.isEmpty())
+        return false;
+
+    // Drop the temporary RefPtr outside m_bbqCalleeLock: if the GC just released the last
+    // other reference to a retired BBQCallee, ~BBQCallee() runs here and acquires other locks.
+    RefPtr<BBQCallee> bbqCallee;
+    {
+        auto& slot = m_optimizedCallees[functionIndex].m_bbqCallee;
+        Locker bbqLocker { slot.lock() };
+        bbqCallee = slot.get();
+    }
+    return !!bbqCallee;
+}
+
 void CalleeGroup::releaseBBQCallee(const AbstractLocker& locker, FunctionCodeIndex functionIndex)
 {
     ASSERT(Options::freeRetiredWasmCode());
 
-    // It's possible there are still a IPIntCallee around even when the BBQCallee
-    // is destroyed. Since this function was clearly hot enough to get to OMG we should
-    // tier it up soon.
-    m_ipintCallees->at(functionIndex)->tierUpCounter().resetAndOptimizeSoon(m_mode);
+    // IPInt frames of this function may still be running. Once the retired BBQCallee is destroyed,
+    // they can tier up again, so lower the threshold since this function already reached OMG.
+    m_ipintCallees->at(functionIndex)->tierUpCounter().optimizeSoon();
 
     // OMG may install without a same-mode BBQCallee (e.g. BoundsChecking BBQ while
     // running Signaling memory). In that case there may be nothing to release.
@@ -280,9 +371,16 @@ bool CalleeGroup::tryReserveCalleeForInstall(const AbstractLocker& locker, Funct
         break;
 #endif
 #if ENABLE(WEBASSEMBLY_BBQJIT)
-    case CompilationMode::BBQMode:
-        // The IPInt tier-up counter's compilation status already serializes BBQ plans for a function.
+    case CompilationMode::BBQMode: {
+        // IPInt serializes BBQ plans via IPIntTierUpCounter::CompilationStatus and only starts
+        // one when no BBQCallee (active or retired) is alive. Overwriting a live retired BBQCallee
+        // would hide it from updateCallsitesToCallUs(), leaving its direct calls unrepatched.
+        auto* slot = optimizedCalleesTuple(locker, functionIndex);
+        ASSERT(slot);
+        Locker bbqLocker { slot->m_bbqCallee.lock() };
+        RELEASE_ASSERT(!slot->m_bbqCallee.get());
         break;
+    }
 #endif
     default:
         RELEASE_ASSERT_NOT_REACHED();
@@ -293,8 +391,10 @@ bool CalleeGroup::tryReserveCalleeForInstall(const AbstractLocker& locker, Funct
 
 }
 
-bool CalleeGroup::installOptimizedCallee(Locker<Lock>& locker, const ModuleInformation& info, FunctionCodeIndex functionIndex, Ref<OptimizingJITCallee>&& callee, const FixedBitVector& outgoingJITDirectCallees, CallerCallsiteFlushes& deferred)
+bool CalleeGroup::installOptimizedCallee(Locker<Lock>& locker, const ModuleInformation& info, FunctionCodeIndex functionIndex, Ref<OptimizingJITCallee>&& calleeMoveIn, const FixedBitVector& outgoingJITDirectCallees, CallerCallsiteFlushes& deferred)
 {
+    const Ref callee = WTF::move(calleeMoveIn);
+    RELEASE_ASSERT(canTierUp());
     auto* slot = optimizedCalleesTuple(locker, functionIndex);
     if (!slot) [[unlikely]] {
         ensureOptimizedCalleesSlow(locker);
@@ -342,11 +442,10 @@ bool CalleeGroup::installOptimizedCallee(Locker<Lock>& locker, const ModuleInfor
     }
 
     {
-        // Flushing the instruction cache and synchronizing every wasm thread is pure cache maintenance:
-        // it touches no CalleeGroup state, so it does not need m_lock, and it is far too slow to hold
-        // the lock across. Our code stays unreachable to execution threads while the lock is dropped,
-        // so it is safe to publish it only after this completes.
-        // FIXME: Maybe we shouldn't drop the lock on X86_64. The stuff below is essentially a no-op there.
+        // Flushing the instruction cache is pure cache maintenance: it touches no CalleeGroup state, so it
+        // does not need m_lock, and it is too slow to hold the lock across. Our code stays unreachable to
+        // execution threads while the lock is dropped, so it is safe to publish it only after this completes.
+        // FIXME: Maybe we shouldn't drop the lock on X86_64. The flush below is a no-op there.
         DropLockForScope unlocked(locker);
 
         // Every outgoing call is linked, so flush the finished function before it is published. This is
@@ -355,7 +454,8 @@ bool CalleeGroup::installOptimizedCallee(Locker<Lock>& locker, const ModuleInfor
         auto [start, end] = callee->range();
         MacroAssembler::cacheFlush(start, static_cast<size_t>(static_cast<char*>(end) - static_cast<char*>(start)));
 
-        barrierInstructionCacheOnAllThreads();
+        // Other threads need no instruction barrier: they reach this code only through direct branches written
+        // after this flush, or through an OSR entry that synchronizes itself (see tryCreateEntryGates()).
     }
 
     // At this point the callee is ready to be published.
@@ -380,11 +480,10 @@ bool CalleeGroup::installOptimizedCallee(Locker<Lock>& locker, const ModuleInfor
     if (callee->compilationMode() == CompilationMode::BBQMode) {
         auto& bbqCallee = slot->m_bbqCallee;
         Locker bbqLocker { bbqCallee.lock() };
-        // A retired BBQCallee may still be here: releaseBBQCallee re-arms IPInt's tier-up counter, so
-        // a function can be compiled to BBQ again before the previous callee is destroyed. Overwriting
-        // that weak reference is fine, it does not own the callee. Overwriting a strong one would drop
-        // the last reference to code that may still be executing.
-        RELEASE_ASSERT(!bbqCallee.isStrong() || !bbqCallee.get());
+        // The slot may still hold a dead weak reference to a retired BBQCallee, which set() replaces,
+        // but never a live callee (tryReserveCalleeForInstall() verified it was gone, and BBQ plans
+        // are serialized).
+        RELEASE_ASSERT(!bbqCallee.get());
         bbqCallee.set(Ref { uncheckedDowncast<BBQCallee>(callee.get()) });
     }
 #endif
@@ -414,7 +513,7 @@ void CalleeGroup::updateCallsitesToCallUs(const AbstractLocker& locker, CodeLoca
         if (!caller)
             return;
 
-        // FIXME: This should probably be a variant of FixedVector<UnlinkedWasmToWasmCall> and UncheckedKeyHashMap<FunctionIndex, FixedVector<UnlinkedWasmToWasmCall>> for big functions.
+        // FIXME: This should probably be a variant of FixedVector<UnlinkedWasmToWasmCall> and HashMap<FunctionIndex, FixedVector<UnlinkedWasmToWasmCall>> for big functions.
         bool hadCall = false;
         for (UnlinkedWasmToWasmCall& callsite : caller->wasmToWasmCallsites()) {
             if (callsite.functionIndexSpace == functionSpaceIndex) {
@@ -463,12 +562,12 @@ void CalleeGroup::updateCallsitesToCallUs(const AbstractLocker& locker, CodeLoca
 
     WTF::switchOn(m_callers[functionIndex],
         [&](SparseCallers& callers) {
-            deferred.callsites.reserveInitialCapacity(callers.size());
+            deferred.callsites.reserveInitialCapacity(callers.size() + 1);
             for (uint32_t caller : callers)
                 handleCallerIndex(caller);
         },
         [&](DenseCallers& callers) {
-            deferred.callsites.reserveInitialCapacity(callers.bitCount());
+            deferred.callsites.reserveInitialCapacity(callers.bitCount() + 1);
             for (uint32_t caller : callers)
                 handleCallerIndex(caller);
         }
@@ -480,9 +579,10 @@ void CalleeGroup::updateCallsitesToCallUs(const AbstractLocker& locker, CodeLoca
     for (auto& pending : m_pendingPublishCallees)
         collectCallsites(pending.ptr());
 
-    WTF::storeStoreFence(); // This probably isn't necessary but it's good to be paranoid.
+    auto gate = m_entryGates[functionIndex];
+    deferred.callsites.append({ gate, MacroAssembler::prepareForAtomicRepatchNearCallConcurrently(gate, entrypoint) });
 
-    m_wasmIndirectCallEntrypoints[functionIndex] = entrypoint;
+    WTF::storeStoreFence(); // This probably isn't necessary but it's good to be paranoid.
 
     // Store the new call targets now (a single atomic instruction each, no flush), but defer the
     // instruction-cache flush until m_lock is released, via `deferred`. The previous callee stays
@@ -622,6 +722,6 @@ void CalleeGroup::ensureOptimizedCalleesSlow(const AbstractLocker&)
     m_optimizedCallees = WTF::move(vector);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

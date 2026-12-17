@@ -48,6 +48,7 @@
 #include "WasmTag.h"
 #include "WasmTypeDefinitionInlines.h"
 #include "WebAssemblyBuiltin.h"
+#include "WebAssemblyFunction.h"
 #include "WebAssemblyFunctionBase.h"
 #include "WebAssemblyModuleRecord.h"
 #include "WebAssemblyWrapperFunction.h"
@@ -89,6 +90,7 @@ JSWebAssemblyInstance::JSWebAssemblyInstance(VM& vm, Structure* structure, JSWeb
     , m_jsModule(module, WriteBarrierEarlyInit)
     , m_moduleRecord(moduleRecord, WriteBarrierEarlyInit)
     , m_memories(cachedMemoryBaseSizePairCount(module->module().moduleInformation()))
+    , m_wasmMemories(cachedMemoryBaseSizePairCount(module->module().moduleInformation()))
     , m_tables(module->module().moduleInformation().tableCount())
     , m_module(module->module())
     , m_moduleInformation(module->moduleInformation())
@@ -349,38 +351,38 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
             return exception(createTypeError(globalObject, "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports"_s));
     }
 
-    auto isReservedESMName = [](const Wasm::Name& name) {
-        return startsWith(name.span(), "wasm:"_s) || startsWith(name.span(), "wasm-js:"_s);
+    auto isReservedESMName = [](const AtomString& name) {
+        return name.startsWith("wasm:"_s) || name.startsWith("wasm-js:"_s);
     };
     const bool fromModuleLoader = creationMode == CreationMode::FromModuleLoader;
 
     // For each import i in module.imports:
     {
-        const auto importNames = jsModule->importNames(vm);
         IdentifierSet specifiers;
-        for (size_t importIndex = 0; importIndex < moduleInformation.imports.size(); ++importIndex) {
-            const auto& import = moduleInformation.imports[importIndex];
-            const auto& moduleName = importNames[importIndex].module;
-            const auto& fieldName = importNames[importIndex].field;
+        for (const auto& import : moduleInformation.imports) {
+            auto moduleName = Identifier::fromString(vm, import.module);
+            auto fieldName = Identifier::fromString(vm, import.field);
             bool skipRequestedModule = false;
             if (fromModuleLoader) {
                 const bool isStringConstantImport = moduleInformation.importedStringConstantsEquals(import.module);
                 bool isBuiltinImport = false;
                 if (!isStringConstantImport && moduleInformation.builtinSetsInclude(import.module)) {
-                    if (const auto* builtinSet = WebAssemblyBuiltinRegistry::singleton().findByQualifiedName(makeString(import.module)))
-                        isBuiltinImport = builtinSet->findBuiltin(makeString(import.field));
+                    if (const auto* builtinSet = WebAssemblyBuiltinRegistry::singleton().findByQualifiedName(import.module))
+                        isBuiltinImport = builtinSet->findBuiltin(import.field);
                 }
                 if (!isStringConstantImport && !isBuiltinImport) {
-                    if (startsWith(import.module.span(), "wasm-js:"_s))
+                    if (import.module.startsWith("wasm-js:"_s))
                         return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import module '"_s, StringView(moduleName.impl()), "' is reserved"_s)));
                     if (isReservedESMName(import.field))
                         return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import name '"_s, StringView(fieldName.impl()), "' is reserved"_s)));
-                }
-                skipRequestedModule = isStringConstantImport || moduleInformation.builtinSetsInclude(import.module);
+                } else
+                    skipRequestedModule = true;
             }
-            auto result = specifiers.add(moduleName.impl());
-            if (result.isNewEntry && !skipRequestedModule)
-                moduleRecord->appendRequestedModule(moduleName, nullptr);
+            if (!skipRequestedModule) {
+                auto result = specifiers.add(moduleName.impl());
+                if (result.isNewEntry)
+                    moduleRecord->appendRequestedModule(moduleName, nullptr);
+            }
             moduleRecord->addImportEntry(WebAssemblyModuleRecord::ImportEntry {
                 WebAssemblyModuleRecord::ImportEntryType::Single,
                 WebAssemblyModuleRecord::ModulePhase::Evaluation,
@@ -396,7 +398,7 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
     if (fromModuleLoader) {
         for (auto& exp : moduleInformation.exports) {
             if (isReservedESMName(exp.field))
-                return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Export name '"_s, makeString(exp.field), "' is reserved"_s)));
+                return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Export name '"_s, exp.field, "' is reserved"_s)));
         }
     }
 
@@ -543,9 +545,8 @@ JSValue JSWebAssemblyInstance::ensureFunctionWrapper(FunctionSpaceIndex function
         Wasm::CalleeGroup* calleeGroup = this->calleeGroup();
         auto wasmCallee = calleeGroup->wasmCalleeFromFunctionIndexSpace(functionIndexSpace);
         ASSERT(wasmCallee);
-        Wasm::WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = calleeGroup->entrypointLoadLocationFromFunctionIndexSpace(functionIndexSpace);
         Ref rtt = m_module->rttFromFunctionIndexSpace(functionIndexSpace);
-        WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), makeString(functionIndexSpace.rawIndex()), this, *wasmCallee, entrypointLoadLocation, WTF::move(rtt));
+        WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), makeString(functionIndexSpace.rawIndex()), this, *wasmCallee, calleeGroup->entrypointFromFunctionIndexSpace(functionIndexSpace), WTF::move(rtt));
         wrapper = function;
     }
 

@@ -46,6 +46,7 @@
 #include <WebCore/SWServer.h>
 #include <WebCore/SWServerWorker.h>
 #include <WebCore/ServiceWorkerContextData.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -89,22 +90,25 @@ void WebSWServerToContextConnection::sendWithAsyncReplyToParentProcess(T&& messa
     protect(networkProcess()->parentProcessConnection())->sendWithAsyncReply(WTF::move(message), WTF::move(callback), 0);
 }
 
-void WebSWServerToContextConnection::stop()
+bool WebSWServerToContextConnection::stop(WebCore::SWServer::ShouldCreateReplacementConnection shouldCreateReplacementConnection)
 {
     auto fetches = WTF::move(m_ongoingFetches);
-    for (auto& weakPtr : fetches.values()) {
+    for (auto& weakPtr : borrow(fetches).values()) {
         if (RefPtr fetch = weakPtr.get())
             fetch->contextClosed();
     }
 
     auto downloads = WTF::move(m_ongoingDownloads);
-    for (auto& weakPtr : downloads.values()) {
+    for (auto& weakPtr : borrow(downloads).values()) {
         if (RefPtr download = weakPtr.get())
             download->contextClosed();
     }
 
-    if (RefPtr server = this->server(); server && server->contextConnectionForRegistrableDomain(registrableDomain(), crossOriginEmbedderPolicyValue()) == this)
-        server->removeContextConnection(*this);
+    if (RefPtr server = this->server(); server && server->contextConnectionForRegistrableDomain(registrableDomain(), crossOriginEmbedderPolicyValue()) == this) {
+        server->removeContextConnection(*this, std::nullopt, shouldCreateReplacementConnection);
+        return true;
+    }
+    return false;
 }
 
 void WebSWServerToContextConnection::terminateIdleServiceWorkers()
@@ -133,8 +137,12 @@ uint64_t WebSWServerToContextConnection::messageSenderDestinationID() const
     return 0;
 }
 
-void WebSWServerToContextConnection::postMessageToServiceWorkerClient(const ScriptExecutionContextIdentifier& destinationIdentifier, const MessageWithMessagePorts& message, ServiceWorkerIdentifier sourceIdentifier, const SecurityOriginData& sourceOrigin, Vector<URL>&& blobURLs)
+void WebSWServerToContextConnection::postMessageToServiceWorkerClient(const ScriptExecutionContextIdentifier& destinationIdentifier, const MessageWithMessagePorts& message, ServiceWorkerIdentifier sourceIdentifier, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedSourceOrigin, Vector<URL>&& blobURLs)
 {
+    // FIXME: This becomes MessageEvent.origin in the client, so it should be checked
+    // against the origin of the service worker named by sourceIdentifier.
+    auto sourceOrigin = WTF::move(untrustedSourceOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     RefPtr server = this->server();
     RefPtr connection = server ? server->connection(destinationIdentifier.processIdentifier()) : nullptr;
     if (!connection)
@@ -324,7 +332,7 @@ void WebSWServerToContextConnection::didSaveScriptsToDisk(ServiceWorkerIdentifie
     // Send file-mapped ScriptBuffers over to the ServiceWorker process so that it can replace its heap-allocated copies and save on dirty memory.
     auto scriptToSend = script.containsSingleFileMappedSegment() ? script : ScriptBuffer();
     HashMap<URL, ScriptBuffer> importedScriptsToSend;
-    for (auto& pair : importedScripts) {
+    for (auto& pair : borrow(importedScripts)) {
         if (pair.value.containsSingleFileMappedSegment())
             importedScriptsToSend.add(pair.key, pair.value);
     }

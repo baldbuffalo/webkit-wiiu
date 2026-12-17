@@ -59,37 +59,57 @@ sub applyPreprocessor
     }
 
     # The file has preprocessor directives. Evaluate simple
-    # #if defined(X) && X / #if !(defined(X) && X) / #else / #endif
+    # #if defined(X) && X / #if !(defined(X) && X) / #ifdef / #elif / #else / #endif
     # patterns in Perl instead of forking clang.
     my %macros;
     if ($defines) {
         $macros{$_} = 1 for grep { $_ } split(/\s+/, $defines =~ s/"//gr);
     }
-    return split(/^/m, _evaluatePreprocessorDirectives($content, \%macros));
+    return split(/^/m, _evaluatePreprocessorDirectives($content, \%macros, $fileName));
 }
 
-# Simple #if / #else / #endif evaluator. Supports:
+# Simple #if / #elif / #else / #endif evaluator. Any other condition is an error. Supports:
+#   #ifdef X
+#   #ifndef X
 #   #if defined(X) && X
-#   #if defined(X)
+#   #if defined(X) / #if !defined(X)
+#   #if X / #if !X
 #   #if defined(X) && X && defined(Y) && Y  (conjunctions)
 #   #if !(defined(X) && X)                  (negation)
+#   #if NAME(N) / #if !NAME(N)              (NAME_CURRENT >= N, for generate-platform-args MACRO_FUNCTION_PROBES)
+#   #elif <any of the #if conditions above>
 #   #else
 #   #endif
 #   #endif // comment
 #   Nesting
 sub _evaluatePreprocessorDirectives
 {
-    my ($content, $macros) = @_;
+    my ($content, $macros, $fileName) = @_;
     my $output = "";
-    # Stack of [emittingBeforeThisIf, conditionWasTrue].
+    # Stack of [emittingBeforeThisIf, anyBranchWasTaken].
     my @ifStack = ();
     my $emitting = 1;
 
     for my $line (split(/^/m, $content)) {
-        if ($line =~ /^\s*#\s*if\s+(.*)/) {
-            my $cond = _evaluateCondition($1, $macros);
+        if ($line =~ /^\s*#\s*if(n?)def\s+(\w+)/) {
+            my $cond = $emitting ? _isDefined($2, $macros, $fileName) : 0;
+            $cond = !$cond if $1 && $emitting;
             push @ifStack, [$emitting, $cond];
             $emitting = $emitting && $cond;
+        } elsif ($line =~ /^\s*#\s*if\s+(.*)/) {
+            # Like the C preprocessor, leave conditions inside an excluded block unevaluated.
+            my $cond = $emitting ? _evaluateCondition(_stripTrailingComment($1), $macros, $fileName) : 0;
+            push @ifStack, [$emitting, $cond];
+            $emitting = $emitting && $cond;
+        } elsif ($line =~ /^\s*#\s*elif\s+(.*)/) {
+            my $frame = $ifStack[-1];
+            if ($frame->[1] || !$frame->[0]) {
+                $emitting = 0;
+            } else {
+                my $cond = _evaluateCondition(_stripTrailingComment($1), $macros, $fileName);
+                $frame->[1] = $cond;
+                $emitting = $cond;
+            }
         } elsif ($line =~ /^\s*#\s*else\b/) {
             my $frame = $ifStack[-1];
             $emitting = $frame->[0] && !$frame->[1];
@@ -103,34 +123,93 @@ sub _evaluatePreprocessorDirectives
     return $output;
 }
 
+sub _stripTrailingComment
+{
+    my $expr = shift;
+    $expr =~ s{\s*//.*$}{}s;
+    return $expr;
+}
+
+# generate-platform-args marks each MACRO_FUNCTION_PROBES macro with NAME_IS_MACRO_FUNCTION, whose
+# value only NAME(N) can read.
+sub _rejectMacroFunctionName
+{
+    my ($name, $macros, $fileName) = @_;
+
+    for my $function (map { /^(\w+)_IS_MACRO_FUNCTION$/ ? $1 : () } keys %$macros) {
+        die "$fileName: '$name' does not tell whether $function(n) is true; use $function(n)\n"
+            if $name eq $function || index($name, "${function}_") == 0;
+    }
+}
+
+sub _isDefined
+{
+    my ($name, $macros, $fileName) = @_;
+
+    _rejectMacroFunctionName($name, $macros, $fileName);
+    return exists $macros->{$name} ? 1 : 0;
+}
+
+sub _defineValue
+{
+    my ($name, $macros, $fileName) = @_;
+
+    _rejectMacroFunctionName($name, $macros, $fileName);
+    return $macros->{$name} ? 1 : 0;
+}
+
+# Evaluate NAME(N) as NAME_CURRENT >= N, the way the SDK header defines it. generate-platform-args
+# passes NAME_CURRENT_<NAME_CURRENT>, or NAME_CURRENT_INVALID when the header gives NAME_CURRENT no
+# positive number.
+sub _macroFunctionValue
+{
+    my ($name, $argument, $macros, $fileName) = @_;
+
+    my @levels = map { /^\Q$name\E_CURRENT_([0-9]+)$/ ? $1 : () } keys %$macros;
+    die "$fileName: $name($argument) has more than one level (" . join(", ", sort @levels) . "); pass only the one generate-platform-args reports\n"
+        if @levels > 1;
+    my $current = $levels[0];
+    die "$fileName: $name($argument) was not probed by generate-platform-args for this build; add it to MACRO_FUNCTION_PROBES or build with the internal SDK\n"
+        unless $macros->{"${name}_IS_MACRO_FUNCTION"} && (defined $current || exists $macros->{"${name}_CURRENT_INVALID"});
+    die "$fileName: $name($argument) has no value because ${name}_CURRENT is not a positive number in this build; build with an SDK whose header defines it as one, or with SAR_RELEASE set when the header reads it\n"
+        unless defined $current && $current > 0;
+    die "$fileName: $name($argument) is not a valid argument; arguments start from 1\n" if $argument < 1;
+    return $current >= $argument ? 1 : 0;
+}
+
 sub _evaluateCondition
 {
-    my ($expr, $macros) = @_;
+    my ($expr, $macros, $fileName) = @_;
 
     # Handle negation: "!(defined(X) && X)"
     if ($expr =~ /^\s*!\s*\((.+)\)\s*$/) {
-        return _evaluateCondition($1, $macros) ? 0 : 1;
+        return _evaluateCondition($1, $macros, $fileName) ? 0 : 1;
     }
 
     # Handle parenthesized expression: "(defined(X) && X)"
     if ($expr =~ /^\s*\((.+)\)\s*$/) {
-        return _evaluateCondition($1, $macros);
+        return _evaluateCondition($1, $macros, $fileName);
     }
 
     # Handle conjunctions: "defined(X) && X && defined(Y) && Y"
     my @parts = split(/\s*&&\s*/, $expr);
+    my $result = 1;
     for my $part (@parts) {
         $part =~ s/^\s+|\s+$//g;
-        if ($part =~ /^\(?defined\((\w+)\)\)?$/) {
-            return 0 unless $macros->{$1};
-        } elsif ($part =~ /^(\w+)$/) {
-            return 0 unless $macros->{$1};
+        if ($part =~ /^(!?)\s*\(?defined\s*\(\s*(\w+)\s*\)\)?$/) {
+            my $value = _isDefined($2, $macros, $fileName);
+            $result = 0 unless $1 ? !$value : $value;
+        } elsif ($part =~ /^(!?)\s*(\w+)$/) {
+            my $value = _defineValue($2, $macros, $fileName);
+            $result = 0 unless $1 ? !$value : $value;
+        } elsif ($part =~ /^(!?)\s*(\w+)\s*\(\s*(\d+)\s*\)$/) {
+            my $value = _macroFunctionValue($2, $3, $macros, $fileName);
+            $result = 0 unless $1 ? !$value : $value;
         } else {
-            # Unrecognized expression — conservatively treat as true.
-            next;
+            die "$fileName: cannot evaluate '$part' in '$expr'; use only the forms listed above _evaluatePreprocessorDirectives in preprocessor.pm\n";
         }
     }
-    return 1;
+    return $result;
 }
 
 1;

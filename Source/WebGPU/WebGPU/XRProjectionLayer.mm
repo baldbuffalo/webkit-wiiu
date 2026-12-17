@@ -29,10 +29,13 @@
 #import "APIConversions.h"
 #import "Device.h"
 #import "MetalSPI.h"
+#import "XRSubImage.h"
+#import <algorithm>
+#import <tuple>
 #import <wtf/CheckedArithmetic.h>
 #import <wtf/StdLibExtras.h>
 
-#if USE(APPLE_INTERNAL_SDK) && PLATFORM(VISION)
+#if USE(APPLE_INTERNAL_SDK) && HAVE(COMPOSITOR_SERVICES)
 #import <CompositorServices/CompositorServices_Private.h>
 #import <Metal/MTLRasterizationRate_Private.h>
 #import <wtf/SoftLinking.h>
@@ -68,6 +71,9 @@ SOFT_LINK_FUNCTION_FOR_SOURCE(WebCore, CompositorServices, cp_proxy_process_rast
 
 SOFT_LINK_FUNCTION_FOR_SOURCE(WebCore, CompositorServices, cp_rasterization_rate_map_update_from_descriptor, void, (cp_proxy_process_rasterization_rate_map_t proxy_map, __unsafe_unretained MTLRasterizationRateMapDescriptor* descriptors[2]), (proxy_map, descriptors))
 
+SOFT_LINK_FUNCTION_MAY_FAIL_FOR_HEADER(WebCore, CompositorServices, cp_layer_renderer_configuration_set_far_plane_discarded, void, (cp_layer_renderer_configuration_t configuration, bool far_plane_discarded), (configuration, far_plane_discarded))
+SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebCore, CompositorServices, cp_layer_renderer_configuration_set_far_plane_discarded, void, (cp_layer_renderer_configuration_t configuration, bool far_plane_discarded), (configuration, far_plane_discarded))
+
 #define cp_proxy_process_rasterization_rate_map_get_metal_descriptors WebCore::softLink_CompositorServices_cp_proxy_process_rasterization_rate_map_get_metal_descriptors
 #define cp_proxy_process_rasterization_rate_map_get_metal_descriptors WebCore::softLink_CompositorServices_cp_proxy_process_rasterization_rate_map_get_metal_descriptors
 #define cp_rasterization_rate_map_update_from_descriptor WebCore::softLink_CompositorServices_cp_rasterization_rate_map_update_from_descriptor
@@ -97,6 +103,71 @@ XRProjectionLayer::XRProjectionLayer(Device& device)
 }
 
 XRProjectionLayer::~XRProjectionLayer() = default;
+
+void XRProjectionLayer::clearDepthTexture()
+{
+    id<MTLTexture> depthTexture = m_depthTexture;
+    if (!depthTexture)
+        return;
+
+    Ref queue = m_device->getQueue();
+    queue->finalizeBlitCommandEncoder();
+    id<MTLCommandBuffer> commandBuffer = queue->commandBufferWithDescriptor([MTLCommandBufferDescriptor new]);
+    if (!commandBuffer)
+        return;
+
+    // The compositor renders reverse-Z, so the far plane is 0, not 1. When the layer is configured
+    // to keep the far plane as content, clearing to 0 does not punch a hole through the layer. On
+    // OS versions without cp_layer_renderer_configuration_set_far_plane_discarded(), fall back to
+    // FLT_MIN so CompositorServices does not treat depth 0.0 pixels as transparent.
+#if USE(APPLE_INTERNAL_SDK) && HAVE(COMPOSITOR_SERVICES)
+    double clearDepth = WebCore::canLoad_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded() ? 0.0 : FLT_MIN;
+#else
+    double clearDepth = FLT_MIN;
+#endif
+
+    bool hasStencilAspect = depthTexture.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    for (NSUInteger slice = 0; slice < depthTexture.arrayLength; ++slice) {
+        MTLRenderPassDescriptor *descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+        descriptor.depthAttachment.texture = depthTexture;
+        descriptor.depthAttachment.slice = slice;
+        descriptor.depthAttachment.loadAction = MTLLoadActionClear;
+        descriptor.depthAttachment.storeAction = MTLStoreActionStore;
+        descriptor.depthAttachment.clearDepth = clearDepth;
+        if (hasStencilAspect) {
+            descriptor.stencilAttachment.texture = depthTexture;
+            descriptor.stencilAttachment.slice = slice;
+            descriptor.stencilAttachment.loadAction = MTLLoadActionLoad;
+            descriptor.stencilAttachment.storeAction = MTLStoreActionStore;
+        }
+        descriptor.renderTargetWidth = depthTexture.width;
+        descriptor.renderTargetHeight = depthTexture.height;
+        descriptor.defaultRasterSampleCount = depthTexture.sampleCount;
+
+        if (id<MTLRenderCommandEncoder> clearEncoder = [commandBuffer renderCommandEncoderWithDescriptor:descriptor]) {
+            queue->setEncoderForBuffer(commandBuffer, clearEncoder);
+            queue->endEncoding(clearEncoder, commandBuffer);
+        }
+    }
+
+    queue->commitMTLCommandBuffer(commandBuffer);
+}
+
+void XRProjectionLayer::destroy()
+{
+    [m_colorTextures removeAllObjects];
+    [m_depthTextures removeAllObjects];
+    m_colorTexture = nil;
+    m_depthTexture = nil;
+    m_sharedEvent = std::make_pair(nil, 0);
+    m_rasterizationMapLeft = nil;
+    m_rasterizationMapRight = nil;
+
+    // The device keeps one XR subimage, which wraps the textures of the last layer it was updated
+    // from. Those wrappers retain the same compositor textures; update() rewraps them on demand.
+    if (RefPtr subImage = m_device->getXRViewSubImage())
+        subImage->releaseTextures();
+}
 
 void XRProjectionLayer::setLabel(String&&)
 {
@@ -129,7 +200,7 @@ size_t XRProjectionLayer::reusableTextureIndex() const
 
 void XRProjectionLayer::startFrame(size_t frameIndex, WTF::MachSendRight&& colorBuffer, WTF::MachSendRight&& depthBuffer, WTF::MachSendRight&& completionSyncEvent, size_t reusableTextureIndex, unsigned screenWidth, unsigned screenHeight, Vector<float>&& horizontalSamplesLeft, Vector<float>&& horizontalSamplesRight, Vector<float>&& verticalSamples)
 {
-#if USE(APPLE_INTERNAL_SDK) && PLATFORM(VISION) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if USE(APPLE_INTERNAL_SDK) && HAVE(COMPOSITOR_SERVICES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
     id<MTLDevice> device = m_device->device();
     m_reusableTextureIndex = reusableTextureIndex;
     NSNumber* textureKey = @(reusableTextureIndex);
@@ -146,6 +217,12 @@ void XRProjectionLayer::startFrame(size_t frameIndex, WTF::MachSendRight&& color
         [m_depthTextures setObject:m_depthTexture forKey:textureKey];
     } else
         m_depthTexture = [m_depthTextures objectForKey:textureKey];
+
+    // Only a layer without a depthStencilFormat needs this. With one, XRSubImage::update hands the
+    // page a view onto this same texture, so the page owns its contents and clearing would both be
+    // wrong and cost a command buffer and a render pass per slice every frame.
+    if (!m_optionalDepthStencilFormat)
+        clearDepthTexture();
 
     if (completionSyncEvent.sendRight())
         m_sharedEvent = std::make_pair([(id<MTLDeviceSPI>)device newSharedEventWithMachPort:completionSyncEvent.sendRight()], frameIndex);

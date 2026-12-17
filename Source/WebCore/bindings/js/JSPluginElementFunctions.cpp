@@ -21,7 +21,6 @@
 #include "JSPluginElementFunctions.h"
 
 #include "BridgeJSC.h"
-#include "DOMTimer.h"
 #include "DOMWrapperWorld.h"
 #include "HTMLNames.h"
 #include "HTMLPlugInElement.h"
@@ -58,9 +57,6 @@ JSObject* pluginScriptObject(JSGlobalObject* lexicalGlobalObject, JSHTMLElement*
     if (!element)
         return nullptr;
 
-    // Choke point for script/plugin interaction; notify DOMTimer of the event.
-    DOMTimer::scriptDidInteractWithPlugin();
-
     // The plugin element holds an owning reference, so we don't have to.
     RefPtr instance = element->bindingsInstance();
     if (!instance || !instance->rootObject())
@@ -86,10 +82,9 @@ JSC_DEFINE_CUSTOM_GETTER(pluginElementPropertyGetter, (JSGlobalObject* lexicalGl
 
 bool pluginElementCustomGetOwnPropertySlot(JSHTMLElement* element, JSGlobalObject* lexicalGlobalObject, PropertyName propertyName, PropertySlot& slot)
 {
-    VM& vm = lexicalGlobalObject->vm();
     slot.setIsTaintedByOpaqueObject();
 
-    if (propertyName.uid() == vm.propertyNames->toPrimitiveSymbol.impl())
+    if (propertyName.uid() == JSC::Identifiers::toPrimitiveSymbol().impl())
         return false;
 
     if (!element->realm()->world().isNormal()) {

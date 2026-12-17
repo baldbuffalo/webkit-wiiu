@@ -230,12 +230,13 @@ bool ResizeObserver::isReachableFromOpaqueRoots(JSC::AbstractSlotVisitor& visito
 
     Locker locker { m_observationTargetsLock };
 
-    for (const auto& weakTarget : m_activeObservationTargets) {
-        RefPtr target = weakTarget.get();
-        if (target && containsWebCoreOpaqueRoot(visitor, target.get()))
+    // Cannot borrow on the GC thread.
+    for (SUPPRESS_UNBORROWED_LOCAL const auto& weakTarget : m_activeObservationTargets) {
+        SUPPRESS_UNCOUNTED_LOCAL if (auto* target = weakTarget.get(); target && containsWebCoreOpaqueRoot(visitor, target))
             return true;
     }
-    for (const auto& weakTarget : m_targetsWaitingForFirstObservation) {
+    // Cannot borrow on the GC thread.
+    for (SUPPRESS_UNBORROWED_LOCAL const auto& weakTarget : m_targetsWaitingForFirstObservation) {
         if (SUPPRESS_UNCOUNTED_LOCAL auto* element = weakTarget.get(); element && containsWebCoreOpaqueRoot(visitor, element))
             return true;
     }

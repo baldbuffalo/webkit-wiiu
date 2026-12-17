@@ -75,9 +75,6 @@ public:
 
     ModelConnectionToWebProcess* webProcessConnection(WebCore::ProcessIdentifier) const;
 
-    // Never sent to the WebContent process.
-    const SecurityFlags& securityFlags() const LIFETIME_BOUND { return m_securityFlags; }
-
     void tryExitIfUnusedAndUnderMemoryPressure();
 
     const String& applicationVisibleName() const LIFETIME_BOUND { return m_applicationVisibleName; }
@@ -98,6 +95,7 @@ private:
 
     // AuxiliaryProcess
     void initializeProcess(const AuxiliaryProcessInitializationParameters&) override;
+    const IPC::MessageTable& messageTable() const final;
     void initializeProcessName(const AuxiliaryProcessInitializationParameters&) override;
     void initializeSandbox(const AuxiliaryProcessInitializationParameters&, SandboxInitializationParameters&) override;
     Thread::QOS connectionReceiveQueueQOS() const override { return Thread::QOS::UserInteractive; }
@@ -116,7 +114,7 @@ private:
 #endif
     void createModelConnectionToWebProcess(WebCore::ProcessIdentifier, PAL::SessionID, IPC::Connection::Handle&&, ModelProcessConnectionParameters&&, const std::optional<String>& attributionTaskID, CompletionHandler<void()>&&);
     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
-    void securityFlagsDidChange(SecurityFlags&&);
+    void securityFlagsDidChange(SecurityFlags::Storage&&);
     void addSession(PAL::SessionID);
     void removeSession(PAL::SessionID);
 
@@ -134,7 +132,6 @@ private:
     String m_applicationVisibleName;
     std::optional<int> m_debugEntityMemoryLimit;
     std::optional<int> m_debugImmersiveEntityMemoryLimit;
-    SecurityFlags m_securityFlags;
 };
 
 } // namespace WebKit

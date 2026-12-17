@@ -40,7 +40,7 @@ namespace WTF {
 //
 // And trailing array offers appropriate methods for accessing and destructions.
 template<typename Derived, typename T>
-class TrailingArray {
+class WTF_OWNER_TYPE TrailingArray {
     WTF_MAKE_NONCOPYABLE(TrailingArray);
     friend class JSC::LLIntOffsetsExtractor;
 public:
@@ -84,7 +84,7 @@ protected:
         : m_size(size)
     {
         static_assert(std::is_final_v<Derived>);
-        ASSERT(static_cast<size_t>(std::distance(first, last)) == size);
+        ASSERT_WITH_SECURITY_IMPLICATION(static_cast<size_t>(std::distance(first, last)) == size);
         std::uninitialized_copy(first, last, begin());
     }
 

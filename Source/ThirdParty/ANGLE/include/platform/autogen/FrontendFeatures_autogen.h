@@ -93,6 +93,12 @@ struct FrontendFeatures : FeatureSetBase
         &members,
     };
 
+    FeatureInfo ensureLoopForwardProgress = {
+        "ensureLoopForwardProgress",
+        FeatureCategory::FrontendFeatures,
+        &members,
+    };
+
     FeatureInfo enableProgramBinaryForCapture = {
         "enableProgramBinaryForCapture",
         FeatureCategory::FrontendFeatures,
@@ -225,6 +231,12 @@ struct FrontendFeatures : FeatureSetBase
         &members,
     };
 
+    FeatureInfo retainShaderDebugInfo = {
+        "retainShaderDebugInfo",
+        FeatureCategory::FrontendFeatures,
+        &members,
+    };
+
     FeatureInfo limitMaxBufferBytesTo1MB = {
         "limitMaxBufferBytesTo1MB",
         FeatureCategory::FrontendFeatures,
@@ -252,6 +264,12 @@ struct FrontendFeatures : FeatureSetBase
     FeatureInfo compressProgramBinaryBlob = {
         "compressProgramBinaryBlob",
         FeatureCategory::FrontendFeatures,
+        &members,
+    };
+
+    FeatureInfo validateIndirectDrawParams = {
+        "validateIndirectDrawParams",
+        FeatureCategory::FrontendWorkarounds,
         &members,
     };
 

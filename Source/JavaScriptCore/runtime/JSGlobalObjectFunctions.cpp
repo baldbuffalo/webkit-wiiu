@@ -26,6 +26,7 @@
 #include "JSGlobalObjectFunctions.h"
 
 #include "CallFrame.h"
+#include "DecimalNumberScanner.h"
 #include "GlobalObjectMethodTable.h"
 #include "ImportMap.h"
 #include "IndirectEvalExecutable.h"
@@ -44,6 +45,7 @@
 #include <stdio.h>
 #include <wtf/ASCIICType.h>
 #include <wtf/Assertions.h>
+#include <wtf/FastFloat.h>
 #include <wtf/HexNumber.h>
 #include <wtf/dtoa.h>
 #include <wtf/text/ASCIIFastPath.h>
@@ -134,7 +136,7 @@ static JSValue encode(JSGlobalObject* globalObject, const WTF::BitSet<256>& doNo
 
     if (builder.hasOverflowed()) [[unlikely]]
         return throwOutOfMemoryError(globalObject, scope);
-    return jsString(vm, builder.toString());
+    return jsString(vm, WTF::move(builder).toString());
 }
 
 static JSValue encode(JSGlobalObject* globalObject, JSValue argument, const WTF::BitSet<256>& doNotEscape)
@@ -218,7 +220,7 @@ static JSValue decode(JSGlobalObject* globalObject, std::span<const CharType> ch
     }
     if (builder.hasOverflowed()) [[unlikely]]
         return throwOutOfMemoryError(globalObject, scope);
-    RELEASE_AND_RETURN(scope, jsString(vm, builder.toString()));
+    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(builder).toString()));
 }
 
 static JSValue decode(JSGlobalObject* globalObject, JSValue argument, const WTF::BitSet<256>& doNotUnescape, bool strict)
@@ -233,7 +235,7 @@ static JSValue decode(JSGlobalObject* globalObject, JSValue argument, const WTF:
 static const int SizeOfInfinity = 8;
 
 template <typename CharType>
-static bool LEGACY_NODELETE isInfinity(std::span<const CharType> data)
+NODELETE static bool isInfinity(std::span<const CharType> data)
 {
     return data.size() >= SizeOfInfinity
         && data[0] == 'I'
@@ -248,7 +250,7 @@ static bool LEGACY_NODELETE isInfinity(std::span<const CharType> data)
 
 // See ecma-262 6th 11.8.3
 template <typename CharType>
-static double LEGACY_NODELETE jsBinaryIntegerLiteral(std::span<const CharType>& data)
+NODELETE static double jsBinaryIntegerLiteral(std::span<const CharType>& data)
 {
     // Binary number.
     skip(data, 2);
@@ -269,7 +271,7 @@ static double LEGACY_NODELETE jsBinaryIntegerLiteral(std::span<const CharType>& 
 
 // See ecma-262 6th 11.8.3
 template <typename CharType>
-static double LEGACY_NODELETE jsOctalIntegerLiteral(std::span<const CharType>& data)
+NODELETE static double jsOctalIntegerLiteral(std::span<const CharType>& data)
 {
     // Octal number.
     skip(data, 2);
@@ -290,7 +292,7 @@ static double LEGACY_NODELETE jsOctalIntegerLiteral(std::span<const CharType>& d
 
 // See ecma-262 6th 11.8.3
 template <typename CharType>
-static double LEGACY_NODELETE jsHexIntegerLiteral(std::span<const CharType>& data)
+NODELETE static double jsHexIntegerLiteral(std::span<const CharType>& data)
 {
     // Hex number.
     skip(data, 2);
@@ -387,6 +389,37 @@ static double toDouble(std::span<const CharacterType> characters)
     return number;
 }
 
+// Continues after the digits at the start of unsignedCharacters, rather than having the double parser scan them again.
+template<typename CharacterType>
+static NEVER_INLINE double toDoubleAfterInteger(std::span<const CharacterType> characters, std::span<const CharacterType> unsignedCharacters, size_t integerLength, uint64_t integer)
+{
+    auto rest = unsignedCharacters.subspan(integerLength);
+    auto decimal = scanDecimalNumber<DecimalFractionSyntax::AllowsEmpty>(unsignedCharacters.data(), rest.data(), std::to_address(rest.end()), integer);
+    if (!decimal)
+        return toDouble(characters);
+
+    skip(rest, decimal->end - rest.data());
+    skipWhile<isStrWhiteSpace>(rest);
+    if (!rest.empty())
+        return PNaN;
+
+    double number = WTF::parseDoubleFromDecimalDigits(decimal->mantissa, decimal->exponent, decimal->digitCount);
+    return unsignedCharacters.size() == characters.size() ? number : -number;
+}
+
+template<typename CharacterType>
+static ALWAYS_INLINE bool canScanAsDecimal(std::span<const CharacterType> characters)
+{
+    // This many characters cannot have too many digits for uint64_t or scanDecimalNumber.
+    if (characters.size() < 2 || characters.size() > maxMantissaDigitsForDecimalNumber)
+        return false;
+    auto first = characters.front();
+    if (first == '-')
+        return isASCIIDigit(characters[1]);
+    // "0x", "0o" and "0b" are not decimal.
+    return isASCIIDigit(first) && !(first == '0' && isASCIIAlpha(characters[1]));
+}
+
 // See ecma-262 6th 11.8.3
 template<typename CharacterType>
 static ALWAYS_INLINE double jsToNumber(std::span<const CharacterType> characters)
@@ -409,6 +442,28 @@ static ALWAYS_INLINE double jsToNumber(std::span<const CharacterType> characters
         return PNaN;
     }
 
+    if (characters.empty())
+        return 0;
+
+    if (canScanAsDecimal(characters)) {
+        auto unsignedCharacters = characters;
+        if (characters.front() == '-')
+            skip(unsignedCharacters, 1);
+
+        size_t length = 0;
+        uint64_t integer = 0;
+        while (length < unsignedCharacters.size() && isASCIIDigit(unsignedCharacters[length]))
+            integer = integer * 10 + (unsignedCharacters[length++] - '0');
+        if (length < unsignedCharacters.size())
+            return toDoubleAfterInteger(characters, unsignedCharacters, length, integer);
+        double number = static_cast<double>(integer);
+        return unsignedCharacters.size() == characters.size() ? number : -number;
+    }
+
+    // Infinity is the only StrNumericLiteral that starts with a letter.
+    if (isASCIIAlpha(characters.front()) && characters.front() != 'I')
+        return PNaN;
+
     return toDouble(characters);
 }
 
@@ -417,6 +472,15 @@ double jsToNumber(StringView s)
     if (s.is8Bit())
         return jsToNumber(s.span8());
     return jsToNumber(s.span16());
+}
+
+double jsToNumberAfterInteger(std::span<const Latin1Character> characters, size_t integerLength, uint64_t integer)
+{
+    ASSERT(integerLength < characters.size());
+    ASSERT(!isASCIIDigit(characters[integerLength]));
+    if (!integerLength || !canScanAsDecimal(characters))
+        return jsToNumber(characters);
+    return toDoubleAfterInteger(characters, characters, integerLength, integer);
 }
 
 static double parseFloat(StringView s)
@@ -498,11 +562,11 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncEval, (JSGlobalObject* globalObject, CallFram
         return JSValue::encode(jsUndefined());
     }
 
-    if (SourceProfiler::g_profilerHook) [[unlikely]] {
+    if (SourceProfiler::isActive()) [[unlikely]] {
         SourceOrigin sourceOrigin = callFrame->callerSourceOrigin(vm);
         SourceTaintedness sourceTaintedOrigin = computeNewSourceTaintednessFromStack(vm, callFrame);
         auto source = makeSource(programSource, sourceOrigin, sourceTaintedOrigin);
-        SourceProfiler::profile(SourceProfiler::Type::Eval, source);
+        SourceProfiler::profile(SourceProfiler::Type::Eval, globalObject, source);
     }
 
     JSValue parsedValue;
@@ -648,7 +712,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncEscape, (JSGlobalObject* globalObject, CallFr
             throwOutOfMemoryError(globalObject, scope);
             return { };
         }
-        return jsString(vm, builder.toString());
+        return jsString(vm, WTF::move(builder).toString());
     }));
 }
 
@@ -711,7 +775,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncUnescape, (JSGlobalObject* globalObject, Call
             throwOutOfMemoryError(globalObject, scope);
             return { };
         }
-        return jsString(vm, builder.toString());
+        return jsString(vm, WTF::move(builder).toString());
     }));
 }
 
@@ -804,7 +868,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncBuiltinLog, (JSGlobalObject* globalObject, Ca
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncBuiltinDescribe, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    return JSValue::encode(jsString(globalObject->vm(), toString(callFrame->argument(0))));
+    return JSValue::encode(jsString(globalObject->vm(), String { toString(callFrame->argument(0)) }));
 }
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -836,7 +900,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     return JSValue::encode(importPromise);
 }
 
-static bool LEGACY_NODELETE canPerformFastPropertyEnumerationForCopyDataProperties(VM& vm, JSObject* source)
+NODELETE static bool canPerformFastPropertyEnumerationForCopyDataProperties(VM& vm, JSObject* source)
 {
     Structure* structure = source->structure();
     if (auto* function = dynamicDowncast<JSFunction>(source)) {

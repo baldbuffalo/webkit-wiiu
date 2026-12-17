@@ -87,7 +87,7 @@ public:
     bool hasSessionWithID(const String& id);
     void removeSessionWithID(const String& id);
     void addKeysToSessionWithID(const String& id, Vector<Ref<SharedBuffer>>&&);
-    const Vector<Ref<SharedBuffer>>* keysForSessionWithID(const String& id) const;
+    std::optional<Vector<Ref<SharedBuffer>>> keysForSessionWithID(const String& id) const;
     Vector<Ref<SharedBuffer>> removeKeysFromSessionWithID(const String& id);
     size_t keyCountForSession(const String& id) const;
 
@@ -152,9 +152,9 @@ private:
 
 class MockCDMInstance : public CDMInstance, public CanMakeWeakPtr<MockCDMInstance> {
 public:
-    static Ref<MockCDMInstance> LEGACY_NODELETE create(MockCDM&);
+    NODELETE static Ref<MockCDMInstance> create(MockCDM&);
 
-    RefPtr<MockCDMFactory> LEGACY_NODELETE factory() const;
+    NODELETE RefPtr<MockCDMFactory> factory() const;
     bool distinctiveIdentifiersAllowed() const { return m_distinctiveIdentifiersAllowed; }
     bool persistentStateAllowed() const { return m_persistentStateAllowed; }
 

@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <wtf/CheckedPtr.h>
+
 namespace WebCore {
 
 class RenderBlock;
@@ -34,16 +36,16 @@ public:
             , m_cachedLogicalRightSelectionOffset(false)
         { }
 
-        inline void setBlock(RenderBlock*, const LogicalSelectionOffsetCaches*, bool parentCacheHasFloatsOrFragmentedFlows = false);
-        inline LayoutUnit logicalLeftSelectionOffset(RenderBlock&, LayoutUnit) const;
-        inline LayoutUnit logicalRightSelectionOffset(RenderBlock&, LayoutUnit) const;
+        inline void setBlock(const RenderBlock*, const LogicalSelectionOffsetCaches*, bool parentCacheHasFloatsOrFragmentedFlows = false);
+        inline LayoutUnit logicalLeftSelectionOffset(const RenderBlock&, LayoutUnit) const;
+        inline LayoutUnit logicalRightSelectionOffset(const RenderBlock&, LayoutUnit) const;
 
-        RenderBlock* block() const { return m_block; }
+        const RenderBlock* block() const { return m_block.get(); }
         const LogicalSelectionOffsetCaches* cache() const LIFETIME_BOUND { return m_cache; }
         bool hasFloatsOrFragmentedFlows() const { return m_hasFloatsOrFragmentedFlows; }
 
     private:
-        RenderBlock* m_block { nullptr };
+        CheckedPtr<const RenderBlock> m_block;
         const LogicalSelectionOffsetCaches* m_cache { nullptr };
         bool m_hasFloatsOrFragmentedFlows : 1;
         mutable bool m_cachedLogicalLeftSelectionOffset : 1;
@@ -52,14 +54,12 @@ public:
         mutable LayoutUnit m_logicalRightSelectionOffset;
     };
 
-    inline explicit LogicalSelectionOffsetCaches(RenderBlock&);
-    inline LogicalSelectionOffsetCaches(RenderBlock&, const LogicalSelectionOffsetCaches&);
+    LogicalSelectionOffsetCaches() = default;
+    inline LogicalSelectionOffsetCaches(const RenderBlock&, const LogicalSelectionOffsetCaches&);
 
-    inline const ContainingBlockInfo& containingBlockInfo(RenderBlock&) const LIFETIME_BOUND;
+    inline const ContainingBlockInfo& containingBlockInfo(const RenderBlock&) const LIFETIME_BOUND;
 
 private:
-    ContainingBlockInfo m_containingBlockForFixedPosition;
-    ContainingBlockInfo m_containingBlockForAbsolutePosition;
     ContainingBlockInfo m_containingBlockForInflowPosition;
 };
 

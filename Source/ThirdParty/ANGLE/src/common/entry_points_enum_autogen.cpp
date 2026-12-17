@@ -384,6 +384,8 @@ const char *GetEntryPointName(EntryPoint ep)
             return "eglLockSurfaceKHR";
         case EntryPoint::EGLLockVulkanQueueANGLE:
             return "eglLockVulkanQueueANGLE";
+        case EntryPoint::EGLLoseDeviceANGLE:
+            return "eglLoseDeviceANGLE";
         case EntryPoint::EGLMakeCurrent:
             return "eglMakeCurrent";
         case EntryPoint::EGLPostSubBufferNV:
@@ -1972,6 +1974,8 @@ const char *GetEntryPointName(EntryPoint ep)
             return "glTexStorage3DEXT";
         case EntryPoint::GLTexStorage3DMultisample:
             return "glTexStorage3DMultisample";
+        case EntryPoint::GLTexStorage3DMultisampleANGLE:
+            return "glTexStorage3DMultisampleANGLE";
         case EntryPoint::GLTexStorage3DMultisampleOES:
             return "glTexStorage3DMultisampleOES";
         case EntryPoint::GLTexStorageAttribs2DEXT:

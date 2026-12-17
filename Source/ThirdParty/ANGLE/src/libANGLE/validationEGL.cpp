@@ -280,7 +280,7 @@ bool ValidateConfigAttribute(const ValidationContext *val,
 }
 
 bool ValidateConfigAttributeValue(const ValidationContext *val,
-                                  const Display *display,
+                                  const ThreadSafeDisplay *display,
                                   EGLAttrib attribute,
                                   EGLAttrib value)
 {
@@ -468,7 +468,7 @@ bool ValidateConfigAttributeValue(const ValidationContext *val,
 }
 
 bool ValidateConfigAttributes(const ValidationContext *val,
-                              const Display *display,
+                              const ThreadSafeDisplay *display,
                               const AttributeMap &attributes)
 {
     ANGLE_VALIDATION_TRY(attributes.validate(val, display, ValidateConfigAttribute));
@@ -1210,124 +1210,32 @@ bool ValidateDisplay(const ValidationContext *val, const ThreadSafeDisplay *disp
     return true;
 }
 
-bool ValidateStream(const ValidationContext *val, const Display *display, const Stream *stream)
+bool ValidateStream(const ValidationContext *val,
+                    const ThreadSafeDisplay *display,
+                    const Stream *stream)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
 
     const DisplayExtensions &displayExtensions = display->getExtensions();
     if (!displayExtensions.stream)
     {
-        val->setError(EGL_BAD_ACCESS, "Stream extension not active");
+        if (val)
+        {
+            val->setError(EGL_BAD_ACCESS, "Stream extension not active");
+        }
         return false;
     }
 
-    if (stream == EGL_NO_STREAM_KHR || !display->isValidStream(stream))
+    if (stream == nullptr)
     {
-        val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
+        if (val)
+        {
+            val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
+        }
         return false;
     }
 
     return true;
-}
-
-bool ValidateLabeledObject(const ValidationContext *val,
-                           const Display *display,
-                           ObjectType objectType,
-                           EGLObjectKHR object,
-                           const LabeledObject **outLabeledObject)
-{
-    switch (objectType)
-    {
-        case ObjectType::Context:
-        {
-            EGLContext context      = static_cast<EGLContext>(object);
-            gl::ContextID contextID = PackParam<gl::ContextID>(context);
-            ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
-            *outLabeledObject = display->getContext(contextID);
-            break;
-        }
-
-        case ObjectType::Display:
-        {
-            ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
-            if (display != object)
-            {
-                if (val)
-                {
-                    val->setError(EGL_BAD_PARAMETER,
-                                  "when object type is EGL_OBJECT_DISPLAY_KHR, the "
-                                  "object must be the same as the display.");
-                }
-                return false;
-            }
-
-            *outLabeledObject = static_cast<Display *>(object);
-            break;
-        }
-
-        case ObjectType::Image:
-        {
-            EGLImage image  = static_cast<EGLImage>(object);
-            ImageID imageID = PackParam<ImageID>(image);
-            ANGLE_VALIDATION_TRY(ValidateImage(val, display, imageID));
-            *outLabeledObject = display->getImage(imageID);
-            break;
-        }
-
-        case ObjectType::Stream:
-        {
-            Stream *stream = static_cast<Stream *>(object);
-            ANGLE_VALIDATION_TRY(ValidateStream(val, display, stream));
-            *outLabeledObject = stream;
-            break;
-        }
-
-        case ObjectType::Surface:
-        {
-            EGLSurface surface          = static_cast<EGLSurface>(object);
-            SurfaceID surfaceID         = PackParam<SurfaceID>(surface);
-            ScopedSurfaceRef surfaceRef = display->getSurfaceRef(surfaceID);
-            ANGLE_VALIDATION_TRY(ValidateSurface(val, display, surfaceRef.get()));
-            *outLabeledObject = surfaceRef.get();
-            break;
-        }
-
-        case ObjectType::Sync:
-        {
-            Sync *sync            = static_cast<Sync *>(object);
-            SyncID syncID         = PackParam<SyncID>(sync);
-            ScopedSyncRef syncRef = display->getSync(syncID);
-            ANGLE_VALIDATION_TRY(ValidateSync(val, display, syncRef.get()));
-            *outLabeledObject = syncRef.get();
-            break;
-        }
-
-        case ObjectType::Thread:
-        {
-            ASSERT(val);
-            *outLabeledObject = val->eglThread;
-            break;
-        }
-
-        default:
-            if (val)
-            {
-                val->setError(EGL_BAD_PARAMETER, "unknown object type.");
-            }
-            return false;
-    }
-
-    return true;
-}
-
-bool ValidateLabeledObject(const ValidationContext *val,
-                           Display *display,
-                           ObjectType objectType,
-                           EGLObjectKHR object,
-                           LabeledObject **outLabeledObject)
-{
-    return ValidateLabeledObject(val, const_cast<const Display *>(display), objectType, object,
-                                 const_cast<const LabeledObject **>(outLabeledObject));
 }
 
 bool ValidateDisplayPointer(const ValidationContext *val, const Display *display)
@@ -1388,7 +1296,7 @@ bool ValidTimestampType(Timestamp timestamp)
 }
 
 bool ValidateCompatibleSurface(const ValidationContext *val,
-                               const Display *display,
+                               const ThreadSafeDisplay *display,
                                const gl::Context *context,
                                const Surface *surface)
 {
@@ -1486,7 +1394,7 @@ bool ValidateSurfaceBadAccess(const ValidationContext *val,
                               const gl::Context *previousContext,
                               const Surface *surface)
 {
-    if (surface->isCurrentOnAnyContext() &&
+    if (surface->isCurrentOnAnyThread() &&
         (previousContext == nullptr || (surface != previousContext->getCurrentDrawSurface() &&
                                         surface != previousContext->getCurrentReadSurface())))
     {
@@ -1497,6 +1405,19 @@ bool ValidateSurfaceBadAccess(const ValidationContext *val,
     if (surface->isLocked())
     {
         val->setError(EGL_BAD_ACCESS, "<surface> is locked");
+        return false;
+    }
+
+    return true;
+}
+
+bool ValidateSurfaceCanBeCurrent(const ValidationContext *val, const Surface *surface)
+{
+    // Pbuffers created from multiplanar YUV client buffers, such as NV12 IOSurfaces, have no
+    // renderable color buffer. They can only be bound to textures.
+    if (gl::IsYuvFormat(surface->getBindTexImageFormat().info->sizedInternalFormat))
+    {
+        val->setError(EGL_BAD_MATCH, "<surface> with a YUV format cannot be made current");
         return false;
     }
 
@@ -1569,7 +1490,7 @@ bool ValidateCreateSyncBase(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext->id()));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext));
 
             if (!currentContext->getExtensions().EGLSyncOES)
             {
@@ -1601,7 +1522,7 @@ bool ValidateCreateSyncBase(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext->id()));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext));
 
             if (!currentContext->getExtensions().EGLSyncOES)
             {
@@ -1662,7 +1583,7 @@ bool ValidateCreateSyncBase(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext->id()));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext));
 
             // This should be implied by exposing EGL_KHR_fence_sync
             ASSERT(currentContext->getExtensions().EGLSyncOES);
@@ -1726,7 +1647,7 @@ bool ValidateCreateSyncBase(const ValidationContext *val,
                               "CreateSync can only be called on the current display");
                 return false;
             }
-            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext->id()));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, currentDisplay, currentContext));
             break;
 
         default:
@@ -2523,7 +2444,9 @@ void ValidationContext::setError(EGLint error, const char *message...) const
     eglThread->setError(error, entryPoint, labeledObject, buffer);
 }
 
-bool ValidateSurface(const ValidationContext *val, const Display *display, const Surface *surface)
+bool ValidateSurface(const ValidationContext *val,
+                     const ThreadSafeDisplay *display,
+                     const Surface *surface)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
 
@@ -2539,7 +2462,9 @@ bool ValidateSurface(const ValidationContext *val, const Display *display, const
     return true;
 }
 
-bool ValidateConfig(const ValidationContext *val, const Display *display, const Config *config)
+bool ValidateConfig(const ValidationContext *val,
+                    const ThreadSafeDisplay *display,
+                    const Config *config)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
 
@@ -2571,11 +2496,13 @@ bool ValidateThreadContext(const ValidationContext *val,
     return true;
 }
 
-bool ValidateContext(const ValidationContext *val, const Display *display, gl::ContextID contextID)
+bool ValidateContext(const ValidationContext *val,
+                     const ThreadSafeDisplay *display,
+                     const gl::Context *context)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
 
-    if (!display->isValidContext(contextID))
+    if (context == nullptr)
     {
         if (val)
         {
@@ -2587,11 +2514,13 @@ bool ValidateContext(const ValidationContext *val, const Display *display, gl::C
     return true;
 }
 
-bool ValidateImage(const ValidationContext *val, const Display *display, ImageID imageID)
+bool ValidateImage(const ValidationContext *val,
+                   const ThreadSafeDisplay *display,
+                   const Image *image)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
 
-    if (!display->isValidImage(imageID))
+    if (image == nullptr)
     {
         if (val)
         {
@@ -2834,16 +2763,6 @@ const Thread *GetThreadIfValid(const Thread *thread)
     return thread;
 }
 
-ScopedConstDisplayRef GetDisplayIfValid(const Display *display)
-{
-    if (!ValidateDisplayPointer(nullptr, display))
-    {
-        return ScopedConstDisplayRef();
-    }
-
-    return ScopedConstDisplayRef(*display);
-}
-
 ScopedDisplayRef GetDisplayIfValid(Display *display)
 {
     if (!ValidateDisplayPointer(nullptr, display))
@@ -2854,24 +2773,14 @@ ScopedDisplayRef GetDisplayIfValid(Display *display)
     return ScopedDisplayRef(*display);
 }
 
-ScopedThreadSafeDisplayRef GetThreadSafeDisplayIfValid(ThreadSafeDisplay *display)
+ScopedThreadSafeDisplayRef GetThreadSafeDisplayIfValid(Display *display)
 {
-    if (!ValidateDisplayPointer(nullptr, static_cast<const Display *>(display)))
+    if (!ValidateDisplayPointer(nullptr, display))
     {
         return ScopedThreadSafeDisplayRef();
     }
 
     return ScopedThreadSafeDisplayRef(*display);
-}
-
-ScopedConstDisplayLockAndRef GetDisplayAndLockIfValid(const Display *display)
-{
-    if (!ValidateDisplayPointer(nullptr, display))
-    {
-        return ScopedConstDisplayLockAndRef();
-    }
-
-    return ScopedConstDisplayLockAndRef(*display);
 }
 
 ScopedDisplayLockAndRef GetDisplayAndLockIfValid(Display *display)
@@ -2884,40 +2793,53 @@ ScopedDisplayLockAndRef GetDisplayAndLockIfValid(Display *display)
     return ScopedDisplayLockAndRef(*display);
 }
 
-ScopedSurfaceRef GetSurfaceRefIfValid(const Display *display, SurfaceID surfaceID)
+ScopedSurfaceRef GetSurfaceRefIfValid(const ThreadSafeDisplay *display, SurfaceID surfaceID)
 {
     // display->getSurfaceRef() - validates surfaceID
     return ValidateDisplay(nullptr, display) ? display->getSurfaceRef(surfaceID)
                                              : ScopedSurfaceRef();
 }
 
-ScopedSurfaceLockAndRef GetSurfaceIfValid(const Display *display, SurfaceID surfaceID)
+ScopedSurfaceLockAndRef GetSurfaceIfValid(const ThreadSafeDisplay *display, SurfaceID surfaceID)
 {
     // display->getSurface() - validates surfaceID
     return ValidateDisplay(nullptr, display) ? display->getSurface(surfaceID)
                                              : ScopedSurfaceLockAndRef();
 }
 
-const Image *GetImageIfValid(const Display *display, ImageID imageID)
+ScopedContextRef GetContextRefIfValid(const ThreadSafeDisplay *display, gl::ContextID contextID)
 {
-    // display->getImage() - validates imageID
-    return ValidateDisplay(nullptr, display) ? display->getImage(imageID) : nullptr;
+    // display->getContextRef() - validates contextID
+    return ValidateDisplay(nullptr, display) ? display->getContextRef(contextID)
+                                             : ScopedContextRef();
 }
 
-const Stream *GetStreamIfValid(const Display *display, const Stream *stream)
+ScopedImageRef GetImageIfValid(const ThreadSafeDisplay *display, ImageID imageID)
 {
-    return ValidateStream(nullptr, display, stream) ? stream : nullptr;
+    // display->getImageRef() - validates imageID
+    return ValidateDisplay(nullptr, display) ? display->getImageRef(imageID) : ScopedImageRef();
 }
 
-const gl::Context *GetContextIfValid(const Display *display, gl::ContextID contextID)
+ScopedImageDestroy RemoveImageIfValid(ThreadSafeDisplay *display, ImageID imageID)
 {
-    // display->getContext() - validates contextID
-    return ValidateDisplay(nullptr, display) ? display->getContext(contextID) : nullptr;
+    // display->removeImage() - validates imageID
+    return ValidateDisplay(nullptr, display)
+               ? ScopedImageDestroy(display, display->removeImage(imageID))
+               : ScopedImageDestroy();
 }
 
-gl::Context *GetContextIfValid(Display *display, gl::ContextID contextID)
+ScopedStreamRef GetStreamIfValid(const ThreadSafeDisplay *display, Stream *stream)
 {
-    return ValidateDisplay(nullptr, display) ? display->getContext(contextID) : nullptr;
+    // display->getStreamRef() - validates stream
+    return ValidateDisplay(nullptr, display) ? display->getStreamRef(stream) : ScopedStreamRef();
+}
+
+ScopedStreamDestroy RemoveStreamIfValid(ThreadSafeDisplay *display, Stream *stream)
+{
+    // display->removeStream() - validates stream
+    return ValidateDisplay(nullptr, display)
+               ? ScopedStreamDestroy(display, display->removeStream(stream))
+               : ScopedStreamDestroy();
 }
 
 const Device *GetDeviceIfValid(const Device *device)
@@ -2931,42 +2853,69 @@ ScopedSyncRef GetSyncIfValid(const ThreadSafeDisplay *display, SyncID syncID)
     return ValidateDisplay(nullptr, display) ? display->getSync(syncID) : ScopedSyncRef();
 }
 
-const LabeledObject *GetLabeledObjectIfValid(Thread *thread,
-                                             const Display *display,
-                                             ObjectType objectType,
-                                             EGLObjectKHR object)
+ScopedSyncDestroy RemoveSyncIfValid(ThreadSafeDisplay *display, SyncID syncID)
 {
-    if (objectType == ObjectType::Thread)
-    {
-        return thread;
-    }
-
-    const LabeledObject *labeledObject = nullptr;
-    if (ValidateLabeledObject(nullptr, display, objectType, object, &labeledObject))
-    {
-        return labeledObject;
-    }
-
-    return nullptr;
+    // display->removeSync() - validates syncID
+    return ValidateDisplay(nullptr, display)
+               ? ScopedSyncDestroy(display, display->removeSync(syncID))
+               : ScopedSyncDestroy();
 }
 
-LabeledObject *GetLabeledObjectIfValid(Thread *thread,
-                                       Display *display,
-                                       ObjectType objectType,
-                                       EGLObjectKHR object)
+namespace
 {
-    if (objectType == ObjectType::Thread)
-    {
-        return thread;
-    }
+ScopedContextRef GetLabeledContextRef(const ThreadSafeDisplay *display,
+                                      ObjectType objectType,
+                                      EGLObjectKHR object)
+{
+    return objectType == ObjectType::Context
+               ? GetContextRefIfValid(display, PackParam<gl::ContextID>(object))
+               : ScopedContextRef();
+}
+}  // anonymous namespace
 
-    LabeledObject *labeledObject = nullptr;
-    if (ValidateLabeledObject(nullptr, display, objectType, object, &labeledObject))
+ScopedLabeledObjectRef::ScopedLabeledObjectRef(Thread *thread,
+                                               Display *display,
+                                               ObjectType objectType,
+                                               EGLObjectKHR object)
+    : mSurfaceRef(objectType == ObjectType::Surface
+                      ? GetSurfaceIfValid(display, PackParam<SurfaceID>(object))
+                      : ScopedSurfaceLockAndRef()),
+      mImageRef(objectType == ObjectType::Image
+                    ? GetImageIfValid(display, PackParam<ImageID>(object))
+                    : ScopedImageRef()),
+      mContextRef(GetLabeledContextRef(display, objectType, object)),
+      mSyncRef(objectType == ObjectType::Sync ? GetSyncIfValid(display, PackParam<SyncID>(object))
+                                              : ScopedSyncRef()),
+      mStreamRef(objectType == ObjectType::Stream
+                     ? GetStreamIfValid(display, static_cast<Stream *>(object))
+                     : ScopedStreamRef())
+{
+    switch (objectType)
     {
-        return labeledObject;
+        case ObjectType::Thread:
+            mLabeledObject = thread;
+            break;
+        case ObjectType::Display:
+            mLabeledObject = (display == object) ? display : nullptr;
+            break;
+        case ObjectType::Context:
+            mLabeledObject = mContextRef.get();
+            break;
+        case ObjectType::Surface:
+            mLabeledObject = mSurfaceRef.get();
+            break;
+        case ObjectType::Image:
+            mLabeledObject = mImageRef.get();
+            break;
+        case ObjectType::Sync:
+            mLabeledObject = mSyncRef.get();
+            break;
+        case ObjectType::Stream:
+            mLabeledObject = mStreamRef.get();
+            break;
+        default:
+            break;
     }
-
-    return nullptr;
 }
 
 bool ValidateInitialize(const ValidationContext *val,
@@ -2986,6 +2935,7 @@ bool ValidateCreateContext(const ValidationContext *val,
                            const Display *display,
                            const Config *configuration,
                            gl::ContextID shareContextID,
+                           const gl::Context *shareContext,
                            const AttributeMap &attributes)
 {
     if (configuration)
@@ -3006,15 +2956,13 @@ bool ValidateCreateContext(const ValidationContext *val,
     if (shareContextID.value != 0)
     {
         // Shared context is invalid or is owned by another display
-        if (!display->isValidContext(shareContextID))
+        if (shareContext == nullptr)
         {
             val->setError(EGL_BAD_MATCH,
                           "Shared context is invalid or is owned by another display");
             return false;
         }
     }
-
-    const gl::Context *shareContext = display->getContext(shareContextID);
 
     ANGLE_VALIDATION_TRY(attributes.validate(val, display, ValidateCreateContextAttribute));
 
@@ -3450,6 +3398,62 @@ bool ValidateCreatePbufferFromClientBuffer(const ValidationContext *val,
                 }
                 break;
 
+            case EGL_YUV_COLOR_SPACE_HINT_EXT:
+                if (buftype != EGL_IOSURFACE_ANGLE)
+                {
+                    val->setError(EGL_BAD_ATTRIBUTE,
+                                  "<buftype> doesn't support YUV color space hint");
+                    return false;
+                }
+                switch (value)
+                {
+                    case EGL_ITU_REC601_EXT:
+                    case EGL_ITU_REC709_EXT:
+                    case EGL_ITU_REC2020_EXT:
+                    case EGL_SMPTE_240M_ANGLE:
+                        break;
+                    default:
+                        val->setError(EGL_BAD_ATTRIBUTE,
+                                      "Invalid value for EGL_YUV_COLOR_SPACE_HINT_EXT.");
+                        return false;
+                }
+                break;
+
+            case EGL_SAMPLE_RANGE_HINT_EXT:
+                if (buftype != EGL_IOSURFACE_ANGLE)
+                {
+                    val->setError(EGL_BAD_ATTRIBUTE, "<buftype> doesn't support sample range hint");
+                    return false;
+                }
+                switch (value)
+                {
+                    case EGL_YUV_FULL_RANGE_EXT:
+                    case EGL_YUV_NARROW_RANGE_EXT:
+                        break;
+                    default:
+                        val->setError(EGL_BAD_ATTRIBUTE,
+                                      "Invalid value for EGL_SAMPLE_RANGE_HINT_EXT.");
+                        return false;
+                }
+                break;
+
+            case EGL_IOSURFACE_ORIENTATION_ANGLE:
+                if (buftype != EGL_IOSURFACE_ANGLE)
+                {
+                    val->setError(EGL_BAD_ATTRIBUTE,
+                                  "<buftype> doesn't support EGL_IOSURFACE_ORIENTATION_ANGLE");
+                    return false;
+                }
+                if ((value & ~(EGL_IOSURFACE_ORIENTATION_INVERT_X_ANGLE |
+                               EGL_IOSURFACE_ORIENTATION_INVERT_Y_ANGLE |
+                               EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE)) != 0)
+                {
+                    val->setError(EGL_BAD_ATTRIBUTE,
+                                  "Invalid value for EGL_IOSURFACE_ORIENTATION_ANGLE.");
+                    return false;
+                }
+                break;
+
             default:
                 val->setError(EGL_BAD_ATTRIBUTE, "Invalid pbuffer attribute");
                 return false;
@@ -3656,18 +3660,19 @@ bool ValidateCreatePixmapSurface(const ValidationContext *val,
 }
 
 bool ValidateMakeCurrent(const ValidationContext *val,
-                         const Display *display,
+                         const ThreadSafeDisplay *display,
                          SurfaceID drawSurfaceID,
                          const Surface *drawSurface,
                          SurfaceID readSurfaceID,
                          const Surface *readSurface,
-                         gl::ContextID contextID)
+                         gl::ContextID contextID,
+                         const gl::Context *context)
 {
     bool noDraw    = drawSurfaceID.value == 0;
     bool noRead    = readSurfaceID.value == 0;
     bool noContext = contextID.value == 0;
 
-    if (display == EGL_NO_DISPLAY || !Display::isValidDisplay(display))
+    if (display == EGL_NO_DISPLAY)
     {
         val->setError(EGL_BAD_DISPLAY, "<display> is not a valid EGLDisplay handle");
         return false;
@@ -3719,7 +3724,7 @@ bool ValidateMakeCurrent(const ValidationContext *val,
 
     if (!noContext)
     {
-        ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+        ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
     }
 
     // Allow "un-make" the lost context:
@@ -3731,18 +3736,32 @@ bool ValidateMakeCurrent(const ValidationContext *val,
         return false;
     }
 
-    const gl::Context *context = GetContextIfValid(display, contextID);
-
+    // eglMakeCurrent() does not lock the display.  Instead, the entry point references the context,
+    // and locks its ContextMutex, along with the one of the context current on this thread.  That
+    // makes these checks atomic with making the context current, and with another thread making it
+    // current, releasing it, or destroying it.
     const gl::Context *previousContext = val->eglThread->getContext();
-    if (!noContext && context->isReferenced() && context != previousContext)
+    if (context != nullptr && context != previousContext)
     {
-        val->setError(EGL_BAD_ACCESS, "Context can only be current on one thread");
-        return false;
+        if (context->isCurrentOnAnyThread())
+        {
+            val->setError(EGL_BAD_ACCESS, "Context can only be current on one thread");
+            return false;
+        }
+
+        if (context->isDestroyed())
+        {
+            // eglDestroyContext() was called while another thread had the context current, or used
+            // it.
+            val->setError(EGL_BAD_CONTEXT, "Context is destroyed");
+            return false;
+        }
     }
 
     if (!noRead)
     {
         ANGLE_VALIDATION_TRY(ValidateSurface(val, display, readSurface));
+        ANGLE_VALIDATION_TRY(ValidateSurfaceCanBeCurrent(val, readSurface));
         ANGLE_VALIDATION_TRY(ValidateCompatibleSurface(val, display, context, readSurface));
         ANGLE_VALIDATION_TRY(ValidateSurfaceBadAccess(val, previousContext, readSurface));
     }
@@ -3750,6 +3769,7 @@ bool ValidateMakeCurrent(const ValidationContext *val,
     if (drawSurface != readSurface && !noDraw)
     {
         ANGLE_VALIDATION_TRY(ValidateSurface(val, display, drawSurface));
+        ANGLE_VALIDATION_TRY(ValidateSurfaceCanBeCurrent(val, drawSurface));
         ANGLE_VALIDATION_TRY(ValidateCompatibleSurface(val, display, context, drawSurface));
         ANGLE_VALIDATION_TRY(ValidateSurfaceBadAccess(val, previousContext, drawSurface));
     }
@@ -3757,15 +3777,21 @@ bool ValidateMakeCurrent(const ValidationContext *val,
 }
 
 bool ValidateCreateImage(const ValidationContext *val,
-                         const Display *display,
-                         gl::ContextID contextID,
+                         const ThreadSafeDisplay *display,
+                         const gl::Context *context,
                          EGLenum target,
                          EGLClientBuffer buffer,
                          const AttributeMap &attributes)
 {
-    const gl::Context *context = GetContextIfValid(display, contextID);
-
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+
+    // context can not be current on other thread.
+    if (context != nullptr && context->isCurrentOnAnyThread() &&
+        context != val->eglThread->getContext())
+    {
+        val->setError(EGL_BAD_ACCESS, "Context can only be current on one thread");
+        return false;
+    }
 
     attributes.initializeWithoutValidation();
 
@@ -4056,7 +4082,7 @@ bool ValidateCreateImage(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
             const gl::Texture *texture =
                 context->getTexture({egl_gl::EGLClientBufferToGLObjectHandle(buffer)});
             if (texture == nullptr || texture->getType() != gl::TextureType::_2D)
@@ -4129,7 +4155,7 @@ bool ValidateCreateImage(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
             const gl::Texture *texture =
                 context->getTexture({egl_gl::EGLClientBufferToGLObjectHandle(buffer)});
             if (texture == nullptr || texture->getType() != gl::TextureType::CubeMap)
@@ -4211,7 +4237,7 @@ bool ValidateCreateImage(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
             const gl::Texture *texture =
                 context->getTexture({egl_gl::EGLClientBufferToGLObjectHandle(buffer)});
             if (texture == nullptr || texture->getType() != gl::TextureType::_3D)
@@ -4299,7 +4325,7 @@ bool ValidateCreateImage(const ValidationContext *val,
                 return false;
             }
 
-            ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+            ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
             const gl::Renderbuffer *renderbuffer =
                 context->getRenderbuffer({egl_gl::EGLClientBufferToGLObjectHandle(buffer)});
             if (renderbuffer == nullptr)
@@ -4538,15 +4564,25 @@ bool ValidateCreateImage(const ValidationContext *val,
     return true;
 }
 
-bool ValidateDestroyImage(const ValidationContext *val, const Display *display, ImageID imageID)
+// When this runs, RemoveImageIfValid() has already taken the image out of the display, and the
+// image is destroyed when the entry point returns, even if validation fails.  Validation must
+// therefore only fail if |image| is nullptr.
+bool ValidateDestroyImage(const ValidationContext *val,
+                          const ThreadSafeDisplay *display,
+                          const Image *image)
 {
-    ANGLE_VALIDATION_TRY(ValidateImage(val, display, imageID));
+    if (image == nullptr)
+    {
+        ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+        val->setError(EGL_BAD_PARAMETER, "image is not valid.");
+        return false;
+    }
     return true;
 }
 
 bool ValidateCreateImageKHR(const ValidationContext *val,
-                            const Display *display,
-                            gl::ContextID contextID,
+                            const ThreadSafeDisplay *display,
+                            const gl::Context *context,
                             EGLenum target,
                             EGLClientBuffer buffer,
                             const AttributeMap &attributes)
@@ -4562,23 +4598,17 @@ bool ValidateCreateImageKHR(const ValidationContext *val,
         return false;
     }
 
-    return ValidateCreateImage(val, display, contextID, target, buffer, attributes);
+    return ValidateCreateImage(val, display, context, target, buffer, attributes);
 }
 
-bool ValidateDestroyImageKHR(const ValidationContext *val, const Display *display, ImageID imageID)
+bool ValidateDestroyImageKHR(const ValidationContext *val,
+                             const ThreadSafeDisplay *display,
+                             const Image *image)
 {
-    ANGLE_VALIDATION_TRY(ValidateImage(val, display, imageID));
-
-    if (!display->getExtensions().imageBase && !display->getExtensions().image)
-    {
-        // It is out of spec what happens when calling an extension function when the extension is
-        // not available.
-        // EGL_BAD_DISPLAY seems like a reasonable error.
-        val->setError(EGL_BAD_DISPLAY, "Need at least one of EGL_KHR_image_base or EGL_KHR_image");
-        return false;
-    }
-
-    return true;
+    // Unlike ValidateCreateImageKHR(), don't check for EGL_KHR_image(_base) support: validation
+    // must not fail for a valid image (see ValidateDestroyImage()), and a valid image has already
+    // been created on this display, with either eglCreateImageKHR() or eglCreateImage().
+    return ValidateDestroyImage(val, display, image);
 }
 
 bool ValidateCreateDeviceANGLE(const ValidationContext *val,
@@ -4661,7 +4691,12 @@ bool ValidateDestroySync(const ValidationContext *val,
                          const ThreadSafeDisplay *display,
                          const Sync *sync)
 {
-    ANGLE_VALIDATION_TRY(ValidateSync(val, display, sync));
+    if (sync == nullptr)
+    {
+        ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+        val->setError(EGL_BAD_PARAMETER, "sync object is not valid.");
+        return false;
+    }
     return true;
 }
 
@@ -4763,7 +4798,7 @@ bool ValidateGetSyncAttribKHR(const ValidationContext *val,
 }
 
 bool ValidateCreateStreamKHR(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const AttributeMap &attributes)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
@@ -4789,15 +4824,21 @@ bool ValidateCreateStreamKHR(const ValidationContext *val,
 }
 
 bool ValidateDestroyStreamKHR(const ValidationContext *val,
-                              const Display *display,
+                              const ThreadSafeDisplay *display,
                               const Stream *stream)
 {
-    ANGLE_VALIDATION_TRY(ValidateStream(val, display, stream));
+    // When this runs, RemoveStreamIfValid() has already taken the stream out of the display, and
+    // the stream is destroyed when the entry point returns, even if validation fails.  Validation
+    // must never fail if stream is not nullptr.
+    if (stream == nullptr)
+    {
+        ANGLE_VALIDATION_TRY(ValidateStream(val, display, stream));
+    }
     return true;
 }
 
 bool ValidateStreamAttribKHR(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const Stream *stream,
                              EGLenum attribute,
                              EGLint value)
@@ -4814,7 +4855,7 @@ bool ValidateStreamAttribKHR(const ValidationContext *val,
 }
 
 bool ValidateQueryStreamKHR(const ValidationContext *val,
-                            const Display *display,
+                            const ThreadSafeDisplay *display,
                             const Stream *stream,
                             EGLenum attribute,
                             const EGLint *value)
@@ -4842,7 +4883,7 @@ bool ValidateQueryStreamKHR(const ValidationContext *val,
 }
 
 bool ValidateQueryStreamu64KHR(const ValidationContext *val,
-                               const Display *display,
+                               const ThreadSafeDisplay *display,
                                const Stream *stream,
                                EGLenum attribute,
                                const EGLuint64KHR *value)
@@ -4863,7 +4904,7 @@ bool ValidateQueryStreamu64KHR(const ValidationContext *val,
 }
 
 bool ValidateStreamConsumerGLTextureExternalKHR(const ValidationContext *val,
-                                                const Display *display,
+                                                const ThreadSafeDisplay *display,
                                                 const Stream *stream)
 {
     ANGLE_VALIDATION_TRY(ValidateThreadContext(val, display, EGL_BAD_CONTEXT));
@@ -4882,7 +4923,7 @@ bool ValidateStreamConsumerGLTextureExternalKHR(const ValidationContext *val,
         return false;
     }
 
-    if (stream == EGL_NO_STREAM_KHR || !display->isValidStream(stream))
+    if (stream == nullptr)
     {
         val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
         return false;
@@ -4906,7 +4947,7 @@ bool ValidateStreamConsumerGLTextureExternalKHR(const ValidationContext *val,
 }
 
 bool ValidateStreamConsumerAcquireKHR(const ValidationContext *val,
-                                      const Display *display,
+                                      const ThreadSafeDisplay *display,
                                       const Stream *stream)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
@@ -4918,7 +4959,7 @@ bool ValidateStreamConsumerAcquireKHR(const ValidationContext *val,
         return false;
     }
 
-    if (stream == EGL_NO_STREAM_KHR || !display->isValidStream(stream))
+    if (stream == nullptr)
     {
         val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
         return false;
@@ -4954,7 +4995,7 @@ bool ValidateStreamConsumerAcquireKHR(const ValidationContext *val,
 }
 
 bool ValidateStreamConsumerReleaseKHR(const ValidationContext *val,
-                                      const Display *display,
+                                      const ThreadSafeDisplay *display,
                                       const Stream *stream)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
@@ -4966,7 +5007,7 @@ bool ValidateStreamConsumerReleaseKHR(const ValidationContext *val,
         return false;
     }
 
-    if (stream == EGL_NO_STREAM_KHR || !display->isValidStream(stream))
+    if (stream == nullptr)
     {
         val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
         return false;
@@ -4999,7 +5040,7 @@ bool ValidateStreamConsumerReleaseKHR(const ValidationContext *val,
 }
 
 bool ValidateStreamConsumerGLTextureExternalAttribsNV(const ValidationContext *val,
-                                                      const Display *display,
+                                                      const ThreadSafeDisplay *display,
                                                       const Stream *stream,
                                                       const AttributeMap &attribs)
 {
@@ -5024,7 +5065,7 @@ bool ValidateStreamConsumerGLTextureExternalAttribsNV(const ValidationContext *v
         return false;
     }
 
-    if (stream == EGL_NO_STREAM_KHR || !display->isValidStream(stream))
+    if (stream == nullptr)
     {
         val->setError(EGL_BAD_STREAM_KHR, "Invalid stream");
         return false;
@@ -5170,7 +5211,7 @@ bool ValidateStreamConsumerGLTextureExternalAttribsNV(const ValidationContext *v
 }
 
 bool ValidateCreateStreamProducerD3DTextureANGLE(const ValidationContext *val,
-                                                 const Display *display,
+                                                 const ThreadSafeDisplay *display,
                                                  const Stream *stream,
                                                  const AttributeMap &attribs)
 {
@@ -5226,7 +5267,7 @@ bool ValidateCreateStreamProducerD3DTextureANGLE(const ValidationContext *val,
 }
 
 bool ValidateStreamPostD3DTextureANGLE(const ValidationContext *val,
-                                       const Display *display,
+                                       const ThreadSafeDisplay *display,
                                        const Stream *stream,
                                        const void *texture,
                                        const AttributeMap &attribs)
@@ -5298,7 +5339,7 @@ bool ValidateStreamPostD3DTextureANGLE(const ValidationContext *val,
 }
 
 bool ValidateSyncControlCHROMIUM(const ValidationContext *val,
-                                 const Display *display,
+                                 const ThreadSafeDisplay *display,
                                  const Surface *surface)
 {
     ANGLE_VALIDATION_TRY(ValidateSurface(val, display, surface));
@@ -5314,7 +5355,7 @@ bool ValidateSyncControlCHROMIUM(const ValidationContext *val,
 }
 
 bool ValidateSyncControlRateANGLE(const ValidationContext *val,
-                                  const Display *display,
+                                  const ThreadSafeDisplay *display,
                                   const Surface *surface)
 {
     ANGLE_VALIDATION_TRY(ValidateSurface(val, display, surface));
@@ -5330,7 +5371,7 @@ bool ValidateSyncControlRateANGLE(const ValidationContext *val,
 }
 
 bool ValidateGetMscRateANGLE(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const Surface *surface,
                              const EGLint *numerator,
                              const EGLint *denominator)
@@ -5352,7 +5393,7 @@ bool ValidateGetMscRateANGLE(const ValidationContext *val,
 }
 
 bool ValidateGetSyncValuesCHROMIUM(const ValidationContext *val,
-                                   const Display *display,
+                                   const ThreadSafeDisplay *display,
                                    const Surface *surface,
                                    const EGLuint64KHR *ust,
                                    const EGLuint64KHR *msc,
@@ -5380,7 +5421,7 @@ bool ValidateGetSyncValuesCHROMIUM(const ValidationContext *val,
 }
 
 bool ValidateDestroySurface(const ValidationContext *val,
-                            const Display *display,
+                            const ThreadSafeDisplay *display,
                             const Surface *surface)
 {
     ANGLE_VALIDATION_TRY(ValidateSurface(val, display, surface));
@@ -5389,14 +5430,14 @@ bool ValidateDestroySurface(const ValidationContext *val,
 
 bool ValidateDestroyContext(const ValidationContext *val,
                             const Display *display,
-                            gl::ContextID contextID)
+                            const gl::Context *context)
 {
-    ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+    ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
     return true;
 }
 
 bool ValidateSwapBuffers(const ValidationContext *val,
-                         const Display *display,
+                         const ThreadSafeDisplay *display,
                          const Surface *eglSurface)
 {
     ANGLE_VALIDATION_TRY(ValidateSurface(val, display, eglSurface));
@@ -5424,7 +5465,7 @@ bool ValidateSwapBuffers(const ValidationContext *val,
 }
 
 bool ValidateSwapBuffersWithDamageKHR(const ValidationContext *val,
-                                      const Display *display,
+                                      const ThreadSafeDisplay *display,
                                       const Surface *surface,
                                       const EGLint *rects,
                                       EGLint n_rects)
@@ -5489,7 +5530,7 @@ bool ValidateWaitNative(const ValidationContext *val, const EGLint engine)
 }
 
 bool ValidateCopyBuffers(const ValidationContext *val,
-                         const Display *display,
+                         const ThreadSafeDisplay *display,
                          const Surface *surface,
                          EGLNativePixmapType target)
 {
@@ -5505,7 +5546,7 @@ bool ValidateCopyBuffers(const ValidationContext *val,
 }
 
 bool ValidateBindTexImage(const ValidationContext *val,
-                          const Display *display,
+                          const ThreadSafeDisplay *display,
                           const Surface *surface,
                           const EGLint buffer)
 {
@@ -5559,7 +5600,7 @@ bool ValidateBindTexImage(const ValidationContext *val,
 }
 
 bool ValidateReleaseTexImage(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const Surface *surface,
                              const EGLint buffer)
 {
@@ -5587,7 +5628,7 @@ bool ValidateReleaseTexImage(const ValidationContext *val,
 }
 
 bool ValidateSwapInterval(const ValidationContext *val,
-                          const Display *display,
+                          const ThreadSafeDisplay *display,
                           const Surface *drawSurface,
                           EGLint interval)
 {
@@ -5620,7 +5661,7 @@ bool ValidateBindAPI(const ValidationContext *val, const EGLenum api)
 }
 
 bool ValidatePresentationTimeANDROID(const ValidationContext *val,
-                                     const Display *display,
+                                     const ThreadSafeDisplay *display,
                                      const Surface *surface,
                                      EGLnsecsANDROID time)
 {
@@ -5663,7 +5704,7 @@ bool ValidateSetBlobCacheFuncsANDROID(const ValidationContext *val,
 }
 
 bool ValidateGetConfigAttrib(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const Config *config,
                              EGLint attribute,
                              const EGLint *value)
@@ -5674,7 +5715,7 @@ bool ValidateGetConfigAttrib(const ValidationContext *val,
 }
 
 bool ValidateChooseConfig(const ValidationContext *val,
-                          const Display *display,
+                          const ThreadSafeDisplay *display,
                           const AttributeMap &attribs,
                           const EGLConfig *configs,
                           EGLint configSize,
@@ -5693,7 +5734,7 @@ bool ValidateChooseConfig(const ValidationContext *val,
 }
 
 bool ValidateGetConfigs(const ValidationContext *val,
-                        const Display *display,
+                        const ThreadSafeDisplay *display,
                         const EGLConfig *configs,
                         EGLint configSize,
                         const EGLint *numConfig)
@@ -5737,12 +5778,7 @@ bool ValidateCreatePlatformWindowSurfaceEXT(const ValidationContext *val,
         return false;
     }
 
-    const void *actualNativeWindow =
-        display->getImplementation()->getWindowSystem() == angle::NativeWindowSystem::X11
-            ? *reinterpret_cast<const void *const *>(nativeWindow)
-            : nativeWindow;
-
-    return ValidateCreatePlatformWindowSurface(val, display, configuration, actualNativeWindow,
+    return ValidateCreatePlatformWindowSurface(val, display, configuration, nativeWindow,
                                                attributes);
 }
 
@@ -5765,7 +5801,7 @@ bool ValidateCreatePlatformPixmapSurfaceEXT(const ValidationContext *val,
 }
 
 bool ValidateProgramCacheGetAttribANGLE(const ValidationContext *val,
-                                        const Display *display,
+                                        const ThreadSafeDisplay *display,
                                         EGLenum attrib)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
@@ -5833,7 +5869,7 @@ bool ValidateQuerySupportedCompressionRatesEXT(const ValidationContext *val,
 }
 
 bool ValidateProgramCacheQueryANGLE(const ValidationContext *val,
-                                    const Display *display,
+                                    const ThreadSafeDisplay *display,
                                     EGLint index,
                                     const void *key,
                                     const EGLint *keysize,
@@ -5860,15 +5896,23 @@ bool ValidateProgramCacheQueryANGLE(const ValidationContext *val,
         return false;
     }
 
+    if ((key == nullptr) != (binary == nullptr))
+    {
+        val->setError(EGL_BAD_PARAMETER, "key and binary must both be null or both non-null.");
+        return false;
+    }
+
     if (binary && *keysize != static_cast<EGLint>(angle::kProgramCacheControlKeySize))
     {
         val->setError(EGL_BAD_PARAMETER, "Invalid program key size.");
         return false;
     }
 
-    if ((key == nullptr) != (binary == nullptr))
+    // A negative buffer size cannot hold any binary, which the extension treats as an attempt to
+    // write more than |binarysize| bytes.
+    if (binary && *binarysize < 0)
     {
-        val->setError(EGL_BAD_PARAMETER, "key and binary must both be null or both non-null.");
+        val->setError(EGL_BAD_ACCESS, "Program binary buffer size cannot be negative.");
         return false;
     }
 
@@ -5876,7 +5920,7 @@ bool ValidateProgramCacheQueryANGLE(const ValidationContext *val,
 }
 
 bool ValidateProgramCachePopulateANGLE(const ValidationContext *val,
-                                       const Display *display,
+                                       const ThreadSafeDisplay *display,
                                        const void *key,
                                        EGLint keysize,
                                        const void *binary,
@@ -5913,7 +5957,7 @@ bool ValidateProgramCachePopulateANGLE(const ValidationContext *val,
 }
 
 bool ValidateProgramCacheResizeANGLE(const ValidationContext *val,
-                                     const Display *display,
+                                     const ThreadSafeDisplay *display,
                                      EGLint limit,
                                      EGLint mode)
 {
@@ -5946,7 +5990,7 @@ bool ValidateProgramCacheResizeANGLE(const ValidationContext *val,
 }
 
 bool ValidateSurfaceAttrib(const ValidationContext *val,
-                           const Display *display,
+                           const ThreadSafeDisplay *display,
                            const Surface *surface,
                            EGLint attribute,
                            EGLint value)
@@ -6103,7 +6147,7 @@ bool ValidateSurfaceAttrib(const ValidationContext *val,
 }
 
 bool ValidateQuerySurface(const ValidationContext *val,
-                          const Display *display,
+                          const ThreadSafeDisplay *display,
                           const Surface *surface,
                           EGLint attribute,
                           const EGLint *value)
@@ -6263,12 +6307,19 @@ bool ValidateQuerySurface(const ValidationContext *val,
 }
 
 bool ValidateQueryContext(const ValidationContext *val,
-                          const Display *display,
-                          gl::ContextID contextID,
+                          const ThreadSafeDisplay *display,
+                          const gl::Context *context,
                           EGLint attribute,
                           const EGLint *value)
 {
-    ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+    ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
+
+    if (context->isDestroyed())
+    {
+        // eglDestroyContext() was called while a thread had the context current, or used it.
+        val->setError(EGL_BAD_CONTEXT, "Context is destroyed");
+        return false;
+    }
 
     switch (attribute)
     {
@@ -6389,7 +6440,7 @@ bool ValidateQueryDebugKHR(const ValidationContext *val, EGLint attribute, const
 bool ValidateLabelObjectKHR(const ValidationContext *val,
                             const Display *display,
                             ObjectType objectType,
-                            EGLObjectKHR object,
+                            const LabeledObject *labeledObject,
                             EGLLabelKHR label)
 {
     const ClientExtensions &clientExtensions = Display::GetClientExtensions();
@@ -6399,14 +6450,45 @@ bool ValidateLabelObjectKHR(const ValidationContext *val,
         return false;
     }
 
-    const LabeledObject *labeledObject = nullptr;
-    ANGLE_VALIDATION_TRY(ValidateLabeledObject(val, display, objectType, object, &labeledObject));
+    switch (objectType)
+    {
+        case ObjectType::Context:
+            return ValidateContext(val, display, static_cast<const gl::Context *>(labeledObject));
 
-    return true;
+        case ObjectType::Display:
+            ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+            if (labeledObject == nullptr)
+            {
+                val->setError(EGL_BAD_PARAMETER,
+                              "when object type is EGL_OBJECT_DISPLAY_KHR, the "
+                              "object must be the same as the display.");
+                return false;
+            }
+            return true;
+
+        case ObjectType::Image:
+            return ValidateImage(val, display, static_cast<const Image *>(labeledObject));
+
+        case ObjectType::Stream:
+            return ValidateStream(val, display, static_cast<const Stream *>(labeledObject));
+
+        case ObjectType::Surface:
+            return ValidateSurface(val, display, static_cast<const Surface *>(labeledObject));
+
+        case ObjectType::Sync:
+            return ValidateSync(val, display, static_cast<const Sync *>(labeledObject));
+
+        case ObjectType::Thread:
+            return true;
+
+        default:
+            val->setError(EGL_BAD_PARAMETER, "unknown object type.");
+            return false;
+    }
 }
 
 bool ValidateGetCompositorTimingSupportedANDROID(const ValidationContext *val,
-                                                 const Display *display,
+                                                 const ThreadSafeDisplay *display,
                                                  const Surface *surface,
                                                  CompositorTiming name)
 {
@@ -6431,7 +6513,7 @@ bool ValidateGetCompositorTimingSupportedANDROID(const ValidationContext *val,
 }
 
 bool ValidateGetCompositorTimingANDROID(const ValidationContext *val,
-                                        const Display *display,
+                                        const ThreadSafeDisplay *display,
                                         const Surface *surface,
                                         EGLint numTimestamps,
                                         const EGLint *names,
@@ -6487,7 +6569,7 @@ bool ValidateGetCompositorTimingANDROID(const ValidationContext *val,
 }
 
 bool ValidateGetNextFrameIdANDROID(const ValidationContext *val,
-                                   const Display *display,
+                                   const ThreadSafeDisplay *display,
                                    const Surface *surface,
                                    const EGLuint64KHR *frameId)
 {
@@ -6512,7 +6594,7 @@ bool ValidateGetNextFrameIdANDROID(const ValidationContext *val,
 }
 
 bool ValidateGetFrameTimestampSupportedANDROID(const ValidationContext *val,
-                                               const Display *display,
+                                               const ThreadSafeDisplay *display,
                                                const Surface *surface,
                                                Timestamp timestamp)
 {
@@ -6537,7 +6619,7 @@ bool ValidateGetFrameTimestampSupportedANDROID(const ValidationContext *val,
 }
 
 bool ValidateGetFrameTimestampsANDROID(const ValidationContext *val,
-                                       const Display *display,
+                                       const ThreadSafeDisplay *display,
                                        const Surface *surface,
                                        EGLuint64KHR frameId,
                                        EGLint numTimestamps,
@@ -6778,7 +6860,7 @@ bool ValidateDupNativeFenceFDANDROID(const ValidationContext *val,
 }
 
 bool ValidatePrepareSwapBuffersANGLE(const ValidationContext *val,
-                                     const Display *display,
+                                     const ThreadSafeDisplay *display,
                                      const Surface *surface)
 {
     return ValidateSwapBuffers(val, display, surface);
@@ -6815,7 +6897,7 @@ bool ValidateSignalSyncKHR(const ValidationContext *val,
 }
 
 bool ValidateQuerySurfacePointerANGLE(const ValidationContext *val,
-                                      const Display *display,
+                                      const ThreadSafeDisplay *display,
                                       const Surface *surface,
                                       EGLint attribute,
                                       void *const *value)
@@ -6857,7 +6939,7 @@ bool ValidateQuerySurfacePointerANGLE(const ValidationContext *val,
 }
 
 bool ValidatePostSubBufferNV(const ValidationContext *val,
-                             const Display *display,
+                             const ThreadSafeDisplay *display,
                              const Surface *surface,
                              EGLint x,
                              EGLint y,
@@ -6966,17 +7048,17 @@ bool ValidateQueryDeviceStringEXT(const ValidationContext *val, const Device *de
 
 bool ValidateReleaseHighPowerGPUANGLE(const ValidationContext *val,
                                       const Display *display,
-                                      gl::ContextID contextID)
+                                      const gl::Context *context)
 {
-    ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+    ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
     return true;
 }
 
 bool ValidateReacquireHighPowerGPUANGLE(const ValidationContext *val,
                                         const Display *display,
-                                        gl::ContextID contextID)
+                                        const gl::Context *context)
 {
-    ANGLE_VALIDATION_TRY(ValidateContext(val, display, contextID));
+    ANGLE_VALIDATION_TRY(ValidateContext(val, display, context));
     return true;
 }
 
@@ -6998,6 +7080,19 @@ bool ValidateForceGPUSwitchANGLE(const ValidationContext *val,
 bool ValidateWaitUntilWorkScheduledANGLE(const ValidationContext *val, const Display *display)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+    return true;
+}
+
+bool ValidateLoseDeviceANGLE(const ValidationContext *val, const Display *display)
+{
+    ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
+
+    if (!display->getExtensions().loseDeviceANGLE)
+    {
+        val->setError(EGL_BAD_ACCESS, "EGL_ANGLE_lose_device is not available.");
+        return false;
+    }
+
     return true;
 }
 
@@ -7035,19 +7130,18 @@ bool ValidateGetProcAddress(const ValidationContext *val, const char *procname)
     return true;
 }
 
-bool ValidateQueryString(const ValidationContext *val, const Display *dpyPacked, EGLint name)
+bool ValidateQueryString(const ValidationContext *val,
+                         EGLDisplay dpy,
+                         const ThreadSafeDisplay *display,
+                         EGLint name)
 {
     // The only situation where EGL_NO_DISPLAY is allowed is when querying
     // EGL_EXTENSIONS or EGL_VERSION.
     const bool canQueryWithoutDisplay = (name == EGL_VERSION || name == EGL_EXTENSIONS);
 
-    if (dpyPacked != EGL_NO_DISPLAY || !canQueryWithoutDisplay)
+    if (dpy != EGL_NO_DISPLAY || !canQueryWithoutDisplay)
     {
-        // ValidateDisplay assumes the dpyPacked is either EGL_NO_DISPLAY or a valid display.
-        // However, the Display object dpyPacked passed here could be an invalid dipslay, we need
-        // ValidateDisplayPointer to catch that
-        ANGLE_VALIDATION_TRY(ValidateDisplayPointer(val, dpyPacked));
-        ANGLE_VALIDATION_TRY(ValidateDisplay(val, dpyPacked));
+        ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));
     }
 
     switch (name)
@@ -7056,6 +7150,15 @@ bool ValidateQueryString(const ValidationContext *val, const Display *dpyPacked,
         case EGL_EXTENSIONS:
         case EGL_VENDOR:
         case EGL_VERSION:
+            break;
+        case EGL_RENDERER_STRING_ANGLE:
+        case EGL_ANGLE_VERSION_STRING_ANGLE:
+            if (!display->getExtensions().queryRendererStringsANGLE)
+            {
+                val->setError(EGL_BAD_PARAMETER,
+                              "EGL_ANGLE_query_renderer_strings is not supported.");
+                return false;
+            }
             break;
         default:
             val->setError(EGL_BAD_PARAMETER, "Invalid query <name>");
@@ -7125,13 +7228,14 @@ bool ValidateCreatePlatformWindowSurface(const ValidationContext *val,
                                          const AttributeMap &attrib_listPacked)
 {
     EGLNativeWindowType nativeWindow =
-        reinterpret_cast<EGLNativeWindowType>(const_cast<void *>(native_window));
+        dpyPacked->getNativeWindowForCreatePlatformWindowSurface(native_window);
+
     return ValidateCreateWindowSurface(val, dpyPacked, configPacked, nativeWindow,
                                        attrib_listPacked);
 }
 
 bool ValidateLockSurfaceKHR(const ValidationContext *val,
-                            const egl::Display *dpy,
+                            const egl::ThreadSafeDisplay *dpy,
                             const Surface *surface,
                             const AttributeMap &attributes)
 {
@@ -7156,7 +7260,7 @@ bool ValidateLockSurfaceKHR(const ValidationContext *val,
         return false;
     }
 
-    if (surface->isCurrentOnAnyContext())
+    if (surface->isCurrentOnAnyThread())
     {
         val->setError(EGL_BAD_ACCESS,
                       "Surface cannot be current to a context for eglLockSurface()");
@@ -7202,7 +7306,7 @@ bool ValidateLockSurfaceKHR(const ValidationContext *val,
 }
 
 bool ValidateQuerySurface64KHR(const ValidationContext *val,
-                               const egl::Display *dpy,
+                               const egl::ThreadSafeDisplay *dpy,
                                const Surface *surface,
                                EGLint attribute,
                                const EGLAttribKHR *value)
@@ -7259,7 +7363,7 @@ bool ValidateQuerySurface64KHR(const ValidationContext *val,
 }
 
 bool ValidateUnlockSurfaceKHR(const ValidationContext *val,
-                              const egl::Display *dpy,
+                              const egl::ThreadSafeDisplay *dpy,
                               const Surface *surface)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, dpy));
@@ -7282,11 +7386,11 @@ bool ValidateUnlockSurfaceKHR(const ValidationContext *val,
 
 bool ValidateExportVkImageANGLE(const ValidationContext *val,
                                 const Display *dpy,
-                                ImageID imageID,
+                                const Image *image,
                                 const void *vkImage,
                                 const void *vkImageCreateInfo)
 {
-    ANGLE_VALIDATION_TRY(ValidateImage(val, dpy, imageID));
+    ANGLE_VALIDATION_TRY(ValidateImage(val, dpy, image));
 
     if (!dpy->getExtensions().vulkanImageANGLE)
     {
@@ -7310,7 +7414,7 @@ bool ValidateExportVkImageANGLE(const ValidationContext *val,
 }
 
 bool ValidateSetDamageRegionKHR(const ValidationContext *val,
-                                const Display *display,
+                                const ThreadSafeDisplay *display,
                                 const Surface *surface,
                                 const EGLint *rects,
                                 EGLint n_rects)
@@ -7463,7 +7567,7 @@ bool ValidateUnlockVulkanQueueANGLE(const ValidationContext *val, const egl::Dis
 }
 
 bool ValidateAcquireExternalContextANGLE(const ValidationContext *val,
-                                         const egl::Display *display,
+                                         const egl::ThreadSafeDisplay *display,
                                          const Surface *drawAndReadPacked)
 {
     ANGLE_VALIDATION_TRY(ValidateDisplay(val, display));

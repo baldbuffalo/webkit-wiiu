@@ -25,8 +25,9 @@
 
 #pragma once
 
-#include <WebCore/BitmapImage.h>
+#include <WebCore/Color.h>
 #include <WebCore/FloatRect.h>
+#include <WebCore/NativeImage.h>
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <wtf/OptionSet.h>
 #include <wtf/RefCounted.h>
@@ -72,7 +73,7 @@ enum class TextIndicatorPresentationTransition : uint8_t {
 };
 
 // Make sure to keep these in sync with the ones in Internals.idl.
-enum class TextIndicatorOption : uint16_t {
+enum class TextIndicatorOption : uint32_t {
     // Use the styled text color instead of forcing black text (the default)
     RespectTextColor = 1 << 0,
 
@@ -130,6 +131,10 @@ enum class TextIndicatorOption : uint16_t {
 
     // Include document markers in the snapshot
     IncludeDocumentMarkers = 1 << 15,
+
+    // If the Range has replaced content or form fields, like images, indicate their bounds along with the text rects,
+    // and paint all content within them rather than only the Range
+    IncludeReplacedContent = 1 << 16,
 };
 
 struct TextIndicatorData {
@@ -138,9 +143,9 @@ struct TextIndicatorData {
     FloatRect contentImageWithoutSelectionRectInRootViewCoordinates;
     Vector<FloatRect> textRectsInBoundingRectCoordinates;
     float contentImageScaleFactor { 1 };
-    RefPtr<BitmapImage> contentImageWithHighlight;
-    RefPtr<BitmapImage> contentImageWithoutSelection;
-    RefPtr<BitmapImage> contentImage;
+    RefPtr<NativeImage> contentImageWithHighlight;
+    RefPtr<NativeImage> contentImageWithoutSelection;
+    RefPtr<NativeImage> contentImage;
     Color estimatedBackgroundColor;
     TextIndicatorPresentationTransition presentationTransition { TextIndicatorPresentationTransition::None };
     OptionSet<TextIndicatorOption> options;
@@ -155,7 +160,7 @@ public:
     constexpr static float defaultHorizontalMargin { 2 };
     constexpr static float defaultVerticalMargin { 1 };
 
-    WEBCORE_EXPORT static Ref<TextIndicator> LEGACY_NODELETE create();
+    NODELETE WEBCORE_EXPORT static Ref<TextIndicator> create();
     WEBCORE_EXPORT static Ref<TextIndicator> create(const TextIndicatorData&);
     WEBCORE_EXPORT static RefPtr<TextIndicator> createWithSelectionInFrame(LocalFrame&, OptionSet<TextIndicatorOption>, TextIndicatorPresentationTransition, FloatSize margin = FloatSize(defaultHorizontalMargin, defaultVerticalMargin));
     WEBCORE_EXPORT static RefPtr<TextIndicator> createWithRange(const SimpleRange&, OptionSet<TextIndicatorOption>, TextIndicatorPresentationTransition, FloatSize margin = FloatSize(defaultHorizontalMargin, defaultVerticalMargin));
@@ -178,18 +183,18 @@ public:
     float contentImageScaleFactor() const { return m_data.contentImageScaleFactor; }
     void setContentImageScaleFactor(float contentImageScaleFactor) { m_data.contentImageScaleFactor = contentImageScaleFactor; }
 
-    BitmapImage* contentImageWithHighlight() const { return m_data.contentImageWithHighlight.get(); }
-    BitmapImage* contentImageWithoutSelection() const { return m_data.contentImageWithoutSelection.get(); }
-    void setContentImageWithoutSelection(BitmapImage* contentImageWithoutSelection) { m_data.contentImageWithoutSelection = contentImageWithoutSelection; }
+    NativeImage* contentImageWithHighlight() const LIFETIME_BOUND { return m_data.contentImageWithHighlight.get(); }
+    NativeImage* contentImageWithoutSelection() const LIFETIME_BOUND { return m_data.contentImageWithoutSelection.get(); }
+    void setContentImageWithoutSelection(NativeImage* contentImageWithoutSelection) { m_data.contentImageWithoutSelection = contentImageWithoutSelection; }
 
-    BitmapImage* contentImage() const { return m_data.contentImage.get(); }
-    void setContentImage(BitmapImage* contentImage) { m_data.contentImage = contentImage; }
+    NativeImage* contentImage() const LIFETIME_BOUND { return m_data.contentImage.get(); }
+    void setContentImage(NativeImage* contentImage) { m_data.contentImage = contentImage; }
 
     TextIndicatorPresentationTransition presentationTransition() const { return m_data.presentationTransition; }
     void setPresentationTransition(TextIndicatorPresentationTransition transition) { m_data.presentationTransition = transition; }
 
-    WEBCORE_EXPORT bool LEGACY_NODELETE wantsBounce() const;
-    WEBCORE_EXPORT bool LEGACY_NODELETE wantsManualAnimation() const;
+    NODELETE WEBCORE_EXPORT bool wantsBounce() const;
+    NODELETE WEBCORE_EXPORT bool wantsManualAnimation() const;
 
     Color estimatedBackgroundColor() const { return m_data.estimatedBackgroundColor; }
     OptionSet<TextIndicatorOption> options() const { return m_data.options; }

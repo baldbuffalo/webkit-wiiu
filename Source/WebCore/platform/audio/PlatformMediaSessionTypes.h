@@ -128,7 +128,7 @@ struct PlatformMediaSessionRemoteCommandArgument {
     std::optional<bool> fastSeek;
 };
 
-using PlatformMediaSessionRemoteCommandsSet = HashSet<PlatformMediaSessionRemoteControlCommandType, IntHash<PlatformMediaSessionRemoteControlCommandType>, WTF::StrongEnumHashTraits<PlatformMediaSessionRemoteControlCommandType>>;
+using PlatformMediaSessionRemoteCommandsSet = HashSet<PlatformMediaSessionRemoteControlCommandType, IntHash<PlatformMediaSessionRemoteControlCommandType>>;
 
 enum class MediaSessionRestriction : uint8_t {
     NoRestrictions = 0,
@@ -144,7 +144,7 @@ using MediaSessionRestrictions = OptionSet<MediaSessionRestriction>;
 class AudioCaptureSource : public AbstractRefCountedAndCanMakeWeakPtr<AudioCaptureSource> {
 public:
     virtual ~AudioCaptureSource() = default;
-    virtual bool isCapturingAudio() const = 0;
+    virtual bool needsActiveAudioSession() const = 0;
     virtual bool wantsToCaptureAudio() const = 0;
 };
 

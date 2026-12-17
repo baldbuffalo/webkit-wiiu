@@ -28,9 +28,11 @@
 
 #if ENABLE(PREVIEW_CONVERTER)
 
+#include "Logging.h"
 #include "PreviewConverterClient.h"
 #include "PreviewConverterProvider.h"
 #include <wtf/RunLoop.h>
+#include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -84,9 +86,19 @@ void PreviewConverter::updateMainResource()
         return;
     }
 
+#if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
+    if (m_convertFromURL)
+        return;
+#endif // ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
+
     provider->provideMainResourceForPreviewConverter(*this, [this, protectedThis = Ref { *this }](Ref<FragmentedSharedBuffer>&& buffer) {
         appendFromBuffer(WTF::move(buffer));
     });
+}
+
+void PreviewConverter::receivedTemporaryFileURL(URL&& temporaryFileURL)
+{
+    platformReceivedTemporaryFileURL(WTF::move(temporaryFileURL));
 }
 
 void PreviewConverter::appendFromBuffer(const FragmentedSharedBuffer& buffer)
@@ -106,7 +118,7 @@ void PreviewConverter::finishUpdating()
     if (m_state != State::Updating)
         return;
 
-    platformFinishedAppending();
+    platformFinishedUpdating();
 
     iterateClients([&](auto& client) {
         client.previewConverterDidFinishUpdating(*this);
@@ -122,7 +134,7 @@ void PreviewConverter::failedUpdating()
         return;
 
     m_state = State::FailedUpdating;
-    platformFailedAppending();
+    platformFailedUpdating();
 }
 
 bool PreviewConverter::hasClient(PreviewConverterClient& client) const
@@ -166,8 +178,8 @@ void PreviewConverter::iterateClients(NOESCAPE T&& callback)
     auto clientsCopy { m_clients };
     auto protectedThis { Ref { *this } };
 
-    for (auto& client : clientsCopy) {
-        if (client && hasClient(*client))
+    for (auto& weakClient : clientsCopy) {
+        if (RefPtr client = weakClient; client && hasClient(*client))
             callback(*client);
     }
 }
@@ -251,6 +263,11 @@ void PreviewConverter::delegateDidReceiveData(const FragmentedSharedBuffer& data
         });
     }
 
+#if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
+    if (m_state != State::Converting)
+        return;
+#endif
+
     ASSERT(m_state == State::Converting);
     if (data.isEmpty())
         return;
@@ -264,6 +281,10 @@ void PreviewConverter::delegateDidReceiveData(const FragmentedSharedBuffer& data
 
 void PreviewConverter::delegateDidFinishLoading()
 {
+#if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
+    if (m_state != State::Converting)
+        return;
+#endif
     ASSERT(m_state == State::Converting);
     m_state = State::FinishedConverting;
 

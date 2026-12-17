@@ -37,19 +37,25 @@ class RenderMultiColumnFlow final : public RenderFragmentedFlow {
     WTF_MAKE_TZONE_ALLOCATED(RenderMultiColumnFlow);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMultiColumnFlow);
 public:
-    RenderMultiColumnFlow(Document&, Style::ComputedStyle&&);
+    RenderMultiColumnFlow(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMultiColumnFlow();
 
     RenderBlockFlow* multiColumnBlockFlow() const { return downcast<RenderBlockFlow>(parent()); }
 
-    RenderMultiColumnSet* LEGACY_NODELETE firstMultiColumnSet() const;
-    RenderMultiColumnSet* LEGACY_NODELETE lastMultiColumnSet() const;
-    RenderBox* LEGACY_NODELETE firstColumnSetOrSpanner() const;
-    bool hasColumnSpanner() const { return !m_spannerMap.isEmptyIgnoringNullReferences(); }
-    static RenderBox* LEGACY_NODELETE nextColumnSetOrSpannerSiblingOf(const RenderBox*);
-    static RenderBox* LEGACY_NODELETE previousColumnSetOrSpannerSiblingOf(const RenderBox*);
+    NODELETE RenderMultiColumnSet* firstMultiColumnSet() const;
+    NODELETE RenderMultiColumnSet* lastMultiColumnSet() const;
+    NODELETE RenderBox* firstColumnSetOrSpanner() const;
+    bool hasColumnSpanner() const { return !m_spannerMap.computeIsEmpty(); }
+    NODELETE static RenderBox* nextColumnSetOrSpannerSiblingOf(const RenderBox*);
+    NODELETE static RenderBox* previousColumnSetOrSpannerSiblingOf(const RenderBox*);
 
-    RenderMultiColumnSpannerPlaceholder* LEGACY_NODELETE findColumnSpannerPlaceholder(const RenderBox& spanner) const;
+    NODELETE RenderMultiColumnSpannerPlaceholder* findColumnSpannerPlaceholder(const RenderBox& spanner) const;
+    NODELETE bool isAfterDiscardedOverflowColumns(const RenderBox& columnSetOrSpanner) const;
+    // The number of line boxes in the block formatting context through the one that gets the block ellipsis at the discarded overflow columns.
+    std::optional<size_t> blockEllipsisLineCount() const { return m_blockEllipsisLineCount; }
+    static bool isStaticPositionInDiscardedOverflowColumns(const RenderBox& outOfFlowBox);
+    // Returns whether the content discarded with the overflow columns changed, and needs to be laid out again.
+    bool updateDiscardedContent();
 
     void layout() override;
 
@@ -88,7 +94,6 @@ public:
     // This method is the inverse of the previous method and goes from fragment to flow.
     LayoutSize physicalTranslationFromFragmentToFlow(const RenderMultiColumnSet*, const LayoutPoint&) const;
     
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
     
     void mapAbsoluteToLocalPoint(OptionSet<MapCoordinatesMode>, TransformState&) const override;
     LayoutSize offsetFromContainer(const RenderElement&, const LayoutPoint&, bool* offsetDependsOnPoint = nullptr) const override;
@@ -103,9 +108,13 @@ private:
     ASCIILiteral renderName() const override;
     void addFragmentToThread(RenderFragmentContainer*) override;
     void willBeRemovedFromTree() override;
+    void discardOverflowColumnsIfNeeded();
     void fragmentedFlowDescendantBoxLaidOut(RenderBox*) override;
     LogicalExtentComputedValues computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const override;
     LayoutUnit initialLogicalWidth() const override;
+    // The multi-column container takes its baselines from its column sets, which know which part of the flow is in each column.
+    std::optional<LayoutUnit> firstLineBaseline() const final { return { }; }
+    std::optional<LayoutUnit> lastLineBaseline() const final { return { }; }
     void setPageBreak(const RenderBlock*, LayoutUnit offset, LayoutUnit spaceShortage) override;
     void updateMinimumPageHeight(const RenderBlock*, LayoutUnit offset, LayoutUnit minHeight) override;
     void updateSpaceShortageForSizeContainment(const RenderBlock*, LayoutUnit offset, LayoutUnit shortage) override;
@@ -129,6 +138,8 @@ private:
     bool m_inLayout { false }; // Set while we're laying out the flow thread, during which colum set heights are unknown.
     bool m_inBalancingPass { false }; // Guard to avoid re-entering column balancing.
     bool m_needsHeightsRecalculation { false };
+    std::optional<LayoutUnit> m_discardedOverflowColumnsLogicalTop;
+    std::optional<size_t> m_blockEllipsisLineCount;
     
     bool m_progressionIsInline { false };
     bool m_progressionIsReversed { false };

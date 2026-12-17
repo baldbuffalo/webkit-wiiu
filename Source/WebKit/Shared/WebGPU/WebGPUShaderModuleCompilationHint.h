@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 #include <optional>
@@ -33,9 +33,9 @@
 namespace WebKit::WebGPU {
 
 struct ShaderModuleCompilationHint {
-    WebGPUIdentifier pipelineLayout;
+    WebGPUPipelineLayoutIdentifier pipelineLayout;
 };
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

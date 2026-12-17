@@ -224,3 +224,63 @@ async def create_sandbox(bidi_session, context, sandbox_name="Test", method="eva
         raise Exception(f"Unsupported method to create a sandbox: {method}")
 
     return result["realm"]
+
+
+# Expressions used for script evaluate and call_function CSP tentative tests.
+CSP_EXPRESSIONS = {
+    "default": "2 + 1",
+    "eval": "eval('2 + 1')",
+    "new Function": "new Function('return 2 + 1')()",
+    "promise eval": """
+      new Promise(r => {
+        setTimeout(() => {
+          r(eval('2 + 1'));
+        }, 0);
+      })
+    """,
+    "async eval": """
+      (async () => {
+        await new Promise(r => setTimeout(r, 0));
+        return eval("2 + 1");
+      })()
+    """,
+    "eval from inline script": "window.inlineScriptEval()",
+    "eval from preload script": "window.preloadScriptEval()",
+    "async eval from preload script": "window.preloadScriptAsyncEval()",
+    "eval from event handler": "window.document.body.onclick()",
+    "nested eval": "eval(\"eval('2+1')\")",
+    "nested new Function": "new Function(\"return new Function('return 2 + 1')()\")()",
+    "new Function nested in eval": "eval(\"new Function('return 2 + 1')()\")",
+    "eval nested in new Function": "new Function(\"return eval('2+1')\")()",
+}
+
+# Thrown values and expected exceptionDetails.text shared by evaluate and call_function tentative tests.
+EXCEPTION_TEXT_VALUES = [
+    ("new Error('boom')", "Error: boom"),
+    ("new TypeError('bad')", "TypeError: bad"),
+    ("new Error()", "Error"),
+    ("Object.assign(new Error('boom'), { name: '' })", "boom"),
+    ("Object.assign(new Error('boom'), { name: 'CustomError' })", "CustomError: boom"),
+    ("(() => { class MyError extends TypeError {}; return new MyError('deep'); })()", "TypeError: deep"),
+    ("(() => { class E extends Error { toString() { return 'custom'; } }; return new E('msg'); })()", "custom"),
+    ("Object.defineProperty(new Error('msg'), 'name', { get() { return 'GetterName'; } })", "GetterName: msg"),
+    ("new DOMException('oops', 'AbortError')", "AbortError: oops"),
+    ("new DOMException('', 'NotFoundError')", "NotFoundError"),
+    ("'boom'", "boom"),
+    ("42", "42"),
+    ("-0", "0"),
+    ("123n", "123"),
+    ("null", "null"),
+    ("undefined", "undefined"),
+    ("Symbol('sym')", "Symbol(sym)"),
+    ("{ a: 1 }", "[object Object]"),
+    ("{ toString() { return 'custom'; } }", "custom"),
+    ("[1, 2]", "1,2"),
+]
+
+UNSTRINGIFIABLE_EXCEPTION_VALUES = [
+    "Object.create(null)",
+    "{ toString() { throw new Error('inner'); } }",
+    "(() => { let e = new Error('boom'); e.toString = () => { throw new Error('inner'); }; return e; })()",
+    "(() => { let { proxy, revoke } = Proxy.revocable({}, {}); revoke(); return proxy; })()",
+]

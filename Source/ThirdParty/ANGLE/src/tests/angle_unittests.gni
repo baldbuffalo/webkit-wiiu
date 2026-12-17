@@ -5,6 +5,7 @@
 import("../../gni/angle.gni")
 
 angle_unittests_sources = [
+  "../../util/test_blob_cache_unittest.cpp",
   "../../util/test_utils_unittest.cpp",
   "../../util/test_utils_unittest_helper.h",
   "../common/BinaryStream_unittest.cpp",
@@ -37,6 +38,7 @@ angle_unittests_sources = [
   "../image_util/AstcDecompressor_unittest.cpp",
   "../image_util/LoadToNative_unittest.cpp",
   "../libANGLE/BlendStateExt_unittest.cpp",
+  "../libANGLE/BlitRanges_unittest.cpp",
   "../libANGLE/BlobCache_unittest.cpp",
   "../libANGLE/Config_unittest.cpp",
   "../libANGLE/ContextMutex_unittest.cpp",
@@ -51,11 +53,13 @@ angle_unittests_sources = [
   "../libANGLE/ResourceManager_unittest.cpp",
   "../libANGLE/ResourceMap_unittest.cpp",
   "../libANGLE/SizedMRUCache_unittest.cpp",
+  "../libANGLE/Stream_unittest.cpp",
   "../libANGLE/Surface_unittest.cpp",
   "../libANGLE/TransformFeedback_unittest.cpp",
   "../libANGLE/UnlockedTailCall_unittest.cpp",
   "../libANGLE/VaryingPacking_unittest.cpp",
   "../libANGLE/VertexArray_unittest.cpp",
+  "../libANGLE/renderer/BlitGeometry_unittest.cpp",
   "../libANGLE/renderer/BufferImpl_mock.h",
   "../libANGLE/renderer/FramebufferImpl_mock.h",
   "../libANGLE/renderer/ImageImpl_mock.h",
@@ -134,6 +138,9 @@ angle_unittests_gl_sources = [
   "../libANGLE/renderer/gl/StateManagerGL_unittest.cpp",
   "../libANGLE/renderer/gl/renderergl_utils_unittest.cpp",
 ]
+
+angle_unittests_vulkan_sources =
+    [ "../libANGLE/renderer/vulkan/vk_pipeline_binary_cache_unittest.cpp" ]
 
 angle_unittests_msl_sources = [
   "../common/apple/ObjCPtr_test.mm",

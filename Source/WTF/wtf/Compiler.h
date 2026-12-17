@@ -163,6 +163,10 @@
 #define SUPPRESS_ASAN
 #endif
 
+/* UBSAN_ENABLED */
+
+#define UBSAN_ENABLED COMPILER_HAS_CLANG_FEATURE(undefined_behavior_sanitizer)
+
 /* TSAN_ENABLED and SUPPRESS_TSAN */
 
 #ifdef __SANITIZE_THREAD__
@@ -175,6 +179,20 @@
 #define SUPPRESS_TSAN __attribute__((no_sanitize_thread))
 #else
 #define SUPPRESS_TSAN
+#endif
+
+/* LSAN_ENABLED and SUPPRESS_LSAN */
+
+#ifdef __SANITIZE_LEAK__
+#define LSAN_ENABLED 1
+#else
+#define LSAN_ENABLED COMPILER_HAS_CLANG_FEATURE(leak_sanitizer)
+#endif
+
+#if LSAN_ENABLED
+#define SUPPRESS_LSAN __attribute__((no_sanitize("leak")))
+#else
+#define SUPPRESS_LSAN
 #endif
 
 /* COVERAGE_ENABLED and SUPPRESS_COVERAGE */
@@ -211,6 +229,17 @@
 
 #if !defined(ALWAYS_INLINE_LAMBDA)
 #define ALWAYS_INLINE_LAMBDA
+#endif
+
+/* ALWAYS_INLINE_CALLEE */
+
+/* Inlines the calls in the statement that follows. Only Clang supports always_inline on a statement. */
+#if !defined(ALWAYS_INLINE_CALLEE) && defined(NDEBUG) && COMPILER(CLANG)
+#define ALWAYS_INLINE_CALLEE [[clang::always_inline]] // NOLINT: check-webkit-style does not understand annotations.
+#endif
+
+#if !defined(ALWAYS_INLINE_CALLEE)
+#define ALWAYS_INLINE_CALLEE
 #endif
 
 /* COLD */
@@ -266,6 +295,30 @@
 #define LIFETIME_BOUND
 #endif
 
+/* WTF_VIEW_TYPE: marks a class as a non-owning view, so Clang's lifetime analysis and the Unborrowed checkers treat it as a loan. */
+
+#if !defined(WTF_VIEW_TYPE) && defined(__cplusplus)
+#if COMPILER_HAS_CPP_ATTRIBUTE(gsl::Pointer)
+#define WTF_VIEW_TYPE [[gsl::Pointer]]
+#endif
+#endif
+
+#if !defined(WTF_VIEW_TYPE)
+#define WTF_VIEW_TYPE
+#endif
+
+/* WTF_OWNER_TYPE: marks a class as owning what its accessors return, so Clang's lifetime analysis and the SaferCPP checkers treat it as an owner. */
+
+#if !defined(WTF_OWNER_TYPE) && defined(__cplusplus)
+#if COMPILER_HAS_CPP_ATTRIBUTE(gsl::Owner)
+#define WTF_OWNER_TYPE [[gsl::Owner]]
+#endif
+#endif
+
+#if !defined(WTF_OWNER_TYPE)
+#define WTF_OWNER_TYPE
+#endif
+
 /* NEVER_INLINE */
 
 #if !defined(NEVER_INLINE)
@@ -305,6 +358,16 @@
 #define RETURNS_NONNULL __attribute__((returns_nonnull))
 #endif
 
+/* ARC_ABI_TAG */
+
+// Under ARC, an inline function returning an Objective-C object at +0 retains and autoreleases it; under MRR, it doesn't.
+// Give the ARC copy a distinct mangled name so the linker can't hand it to MRR callers.
+#if COMPILER_HAS_CLANG_FEATURE(objc_arc)
+#define ARC_ABI_TAG __attribute__((abi_tag("ARC")))
+#else
+#define ARC_ABI_TAG
+#endif
+
 /* PRESERVE_MOST */
 
 // Shrinks the register set a caller must spill around a call.
@@ -320,6 +383,22 @@
 #else
 #define PRESERVE_MOST
 #endif
+#endif
+
+/* PRESERVE_NONE */
+
+// Makes every register caller-saved, so a chain of MUST_TAIL_CALL handlers can keep its state in
+// registers without spilling. Only worthwhile when the function is reached by tail calls.
+// Clang reports __has_attribute(preserve_none) on PlayStation (__SCE__) even though the target rejects it.
+// See: https://clang.llvm.org/docs/AttributeReference.html#preserve-none
+#if !defined(PRESERVE_NONE) && COMPILER_HAS_ATTRIBUTE(preserve_none) && (defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)) && !defined(__SCE__)
+#define PRESERVE_NONE __attribute__((preserve_none))
+#define HAVE_PRESERVE_NONE 1
+#endif
+
+#if !defined(PRESERVE_NONE)
+#define PRESERVE_NONE
+#define HAVE_PRESERVE_NONE 0
 #endif
 
 /* OBJC_CLASS */
@@ -570,6 +649,9 @@
 #define SUPPRESS_UNCOUNTED_LOCAL \
     IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE("alpha.webkit.UncountedLocalVarsChecker")
 
+#define SUPPRESS_UNBORROWED_ARG \
+    IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE_ON_MEMBER("alpha.webkit.UnborrowedCallArgsChecker")
+
 #define SUPPRESS_UNBORROWED_LOCAL \
     IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE("alpha.webkit.UnborrowedLocalVarsChecker")
 
@@ -594,6 +676,17 @@
 #define SUPPRESS_RETAINPTR_CTOR_ADOPT \
     IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE("alpha.webkit.RetainPtrCtorAdoptChecker")
 #define CLANG_POINTER_CONVERSION [[clang::annotate_type("webkit.pointerconversion")]]
+
+// Add this annotation to a function when the function does not run any destruct a heap allocated object.
+// Static analyzer does not require the use of smart pointers in the code which calls a function with this annotation.
+// Only enabled for the static analyzer since [[clang::annotate]] forces the emission of every annotated inline function.
+#ifndef NODELETE
+#if defined(__clang_analyzer__)
+#define NODELETE [[clang::annotate("webkit.nodelete")]]
+#else
+#define NODELETE
+#endif
+#endif
 
 // Add this annotation to right after the return type of a function when the function does not run any destructor or free memory.
 // Static analyzer does not require the use of smart pointers in the code which calls a function with this annotation.
@@ -650,6 +743,74 @@
 #define NOESCAPE [[clang::noescape]]
 #else
 #define NOESCAPE
+#endif
+#endif
+
+/* NOESCAPE_FOR_SWIFT */
+/* NOESCAPE on a parameter that isn't a pointer, such as a std::span or a StringView, which Swift needs to pass a Span
+   to the function or to call it without unsafe. Only Swift sees it, because PlayStation's compiler rejects NOESCAPE on
+   a parameter that isn't a pointer. */
+// FIXME: Use NOESCAPE instead once every compiler WebKit builds with accepts it on a parameter that isn't a pointer.
+
+#if !defined(NOESCAPE_FOR_SWIFT)
+#if defined(__swift__)
+#define NOESCAPE_FOR_SWIFT NOESCAPE
+#else
+#define NOESCAPE_FOR_SWIFT
+#endif
+#endif
+
+/* LIFETIME_BOUND_EXCEPT_FOR_SWIFT */
+/* LIFETIME_BOUND for C++ alone. Swift treats a call to a LIFETIME_BOUND accessor of a type it imports as a shared
+   reference as unsafe when the accessor returns another shared reference, though Swift retains what it returns. Use it
+   only on an accessor that returns a reference-counted object Swift imports as a shared reference and retains. Hiding
+   the bound from Swift on anything else would let a reference dangle. The one other use is on the constructors of
+   an escapable type such as EscapableByteSpan, which Swift rejects a lifetime dependency on, and which enforces its
+   lifetime at runtime instead (rdar://194475231). */
+// FIXME: (rdar://193769594) Use LIFETIME_BOUND instead once Swift accepts it on an accessor of a shared reference.
+
+#if !defined(LIFETIME_BOUND_EXCEPT_FOR_SWIFT)
+#if defined(__swift__)
+#define LIFETIME_BOUND_EXCEPT_FOR_SWIFT
+#else
+#define LIFETIME_BOUND_EXCEPT_FOR_SWIFT LIFETIME_BOUND
+#endif
+#endif
+
+/* LIFETIME_BOUND_FOR_SWIFT */
+/* LIFETIME_BOUND for Swift alone, which needs a lifetime on each initializer and function that returns a SWIFT_VIEW
+   type, where the result points at what the argument points at rather than at the argument: an iterator's element,
+   or the string a view's substring comes from. In C++ the bound would tie the result to the argument itself, so
+   clang would flag a view of a temporary, parameter or local as dangling. Swift reads it as a borrow of the argument,
+   except that Swift 6.3 and 6.4 read it on the this of a SWIFT_VIEW type as a copy of that view's lifetime. */
+
+#if !defined(LIFETIME_BOUND_FOR_SWIFT)
+#if defined(__swift__)
+#define LIFETIME_BOUND_FOR_SWIFT LIFETIME_BOUND
+#else
+#define LIFETIME_BOUND_FOR_SWIFT
+#endif
+#endif
+
+/* LIFETIME_FOR_SWIFT_6_5, LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 */
+/* LIFETIME_FOR_SWIFT_6_5(copy self) or LIFETIME_FOR_SWIFT_6_5(immortal) states a lifetime in Swift's own terms,
+   which only Swift 6.5 and later read on a C++ declaration. Earlier versions report it as missing, so pair it with
+   LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 where they need a bound instead. __swift__ is the language version Swift's
+   Clang importer defines, which in Swift 6 mode is the compiler's version. */
+// FIXME: Use LIFETIME_FOR_SWIFT_6_5 alone once WebKit no longer builds its Swift with Swift 6.4 or earlier.
+
+#if !defined(LIFETIME_FOR_SWIFT_6_5) && !defined(LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5)
+#if defined(__swift__)
+#if __swift__ >= 60500
+#define LIFETIME_FOR_SWIFT_6_5(...) __attribute__((swift_attr("@_lifetime(" #__VA_ARGS__ ")")))
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
+#else
+#define LIFETIME_FOR_SWIFT_6_5(...)
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_BOUND
+#endif
+#else
+#define LIFETIME_FOR_SWIFT_6_5(...)
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
 #endif
 #endif
 

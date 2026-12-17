@@ -36,10 +36,11 @@
 #include "B3CCallValue.h"
 #include "B3Const128Value.h"
 #include "B3ConstPtrValue.h"
-#include "B3EstimateStaticExecutionCounts.h"
+#include "B3Dominators.h"
 #include "B3FixSSA.h"
 #include "B3Generate.h"
 #include "B3InsertionSet.h"
+#include "B3NaturalLoops.h"
 #include "B3SIMDValue.h"
 #include "B3StackmapGenerationParams.h"
 #include "B3SwitchValue.h"
@@ -92,6 +93,7 @@
 #include <limits>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/FastMalloc.h>
+#include <wtf/IndexSet.h>
 #include <wtf/RecursableLambda.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -109,7 +111,7 @@ void dumpProcedure(void* ptr)
     proc->dump(WTF::dataFile());
 }
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 using namespace B3;
 
@@ -148,17 +150,17 @@ public:
         ASSERT(!isEmpty() && !isMaterialized() && b3Value() == value);
     }
 
-    bool LEGACY_NODELETE isEmpty() const
+    NODELETE bool isEmpty() const
     {
         return !m_storage;
     }
 
-    bool LEGACY_NODELETE isMaterialized() const
+    NODELETE bool isMaterialized() const
     {
         return m_storage & isMaterializedMask;
     }
 
-    void LEGACY_NODELETE setMaterialized(B3::Variable* var)
+    NODELETE void setMaterialized(B3::Variable* var)
     {
         ASSERT(!isMaterialized());
         m_storage = reinterpret_cast<uintptr_t>(var) | isMaterializedMask;
@@ -166,20 +168,20 @@ public:
     }
 
     // Not named value() to disambiguate with TypedExpression::value()
-    B3::Value* LEGACY_NODELETE b3Value() const
+    NODELETE B3::Value* b3Value() const
     {
         ASSERT(!isMaterialized());
         // No need to mask in this common case since the isMaterialized bit will be 0
         return reinterpret_cast<B3::Value*>(m_storage);
     }
 
-    B3::Variable* LEGACY_NODELETE b3Variable() const
+    NODELETE B3::Variable* b3Variable() const
     {
         ASSERT(isMaterialized());
         return reinterpret_cast<B3::Variable*>(m_storage & ~isMaterializedMask);
     }
 
-    B3::Type LEGACY_NODELETE type() const
+    NODELETE B3::Type type() const
     {
         if (isMaterialized()) [[unlikely]]
             return b3Variable()->type();
@@ -208,7 +210,8 @@ public:
     using WasmConstRefValue = Const64Value;
 
     static constexpr bool shouldFuseBranchCompare = false;
-    static constexpr bool LEGACY_NODELETE tierSupportsSIMD() { return true; }
+    static constexpr bool allowsInPlaceStackUpdate = false;
+    NODELETE static constexpr bool tierSupportsSIMD() { return true; }
     static constexpr bool validateFunctionBodySize = true;
 
     struct ControlData {
@@ -246,15 +249,15 @@ public:
         {
         }
 
-        static bool LEGACY_NODELETE isIf(const ControlData& control) { return control.blockType() == BlockType::If; }
-        static bool LEGACY_NODELETE isElse(const ControlData& control) { return control.blockType() == BlockType::Else; }
-        static bool LEGACY_NODELETE isTry(const ControlData& control) { return control.blockType() == BlockType::Try; }
-        static bool LEGACY_NODELETE isTryTable(const ControlData& control) { return control.blockType() == BlockType::TryTable; }
-        static bool LEGACY_NODELETE isAnyCatch(const ControlData& control) { return control.blockType() == BlockType::Catch; }
-        static bool LEGACY_NODELETE isTopLevel(const ControlData& control) { return control.blockType() == BlockType::TopLevel; }
-        static bool LEGACY_NODELETE isLoop(const ControlData& control) { return control.blockType() == BlockType::Loop; }
-        static bool LEGACY_NODELETE isBlock(const ControlData& control) { return control.blockType() == BlockType::Block; }
-        static bool LEGACY_NODELETE isCatch(const ControlData& control)
+        NODELETE static bool isIf(const ControlData& control) { return control.blockType() == BlockType::If; }
+        NODELETE static bool isElse(const ControlData& control) { return control.blockType() == BlockType::Else; }
+        NODELETE static bool isTry(const ControlData& control) { return control.blockType() == BlockType::Try; }
+        NODELETE static bool isTryTable(const ControlData& control) { return control.blockType() == BlockType::TryTable; }
+        NODELETE static bool isAnyCatch(const ControlData& control) { return control.blockType() == BlockType::Catch; }
+        NODELETE static bool isTopLevel(const ControlData& control) { return control.blockType() == BlockType::TopLevel; }
+        NODELETE static bool isLoop(const ControlData& control) { return control.blockType() == BlockType::Loop; }
+        NODELETE static bool isBlock(const ControlData& control) { return control.blockType() == BlockType::Block; }
+        NODELETE static bool isCatch(const ControlData& control)
         {
             if (control.blockType() != BlockType::Catch)
                 return false;
@@ -296,27 +299,27 @@ public:
                 out.print("None");
         }
 
-        BlockType LEGACY_NODELETE blockType() const { return controlBlockType; }
+        NODELETE BlockType blockType() const { return controlBlockType; }
 
-        const BlockSignature& LEGACY_NODELETE signature() const { return m_signature; }
+        NODELETE const BlockSignature& signature() const LIFETIME_BOUND { return m_signature; }
 
         bool hasNonVoidresult() const { return m_signature.returnCount() > 0; }
 
-        BasicBlock* LEGACY_NODELETE targetBlockForBranch()
+        NODELETE BasicBlock* targetBlockForBranch()
         {
             if (blockType() == BlockType::Loop)
                 return special;
             return continuation;
         }
 
-        void LEGACY_NODELETE convertIfToBlock()
+        NODELETE void convertIfToBlock()
         {
             ASSERT(blockType() == BlockType::If);
             controlBlockType = BlockType::Block;
             special = nullptr;
         }
 
-        void LEGACY_NODELETE convertTryToCatch(unsigned tryEndCallSiteIndex, Variable* exception)
+        NODELETE void convertTryToCatch(unsigned tryEndCallSiteIndex, Variable* exception)
         {
             ASSERT(blockType() == BlockType::Try);
             controlBlockType = BlockType::Catch;
@@ -325,7 +328,7 @@ public:
             m_exception = exception;
         }
 
-        void LEGACY_NODELETE convertTryToCatchAll(unsigned tryEndCallSiteIndex, Variable* exception)
+        NODELETE void convertTryToCatchAll(unsigned tryEndCallSiteIndex, Variable* exception)
         {
             ASSERT(blockType() == BlockType::Try);
             controlBlockType = BlockType::Catch;
@@ -347,7 +350,7 @@ public:
             m_tryTableTargets = WTF::move(targets);
         }
 
-        void LEGACY_NODELETE endTryTable(unsigned tryEndCallSiteIndex)
+        NODELETE void endTryTable(unsigned tryEndCallSiteIndex)
         {
             ASSERT(blockType() == BlockType::TryTable);
             m_tryEnd = tryEndCallSiteIndex;
@@ -368,31 +371,31 @@ public:
             return m_signature.returnType(i);
         }
 
-        unsigned LEGACY_NODELETE tryStart() const
+        NODELETE unsigned tryStart() const
         {
             ASSERT(controlBlockType == BlockType::Try || controlBlockType == BlockType::TryTable || controlBlockType == BlockType::Catch);
             return m_tryStart;
         }
 
-        unsigned LEGACY_NODELETE tryEnd() const
+        NODELETE unsigned tryEnd() const
         {
             ASSERT(controlBlockType == BlockType::Catch || controlBlockType == BlockType::TryTable);
             return m_tryEnd;
         }
 
-        unsigned LEGACY_NODELETE tryDepth() const
+        NODELETE unsigned tryDepth() const
         {
             ASSERT(controlBlockType == BlockType::Try || controlBlockType == BlockType::TryTable || controlBlockType == BlockType::Catch);
             return m_tryCatchDepth;
         }
 
-        CatchKind LEGACY_NODELETE catchKind() const
+        NODELETE CatchKind catchKind() const
         {
             ASSERT(controlBlockType == BlockType::Catch);
             return m_catchKind;
         }
 
-        Variable* LEGACY_NODELETE exception() const
+        NODELETE Variable* exception() const
         {
             ASSERT(controlBlockType == BlockType::Catch || controlBlockType == BlockType::TryTable);
             return m_exception;
@@ -432,7 +435,7 @@ public:
     typedef std::expected<std::unique_ptr<InternalFunction>, ErrorType> Result;
     typedef std::expected<void, ErrorType> PartialResult;
 
-    static ExpressionType LEGACY_NODELETE emptyExpression() { return { }; };
+    NODELETE static ExpressionType emptyExpression() { return { }; };
 
     enum class CastKind { Cast, Test };
 
@@ -447,14 +450,14 @@ public:
             return fail(__VA_ARGS__);             \
     } while (0)
 
-    unsigned LEGACY_NODELETE advanceCallSiteIndex()
+    NODELETE unsigned advanceCallSiteIndex()
     {
         if (m_inlineParent)
             return m_inlineRoot->advanceCallSiteIndex();
         return ++m_callSiteIndex;
     }
 
-    unsigned LEGACY_NODELETE callSiteIndex() const
+    NODELETE unsigned callSiteIndex() const
     {
         if (m_inlineParent)
             return m_inlineRoot->callSiteIndex();
@@ -466,12 +469,12 @@ public:
 
     void computeStackCheckSize(bool& needsOverflowCheck, int32_t& checkSize);
 
-    Value* LEGACY_NODELETE wasmRefOfCell(Value* cell)
+    NODELETE Value* wasmRefOfCell(Value* cell)
     {
         return cell;
     }
 
-    Value* LEGACY_NODELETE pointerOfWasmRef(Value* ref)
+    NODELETE Value* pointerOfWasmRef(Value* ref LIFETIME_BOUND)
     {
         return ref;
     }
@@ -497,8 +500,8 @@ public:
     }
 
     // SIMD
-    bool LEGACY_NODELETE usesSIMD() const { return m_info.usesSIMD(m_functionIndex); }
-    void LEGACY_NODELETE notifyFunctionUsesSIMD()
+    NODELETE bool usesSIMD() const { return m_info.usesSIMD(m_functionIndex); }
+    NODELETE void notifyFunctionUsesSIMD()
     {
         ASSERT(m_info.usesSIMD(m_functionIndex));
         m_proc.setUsesSIMD();
@@ -862,17 +865,16 @@ public:
     [[nodiscard]] PartialResult endTopLevel(std::span<const TypedExpression>) { return { }; }
 
     // Fused comparison stubs (B3 will do this for us later).
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedBranchCompare(OpType, ControlType&, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedBranchCompare(OpType, ControlType&, ExpressionType, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedIfCompare(OpType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
-    [[nodiscard]] PartialResult LEGACY_NODELETE addFusedIfCompare(OpType, ExpressionType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedBranchCompare(OpType, ControlType&, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedBranchCompare(OpType, ControlType&, ExpressionType, ExpressionType, std::span<const TypedExpression>) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedIfCompare(OpType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
+    NODELETE [[nodiscard]] PartialResult addFusedIfCompare(OpType, ExpressionType, ExpressionType, BlockSignature&&, std::span<TypedExpression>, ControlType&) { RELEASE_ASSERT_NOT_REACHED(); }
 
     // Calls
     [[nodiscard]] PartialResult addCall(unsigned, FunctionSpaceIndex functionIndexSpace, const RTT&, ArgumentList& args, ResultList& results, CallType = CallType::Call);
     [[nodiscard]] PartialResult addCallIndirect(unsigned, unsigned tableIndex, const RTT&, ArgumentList& args, ResultList& results, CallType = CallType::Call);
     [[nodiscard]] PartialResult addCallRef(unsigned, const RTT&, ArgumentList& args, ResultList& results, CallType = CallType::Call);
     [[nodiscard]] PartialResult addUnreachable();
-    [[nodiscard]] PartialResult addCrash();
 
     using ValueResults = Vector<Value*, 16>;
     void fillCallResults(Value* callResult, const RTT& signature, ValueResults&);
@@ -887,11 +889,12 @@ public:
     [[nodiscard]] PartialResult emitInlineDirectCall(InliningNode*, FunctionCodeIndex calleeIndex, const RTT&, const ArgumentList& args, ValueResults&);
 
     void dump(const ControlStack&, const Stack* expressionStack);
-    void LEGACY_NODELETE setParser(FunctionParser<OMGIRGenerator>* parser) { m_parser = parser; };
+    NODELETE void setParser(FunctionParser<OMGIRGenerator>* parser) { m_parser = parser; };
+    NODELETE bool needsPerOpcodeHooks() const { return false; }
     ALWAYS_INLINE void willParseOpcode() { }
     ALWAYS_INLINE void willParseExtendedOpcode() { }
     ALWAYS_INLINE void didParseOpcode() { }
-    void LEGACY_NODELETE didFinishParsingLocals() { }
+    NODELETE void didFinishParsingLocals() { }
     void didPopValueFromStack(ExpressionType expr, ASCIILiteral message)
     {
         TRACE_VALUE(Wasm::Types::Void, get(expr), "pop at height: ", m_parser->expressionStack().size() + 1, " site: [", message, "], ", expr);
@@ -905,6 +908,8 @@ public:
     Value* framePointer();
     void insertEntrySwitch();
     void insertConstants();
+    void estimateBlockFrequencies();
+    void recordCallInCurrentBlock(unsigned callProfileIndex);
 
     B3::Type toB3ResultType(const RTT*);
 
@@ -917,20 +922,20 @@ public:
         m_stackmaps.add(CallSiteIndex(callSiteIndex), WTF::move(stackmap));
     }
 
-    StackMaps&& LEGACY_NODELETE takeStackmaps()
+    NODELETE StackMaps&& takeStackmaps()
     {
         RELEASE_ASSERT(m_inlineRoot == this);
         return WTF::move(m_stackmaps);
     }
 
-    Vector<UnlinkedHandlerInfo>&& LEGACY_NODELETE takeExceptionHandlers()
+    NODELETE Vector<UnlinkedHandlerInfo>&& takeExceptionHandlers()
     {
         RELEASE_ASSERT(m_inlineRoot == this);
         return WTF::move(m_exceptionHandlers);
     }
 
 private:
-    void LEGACY_NODELETE emitPrepareWasmOperation(BasicBlock*)
+    NODELETE void emitPrepareWasmOperation(BasicBlock*)
     {
     }
 
@@ -1105,7 +1110,7 @@ private:
         return set(m_currentBlock, dst, src);
     }
 
-    bool LEGACY_NODELETE useSignalingMemory0() const
+    NODELETE bool useSignalingMemory0() const
     {
         return m_mode == MemoryMode::Signaling;
     }
@@ -1151,13 +1156,15 @@ private:
     Vector<UnlinkedWasmToWasmCall>& m_unlinkedWasmToWasmCalls; // List each call site and the function index whose address it should be patched with.
     FixedBitVector& m_directCallees; // Note this includes call targets from functions we inline.
     unsigned* m_osrEntryScratchBufferSize;
-    UncheckedKeyHashMap<ValueKey, Value*> m_constantPool;
-    UncheckedKeyHashMap<const RTT*, B3::Type> m_tupleMap;
+    HashMap<ValueKey, Value*> m_constantPool;
+    HashMap<const RTT*, B3::Type> m_tupleMap;
     B3::Type m_int64PairTupleType { };
     InsertionSet m_constantInsertionValues;
     Value* m_framePointer { nullptr };
     bool m_makesCalls { false };
     bool m_makesTailCalls { false };
+    IndexSet<BasicBlock*> m_coldCallBlocks;
+    IndexSet<BasicBlock*> m_blocksWithCalls;
 
     // This tracks the maximum stack offset for a tail call, to be used in the stack overflow check.
     Checked<int32_t> m_tailCallStackOffsetFromFP { 0 };
@@ -1169,22 +1176,22 @@ private:
     Value* m_baseMemoryValue { nullptr };
     Value* m_boundsCheckingSizeValue { nullptr };
 
-    Value* LEGACY_NODELETE instanceValue()
+    NODELETE Value* instanceValue()
     {
         return m_instanceValue;
     }
 
-    Value* LEGACY_NODELETE vmValue()
+    NODELETE Value* vmValue()
     {
         return m_vmValue;
     }
 
-    Value* LEGACY_NODELETE baseMemoryValue()
+    NODELETE Value* baseMemoryValue()
     {
         return m_baseMemoryValue;
     }
 
-    Value* LEGACY_NODELETE boundsCheckingSizeValue()
+    NODELETE Value* boundsCheckingSizeValue()
     {
         return m_boundsCheckingSizeValue;
     }
@@ -1197,7 +1204,7 @@ private:
     StackMaps m_stackmaps;
     Vector<UnlinkedHandlerInfo> m_exceptionHandlers;
 
-    RefPtr<B3::Air::PrologueGenerator> m_prologueGenerator;
+    const RefPtr<B3::Air::PrologueGenerator> m_prologueGenerator;
 
     Vector<std::unique_ptr<OMGIRGenerator>> m_protectedInlineeGenerators;
     Vector<std::unique_ptr<FunctionParser<OMGIRGenerator>>> m_protectedInlineeParsers;
@@ -1392,7 +1399,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         }
     }
 
-    m_prologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& context) {
+    lazyInitialize(m_prologueGenerator, createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& context) {
         RELEASE_ASSERT(m_callee);
         AllowMacroScratchRegisterUsage allowScratch(jit);
 
@@ -1408,7 +1415,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         jit.move(CCallHelpers::TrustedImmPtr(CalleeBits::boxNativeCallee(m_callee)), scratchGPR);
         static_assert(CallFrameSlot::codeBlock + 1 == CallFrameSlot::callee);
         jit.storePairPtr(GPRInfo::wasmContextInstancePointer, scratchGPR, GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(CallFrameSlot::codeBlock * sizeof(Register)));
-    });
+    }));
     {
         B3::PatchpointValue* stackOverflowCheck = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, Void, Origin());
         stackOverflowCheck->appendSomeRegister(instanceValue());
@@ -1567,6 +1574,52 @@ void OMGIRGenerator::insertEntrySwitch()
     m_currentBlock->appendNew<Value>(m_proc, EntrySwitch, Origin());
     for (auto block : m_rootBlocks)
         m_currentBlock->appendSuccessor(FrequentedBlock(block));
+}
+
+// An earlier call in the same block can throw out of it, so only the first call's count tells how
+// often the block runs.
+void OMGIRGenerator::recordCallInCurrentBlock(unsigned callProfileIndex)
+{
+    if (m_inlineRoot->m_blocksWithCalls.add(m_currentBlock) && m_inlining->isColdCallSite(callProfileIndex))
+        m_inlineRoot->m_coldCallBlocks.add(m_currentBlock);
+}
+
+// Each block's frequency comes from its loop depth, and the branch edges into cold call blocks are made
+// rare. The blocks a cold block dominates run only when it does, and at most once each time unless they
+// contain a loop, so a cold block that dominates a loop header is left alone: one-time setup followed
+// by the hot loop keeps the loop's frequency. A branch also keeps at least one non-rare successor.
+void OMGIRGenerator::estimateBlockFrequencies()
+{
+    auto& loops = m_proc.naturalLoops();
+
+    // Entering at an inner loop makes the enclosing loops irreducible, and NaturalLoops misses them.
+    bool markColdCallBlocks = !m_coldCallBlocks.isEmpty() && m_compilationMode != CompilationMode::OMGForOSREntryMode;
+    if (markColdCallBlocks) {
+        auto& dominators = m_proc.dominators();
+        IndexSet<BasicBlock*> loopDominators;
+        for (unsigned i = 0; i < loops.numLoops(); ++i) {
+            for (BasicBlock* block = loops.loop(i).header(); block && loopDominators.add(block); block = dominators.idom(block))
+                m_coldCallBlocks.remove(block);
+        }
+        markColdCallBlocks = !m_coldCallBlocks.isEmpty();
+    }
+
+    for (BasicBlock* block : m_proc) {
+        constexpr double base = 10.0;
+        block->setFrequency(pow(base, loops.loopDepth(block)));
+
+        if (!markColdCallBlocks || block->numSuccessors() < 2)
+            continue;
+        bool hasNormalSuccessor = std::ranges::any_of(block->successors(), [&](const FrequentedBlock& successor) {
+            return !successor.isRare() && !m_coldCallBlocks.contains(successor.block());
+        });
+        if (!hasNormalSuccessor)
+            continue;
+        for (FrequentedBlock& successor : block->successors()) {
+            if (m_coldCallBlocks.contains(successor.block()))
+                successor.frequency() = FrequencyClass::Rare;
+        }
+    }
 }
 
 void OMGIRGenerator::insertConstants()
@@ -1969,16 +2022,6 @@ auto OMGIRGenerator::addUnreachable() -> PartialResult
     return { };
 }
 
-auto OMGIRGenerator::addCrash() -> PartialResult
-{
-    B3::PatchpointValue* unreachable = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
-    unreachable->setGenerator([] (CCallHelpers& jit, const B3::StackmapGenerationParams&) {
-        jit.breakpoint();
-    });
-    unreachable->effects.terminal = true;
-    return { };
-}
-
 void OMGIRGenerator::fillCallResults(Value* callResult, const RTT& signature, ValueResults& results)
 {
     B3::Type returnType = toB3ResultType(&signature);
@@ -2052,6 +2095,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
 {
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
 
+    m_inlineRoot->m_blocksWithCalls.add(m_currentBlock);
     m_makesCalls = true;
     if (callType == CallType::TailCall)
         m_makesTailCalls = true;
@@ -2065,18 +2109,33 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
 
     m_proc.requestCallArgAreaSizeInBytes(calleeStackSize);
 
-    // Tail call patchpoint is emitted before the B3-level context switch so
-    // wasmContextInstancePointer still holds the caller's instance.
+    // Both paths below install a cross-instance callee's pinned registers from inside their call
+    // patchpoint's own generator, immediately before transferring to the callee. The callee code
+    // pointer is the only input consumed after that switch, so it gets a fixed register the switch
+    // does not write. Air cannot express this as a rep constraint: an input rep is an early use,
+    // which by design does not interfere with a patchpoint's late clobbers, and a late use would
+    // interfere with all of them, which for a call patchpoint means every caller-save register.
+    // FIXME: B3 has no way to declare a clobber internal to a patchpoint:
+    //   see https://bugs.webkit.org/show_bug.cgi?id=151823
+    static_assert(noOverlap(GPRInfo::nonPreservedNonArgumentGPR0, GPRInfo::wasmContextInstancePointer, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister));
+
     if (isTailCallRootCaller) {
         const TypeSignatureIndex callerTypeSignatureIndex = m_info.internalFunctionTypeSignatureIndices[m_functionIndex];
         const RTT& callerType = m_info.rtt(callerTypeSignatureIndex);
         CallInformation wasmCallerInfoAsCallee = callingConvention.callInformationFor(callerType, CallRole::Callee);
 
         auto [patchpoint, _, prepareForCall] = createTailCallPatchpoint(m_currentBlock, signature, wasmCallerInfoAsCallee, wasmCalleeInfoAsCallee, args, boxedCalleeCallee);
-        unsigned patchArgsIndex = patchpoint->reps().size();
-        patchpoint->append(calleeCode, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0));
-        patchpoint->append(calleeInstance, ValueRep::SomeRegister);
+        unsigned patchArgsIndex = patchpoint->reps().size() + m_proc.resultCount(patchpoint->type());
+        // See the static_assert above for why the code pointer needs a fixed register.
+        patchpoint->append(calleeCode, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0)); // patchArgsIndex
+        patchpoint->append(calleeInstance, ValueRep::SomeRegister); // patchArgsIndex + 1
+        // The callee test guarding the restore frame below needs boxedCalleeCallee in a register; the rep
+        // createTailCallPatchpoint already appends is LateColdAny and may be on the stack.
+        ASSERT(boxedCalleeCallee);
+        patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister); // patchArgsIndex + 2
         // Cross-instance setup below reloads pinned registers before the tail-call shuffle consumes late inputs.
+        // FIXME: We should not have to do this, but the wasm->wasm stub assumes it can
+        // use all the pinned registers as scratch: https://bugs.webkit.org/show_bug.cgi?id=172181
         patchpoint->clobberLate(RegisterSet::wasmPinnedRegisters());
         // emitRestoreInstanceFrameIfNeeded needs two scratches. wasmBaseMemoryPointer is
         // always pinned so B3 won't allocate it. wasmBoundsCheckingSizeRegister
@@ -2084,14 +2143,24 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
         // scratch that avoids the inputs.
         if (m_mode == MemoryMode::Signaling)
             patchpoint->numGPScratchRegisters = 1;
-        patchArgsIndex += m_proc.resultCount(patchpoint->type());
         Checked<int32_t> callerStackSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallerInfoAsCallee.headerAndArgumentStackSizeInBytes);
         patchpoint->setGenerator([prepareForCall = prepareForCall, patchArgsIndex, callerStackSize = static_cast<int32_t>(callerStackSize), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+            GPRReg calleeCode = params[patchArgsIndex].gpr();
             GPRReg calleeInstanceGPR = params[patchArgsIndex + 1].gpr();
             GPRReg scratch2 = mode == MemoryMode::Signaling ? params.gpScratch(0) : GPRInfo::wasmBoundsCheckingSizeRegister;
-            auto sameInstance = jit.branchPtr(CCallHelpers::Equal, calleeInstanceGPR, GPRInfo::wasmContextInstancePointer);
+            ASSERT_WITH_MESSAGE(calleeInstanceGPR != GPRInfo::wasmContextInstancePointer, "Cross-instance check is broken");
+            // We need a restore frame if the wasm instance is different or if the call goes out to JS.
+            // In the latter case JS can grow wasm memory, invalidating memory base cached in a callee save register.
+            auto needsRestoreFrame = jit.branchPtr(CCallHelpers::NotEqual, calleeInstanceGPR, GPRInfo::wasmContextInstancePointer);
+            // FIXME: consider overloading WasmCallableFunction::targetInstance to hold a JSFunction when the
+            // callee exits to JS. The instance comparison above would then fail for a JS import on its own and
+            // this second test could go away. See also BBQJIT::emitIndirectTailCall().
+            GPRReg calleeCalleeGPR = params[patchArgsIndex + 2].gpr();
+            CCallHelpers::Jump skipRestoreFrame;
             {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
+                skipRestoreFrame = branchIfCalleeNotWasmToJS(jit, calleeCalleeGPR);
+                needsRestoreFrame.link(&jit);
                 int32_t topSource = -static_cast<int32_t>(params.code().frameSize());
                 for (unsigned i = 0; i < params.size(); ++i) {
                     if (params[i].isStack())
@@ -2103,52 +2172,21 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
                 emitRestoreInstanceFrameIfNeeded(jit, GPRInfo::wasmContextInstancePointer, callerStackSize, params.code().frameSize(), topSourceOffsetFromFP, GPRInfo::wasmBaseMemoryPointer, scratch2);
                 jit.move(calleeInstanceGPR, GPRInfo::wasmContextInstancePointer);
                 jit.loadPairPtr(GPRInfo::wasmContextInstancePointer, CCallHelpers::TrustedImm32(JSWebAssemblyInstance::offsetOfCachedMemoryBaseSizePair(0)), GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister);
-                jit.cageConditionally(Gigacage::Primitive, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, calleeInstanceGPR);
+                // cageConditionally clobbers its scratch, so the scratch must not be one of the registers we
+                // just loaded, nor the jump target we still have to consume. In BoundsChecking mode
+                // wasmBoundsCheckingSizeRegister is pinned, so the callee instance (dead by now) cannot be
+                // it. In Signaling mode it is not pinned, clobberLate(wasmPinnedRegisters()) prevents
+                // scratch from overlapping.
+                GPRReg cageScratch = mode == MemoryMode::Signaling ? scratch2 : calleeInstanceGPR;
+                ASSERT(noOverlap(cageScratch, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, calleeCode));
+                jit.cageConditionally(Gigacage::Primitive, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, cageScratch);
             }
-            sameInstance.link(&jit);
+            skipRestoreFrame.link(&jit);
             prepareForCall->run(jit, params);
             AllowMacroScratchRegisterUsage allowScratch(jit);
-            jit.farJump(params[patchArgsIndex].gpr(), WasmEntryPtrTag);
+            jit.farJump(calleeCode, WasmEntryPtrTag);
         });
         return { };
-    }
-
-    // Do a context switch if needed.
-    {
-        BasicBlock* continuation = m_proc.addBlock();
-        BasicBlock* doContextSwitch = m_proc.addBlock();
-
-        Value* isSameContextInstance = m_currentBlock->appendNew<Value>(m_proc, Equal, origin(),
-            calleeInstance, instanceValue());
-        m_currentBlock->setSuccessors(FrequentedBlock(continuation), FrequentedBlock(doContextSwitch));
-        m_currentBlock->appendNew<Value>(m_proc, B3::Branch, origin(), isSameContextInstance);
-
-        PatchpointValue* patchpoint = doContextSwitch->appendNew<PatchpointValue>(m_proc, B3::Void, origin());
-        patchpoint->effects.writesPinned = true;
-        // We pessimistically assume we're calling something with BoundsChecking memory.
-        // FIXME: We shouldn't have to do this: https://bugs.webkit.org/show_bug.cgi?id=172181
-        patchpoint->clobber(RegisterSet::wasmPinnedRegisters());
-        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->append(calleeInstance, ValueRep::SomeRegister);
-        patchpoint->numGPScratchRegisters = 1;
-
-        patchpoint->setGenerator([=] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
-            AllowMacroScratchRegisterUsage allowScratch(jit);
-            GPRReg calleeInstance = params[0].gpr();
-            ASSERT(calleeInstance != GPRInfo::wasmBaseMemoryPointer);
-            jit.storeWasmContextInstance(calleeInstance);
-            static_assert(GPRInfo::wasmBoundsCheckingSizeRegister != GPRInfo::wasmBaseMemoryPointer);
-            // FIXME: We should support more than one memory size register
-            //   see: https://bugs.webkit.org/show_bug.cgi?id=162952
-            ASSERT(GPRInfo::wasmBoundsCheckingSizeRegister != calleeInstance);
-            GPRReg scratch = params.gpScratch(0);
-            jit.loadPairPtr(calleeInstance, CCallHelpers::TrustedImm32(JSWebAssemblyInstance::offsetOfCachedMemoryBaseSizePair(0)), GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister);
-            jit.cageConditionally(Gigacage::Primitive, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, scratch);
-        });
-        doContextSwitch->setSuccessors(continuation);
-        doContextSwitch->appendNew<Value>(m_proc, Jump, origin());
-
-        m_currentBlock = continuation;
     }
 
     auto [patchpoint, handle, prepareForCall] = createCallPatchpoint(m_currentBlock, signature, wasmCalleeInfo, args);
@@ -2159,19 +2197,46 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
     // use all the pinned registers as scratch: https://bugs.webkit.org/show_bug.cgi?id=172181
     patchpoint->clobberLate(RegisterSet::wasmPinnedRegisters());
 
-    unsigned patchArgsIndex = patchpoint->reps().size();
-    patchpoint->append(calleeCode, ValueRep::SomeRegister);
-    patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister);
-    patchArgsIndex += m_proc.resultCount(patchpoint->type());
-    patchpoint->setGenerator([this, handle = handle, prepareForCall = prepareForCall, patchArgsIndex, signature = Ref<const RTT>(signature), wasmCalleeInfo = WTF::move(wasmCalleeInfo)](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+    unsigned patchArgsIndex = patchpoint->reps().size() + m_proc.resultCount(patchpoint->type());
+    // See the static_assert above for why the code pointer needs a fixed register.
+    patchpoint->append(calleeCode, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0)); // patchArgsIndex
+    patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister); // patchArgsIndex + 1
+    patchpoint->append(calleeInstance, ValueRep::SomeRegister); // patchArgsIndex + 2
+    // cageConditionally clobbers its scratch, so the scratch must not be one of the registers we
+    // just loaded, nor the jump target we still have to consume. In BoundsChecking mode
+    // wasmBoundsCheckingSizeRegister is pinned, so the callee instance (dead by now) cannot be
+    // it. In Signaling mode it is not pinned, clobberLate(wasmPinnedRegisters()) prevents the
+    // scratch from overlapping.
+    if (m_mode == MemoryMode::Signaling)
+        patchpoint->numGPScratchRegisters = 1;
+    patchpoint->setGenerator([this, handle = handle, prepareForCall = prepareForCall, patchArgsIndex, signature = Ref<const RTT>(signature), wasmCalleeInfo = WTF::move(wasmCalleeInfo), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         if (prepareForCall)
             prepareForCall->run(jit, params);
         if (handle)
             handle->collectStackMap(this, params);
 
+        GPRReg calleeCodeGPR = params[patchArgsIndex].gpr();
         jit.storeWasmCalleeToCalleeCallFrame(params[patchArgsIndex + 1].gpr());
-        jit.call(params[patchArgsIndex].gpr(), WasmEntryPtrTag);
+        GPRReg calleeInstanceGPR = params[patchArgsIndex + 2].gpr();
+        // Safe to reuse the callee instance in BoundsChecking mode: it is dead once
+        // storeWasmContextInstance below has copied it, and the caging happens after that.
+        GPRReg cageScratch = mode == MemoryMode::Signaling ? params.gpScratch(0) : calleeInstanceGPR;
+
+        // Do a context switch if needed. We pessimistically assume we're calling something with
+        // BoundsChecking memory.
+        // FIXME: We shouldn't have to do this: https://bugs.webkit.org/show_bug.cgi?id=172181
+        ASSERT(noOverlap(cageScratch, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, GPRInfo::wasmContextInstancePointer));
+        // The code pointer is still live at the call below, so the scratch must not be it.
+        ASSERT(cageScratch != calleeCodeGPR);
+
+        auto isSameContextInstance = jit.branchPtr(CCallHelpers::Equal, calleeInstanceGPR, GPRInfo::wasmContextInstancePointer);
+        jit.storeWasmContextInstance(calleeInstanceGPR);
+        jit.loadPairPtr(GPRInfo::wasmContextInstancePointer, CCallHelpers::TrustedImm32(JSWebAssemblyInstance::offsetOfCachedMemoryBaseSizePair(0)), GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister);
+        jit.cageConditionally(Gigacage::Primitive, GPRInfo::wasmBaseMemoryPointer, GPRInfo::wasmBoundsCheckingSizeRegister, cageScratch);
+        isSameContextInstance.link(&jit);
+
+        jit.call(calleeCodeGPR, WasmEntryPtrTag);
         emitWasmCallStackResultsAndSPRestore(jit, params, signature, wasmCalleeInfo);
     });
     fillCallResults(patchpoint, signature, results);
@@ -2238,7 +2303,7 @@ void OMGIRGenerator::emitMemoryFill(Value* dstAddressValue, Value* targetValue, 
         });
 
         m_currentBlock->appendNew<BulkMemoryValue>(
-            m_proc, MemoryFill, origin(),
+            m_proc, MemoryFill8, origin(),
             m_currentBlock->appendNew<WasmAddressValue>(m_proc, origin(), dstAddressValue, GPRInfo::wasmBaseMemoryPointer),
             targetValue,
             countValue);
@@ -4046,76 +4111,19 @@ auto OMGIRGenerator::addArrayLen(TypedExpression arrayref, ExpressionType& resul
     return { };
 }
 
-static std::optional<uint8_t> repeatedFillByte(Value* value, size_t elementSize)
-{
-    ASSERT(elementSize <= sizeof(uint64_t));
-    uint64_t bits;
-    if (value->hasInt())
-        bits = value->asInt();
-    else if (value->hasFloat())
-        bits = std::bit_cast<uint32_t>(value->asFloat());
-    else if (value->hasDouble())
-        bits = std::bit_cast<uint64_t>(value->asDouble());
-    else
-        return std::nullopt;
-
-    uint8_t byte = bits & 0xff;
-    for (size_t i = 1; i < elementSize; ++i) {
-        if (((bits >> (i * 8)) & 0xff) != byte)
-            return std::nullopt;
-    }
-    return byte;
-}
-
 void OMGIRGenerator::emitArrayFillRange(StorageType elementType, Value* array, Value* offsetValue, Value* valueValue, Value* sizeValue)
 {
-    size_t elementSize = elementType.elementSize();
     Value* address = emitArrayElementAddress(elementType, array, offsetValue);
     Value* count = pointerOfInt32(sizeValue);
 
-    if (isRefType(elementType.unpacked())) {
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFillRefs, address, valueValue, count);
+    Value* pattern = valueValue;
+    if (pattern->type().isFloat())
+        pattern = m_currentBlock->appendNew<Value>(m_proc, BitwiseCast, origin(), pattern);
+
+    bool isRef = isRefType(elementType.unpacked());
+    m_currentBlock->appendNew<BulkMemoryValue>(m_proc, memoryFillOpcode(widthForBytes(elementType.elementSize())), origin(), address, pattern, count, isRef);
+    if (isRef)
         emitWriteBarrier(pointerOfWasmRef(array));
-        return;
-    }
-
-    if (elementType.unpacked().isV128()) {
-        Value* lane0 = m_currentBlock->appendNew<SIMDValue>(m_proc, origin(), B3::VectorExtractLane, B3::Int64, SIMDLane::i64x2, SIMDSignMode::None, uint8_t { 0 }, valueValue);
-        Value* lane1 = m_currentBlock->appendNew<SIMDValue>(m_proc, origin(), B3::VectorExtractLane, B3::Int64, SIMDLane::i64x2, SIMDSignMode::None, uint8_t { 1 }, valueValue);
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill16B, address, lane0, lane1, count);
-        return;
-    }
-
-    if (elementSize == 1) {
-        m_currentBlock->appendNew<BulkMemoryValue>(m_proc, MemoryFill, origin(), address, valueValue, count);
-        return;
-    }
-
-    if (auto fillByte = repeatedFillByte(valueValue, elementSize)) {
-        m_currentBlock->appendNew<BulkMemoryValue>(m_proc, MemoryFill, origin(), address, constant(Int32, *fillByte),
-            m_currentBlock->appendNew<Value>(m_proc, Mul, origin(), count,
-                m_currentBlock->appendNew<ConstPtrValue>(m_proc, origin(), elementSize)));
-        return;
-    }
-
-    Value* bits = valueValue;
-    if (bits->type().isFloat())
-        bits = m_currentBlock->appendNew<Value>(m_proc, BitwiseCast, origin(), bits);
-    if (bits->type() == Int32)
-        bits = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), bits);
-
-    switch (elementSize) {
-    case 2:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill2B, address, bits, count);
-        return;
-    case 4:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill4B, address, bits, count);
-        return;
-    case 8:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill8B, address, bits, count);
-        return;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType offset, ExpressionType value, ExpressionType size) -> PartialResult
@@ -5929,8 +5937,7 @@ static inline void prepareForTailCallImpl(unsigned functionIndex, CCallHelpers& 
         Width width { Width64 };
     };
 
-    Vector<ShuffleEntry> entries;
-    entries.reserveInitialCapacity(calleeSaves.registerCount() + functionSignature.argumentCount() + 1);
+    Vector<ShuffleEntry> entries(ReserveCapacityTag { }, calleeSaves.registerCount() + functionSignature.argumentCount() + 1);
 
     for (const auto& regAtOffset : calleeSaves) {
         // Don't restore wasmBoundsCheckingSizeRegister since we may have set it when checking for
@@ -6436,6 +6443,7 @@ InliningNode* OMGIRGenerator::canInline(FunctionSpaceIndex functionIndexSpace, u
     if (result->depth() > 1 && !StackCheck(Thread::currentSingleton().stack(), StackBounds::DefaultReservedZone * 2).isSafeToRecurse())
         return nullptr;
 
+    ASSERT(!result->callee().isLazy());
     return result;
 }
 
@@ -6532,8 +6540,9 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
     ASSERT(signature.argumentCount() == args.size());
 
+    recordCallInCurrentBlock(callProfileIndex);
+
     const auto& callingConvention = wasmCallingConvention();
-    Checked<int32_t> tailCallStackOffsetFromFP;
     CallInformation wasmCalleeInfo = callingConvention.callInformationFor(signature, CallRole::Caller);
     CallInformation wasmCalleeInfoAsCallee = callingConvention.callInformationFor(signature, CallRole::Callee);
     Checked<int32_t> calleeStackSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCalleeInfo.headerAndArgumentStackSizeInBytes);
@@ -6554,8 +6563,8 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
 
     if (m_info.isImportedFunctionFromFunctionIndexSpace(functionIndexSpace)) {
         auto emitCallToImport = [&, this](PatchpointValue* patchpoint, RefPtr<PatchpointExceptionHandle> handle, RefPtr<B3::StackmapGenerator> prepareForCall) -> void {
-            unsigned patchArgsIndex = patchpoint->reps().size();
-            patchpoint->append(jumpDestination, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0));
+            unsigned patchArgsIndex = patchpoint->reps().size() + m_proc.resultCount(patchpoint->type());
+            patchpoint->append(jumpDestination, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0)); // patchArgsIndex
             // We need to clobber all potential pinned registers since we might be leaving the instance.
             // We pessimistically assume we could be calling to something that is bounds checking.
             // FIXME: We shouldn't have to do this: https://bugs.webkit.org/show_bug.cgi?id=172181
@@ -6566,8 +6575,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
             // scratch that avoids the inputs.
             if (isTailCallRootCaller && m_mode == MemoryMode::Signaling)
                 patchpoint->numGPScratchRegisters = 1;
-            patchArgsIndex += m_proc.resultCount(patchpoint->type());
-            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo, callerStackSize = static_cast<int32_t>(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallerInfoAsCallee.headerAndArgumentStackSizeInBytes)), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo, callerStackSize = static_cast<int32_t>(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallerInfoAsCallee.headerAndArgumentStackSizeInBytes)), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 if (isTailCallRootCaller) {
                     int32_t topSource = -static_cast<int32_t>(params.code().frameSize());
@@ -6625,7 +6633,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     Vector<UnlinkedWasmToWasmCall>* unlinkedWasmToWasmCalls = &m_unlinkedWasmToWasmCalls;
 
     auto emitUnlinkedWasmToWasmCall = [&, this](PatchpointValue* patchpoint, RefPtr<PatchpointExceptionHandle> handle, RefPtr<B3::StackmapGenerator> prepareForCall) -> void {
-        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, isTailCallRootCaller, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             if (prepareForCall)
                 prepareForCall->run(jit, params);
@@ -6743,7 +6751,7 @@ auto OMGIRGenerator::tryInliningPolymorphicCalls(unsigned callProfileIndex, Valu
 
 auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType) -> PartialResult
 {
-    UNUSED_PARAM(callProfileIndex);
+    recordCallInCurrentBlock(callProfileIndex);
     Value* calleeIndex = get(args.takeLast());
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
     const bool isTailCallInlineCaller = callType == CallType::TailCall && m_inlineParent;
@@ -6847,8 +6855,8 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
 
     auto fastValuesList = WTF::move(inliningResult.value());
 
-    Value* calleeCodeLocation = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfEntrypointLoadLocation()));
-    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_entrypointLoadLocation, calleeCodeLocation);
+    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfEntrypoint()));
+    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_entrypoint, calleeCode);
 
     Value* calleeRTT = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfRTT()));
     m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_rtt, calleeRTT);
@@ -6898,9 +6906,6 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
         m_currentBlock = checkDone;
     }
 
-    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), calleeCodeLocation);
-    m_heaps.decorateMemory(&m_heaps.WasmWasmCallableFunctionLocation_value, calleeCode);
-
     ValueResults slowValues;
     auto result = emitIndirectCall(calleeInstance, calleeCode, calleeCallee, signature, args, slowValues, callType);
     if (!result.has_value()) [[unlikely]]
@@ -6937,7 +6942,7 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
 
 auto OMGIRGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType) -> PartialResult
 {
-    UNUSED_PARAM(callProfileIndex);
+    recordCallInCurrentBlock(callProfileIndex);
     TypedExpression calleeArg = args.takeLast();
     Value* callee = get(calleeArg);
     TRACE_VALUE(Wasm::Types::Void, callee, "call_ref: ", signature);
@@ -6977,11 +6982,8 @@ auto OMGIRGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature,
 
     auto fastValuesList = WTF::move(inliningResult.value());
 
-    Value* calleeCodeLocation = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), pointerOfWasmRef(callee), safeCast<int32_t>(WebAssemblyFunctionBase::offsetOfEntrypointLoadLocation()));
-    m_heaps.decorateMemory(&m_heaps.WebAssemblyFunctionBase_entrypointLoadLocation, calleeCodeLocation);
-
-    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), calleeCodeLocation);
-    m_heaps.decorateMemory(&m_heaps.WasmWasmCallableFunctionLocation_value, calleeCode);
+    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), pointerOfWasmRef(callee), safeCast<int32_t>(WebAssemblyFunctionBase::offsetOfEntrypoint()));
+    m_heaps.decorateMemory(&m_heaps.WebAssemblyFunctionBase_entrypoint, calleeCode);
 
     ValueResults slowValues;
     auto result = emitIndirectCall(calleeInstance, calleeCode, calleeCallee, signature, args, slowValues, callType);
@@ -7087,12 +7089,7 @@ auto OMGIRGenerator::origin() -> Origin
 
 static bool shouldDumpIRFor(uint32_t functionIndex)
 {
-    static LazyNeverDestroyed<FunctionAllowlist> dumpAllowlist;
-    static std::once_flag initializeAllowlistFlag;
-    std::call_once(initializeAllowlistFlag, [] {
-        const char8_t* functionAllowlistFile = Options::wasmOMGFunctionsToDump();
-        dumpAllowlist.construct(functionAllowlistFile);
-    });
+    static NeverDestroyed<FunctionAllowlist> dumpAllowlist(Options::wasmOMGFunctionsToDump());
     return dumpAllowlist->shouldDumpWasmFunction(functionIndex);
 }
 
@@ -7159,7 +7156,7 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
     if (ASSERT_ENABLED)
         validate(procedure, "After parsing:\n"_s);
 
-    estimateStaticExecutionCounts(procedure);
+    irGenerator.estimateBlockFrequencies();
 
     dataLogIf(WasmOMGIRGeneratorInternal::verbose, "Pre SSA: ", procedure);
     fixSSA(procedure);
@@ -7676,7 +7673,7 @@ auto OMGIRGenerator::addI64TruncUF32(ExpressionType argVar, ExpressionType& resu
     return { };
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "WasmOMGIRGeneratorInlines.h"
 

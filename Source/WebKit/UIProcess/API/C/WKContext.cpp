@@ -208,7 +208,7 @@ void WKContextSetDownloadClient(WKContextRef context, const WKContextDownloadCli
                 return;
             m_client.didReceiveData(m_context, WebKit::toAPI(&downloadProxy), length, m_client.base.clientInfo);
         }
-        void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& downloadProxy, const WebCore::ResourceResponse& response, const String& filename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String)>&& completionHandler) final
+        void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& downloadProxy, const WebCore::ResourceResponse& response, const String& filename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String&&)>&& completionHandler) final
         {
             didReceiveResponse(downloadProxy, response);
             if (!m_client.decideDestinationWithSuggestedFilename)
@@ -322,11 +322,6 @@ void WKContextSetDisableFontSubpixelAntialiasingForTesting(WKContextRef contextR
     protect(WebKit::toImpl(contextRef))->setDisableFontSubpixelAntialiasingForTesting(disable);
 }
 
-void WKContextSetAllowAXAuthenticationForTesting(WKContextRef contextRef, bool allow)
-{
-    protect(WebKit::toImpl(contextRef))->setAllowAXAuthenticationForTesting(allow);
-}
-
 void WKContextSetAdditionalPluginsDirectory(WKContextRef contextRef, WKStringRef pluginsDirectory)
 {
     UNUSED_PARAM(contextRef);
@@ -412,11 +407,6 @@ WKGeolocationManagerRef WKContextGetGeolocationManager(WKContextRef contextRef)
 WKIconDatabaseRef WKContextGetIconDatabase(WKContextRef)
 {
     return nullptr;
-}
-
-WKKeyValueStorageManagerRef WKContextGetKeyValueStorageManager(WKContextRef context)
-{
-    return reinterpret_cast<WKKeyValueStorageManagerRef>(WKWebsiteDataStoreGetDefaultDataStore());
 }
 
 WKNotificationManagerRef WKContextGetNotificationManager(WKContextRef contextRef)

@@ -71,6 +71,7 @@
 #include "SlotAssignment.h"
 #include "StaticNodeList.h"
 #include "TemplateContentDocumentFragment.h"
+#include "TypedElementDescendantIteratorInlines.h"
 #include <algorithm>
 #include <wtf/TZoneMallocInlines.h>
 #include "AsyncNodeDeletionQueueInlines.h"
@@ -88,11 +89,6 @@ static_assert(sizeof(ContainerNode) == sizeof(SameSizeAsContainerNode), "Contain
 
 static void dispatchChildInsertionEvents(Node&);
 static void dispatchChildRemovalEvents(Ref<Node>&);
-
-unsigned ScriptDisallowedScope::s_count = 0;
-#if ASSERT_ENABLED
-ScriptDisallowedScope::EventAllowedScope* ScriptDisallowedScope::EventAllowedScope::s_currentScope = nullptr;
-#endif
 
 ALWAYS_INLINE auto ContainerNode::removeAllChildrenWithScriptAssertionMaybeAsync(ChildChange::Source source, NodeVector& children, DeferChildrenChanged deferChildrenChanged) -> RemoveAllChildrenResult
 {
@@ -355,7 +351,7 @@ static ContainerNode::ChildChange makeChildChangeForMoveInsertion(ContainerNode&
     };
 }
 
-static ContainerNode::ChildChange LEGACY_NODELETE makeChildChangeForInsertion(ContainerNode& containerNode, NodeVector& children, Node* beforeChild, ContainerNode::ChildChange::Source source, ReplacedAllChildren replacedAllChildren)
+NODELETE static ContainerNode::ChildChange makeChildChangeForInsertion(ContainerNode& containerNode, NodeVector& children, Node* beforeChild, ContainerNode::ChildChange::Source source, ReplacedAllChildren replacedAllChildren)
 {
     using Type = ContainerNode::ChildChange::Type;
     using AffectsElements = ContainerNode::ChildChange::AffectsElements;
@@ -395,7 +391,7 @@ static ContainerNode::ChildChange LEGACY_NODELETE makeChildChangeForInsertion(Co
 }
 
 enum class ClonedChildIncludesElements { No, Yes };
-static ContainerNode::ChildChange LEGACY_NODELETE makeChildChangeForCloneInsertion(ClonedChildIncludesElements clonedChildIncludesElements)
+NODELETE static ContainerNode::ChildChange makeChildChangeForCloneInsertion(ClonedChildIncludesElements clonedChildIncludesElements)
 {
     return { ContainerNode::ChildChange::Type::AllChildrenReplaced, nullptr, nullptr, nullptr, nullptr, ContainerNode::ChildChange::Source::Clone,
         clonedChildIncludesElements == ClonedChildIncludesElements::Yes ? ContainerNode::ChildChange::AffectsElements::Yes : ContainerNode::ChildChange::AffectsElements::No };
@@ -529,16 +525,45 @@ void ContainerNode::removeDetachedChildren()
     removeDetachedChildrenInContainer(*this);
 }
 
-static inline bool LEGACY_NODELETE hasDisplayContents(Element *element)
+NODELETE static inline bool hasDisplayContents(Element *element)
 {
     return element && element->hasDisplayContents();
+}
+
+// The parent or shadow host of an element with a stored style has one too or a renderer, so the stored styles
+// below an element without a renderer can be found by descending through elements with stored styles.
+static void clearStoredStylesWithoutRenderers(Element& root)
+{
+    if (!root.renderOrDisplayContentsOrNoneStyle())
+        return;
+    auto clearStoredStyle = [](Element& element) {
+        element.clearDisplayContentsOrNoneStyle();
+        if (RefPtr shadowRoot = element.shadowRoot()) {
+            for (Ref child : childrenOfType<Element>(*shadowRoot))
+                clearStoredStylesWithoutRenderers(child);
+        }
+    };
+    clearStoredStyle(root);
+    for (auto it = descendantsOfType<Element>(root).begin(); it;) {
+        Ref element = *it;
+        if (!element->renderOrDisplayContentsOrNoneStyle()) {
+            it.traverseNextSkippingChildren();
+            continue;
+        }
+        clearStoredStyle(element);
+        it.traverseNext();
+    }
 }
 
 static inline void destroyRenderTreeIfNeeded(Node& child)
 {
     auto childAsElement = dynamicDowncast<Element>(child);
-    if (!child.renderer() && !hasDisplayContents(childAsElement))
+    if (!child.renderer() && !hasDisplayContents(childAsElement)) {
+        // There are no renderers to tear down but there may be stored styles.
+        if (childAsElement)
+            clearStoredStylesWithoutRenderers(*childAsElement);
         return;
+    }
     if (childAsElement)
         RenderTreeUpdater::tearDownRenderers(*childAsElement);
     else if (auto text = dynamicDowncast<Text>(child))
@@ -573,7 +598,7 @@ ContainerNode::ContainerNode(ClangVTableWorkaroundTag, Document& document)
 {
 }
 
-static inline bool LEGACY_NODELETE isChildTypeAllowed(ContainerNode& newParent, Node& child)
+NODELETE static inline bool isChildTypeAllowed(ContainerNode& newParent, Node& child)
 {
     if (!child.isDocumentFragment())
         return newParent.childTypeAllowed(child.nodeType());
@@ -585,7 +610,7 @@ static inline bool LEGACY_NODELETE isChildTypeAllowed(ContainerNode& newParent, 
     return true;
 }
 
-static inline const ContainerNode* LEGACY_NODELETE hostIncludingParent(const Node& node)
+NODELETE static inline const ContainerNode* hostIncludingParent(const Node& node)
 {
     if (auto* parent = node.parentNode())
         return parent;
@@ -689,11 +714,12 @@ static inline ExceptionOr<void> checkPreReplacementValidity(ContainerNode& newPa
     return checkAcceptChild(newParent, newChild, &oldChild, AcceptChildOperation::Replace, shouldValidateChildParent);
 }
 
-ExceptionOr<void> ContainerNode::insertBefore(Node& newChild, RefPtr<Node>&& refChild)
+ExceptionOr<void> ContainerNode::insertBefore(Node& newChild, RefPtr<Node>&& refChildMoveIn)
 {
+    RefPtr refChild = WTF::move(refChildMoveIn);
     // Check that this node is not "floating".
     // If it is, it can be deleted as a side effect of sending mutation events.
-    ASSERT(refCount() || parentOrShadowHostNode());
+    ASSERT_WITH_SECURITY_IMPLICATION(refCount() || parentOrShadowHostNode());
 
     // Make sure adding the new child is OK.
     auto validityCheckResult = ensurePreInsertionValidity(newChild, refChild.get());
@@ -749,9 +775,9 @@ void ContainerNode::insertBeforeCommon(Node& nextChild, Node& newChild)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
-    ASSERT(nextChild.parentNode() == this);
+    ASSERT_WITH_SECURITY_IMPLICATION(nextChild.parentNode() == this);
     ASSERT(&nextChild != &newChild);
-    ASSERT(!newChild.parentNode()); // Use insertBefore if you need to handle reparenting (and want DOM mutation events).
+    ASSERT_WITH_SECURITY_IMPLICATION(!newChild.parentNode()); // Use insertBefore if you need to handle reparenting (and want DOM mutation events).
     ASSERT(!newChild.nextSibling());
     ASSERT(!newChild.previousSibling());
     ASSERT(!newChild.isShadowRoot());
@@ -776,7 +802,7 @@ void ContainerNode::appendChildCommon(Node& child)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
-    ASSERT(!child.parentNode());
+    ASSERT_WITH_SECURITY_IMPLICATION(!child.parentNode());
     child.setParentNode(this);
 
     if (auto* lastChild = this->lastChild()) {
@@ -811,7 +837,7 @@ ExceptionOr<void> ContainerNode::replaceChild(Node& newChild, Node& oldChild)
 {
     // Check that this node is not "floating".
     // If it is, it can be deleted as a side effect of sending mutation events.
-    ASSERT(refCount() || parentOrShadowHostNode());
+    ASSERT_WITH_SECURITY_IMPLICATION(refCount() || parentOrShadowHostNode());
 
     Ref protectedThis { *this };
 
@@ -905,7 +931,7 @@ ExceptionOr<void> ContainerNode::removeChild(Node& oldChild)
 {
     // Check that this node is not "floating".
     // If it is, it can be deleted as a side effect of sending mutation events.
-    ASSERT(refCount() || parentOrShadowHostNode());
+    ASSERT_WITH_SECURITY_IMPLICATION(refCount() || parentOrShadowHostNode());
 
     Ref protectedThis { *this };
     Ref protectedOldChild { oldChild };
@@ -929,7 +955,7 @@ void ContainerNode::removeBetween(Node* previousChild, Node* nextChild, Node& ol
 
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
-    ASSERT(oldChild.parentNode() == this);
+    ASSERT_WITH_SECURITY_IMPLICATION(oldChild.parentNode() == this);
 
     destroyRenderTreeIfNeeded(oldChild);
 
@@ -1031,7 +1057,7 @@ ExceptionOr<void> ContainerNode::appendChild(Node& newChild)
 {
     // Check that this node is not "floating".
     // If it is, it can be deleted as a side effect of sending mutation events.
-    ASSERT(refCount() || parentOrShadowHostNode());
+    ASSERT_WITH_SECURITY_IMPLICATION(refCount() || parentOrShadowHostNode());
 
     // Make sure adding the new child is ok
     auto validityCheckResult = ensurePreInsertionValidity(newChild, nullptr);
@@ -1100,18 +1126,19 @@ ExceptionOr<void> ContainerNode::insertChildrenBeforeWithoutPreInsertionValidity
             if (nodeTypeResult.hasException())
                 return nodeTypeResult.releaseException();
         }
-        if (refChild && refChild->parentNode() != this)
-            return { };
         for (auto& child : newChildren) {
             if (child->parentNode())
                 return { };
         }
     }
 
+    if (refChild && refChild->parentNode() != this)
+        return { };
+
     InspectorInstrumentation::willInsertDOMNode(protect(document()), *this);
 
     executeNodeInsertionWithScriptAssertion(*this, newChildren, refChild.get(), ChildChange::Source::API, ReplacedAllChildren::No, [&](auto& child) {
-        child->setTreeScopeRecursively(treeScope());
+        child->setTreeScopeRecursively(protect(treeScope()));
         if (refChild)
             insertBeforeCommon(*refChild, child);
         else
@@ -1124,7 +1151,7 @@ ExceptionOr<void> ContainerNode::insertChildrenBeforeWithoutPreInsertionValidity
 
 void ContainerNode::parserAppendChild(Node& newChild)
 {
-    ASSERT(!newChild.parentNode()); // Use appendChild if you need to handle reparenting (and want DOM mutation events).
+    ASSERT_WITH_SECURITY_IMPLICATION(!newChild.parentNode()); // Use appendChild if you need to handle reparenting (and want DOM mutation events).
     ASSERT(!newChild.isDocumentFragment());
     ASSERT(!hasTagName(HTMLNames::templateTag));
 
@@ -1142,7 +1169,7 @@ void ContainerNode::parserAppendChildIntoIsolatedTree(Node& newChild)
 {
     ASSERT(!inRenderedDocument());
     ASSERT(!newChild.traverseToRootNode().wrapper());
-    ASSERT(!newChild.parentNode()); // Use appendChild if you need to handle reparenting (and want DOM mutation events).
+    ASSERT_WITH_SECURITY_IMPLICATION(!newChild.parentNode()); // Use appendChild if you need to handle reparenting (and want DOM mutation events).
     ASSERT(is<Element>(*this) || is<DocumentFragment>(*this)); // Only Element calls parserNotifyChildrenChanged
     ASSERT(is<DocumentFragment>(*this) || !isParsingChildrenFinished());
     ASSERT(!newChild.isDocumentFragment());
@@ -1210,13 +1237,13 @@ void ContainerNode::childrenChanged(const ChildChange& change)
 
 static constexpr size_t cloneMaxDepth = 1024;
 
-void ContainerNode::cloneSubtreeForFastParser(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone, size_t currentDepth) const
+void ContainerNode::cloneSubtreeForFastParser(Document& document, ContainerNode& clone, size_t currentDepth) const
 {
     if (!hasChildNodes() || currentDepth >= cloneMaxDepth)
         return;
 
     for (RefPtr child = firstChild(); child; child = child->nextSibling()) {
-        Ref clonedChild = child->cloneNodeInternal(document, CloningOperation::SelfOnly, fallbackRegistry);
+        Ref clonedChild = child->cloneNodeInternal(document, CloningOperation::SelfWithShadowTree, nullptr);
         executeParserNodeInsertionIntoIsolatedTreeWithoutNotifyingParent(clone, clonedChild.get(), [&] {
             clone.appendChildCommon(clonedChild);
             clonedChild->setTreeScopeRecursivelyToMatch(clone);
@@ -1224,20 +1251,39 @@ void ContainerNode::cloneSubtreeForFastParser(Document& document, CustomElementR
         });
 
         if (RefPtr childAsContainerNode = dynamicDowncast<ContainerNode>(*child))
-            childAsContainerNode->cloneSubtreeForFastParser(document, fallbackRegistry, downcast<ContainerNode>(clonedChild.get()), currentDepth + 1);
+            childAsContainerNode->cloneSubtreeForFastParser(document, downcast<ContainerNode>(clonedChild), currentDepth + 1);
     }
     clone.parserNotifyChildrenChanged();
 }
 
-void ContainerNode::cloneChildNodes(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone, size_t currentDepth) const
+template<typename ShouldCloneChildFunction>
+void ContainerNode::cloneChildNodesImpl(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone, ShouldCloneChildFunction shouldCloneChild, size_t currentDepth) const
 {
+    constexpr bool hasFilter = !std::is_same_v<ShouldCloneChildFunction, std::nullptr_t>;
+    static_assert(!hasFilter || std::is_same_v<ShouldCloneChildFunction, ShouldCloneChild>);
+
     if (currentDepth >= cloneMaxDepth)
         return;
+
+    if (auto* element = dynamicDowncast<Element>(*this); element && element->keepsCustomElementRegistryNull()) [[unlikely]]
+        fallbackRegistry = nullptr;
 
     NodeVector postInsertionNotificationTargets;
     bool hadElement = false;
     for (RefPtr child = firstChild(); child; child = child->nextSibling()) {
+        if constexpr (hasFilter) {
+            if (!shouldCloneChild(*child))
+                continue;
+        }
+        bool childIsElement = is<Element>(*child);
         Ref clonedChild = child->cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, fallbackRegistry);
+        if (childIsElement) {
+            ScriptDisallowedScope::EventAllowedScope eventAllowedScope { uncheckedDowncast<Element>(clonedChild) };
+            if constexpr (hasFilter)
+                uncheckedDowncast<Element>(*child).cloneShadowTreeIfPossible(uncheckedDowncast<Element>(clonedChild), shouldCloneChild);
+            else
+                uncheckedDowncast<Element>(*child).cloneShadowTreeIfPossible(uncheckedDowncast<Element>(clonedChild));
+        }
         {
             WidgetHierarchyUpdatesSuspensionScope suspendWidgetHierarchyUpdates;
             ScriptDisallowedScope::InMainThread scriptDisallowedScope;
@@ -1247,15 +1293,26 @@ void ContainerNode::cloneChildNodes(Document& document, CustomElementRegistry* f
             clone.appendChildCommon(clonedChild);
             notifyChildNodeInserted(clone, clonedChild, postInsertionNotificationTargets);
 
-            hadElement = hadElement || is<Element>(clonedChild);
+            hadElement = hadElement || childIsElement;
         }
         if (RefPtr childAsContainerNode = dynamicDowncast<ContainerNode>(*child))
-            childAsContainerNode->cloneChildNodes(document, fallbackRegistry, downcast<ContainerNode>(clonedChild), currentDepth + 1);
+            childAsContainerNode->cloneChildNodesImpl(document, fallbackRegistry, downcast<ContainerNode>(clonedChild), shouldCloneChild, currentDepth + 1);
     }
     clone.childrenChanged(makeChildChangeForCloneInsertion(hadElement ? ClonedChildIncludesElements::Yes : ClonedChildIncludesElements::No));
 
     for (auto& target : postInsertionNotificationTargets)
         target->postConnectionSteps();
+}
+
+void ContainerNode::cloneChildNodes(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone) const
+{
+    cloneChildNodesImpl(document, fallbackRegistry, clone, nullptr, 0);
+}
+
+void ContainerNode::cloneChildNodes(Document& document, ContainerNode& clone, ShouldCloneChild shouldCloneChild) const
+{
+    ASSERT(shouldCloneChild);
+    cloneChildNodesImpl(document, nullptr, clone, shouldCloneChild, 0);
 }
 
 Vector<SerializedNode> ContainerNode::serializeChildNodes(size_t currentDepth) const
@@ -1269,7 +1326,10 @@ Vector<SerializedNode> ContainerNode::serializeChildNodes(size_t currentDepth) c
         RefPtr childAsContainerNode = dynamicDowncast<ContainerNode>(*child);
         if (!childAsContainerNode)
             continue;
-        WTF::switchOn(result.last().data, [&] (SerializedNode::ContainerNode& node) {
+        WTF::switchOn(result.last().data, [&](SerializedNode::Element& element) {
+            element.shadowRoot = downcast<Element>(*child).serializeShadowRoot<SerializedNode::ShadowRoot>();
+            element.children = childAsContainerNode->serializeChildNodes(currentDepth + 1);
+        }, [&](SerializedNode::ContainerNode& node) {
             node.children = childAsContainerNode->serializeChildNodes(currentDepth + 1);
         }, []<typename T>(const T&) requires (!std::derived_from<T, SerializedNode::ContainerNode>) {
             RELEASE_ASSERT_NOT_REACHED();
@@ -1475,7 +1535,13 @@ ExceptionOr<void> ContainerNode::replaceChildren(FixedVector<NodeOrString>&& vec
     Ref protectedThis { *this };
     ChildListMutationScope mutation(*this);
     NodeVector removedChildren;
+    auto beforeScriptExecutionCount = ScriptController::scriptExecutionCount();
     removeAllChildrenWithScriptAssertionMaybeAsync(ChildChange::Source::API, removedChildren, DeferChildrenChanged::No);
+
+    if (ScriptController::scriptExecutionCount() != beforeScriptExecutionCount) [[unlikely]] {
+        if (auto checkResult = ensurePreInsertionValidityForPhantomDocumentFragment(newChildren, nullptr, AcceptChildOperation::ReplaceAll); checkResult.hasException())
+            return checkResult;
+    }
 
     if (auto appendResult = insertChildrenBeforeWithoutPreInsertionValidityCheck(WTF::move(newChildren)); appendResult.hasException())
         return appendResult;
@@ -1575,6 +1641,7 @@ ExceptionOr<void> ContainerNode::moveBefore(Node& node, RefPtr<Node>&& refChild)
         WidgetHierarchyUpdatesSuspensionScope suspendWidgetHierarchyUpdates;
         ScriptDisallowedScope::InMainThread scriptDisallowedScope;
         ChildListMutationScope(*oldParent).willRemoveChild(node);
+        node.notifyMutationObserversNodeWillDetach();
         nodeDocument->nodeWillBeMoved(node);
 
         {
@@ -1642,6 +1709,35 @@ HTMLCollection* ContainerNode::cachedHTMLCollection(CollectionType type)
 ContainerNode& ContainerNode::traverseToRootNode() const
 {
     return traverseToRootNodeInternal(*this);
+}
+
+void ContainerNode::resetChildStyleRelations()
+{
+    clearStyleFlags({
+        NodeStyleFlag::ChildrenAffectedByFirstChildRules,
+        NodeStyleFlag::ChildrenAffectedByLastChildRules,
+        NodeStyleFlag::ChildrenAffectedByForwardPositionalRules,
+        NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules
+    });
+}
+
+void ContainerNode::resetAllDescendantStyleRelations()
+{
+    resetChildStyleRelations();
+
+    clearStyleFlags({
+        NodeStyleFlag::DescendantsAffectedByForwardPositionalRules,
+        NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules
+    });
+}
+
+void ContainerNode::resetHasSiblingFlags()
+{
+    clearStyleFlags({
+        NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship,
+        NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship,
+        NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship,
+    });
 }
 
 } // namespace WebCore

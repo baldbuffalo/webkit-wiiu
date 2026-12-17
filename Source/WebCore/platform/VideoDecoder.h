@@ -28,12 +28,15 @@
 #include <WebCore/PlatformVideoColorSpace.h>
 #include <WebCore/ProcessIdentity.h>
 #include <WebCore/VideoEncodedData.h>
+#include <WebCore/VideoFrame.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/NativePromise.h>
+#include <wtf/WorkQueue.h>
 
 namespace WebCore {
 
 class VideoFrame;
+struct AV1CodecConfigurationRecord;
 
 class VideoDecoder : public ThreadSafeRefCounted<VideoDecoder> {
 public:
@@ -41,7 +44,6 @@ public:
 
     enum class HardwareAcceleration : bool { No, Yes };
     enum class HardwareBuffer : bool { No, Yes };
-    enum class TreatNoOutputAsError : bool { No, Yes };
     struct Config {
         Vector<uint8_t> description;
         uint64_t width { 0 };
@@ -49,8 +51,10 @@ public:
         std::optional<PlatformVideoColorSpace> colorSpace;
         HardwareAcceleration decoding { HardwareAcceleration::No };
         HardwareBuffer pixelBuffer { HardwareBuffer::No };
-        TreatNoOutputAsError noOutputAsError { TreatNoOutputAsError::Yes };
         ProcessIdentity resourceOwner { };
+        VideoFrameRotation rotation { VideoFrameRotation::None };
+        bool isMirrored { false };
+        RefPtr<WorkQueue> preferredQueue { };
     };
 
     struct DecodedFrame {
@@ -59,18 +63,26 @@ public:
         std::optional<uint64_t> duration;
     };
 
-    static bool LEGACY_NODELETE isVPXSupported();
+    NODELETE static bool isVPXSupported();
+    static bool isAV1Supported(const AV1CodecConfigurationRecord&, HardwareAcceleration = HardwareAcceleration::Yes);
+#if ENABLE(AV1)
+    // Lets the software AV1 decoder output layouts and bit depths other than 8-bit 4:2:0.
+    WEBCORE_EXPORT static void setExtendedAV1SoftwareDecoderEnabled(bool);
+    static bool isExtendedAV1SoftwareDecoderEnabled();
+#endif
 
     using OutputCallback = Function<void(std::expected<DecodedFrame, String>&&)>;
     using CreateResult = std::expected<Ref<VideoDecoder>, String>;
     using CreatePromise = NativePromise<Ref<VideoDecoder>, String>;
     using CreateCallback = Function<void(CreateResult&&)>;
 
-    using CreatorFunction = void(*)(const String&, const Config&, CreateCallback&&, OutputCallback&&);
-    WEBCORE_EXPORT static void LEGACY_NODELETE setCreatorCallback(CreatorFunction&&);
+    using CreatorFunction = Ref<CreatePromise>(*)(const String&, const Config&, OutputCallback&&);
+    NODELETE WEBCORE_EXPORT static void setCreatorCallback(CreatorFunction&&);
 
     static Ref<CreatePromise> create(const String&, const Config&, OutputCallback&&);
-    WEBCORE_EXPORT static void createLocalDecoder(const String&, const Config&, CreateCallback&&, OutputCallback&&);
+#if PLATFORM(COCOA)
+    WEBCORE_EXPORT static Ref<CreatePromise> createSoftwareDecoder(const String&, const Config&, OutputCallback&&);
+#endif
 
     using DecodePromise = NativePromise<void, String>;
     virtual Ref<DecodePromise> decode(VideoEncodedData&&) = 0;
@@ -78,6 +90,7 @@ public:
     virtual Ref<GenericPromise> flush() = 0;
     virtual void reset() = 0;
     virtual void close() = 0;
+    virtual void setColorSpaceOverride(const std::optional<PlatformVideoColorSpace>&) { }
 
     static String fourCCToCodecString(uint32_t fourCC);
 

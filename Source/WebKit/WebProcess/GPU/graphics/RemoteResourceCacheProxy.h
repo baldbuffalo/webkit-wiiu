@@ -28,12 +28,16 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteDisplayListIdentifier.h"
+#include "RemoteFreeformGradientIdentifier.h"
 #include "RemoteGradientIdentifier.h"
+#include "RemoteMeshGradientIdentifier.h"
 #include "RemoteNativeImageIdentifier.h"
 #include "RemotePathImplIdentifier.h"
 #include "RenderingUpdateID.h"
 #include <WebCore/FilterFunction.h>
+#include <WebCore/FreeformGradient.h>
 #include <WebCore/Gradient.h>
+#include <WebCore/MeshGradient.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/ShareableBitmap.h>
 #include <wtf/CheckedPtr.h>
@@ -66,13 +70,19 @@ public:
 
     [[nodiscard]] bool recordNativeImageUse(const WebCore::NativeImage&, const WebCore::ColorSpace&);
 
+    // Starts tracking a NativeImage of this process for which the rendering backend has made its own
+    // copy, so that drawing the image in the GPU process needs no upload.
+    void recordNativeImageCopiedToRemote(const WebCore::NativeImage&);
+
     // Starts tracking a shared NativeImage whose contents live in the GPU process's
     // RemoteSharedResourceCache, and returns the read reference the rendering backend uses to adopt it
     // into its own cache.
     RemoteNativeImageReadReference recordSharedNativeImageUse(RemoteNativeImageProxy&);
     RemotePathImplIdentifier recordPathImplUse(const WebCore::PathImpl&);
     void recordFontUse(WebCore::FontBase&);
-    RemoteGradientIdentifier recordGradientUse(WebCore::Gradient&);
+    RemoteGradientIdentifier recordGradientUse(const WebCore::Gradient&);
+    RemoteFreeformGradientIdentifier recordFreeformGradientUse(WebCore::FreeformGradient&);
+    RemoteMeshGradientIdentifier recordMeshGradientUse(WebCore::MeshGradient&);
     void recordFilterUse(WebCore::Filter&);
     void recordFontCustomPlatformDataUse(const WebCore::FontCustomPlatformData&);
     RemoteDisplayListIdentifier recordDisplayListUse(const WebCore::DisplayList::DisplayList&);
@@ -99,21 +109,28 @@ private:
     // WebCore::RenderingResourceObserver overrides.
     void willDestroyNativeImage(const WebCore::NativeImage&) override;
     void willDestroyGradient(const WebCore::Gradient&) override;
+    void willDestroyFreeformGradient(const WebCore::FreeformGradient&) override;
+    void willDestroyMeshGradient(const WebCore::MeshGradient&) override;
     void willDestroyPathImpl(const WebCore::PathImpl&) override;
     void willDestroyFilter(WebCore::RenderingResourceIdentifier) override;
     void willDestroyDisplayList(const WebCore::DisplayList::DisplayList&) override;
 
     void finalizeRenderingUpdateForFonts();
-    void LEGACY_NODELETE prepareForNextRenderingUpdate();
+    NODELETE void prepareForNextRenderingUpdate();
     void releaseFonts();
     void releaseFontCustomPlatformDatas();
 
     struct NativeImageEntry {
         RefPtr<WebCore::ShareableBitmap> bitmap; // Reused across GPUP crashes, held through the associated NativeImage lifetime.
         bool existsInRemote = true;
+        // The image holds its pixels in this process, so the bitmap can be created from its platform image
+        // when needed. False for RemoteNativeImageProxy, whose platform image is read back from the GPU process.
+        bool hasLocalPlatformImage = false;
     };
     HashMap<CheckedPtr<const WebCore::NativeImage>, NativeImageEntry> m_nativeImages;
     HashMap<CheckedPtr<const WebCore::Gradient>, RemoteGradientIdentifier> m_gradients;
+    HashMap<CheckedPtr<const WebCore::FreeformGradient>, RemoteFreeformGradientIdentifier> m_freeformGradients;
+    HashMap<CheckedPtr<const WebCore::MeshGradient>, RemoteMeshGradientIdentifier> m_meshGradients;
     HashMap<CheckedPtr<const WebCore::PathImpl>, RemotePathImplIdentifier> m_paths;
     HashSet<WebCore::RenderingResourceIdentifier> m_filters;
     HashMap<CheckedPtr<const WebCore::DisplayList::DisplayList>, RemoteDisplayListIdentifier> m_displayLists;
@@ -129,7 +146,7 @@ private:
     unsigned m_numberOfFontCustomPlatformDatasUsedInCurrentRenderingUpdate { 0 };
 
     const CheckedRef<RemoteRenderingBackendProxy> m_remoteRenderingBackendProxy;
-    uint64_t m_renderingUpdateID;
+    uint64_t m_renderingUpdateID { 0 };
 };
 
 } // namespace WebKit

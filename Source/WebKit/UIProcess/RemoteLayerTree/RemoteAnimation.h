@@ -41,12 +41,13 @@ class RemoteAnimation : public RefCounted<RemoteAnimation> {
 public:
     static Ref<RemoteAnimation> create(const WebCore::AcceleratedEffect&, const RemoteAnimationTimeline&);
 
-    const RemoteAnimationTimeline& timeline() const { return m_timeline.get(); }
+    const RemoteAnimationTimeline& timeline() const LIFETIME_BOUND { return m_timeline.get(); }
 
     const OptionSet<WebCore::AcceleratedEffectProperty>& animatedProperties() const LIFETIME_BOUND { return m_effect->animatedProperties(); }
     const Vector<WebCore::AcceleratedEffect::Keyframe>& keyframes() const LIFETIME_BOUND { return m_effect->keyframes(); }
 
-    void apply(WebCore::AcceleratedEffectValues&);
+    void apply(WebCore::AcceleratedEffectValues&, Seconds timeOffset = 0_s);
+    WebCore::AcceleratedEffect::TransformRelatedValueChanges transformRelatedValueChanges(Seconds samplingIntervalDuration) const;
 
     Ref<JSON::Object> toJSONForTesting() const;
 

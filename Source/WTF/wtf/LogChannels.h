@@ -37,13 +37,13 @@ namespace WTF {
 class LogChannels {
 public:
     virtual ~LogChannels() = default;
-    virtual String logLevelString() = 0;
+    virtual RefPtr<StringImpl> logLevelString() = 0;
 
-    WTF_EXPORT_PRIVATE bool LEGACY_NODELETE isLogChannelEnabled(const String& name);
-    WTF_EXPORT_PRIVATE void LEGACY_NODELETE setLogChannelToAccumulate(const String& name);
+    NODELETE WTF_EXPORT_PRIVATE bool isLogChannelEnabled(StringImpl* name);
+    NODELETE WTF_EXPORT_PRIVATE void setLogChannelToAccumulate(StringImpl* name);
     WTF_EXPORT_PRIVATE void clearAllLogChannelsToAccumulate();
-    WTF_EXPORT_PRIVATE void initializeLogChannelsIfNecessary(std::optional<String> = std::nullopt);
-    WTF_EXPORT_PRIVATE WTFLogChannel* LEGACY_NODELETE getLogChannel(const String& name);
+    WTF_EXPORT_PRIVATE void initializeLogChannelsIfNecessary(std::optional<RefPtr<StringImpl>> = std::nullopt);
+    NODELETE WTF_EXPORT_PRIVATE WTFLogChannel* getLogChannel(StringImpl* name);
 
 protected:
     Vector<WTFLogChannel*> m_logChannels;

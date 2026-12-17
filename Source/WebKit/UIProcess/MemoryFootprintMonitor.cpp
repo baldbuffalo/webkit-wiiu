@@ -201,7 +201,7 @@ static ProcessThrottleState processThrottleState(const WebProcessProxy& process)
 
 void MemoryFootprintMonitor::measurementTimerFired()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     ASSERT(m_state == State::WaitingToMeasure);
 
     Vector<std::pair<ProcessID, MachSendRight>> processesToMeasure;
@@ -237,7 +237,7 @@ void MemoryFootprintMonitor::measurementTimerFired()
 
 void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&& footprints)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     ASSERT(m_state == State::Measuring);
     m_state = State::WaitingToMeasure;
@@ -262,7 +262,7 @@ void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&&
     };
     HashMap<Ref<WebPageProxy>, PageMemoryInfo> pageInfos;
 
-    for (auto& [process, processInfo] : processInfos) {
+    for (auto& [process, processInfo] : borrow(processInfos)) {
         // FIXME (323677): Remove this deduping after we figure out why WebProcessProxy::pages
         // sometimes returns duplicate values.
         HashSet<Ref<WebPageProxy>> pages { protect(process)->pages() };
@@ -286,7 +286,7 @@ void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&&
 
     bool anyProcessExceededLimit = false;
 
-    for (auto& [page, pageInfo] : pageInfos) {
+    for (auto& [page, pageInfo] : borrow(pageInfos)) {
         auto limit = pageInfo.isForeground ? m_configuration.foregroundPageMemoryLimit : m_configuration.backgroundPageMemoryLimit;
         Ref mainFrameProcess = page->legacyMainFrameProcess();
 
@@ -295,9 +295,9 @@ void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&&
             continue;
         }
 
-        // Only mark the main frame process as exceeding the memory limit. When Site Isolation is
-        // enabled, we count on WebProcessProxy to forward the memory kills to remote frame
-        // processes in a sensible manner.
+        // Only mark the main frame process as exceeding the memory limit. Under Site Isolation,
+        // WebPageProxy::markProcessesIneligibleForWebProcessCache() prevents the page's other
+        // processes from being cached and reused on reload.
         if (auto it = processInfos.find(mainFrameProcess); it != processInfos.end()) {
             it->value.exceededLimit = pageInfo.isForeground ? MemoryLimitType::Active : MemoryLimitType::Inactive;
             anyProcessExceededLimit = true;
@@ -306,7 +306,7 @@ void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&&
         RELEASE_LOG_ERROR(MemoryMeasurement, "WebPageProxy %p - [pageProxyID=%" PRIu64 ", webPageID=%" PRIu64 ", PID=%i, state=%" PUBLIC_LOG_STRING ", processCount=%u]: footprint %zu MB, exceeded limit %zu MB", page.ptr(), page->identifier().toUInt64(), page->webPageIDInMainFrameProcess().toUInt64(), mainFrameProcess->processID(), pageInfo.isForeground ? "FG" : "BG", pageInfo.processCount, pageInfo.footprint / MB, limit / MB);
     }
 
-    for (auto& [process, info] : processInfos) {
+    for (auto& [process, info] : borrow(processInfos)) {
         if (info.isPageAssociatedProcess)
             continue;
 
@@ -322,7 +322,7 @@ void MemoryFootprintMonitor::didCompleteMeasurement(HashMap<ProcessID, size_t>&&
     }
 
     if (anyProcessExceededLimit) {
-        for (auto& [process, info] : processInfos) {
+        for (auto& [process, info] : borrow(processInfos)) {
             if (!info.exceededLimit)
                 continue;
 

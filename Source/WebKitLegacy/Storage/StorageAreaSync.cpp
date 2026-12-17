@@ -33,6 +33,7 @@
 #include <WebCore/SQLiteTransaction.h>
 #include <WebCore/SuddenTermination.h>
 #include <array>
+#include <wtf/Borrow.h>
 #include <wtf/FileSystem.h>
 #include <wtf/MainThread.h>
 
@@ -184,24 +185,22 @@ void StorageAreaSync::syncTimerFired()
             m_itemsCleared = false;
         }
 
-        HashMap<String, String>::iterator changed_it = m_changedItems.begin();
-        HashMap<String, String>::iterator changed_end = m_changedItems.end();
-        for (int count = 0; changed_it != changed_end; ++count, ++changed_it) {
+        int count = 0;
+        for (auto& [key, value] : borrow(m_changedItems)) {
             if (count >= MaxiumItemsToSync && !m_finalSyncScheduled) {
                 partialSync = true;
                 break;
             }
-            m_itemsPendingSync.set(changed_it->key.isolatedCopy(), changed_it->value.isolatedCopy());
+            m_itemsPendingSync.set(key.isolatedCopy(), value.isolatedCopy());
+            ++count;
         }
 
         if (partialSync) {
             // We can't do the fast path of simply clearing all items, so we'll need to manually
             // remove them one by one. Done under lock since m_itemsPendingSync is modified by
             // the background thread.
-            HashMap<String, String>::iterator pending_it = m_itemsPendingSync.begin();
-            HashMap<String, String>::iterator pending_end = m_itemsPendingSync.end();
-            for (; pending_it != pending_end; ++pending_it)
-                m_changedItems.remove(pending_it->key);
+            for (auto& key : borrow(m_itemsPendingSync).keys())
+                m_changedItems.remove(key);
         }
 
         if (!m_syncScheduled) {
@@ -233,7 +232,7 @@ void StorageAreaSync::syncTimerFired()
 
 void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
 {
-    ASSERT(!isMainThread());
+    m_syncManager->assertIsCurrent();
     ASSERT(!m_database->isOpen());
     ASSERT(!m_databaseOpenFailed);
 
@@ -241,7 +240,7 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
 
     String databaseFilename = m_syncManager->fullDatabaseFilename(m_databaseIdentifier);
 
-    if (!FileSystem::fileExists(databaseFilename) && openingStrategy == SkipIfNonExistent)
+    if (!FileSystem::fileExists(databaseFilename.impl()) && openingStrategy == SkipIfNonExistent)
         return;
 
     if (databaseFilename.isEmpty()) {
@@ -256,7 +255,7 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
     StorageTracker::tracker().cancelDeletingOrigin(m_databaseIdentifier);
 
     if (!m_database->open(databaseFilename)) {
-        LOG_ERROR("Failed to open database file %s for local storage", databaseFilename.utf8());
+        LOG_ERROR("Failed to open database file %s for local storage", databaseFilename);
         markImported();
         m_databaseOpenFailed = true;
         return;
@@ -300,7 +299,7 @@ void StorageAreaSync::migrateItemTableIfNeeded()
     transaction.begin();
     for (size_t i = 0; commands[i]; ++i) {
         if (!m_database->executeCommand(commands[i])) {
-            LOG_ERROR("Failed to migrate table ItemTable for local storage when executing: %s", commands[i].characters());
+            LOG_ERROR("Failed to migrate table ItemTable for local storage when executing: %s", commands[i]);
             transaction.rollback();
 
             // finally it will try to keep a backup of ItemTable for the future restoration.
@@ -319,7 +318,7 @@ void StorageAreaSync::migrateItemTableIfNeeded()
 
 void StorageAreaSync::performImport()
 {
-    ASSERT(!isMainThread());
+    m_syncManager->assertIsCurrent();
     ASSERT(!m_database->isOpen());
 
     openDatabase(SkipIfNonExistent);
@@ -384,7 +383,7 @@ void StorageAreaSync::blockUntilImportComplete()
 
 void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items)
 {
-    ASSERT(!isMainThread());
+    m_syncManager->assertIsCurrent();
 
     if (items.isEmpty() && !clearItems && !m_syncCloseDatabase)
         return;
@@ -439,19 +438,17 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
         return;
     }
 
-    HashMap<String, String>::const_iterator end = items.end();
-
     SQLiteTransaction transaction(m_database);
     transaction.begin();
-    for (HashMap<String, String>::const_iterator it = items.begin(); it != end; ++it) {
+    for (auto& [key, value] : borrow(items)) {
         // Based on the null-ness of the second argument, decide whether this is an insert or a delete.
-        auto& query = it->value.isNull() ? remove : insert;
+        auto& query = value.isNull() ? remove : insert;
 
-        query->bindText(1, it->key);
+        query->bindText(1, key);
 
         // If the second argument is non-null, we're doing an insert, so bind it as the value.
-        if (!it->value.isNull())
-            query->bindBlob(2, it->value);
+        if (!value.isNull())
+            query->bindBlob(2, value);
 
         int result = query->step();
         if (result != SQLITE_DONE) {
@@ -466,7 +463,7 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
 
 void StorageAreaSync::performSync()
 {
-    ASSERT(!isMainThread());
+    m_syncManager->assertIsCurrent();
 
     bool clearItems;
     HashMap<String, String> items;
@@ -497,7 +494,7 @@ void StorageAreaSync::performSync()
 
 void StorageAreaSync::deleteEmptyDatabase()
 {
-    ASSERT(!isMainThread());
+    m_syncManager->assertIsCurrent();
     if (!m_database->isOpen())
         return;
 
@@ -526,8 +523,8 @@ void StorageAreaSync::deleteEmptyDatabase()
         });
     } else {
         String databaseFilename = m_syncManager->fullDatabaseFilename(m_databaseIdentifier);
-        if (!FileSystem::deleteFile(databaseFilename))
-            LOG_ERROR("Failed to delete database file %s\n", databaseFilename.utf8());
+        if (!FileSystem::deleteFile(databaseFilename.impl()))
+            LOG_ERROR("Failed to delete database file %s\n", databaseFilename);
     }
 }
 

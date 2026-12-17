@@ -25,6 +25,7 @@
 #pragma once
 
 #include <WebCore/CSSShapeFunction.h>
+#include <WebCore/StyleCoordinatePair.h>
 #include <WebCore/StyleFillRule.h>
 #include <WebCore/StylePathComputation.h>
 #include <WebCore/StylePosition.h>
@@ -38,9 +39,6 @@ struct AcceleratedEffectShapeFunction;
 namespace Style {
 
 struct Path;
-
-// <coordinate-pair> = <length-percentage>{2}
-using CoordinatePair  = SpaceSeparatedPoint<LengthPercentage<>>;
 
 using CommandAffinity = CSS::CommandAffinity;
 using ArcSweep        = CSS::ArcSweep;
@@ -82,7 +80,7 @@ struct RelativeControlPoint {
 
     bool operator==(const RelativeControlPoint&) const = default;
 };
-template<size_t I> const auto& get(const RelativeControlPoint& value)
+template<size_t I> const auto& get(const RelativeControlPoint& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
@@ -107,7 +105,7 @@ struct AbsoluteControlPoint {
 
     bool operator==(const AbsoluteControlPoint&) const = default;
 };
-template<size_t I> const auto& get(const AbsoluteControlPoint& value)
+template<size_t I> const auto& get(const AbsoluteControlPoint& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
@@ -251,7 +249,7 @@ struct CurveCommand {
 
     bool operator==(const CurveCommand&) const = default;
 };
-template<size_t I> const auto& get(const CurveCommand::To& value)
+template<size_t I> const auto& get(const CurveCommand::To& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
@@ -260,7 +258,7 @@ template<size_t I> const auto& get(const CurveCommand::To& value)
     if constexpr (I == 2)
         return value.controlPoint2;
 }
-template<size_t I> const auto& get(const CurveCommand::By& value)
+template<size_t I> const auto& get(const CurveCommand::By& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
@@ -303,14 +301,14 @@ struct SmoothCommand {
 
     bool operator==(const SmoothCommand&) const = default;
 };
-template<size_t I> const auto& get(const SmoothCommand::To& value)
+template<size_t I> const auto& get(const SmoothCommand::To& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
     if constexpr (I == 1)
         return value.controlPoint;
 }
-template<size_t I> const auto& get(const SmoothCommand::By& value)
+template<size_t I> const auto& get(const SmoothCommand::By& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.offset;
@@ -343,7 +341,7 @@ struct ArcCommand {
 
     bool operator==(const ArcCommand&) const = default;
 };
-template<size_t I> const auto& get(const ArcCommand& value)
+template<size_t I> const auto& get(const ArcCommand& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.toBy;
@@ -399,7 +397,7 @@ struct Shape {
 };
 using ShapeFunction = FunctionNotation<CSSValueID::Shape, Shape>;
 
-template<size_t I> const auto& get(const Shape& value)
+template<size_t I> const auto& get(const Shape& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.fillRule;
@@ -412,7 +410,7 @@ template<size_t I> const auto& get(const Shape& value)
 DEFINE_TYPE_MAPPING(CSS::Shape, Shape)
 
 template<> struct PathComputation<Shape> { WebCore::Path operator()(const Shape&, const FloatRect&, ZoomFactor); };
-template<> struct WindRuleComputation<Shape> { WebCore::WindRule LEGACY_NODELETE operator()(const Shape&); };
+template<> struct WindRuleComputation<Shape> { NODELETE WebCore::WindRule operator()(const Shape&); };
 
 template<> struct Blending<Shape> {
     auto canBlend(const Shape&, const Shape&) -> bool;

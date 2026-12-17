@@ -35,11 +35,12 @@
 #include "AirPhaseScope.h"
 #include "Options.h"
 #include "RegisterSet.h"
+#include <wtf/Borrow.h>
 #include <wtf/GraphOrdering.h>
 #include <wtf/IndexMap.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -437,7 +438,7 @@ private:
             });
     }
     
-    static bool LEGACY_NODELETE isSpillSlot(const Arg& arg)
+    NODELETE static bool isSpillSlot(const Arg& arg)
     {
         return arg.isStack() && arg.stackSlot()->isSpill();
     }
@@ -476,9 +477,9 @@ private:
             return slot && reg;
         }
         
-        friend bool LEGACY_NODELETE operator==(const RegSlot&, const RegSlot&) = default;
+        NODELETE friend bool operator==(const RegSlot&, const RegSlot&) = default;
 
-        bool LEGACY_NODELETE operator<(const RegSlot& other) const
+        NODELETE bool operator<(const RegSlot& other) const
         {
             // We ignore `mode` on purpose, see merge() for how we deal with it.
             return slot < other.slot || (slot == other.slot && reg < other.reg);
@@ -521,9 +522,9 @@ private:
             return slot;
         }
 
-        friend bool LEGACY_NODELETE operator==(const SlotConst&, const SlotConst&) = default;
+        NODELETE friend bool operator==(const SlotConst&, const SlotConst&) = default;
 
-        bool LEGACY_NODELETE operator<(const SlotConst& other) const
+        NODELETE bool operator<(const SlotConst& other) const
         {
             return slot < other.slot || (slot == other.slot && constant < other.constant);
         }
@@ -538,11 +539,11 @@ private:
     };
 
     struct State {
-        bool LEGACY_NODELETE isEmpty() const { return constRegs.isEmpty() && slotConst.isEmpty() && regSlot.isEmpty(); }
+        NODELETE bool isEmpty() const { return constRegs.isEmpty() && slotConst.isEmpty() && regSlot.isEmpty(); }
 
-        bool LEGACY_NODELETE hasNoSlotAlias() const { return slotConst.isEmpty() && regSlot.isEmpty(); }
+        NODELETE bool hasNoSlotAlias() const { return slotConst.isEmpty() && regSlot.isEmpty(); }
 
-        bool LEGACY_NODELETE hasNoRegAlias() const { return constRegs.isEmpty() && regSlot.isEmpty(); }
+        NODELETE bool hasNoRegAlias() const { return constRegs.isEmpty() && regSlot.isEmpty(); }
 
         void addAlias(const RegConst& newAlias)
         {
@@ -580,14 +581,14 @@ private:
             return slotConst.contains(alias);
         }
 
-        std::optional<int64_t> LEGACY_NODELETE constantForReg(Reg reg) const
+        NODELETE std::optional<int64_t> constantForReg(Reg reg) const
         {
             if (!constRegs.contains(reg))
                 return std::nullopt;
             return constants[reg.index()];
         }
 
-        const RegSlot* LEGACY_NODELETE getRegSlot(StackSlot* slot) const
+        NODELETE const RegSlot* getRegSlot(StackSlot* slot) const
         {
             for (const RegSlot& alias : regSlot) {
                 if (alias.slot == slot)
@@ -596,7 +597,7 @@ private:
             return nullptr;
         }
 
-        const SlotConst* LEGACY_NODELETE getSlotConst(StackSlot* slot) const
+        NODELETE const SlotConst* getSlotConst(StackSlot* slot) const
         {
             for (const SlotConst& alias : slotConst) {
                 if (alias.slot == slot)
@@ -605,7 +606,7 @@ private:
             return nullptr;
         }
 
-        std::optional<int64_t> LEGACY_NODELETE constantFor(const Arg& arg)
+        NODELETE std::optional<int64_t> constantFor(const Arg& arg)
         {
             if (arg.isReg())
                 return constantForReg(arg.reg());
@@ -720,8 +721,8 @@ private:
             for (Reg reg : constRegs)
                 out.print(comma, reg, "->", constants[reg.index()]);
             out.print(
-                "], slotConst = [", listDump(slotConst),
-                "], regSlot = [", listDump(regSlot), "]}");
+                "], slotConst = [", listDump(borrow(slotConst)),
+                "], regSlot = [", listDump(borrow(regSlot)), "]}");
         }
 
         ScalarRegisterSet constRegs;
@@ -751,7 +752,7 @@ void fixObviousSpills(Code& code)
     fixObviousSpills.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

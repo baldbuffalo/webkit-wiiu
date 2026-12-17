@@ -25,35 +25,48 @@
 
 #pragma once
 
+#include "Pattern.h"
 #include <wtf/Forward.h>
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 
 namespace WebCore {
 
-class Pattern;
-class SourceImage;
+class NativeImage;
 struct DOMMatrix2DInit;
 template<typename> class ExceptionOr;
 
 class CanvasPattern : public RefCounted<CanvasPattern> {
 public:
-    static Ref<CanvasPattern> LEGACY_NODELETE create(SourceImage&&, bool repeatX, bool repeatY, bool originClean);
+    NODELETE static Ref<CanvasPattern> create(Ref<NativeImage>&&, bool repeatX, bool repeatY, bool originClean);
     ~CanvasPattern();
 
     static bool parseRepetitionType(const String&, bool& repeatX, bool& repeatY);
 
-    Pattern& pattern() { return m_pattern; }
-    const Pattern& pattern() const { return m_pattern; }
+    // An immutable snapshot of the pattern. The same snapshot is returned until setTransform() is called.
+    Ref<const Pattern> pattern() const
+    {
+        if (m_pattern) [[likely]]
+            return *m_pattern;
+        return createPattern();
+    }
+
+    NativeImage& tileImage() const LIFETIME_BOUND { return m_tileImage; }
+    bool repeatX() const { return m_parameters.repeatX; }
+    bool repeatY() const { return m_parameters.repeatY; }
 
     bool originClean() const { return m_originClean; }
     
     ExceptionOr<void> setTransform(DOMMatrix2DInit&&);
 
 private:
-    CanvasPattern(SourceImage&&, bool repeatX, bool repeatY, bool originClean);
+    CanvasPattern(Ref<NativeImage>&&, bool repeatX, bool repeatY, bool originClean);
 
-    const Ref<Pattern> m_pattern;
+    Ref<const Pattern> createPattern() const;
+
+    const Ref<NativeImage> m_tileImage;
+    PatternParameters m_parameters;
+    mutable RefPtr<const Pattern> m_pattern;
     bool m_originClean;
 };
 

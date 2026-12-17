@@ -303,16 +303,16 @@ angle::Result Buffer::bufferSubData(const Context *context,
                                     GLintptr offset)
 {
     rx::BufferFeedback feedback;
-    ANGLE_TRY_WITH_FINALLY(mImpl->setSubData(context, target, data, size, offset, &feedback),
-                           applyImplFeedback(context, feedback));
+    angle::Result result = mImpl->setSubData(context, target, data, size, offset, &feedback);
+    applyImplFeedback(context, feedback);
 
-    mIndexRangeCache.invalidateRange(static_cast<unsigned int>(offset),
-                                     static_cast<unsigned int>(size));
+    mIndexRangeCache.invalidateRange(static_cast<size_t>(offset),
+                                     static_cast<size_t>(size));
 
     // Notify when data changes.
     onContentsChange(context);
 
-    return angle::Result::Continue;
+    return result;
 }
 
 angle::Result Buffer::copyBufferSubData(const Context *context,
@@ -322,17 +322,17 @@ angle::Result Buffer::copyBufferSubData(const Context *context,
                                         GLsizeiptr size)
 {
     rx::BufferFeedback feedback;
-    ANGLE_TRY_WITH_FINALLY(mImpl->copySubData(context, source->getImplementation(), sourceOffset,
-                                              destOffset, size, &feedback),
-                           applyImplFeedback(context, feedback));
+    angle::Result result = mImpl->copySubData(context, source->getImplementation(), sourceOffset,
+                                              destOffset, size, &feedback);
+    applyImplFeedback(context, feedback);
 
-    mIndexRangeCache.invalidateRange(static_cast<unsigned int>(destOffset),
-                                     static_cast<unsigned int>(size));
+    mIndexRangeCache.invalidateRange(static_cast<size_t>(destOffset),
+                                     static_cast<size_t>(size));
 
     // Notify when data changes.
     onContentsChange(context);
 
-    return angle::Result::Continue;
+    return result;
 }
 
 angle::Result Buffer::map(const Context *context, GLenum access)
@@ -386,8 +386,8 @@ angle::Result Buffer::mapRange(const Context *context,
 
     if ((access & GL_MAP_WRITE_BIT) > 0)
     {
-        mIndexRangeCache.invalidateRange(static_cast<unsigned int>(offset),
-                                         static_cast<unsigned int>(length));
+        mIndexRangeCache.invalidateRange(static_cast<size_t>(offset),
+                                         static_cast<size_t>(length));
     }
 
     // Notify when state changes.

@@ -37,6 +37,7 @@
 #import <numeric>
 #import <pal/spi/cocoa/NSCalendarDateSPI.h>
 #import <ranges>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -55,7 +56,7 @@ NSString * const WebHistoryItemsDiscardedWhileLoadingNotification = @"WebHistory
 NSString * const WebHistorySavedNotification = @"WebHistorySavedNotification";
 NSString * const WebHistoryItemsKey = @"WebHistoryItems";
 
-static RetainPtr<WebHistory>& LEGACY_NODELETE sharedHistory()
+NODELETE static RetainPtr<WebHistory>& sharedHistory()
 {
     static NeverDestroyed<RetainPtr<WebHistory>> _sharedHistory;
     return _sharedHistory;
@@ -570,8 +571,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     BOOL itemLimitPassed = NO;
     ASSERT(*numberOfItemsLoaded == 0);
 
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSDictionary *itemAsDictionary in array) {
+    for (NSDictionary *itemAsDictionary in array) {
         @autoreleasepool {
             auto item = adoptNS([[WebHistoryItem alloc] initFromDictionaryRepresentation:itemAsDictionary]);
 
@@ -875,9 +875,8 @@ WebHistoryWriter::WebHistoryWriter(DateToEntriesMap* entriesByDate)
     : m_entriesByDate(entriesByDate)
 {
     m_dateKeys.reserveCapacity(m_entriesByDate->size());
-    DateToEntriesMap::const_iterator end = m_entriesByDate->end();
-    for (DateToEntriesMap::const_iterator it = m_entriesByDate->begin(); it != end; ++it)
-        m_dateKeys.append(it->key);
+    for (auto& key : borrow(*m_entriesByDate).keys())
+        m_dateKeys.append(key);
     std::ranges::sort(m_dateKeys);
 }
 

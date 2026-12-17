@@ -75,7 +75,7 @@ public:
 
     static constexpr uintptr_t polymorphicCalleeMask = 1;
     
-    static CallType LEGACY_NODELETE callTypeFor(OpcodeID opcodeID);
+    NODELETE static CallType callTypeFor(OpcodeID opcodeID);
 
     static bool isVarargsCallType(CallType callType)
     {
@@ -135,15 +135,15 @@ public:
     static void emitTailCallFastPath(CCallHelpers&, CompileTimeCallLinkInfo, NOESCAPE const ScopedLambda<void()>& prepareForTailCall);
 #endif
 
-    void LEGACY_NODELETE revertCallToStub();
+    NODELETE void revertCallToStub();
 
     void setMonomorphicCallee(VM&, JSCell*, JSObject* callee, CodeBlock*, CodePtr<JSEntryPtrTag>);
-    void LEGACY_NODELETE clearCallee();
-    JSObject* LEGACY_NODELETE callee();
+    NODELETE void clearCallee();
+    NODELETE JSObject* callee();
 
     void setLastSeenCallee(VM&, const JSCell* owner, JSObject* callee);
-    JSObject* LEGACY_NODELETE lastSeenCallee() const;
-    bool LEGACY_NODELETE haveLastSeenCallee() const;
+    NODELETE JSObject* lastSeenCallee() const;
+    NODELETE bool haveLastSeenCallee() const;
     
     void setExecutableDuringCompilation(ExecutableBase*);
     ExecutableBase* executable();
@@ -262,6 +262,7 @@ public:
     }
 
     void reconcileWeakReferencesAtGCEnd(VM&);
+    bool hasDeadWeakReferenceAtGCEnd(VM&) const;
 
     Type type() const { return static_cast<Type>(m_type); }
 
@@ -337,12 +338,13 @@ public:
         , m_codeOrigin(codeOrigin)
         , m_owner(owner)
         , m_executable(executable)
-    { }
+    {
+        ASSERT(m_owner);
+    }
 
     ~DirectCallLinkInfo()
     {
-        m_target = { };
-        m_codeBlock = nullptr;
+        clearTarget();
     }
 
     void setCallType(CallType callType)
@@ -384,6 +386,7 @@ public:
     void unlinkOrUpgradeImpl(VM&, CodeBlock* oldCodeBlock, CodeBlock* newCodeBlock);
 
     void reconcileWeakReferencesAtGCEnd(VM&);
+    bool hasDeadWeakReferenceAtGCEnd(VM&) const;
 
     CodeOrigin codeOrigin() const { return m_codeOrigin; }
     bool isDataIC() const { return m_useDataIC == UseDataIC::Yes; }
@@ -391,10 +394,17 @@ public:
     MacroAssembler::JumpList emitDirectFastPath(CCallHelpers&);
     MacroAssembler::JumpList emitDirectTailCallFastPath(CCallHelpers&, NOESCAPE const ScopedLambda<void()>& prepareForTailCall);
     void setCallTarget(CodeBlock*, CodeLocationLabel<JSEntryPtrTag>);
-    void LEGACY_NODELETE setMaxArgumentCountIncludingThis(unsigned);
+    NODELETE void setMaxArgumentCountIncludingThis(unsigned);
     unsigned maxArgumentCountIncludingThis() const { return m_maxArgumentCountIncludingThis; }
 
     void reset();
+    void unlinkWithoutRepatching()
+    {
+        if (isOnList())
+            remove();
+        clearTarget();
+    }
+    void clearOwner() { m_owner = nullptr; }
 
     void validateSpeculativeRepatchOnMainThread(VM&);
 
@@ -402,10 +412,15 @@ private:
     CodeLocationLabel<JSInternalPtrTag> slowPathStart() const { return m_slowPathStart; }
     CodeLocationLabel<JSInternalPtrTag> fastPathStart() const { return m_fastPathStart; }
 
+    void clearTarget()
+    {
+        m_target = { };
+        m_codeBlock = nullptr;
+    }
     void initialize();
     void repatchSpeculatively();
 
-    CodeBlock* LEGACY_NODELETE retrieveCodeBlock(FunctionExecutable*);
+    NODELETE CodeBlock* retrieveCodeBlock(FunctionExecutable*);
     CodePtr<JSEntryPtrTag> retrieveCodePtr(const ConcurrentJSLocker&, CodeBlock*);
 
     CallType m_callType : 4;

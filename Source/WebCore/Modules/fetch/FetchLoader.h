@@ -47,12 +47,12 @@ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(FetchLoader);
 class WEBCORE_EXPORT FetchLoader final : public RefCounted<FetchLoader>, public ThreadableLoaderClient {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(FetchLoader, FetchLoader);
 public:
-    static Ref<FetchLoader> LEGACY_NODELETE create(FetchLoaderClient&, FetchBodyConsumer*);
+    NODELETE static Ref<FetchLoader> create(FetchLoaderClient&, FetchBodyConsumer*);
     ~FetchLoader();
 
     RefPtr<FragmentedSharedBuffer> startStreaming();
 
-    void start(ScriptExecutionContext&, const FetchRequest&, const String&);
+    void start(ScriptExecutionContext&, const FetchRequest&, const AtomString& initiator);
     void start(ScriptExecutionContext&, const Blob&);
     void startLoadingBlobURL(ScriptExecutionContext&, const URL& blobURL);
     void stop();

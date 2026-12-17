@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include <WebCore/WebGPUCppAPI.h>
 #include <wtf/Forward.h>
 
@@ -36,7 +38,9 @@ struct GPUExternalTextureBindingLayout {
         return { };
     }
 
-    Ref<JSON::Object> LEGACY_NODELETE toJSON() const;
+    NODELETE Ref<JSON::Object> toJSON() const;
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

@@ -42,15 +42,17 @@ struct TestScript {
     unsigned expectedVMs;
     unsigned expectedInstances; // Exceeds expectedVMs when a VM instantiates a module twice
     unsigned expectedFunctions; // For breakpoint tests
+    void (*specificTest)() { nullptr }; // Runs instead of the general tests when set
 };
 
 // Script generators
 String multiVMSameModuleDifferentFunction();
 String multiVMSameModuleSameFunction();
 String multiVMMultipleInstancesPerModule();
+String multiVMWorkerDestroyedWithInstance();
 
 // Get all registered test scripts
-std::span<const TestScript> LEGACY_NODELETE getTestScripts();
+NODELETE std::span<const TestScript> getTestScripts();
 
 } // namespace TestScripts
 

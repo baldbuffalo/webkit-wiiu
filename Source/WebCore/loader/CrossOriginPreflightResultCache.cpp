@@ -31,6 +31,7 @@
 #include "HTTPHeaderNames.h"
 #include "HTTPParsers.h"
 #include "ResourceResponse.h"
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
@@ -122,13 +123,13 @@ CrossOriginPreflightResultCache& CrossOriginPreflightResultCache::singleton()
 
 void CrossOriginPreflightResultCache::appendEntry(PAL::SessionID sessionID, const ClientOrigin& origin, const URL& url, std::unique_ptr<CrossOriginPreflightResultCacheItem> preflightResult)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_preflightHashMap.set(std::make_tuple(sessionID, origin, url), WTF::move(preflightResult));
 }
 
 bool CrossOriginPreflightResultCache::canSkipPreflight(PAL::SessionID sessionID, const ClientOrigin& origin, const URL& url, StoredCredentialsPolicy storedCredentialsPolicy, const String& method, const HTTPHeaderMap& requestHeaders)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     auto it = m_preflightHashMap.find(std::make_tuple(sessionID, origin, url));
     if (it == m_preflightHashMap.end())
         return false;
@@ -142,7 +143,7 @@ bool CrossOriginPreflightResultCache::canSkipPreflight(PAL::SessionID sessionID,
 
 void CrossOriginPreflightResultCache::clear()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_preflightHashMap.clear();
 }
 

@@ -43,17 +43,19 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGResourceFilterPrimitive);
 
-RenderSVGResourceFilterPrimitive::RenderSVGResourceFilterPrimitive(SVGFilterPrimitiveStandardAttributes& element, Style::ComputedStyle&& style)
-    : RenderSVGHiddenContainer(Type::SVGResourceFilterPrimitive, element, WTF::move(style))
+RenderSVGResourceFilterPrimitive::RenderSVGResourceFilterPrimitive(SVGFilterPrimitiveStandardAttributes& element, UniqueRef<Style::ComputedStyle>&& style)
+    : RenderSVGResourceFilterPrimitive(Type::SVGResourceFilterPrimitive, element, WTF::move(style))
+{
+}
+
+RenderSVGResourceFilterPrimitive::RenderSVGResourceFilterPrimitive(Type type, SVGFilterPrimitiveStandardAttributes& element, UniqueRef<Style::ComputedStyle>&& style)
+    : RenderSVGHiddenContainer(type, element, WTF::move(style))
 {
     ASSERT(isRenderSVGResourceFilterPrimitive());
 }
 
-void RenderSVGResourceFilterPrimitive::markFilterEffectForRepaint(FilterEffect* effect)
+void RenderSVGResourceFilterPrimitive::markFilterEffectForRepaint(FilterEffect*)
 {
-    if (!effect)
-        return;
-
     CheckedPtr parent = dynamicDowncast<RenderSVGResourceFilter>(this->parent());
     if (!parent)
         return;
@@ -73,27 +75,6 @@ void RenderSVGResourceFilterPrimitive::markFilterEffectForRebuild()
 SVGFilterPrimitiveStandardAttributes& RenderSVGResourceFilterPrimitive::filterPrimitiveElement() const
 {
     return downcast<SVGFilterPrimitiveStandardAttributes>(RenderSVGHiddenContainer::element());
-}
-
-void RenderSVGResourceFilterPrimitive::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderSVGHiddenContainer::styleDidChange(diff, oldStyle);
-
-    if (diff == Style::DifferenceResult::Equal || !oldStyle)
-        return;
-
-    CheckedRef newStyle = style();
-    if (isAnyOf<SVGFEFloodElement, SVGFEDropShadowElement>(filterPrimitiveElement())) {
-        if (newStyle->floodColor() != oldStyle->floodColor())
-            protect(filterPrimitiveElement())->primitiveAttributeChanged(SVGNames::flood_colorAttr);
-        if (newStyle->floodOpacity() != oldStyle->floodOpacity())
-            protect(filterPrimitiveElement())->primitiveAttributeChanged(SVGNames::flood_opacityAttr);
-        return;
-    }
-    if (isAnyOf<SVGFEDiffuseLightingElement, SVGFESpecularLightingElement>(filterPrimitiveElement())) {
-        if (newStyle->lightingColor() != oldStyle->lightingColor())
-            protect(filterPrimitiveElement())->primitiveAttributeChanged(SVGNames::lighting_colorAttr);
-    }
 }
 
 } // namespace WebCore

@@ -36,12 +36,16 @@
 #include <wtf/TriState.h>
 
 namespace JSC {
+class JSCell;
+}
+WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE(JSC::JSCell);
+
+namespace JSC {
 
 class AssemblyHelpers;
 class DeletePropertySlot;
 class JSBigInt;
 class CallFrame;
-class JSCell;
 class JSValueSource;
 class VM;
 class JSGlobalObject;
@@ -206,9 +210,9 @@ public:
     inline const ClassInfo* classInfoOrNull() const; // Defined in JSCJSValueStructure.h
 
     // Non-inline versions of above for use in header ASSERT macros:
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isGetterSetterSlow() const;
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isCustomGetterSetterSlow() const;
-    JS_EXPORT_PRIVATE bool LEGACY_NODELETE isStringSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isGetterSetterSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isCustomGetterSetterSlow() const;
+    NODELETE JS_EXPORT_PRIVATE bool isStringSlow() const;
 
     // Extracting the value.
     inline bool getString(JSGlobalObject*, WTF::String&) const; // Defined in JSCJSValueCell.h
@@ -232,7 +236,7 @@ public:
     inline JSBigInt* asHeapBigInt() const; // Defined in JSCJSValueBigInt.h
 
     // toNumber conversion if it can be done without side effects.
-    std::optional<double> LEGACY_NODELETE toNumberFromPrimitive() const;
+    NODELETE std::optional<double> toNumberFromPrimitive() const;
 
     inline JSString* toString(JSGlobalObject*) const; // On exception, this returns the empty string. Defined in JSCJSValuePropertyInlines.h
     inline JSString* toStringOrNull(JSGlobalObject*) const; // On exception, this returns null, to make exception checks faster. Defined in JSCJSValuePropertyInlines.h
@@ -372,6 +376,7 @@ public:
     // If all bits in the mask are set, this indicates an integer number,
     // if any but not all are set this value is a double precision number.
     static constexpr int64_t NumberTag = 0xfffe000000000000ll;
+    static_assert(NumberTag == -DoubleEncodeOffset);
     // The following constant is used for a trick in the implementation of strictEq, to detect if either of the arguments is a double
     static constexpr int64_t LowestOfHighBits = 1ULL << 49;
     static_assert(LowestOfHighBits & NumberTag);
@@ -390,7 +395,8 @@ public:
     static constexpr int64_t MiscTag = OtherTag | BoolTag | UndefinedTag;
 
     // NotCellMask is used to check for all types of immediate values (either number or 'other').
-    static constexpr int64_t NotCellMask = NumberTag | OtherTag;
+    // Bit 0 is never set without OtherTag or NumberTag; including it makes the mask an arm64 logical immediate.
+    static constexpr int64_t NotCellMask = NumberTag | OtherTag | 0x1;
     
     // These special values are never visible to JavaScript code; Empty is used to represent
     // Array holes, and for uninitialized JSValues. Deleted is used in hash table code.

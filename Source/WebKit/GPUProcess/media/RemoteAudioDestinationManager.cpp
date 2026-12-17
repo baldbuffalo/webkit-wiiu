@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "RemoteAudioDestinationManager.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(GPU_PROCESS) && ENABLE(WEB_AUDIO)
 
@@ -163,7 +164,7 @@ public:
 #endif
     }
 
-    bool LEGACY_NODELETE isPlaying() const { return m_isPlaying; }
+    NODELETE bool isPlaying() const { return m_isPlaying; }
 
     size_t audioUnitLatency() const
     {
@@ -176,7 +177,7 @@ public:
 
 private:
 #if PLATFORM(COCOA)
-    void LEGACY_NODELETE incrementTotalFrameCount(UInt32 numberOfFrames)
+    NODELETE void incrementTotalFrameCount(UInt32 numberOfFrames)
     {
         static_assert(std::atomic<UInt32>::is_always_lock_free, "Shared memory atomic usage assumes lock free primitives are used");
         if (m_frameCount)
@@ -253,9 +254,9 @@ private:
 
 #if !RELEASE_LOG_DISABLED
     ASCIILiteral logClassName() const { return "RemoteAudioDestination"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const { return WebKit2LogMedia; }
-    uint64_t LEGACY_NODELETE logIdentifier() const { return m_logIdentifier; }
-    Logger& LEGACY_NODELETE logger() const { return m_logger; }
+    NODELETE WTFLogChannel& logChannel() const { return WebKit2LogMedia; }
+    NODELETE uint64_t logIdentifier() const { return m_logIdentifier; }
+    NODELETE Logger& logger() const { return m_logger; }
 
     const Ref<Logger> m_logger;
     const uint64_t m_logIdentifier;
@@ -348,10 +349,13 @@ void RemoteAudioDestinationManager::startAudioDestination(RemoteAudioDestination
 
     bool isPlaying = false;
     size_t latency = 0;
-    if (auto* item = m_audioDestinations.get(identifier)) {
-        item->start();
-        isPlaying = item->isPlaying();
-        latency = item->audioUnitLatency();
+    {
+        Borrow audioDestinations { m_audioDestinations };
+        if (auto* item = audioDestinations->get(identifier)) {
+            item->start();
+            isPlaying = item->isPlaying();
+            latency = item->audioUnitLatency();
+        }
     }
     completionHandler(isPlaying, latency);
 }
@@ -364,9 +368,12 @@ void RemoteAudioDestinationManager::stopAudioDestination(RemoteAudioDestinationI
     MESSAGE_CHECK_COMPLETION(!connection->isLockdownModeEnabled(), completionHandler(false));
 
     bool isPlaying = false;
-    if (auto* item = m_audioDestinations.get(identifier)) {
-        item->stop();
-        isPlaying = item->isPlaying();
+    {
+        Borrow audioDestinations { m_audioDestinations };
+        if (auto* item = audioDestinations->get(identifier)) {
+            item->stop();
+            isPlaying = item->isPlaying();
+        }
     }
     completionHandler(isPlaying);
 }
@@ -374,7 +381,8 @@ void RemoteAudioDestinationManager::stopAudioDestination(RemoteAudioDestinationI
 #if PLATFORM(COCOA)
 void RemoteAudioDestinationManager::audioSamplesStorageChanged(RemoteAudioDestinationIdentifier identifier, ConsumerSharedCARingBuffer::Handle&& handle)
 {
-    if (auto* item = m_audioDestinations.get(identifier))
+    Borrow audioDestinations { m_audioDestinations };
+    if (auto* item = audioDestinations->get(identifier))
         item->audioSamplesStorageChanged(WTF::move(handle));
 }
 #endif

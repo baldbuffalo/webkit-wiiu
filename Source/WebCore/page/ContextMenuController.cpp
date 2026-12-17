@@ -30,7 +30,6 @@
 #if ENABLE(CONTEXT_MENUS)
 
 #include "BackForwardController.h"
-#include "BitmapImage.h"
 #include "Chrome.h"
 #include "ContextMenu.h"
 #include "ContextMenuClient.h"
@@ -69,6 +68,7 @@
 #include "LocalFrameLoaderClient.h"
 #include "LocalizedStrings.h"
 #include "MouseEvent.h"
+#include "NativeImage.h"
 #include "NavigationAction.h"
 #include "Node.h"
 #include "Page.h"
@@ -92,6 +92,7 @@
 #include "VisibleUnits.h"
 #include "WindowFeatures.h"
 #include "markup.h"
+#include <wtf/Borrow.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/unicode/CharacterNames.h>
@@ -221,14 +222,14 @@ static void prepareContextForQRCode(ContextMenuContext& context)
         return;
 
     RefPtr nodeSnapshotImageBuffer = snapshotNode(*frame, *element, { { }, PixelFormat::BGRA8, ColorSpace::SRGB() });
-    RefPtr nodeSnapshotImage = BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(nodeSnapshotImageBuffer)));
+    RefPtr nodeSnapshotImage = ImageBuffer::sinkIntoNativeImage(WTF::move(nodeSnapshotImageBuffer));
     context.setPotentialQRCodeNodeSnapshotImage(nodeSnapshotImage.get());
 
     // FIXME: Node snapshotting does not take transforms into account, making it unreliable for QR code detection.
     // As a fallback, also take a viewport-level snapshot. A node snapshot is still required to capture partially
     // obscured elements. This workaround can be removed once rdar://87204215 is fixed.
     auto viewportSnapshotImageBuffer = snapshotFrameRect(*frame, elementRect, { { }, PixelFormat::BGRA8, ColorSpace::SRGB() });
-    RefPtr viewportSnapshotImage = BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(viewportSnapshotImageBuffer)));
+    RefPtr viewportSnapshotImage = ImageBuffer::sinkIntoNativeImage(WTF::move(viewportSnapshotImageBuffer));
     context.setPotentialQRCodeViewportSnapshotImage(viewportSnapshotImage.get());
 }
 
@@ -692,8 +693,8 @@ void ContextMenuController::contextMenuItemSelected(ContextMenuAction action, co
         if (RefPtr view = frame->view()) {
             m_client->handleTranslation({
                 m_context.hitTestResult().selectedText(),
-                view->contentsToRootView(enclosingIntRect(protect(frame->selection())->selectionBounds())),
-                view->contentsToRootView(m_context.hitTestResult().roundedPointInInnerNodeFrame()),
+                view->contentsToMainFrameView(enclosingIntRect(protect(frame->selection())->selectionBounds())),
+                view->contentsToMainFrameView(m_context.hitTestResult().roundedPointInInnerNodeFrame()),
                 m_context.hitTestResult().isContentEditable() ? TranslationContextMenuMode::Editable : TranslationContextMenuMode::NonEditable,
                 ImageOverlay::isInsideOverlay(frame->selection().selection()) ? TranslationContextMenuSource::Image : TranslationContextMenuSource::Unspecified,
             });
@@ -992,7 +993,7 @@ void ContextMenuController::createAndAppendUnicodeSubMenu(ContextMenuItem& unico
 static bool contextualClickSkippedWordSelection(const Event* event, const Editor& editor)
 {
     RefPtr mouseEvent = dynamicDowncast<MouseEvent>(event);
-    return mouseEvent && editor.behavior().shouldSelectOnContextualMenuClick() && mouseEvent->inputSource() == MouseEventInputSource::Automation && !mouseEvent->ctrlKey();
+    return mouseEvent && editor.behavior().shouldSelectOnContextualMenuClick() && mouseEvent->inputSource() == MouseEventInputSource::Touch && !mouseEvent->ctrlKey();
 }
 
 static Vector<SimpleRange, 2> wordRangesForContextualClick(const HitTestResult& result)
@@ -1195,7 +1196,7 @@ void ContextMenuController::populate()
         if (!frame->page())
             return false;
 
-        return Image::systemAllowsAnimationControls() || frame->page()->settings().allowAnimationControlsOverride();
+        return !frame->page()->systemImageAnimationEnabled() || frame->page()->settings().allowAnimationControlsOverride();
     };
 
     bool shouldAddPlayAllPauseAllAnimationsItem = canAddAnimationControls();
@@ -1419,7 +1420,7 @@ void ContextMenuController::populate()
                             appendItem(*separatorItem(), m_contextMenu.get());
                         }
                     } else {
-                        for (const auto& guess : guesses) {
+                        for (const auto& guess : borrow(guesses)) {
                             if (!guess.isEmpty()) {
                                 ContextMenuItem item(ContextMenuItemType::Action, ContextMenuItemTagSpellingGuess, guess);
                                 appendItem(item, m_contextMenu.get());
@@ -1452,7 +1453,7 @@ void ContextMenuController::populate()
                 // Spelling and grammar checking is mutually exclusive with dictation alternatives.
                 Vector<String> dictationAlternatives = m_context.hitTestResult().dictationAlternatives();
                 if (!dictationAlternatives.isEmpty()) {
-                    for (auto& alternative : dictationAlternatives) {
+                    for (auto& alternative : borrow(dictationAlternatives)) {
                         ContextMenuItem item(ContextMenuItemType::Action, ContextMenuItemTagDictationAlternative, alternative);
                         appendItem(item, m_contextMenu.get());
                     }
@@ -2002,9 +2003,12 @@ void ContextMenuController::showContextMenuAt(LocalFrame& frame, const IntPoint&
     clearContextMenu();
     
     // Simulate a click in the middle of the accessibility object.
-    PlatformMouseEvent mouseEvent(clickPoint, clickPoint, MouseButton::Right, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    PlatformMouseEvent mouseEvent(clickPoint, clickPoint, MouseButton::Right, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default);
 
-    frame.eventHandler().handleMousePressEvent(mouseEvent);
+    auto result = frame.eventHandler().handleMousePressEvent(mouseEvent);
+    if (result.wasHandledByPageOverlay())
+        return;
+
     bool handled = frame.eventHandler().sendContextMenuEvent(mouseEvent);
     if (handled)
         m_client->showContextMenu();

@@ -36,16 +36,16 @@ class ScriptExecutionContext;
 class WebTransport;
 
 struct WebTransportSendGroupIdentifierType;
-using WebTransportSendGroupIdentifier = ObjectIdentifier<WebTransportSendGroupIdentifierType>;
+using WebTransportSendGroupIdentifier = AtomicObjectIdentifier<WebTransportSendGroupIdentifierType>;
 
 class WebTransportSendGroup : public RefCounted<WebTransportSendGroup> {
 public:
-    static Ref<WebTransportSendGroup> LEGACY_NODELETE create(WebTransport&);
+    NODELETE static Ref<WebTransportSendGroup> create(WebTransport&);
     ~WebTransportSendGroup();
 
     void getStats(ScriptExecutionContext&, Ref<DeferredPromise>&&);
 
-    RefPtr<WebTransport> LEGACY_NODELETE transport();
+    NODELETE RefPtr<WebTransport> transport();
 
     WebTransportSendGroupIdentifier identifier() const { return m_identifier; }
 

@@ -245,6 +245,11 @@ config("internal_config") {
     defines += [ "ANGLE_ALWAYS_LOG_INFO" ]
   }
 
+  # Output OpenGLES errors at `ERR`-level severity even in release builds.
+  if (angle_always_log_gles_errors) {
+    defines += [ "ANGLE_ALWAYS_LOG_GLES_ERRORS" ]
+  }
+
   # Enables pipeline cache graph dump functionality.
   # The dump path must have appropriate permissions for this to work.
   if (angle_dump_pipeline_cache_graph) {
@@ -512,7 +517,7 @@ config("angle_asserts_config") {
 config("angle_common_config") {
   include_dirs = [
     "src/common/base",
-    "src/common/third_party/xxhash",
+    "src/common/third_party/xxhash/src",
   ]
   libs = []
   if (is_android) {
@@ -558,6 +563,7 @@ angle_source_set("xxhash") {
 if (angle_has_build) {
   fuzzer_test("xxhash_fuzzer") {
     sources = [ "src/common/third_party/xxhash/xxhash_fuzzer.cpp" ]
+    include_dirs = [ "src/common/third_party/xxhash/src" ]
     deps = [ ":xxhash" ]
   }
 }
@@ -755,7 +761,7 @@ angle_static_library("angle_gpu_info_util") {
 
     if (angle_use_x11 && angle_has_build) {
       sources += libangle_gpu_info_util_x11_sources
-      deps += [ "src/third_party/libXNVCtrl" ]
+      deps += [ "src/third_party/libxnvctrl" ]
       defines += [ "GPU_INFO_USE_X11" ]
       libs += [
         "X11",
@@ -856,6 +862,11 @@ angle_static_library("translator") {
   if (angle_enable_wgpu) {
     sources += angle_translator_lib_wgsl_sources
     defines += [ "ANGLE_ENABLE_WGPU" ]
+
+    # The WGSL translator rewrites the row-major matrices of the uniform blocks.
+    if (!((angle_enable_glsl || use_fuzzing_engine) && is_apple)) {
+      sources += [ "src/compiler/translator/tree_ops/glsl/apple/RewriteRowMajorMatrices.cpp" ]
+    }
   }
 
   if (_needs_glsl_base) {
@@ -1072,6 +1083,10 @@ config("libANGLE_config") {
 
   if (angle_use_wayland) {
     defines += [ "ANGLE_USE_WAYLAND" ]
+  }
+
+  if (angle_has_zstd) {
+    defines += [ "ANGLE_HAS_ZSTD" ]
   }
 
   if (angle_enable_perf_counter_output) {
@@ -1333,6 +1348,10 @@ group("angle_abseil") {
 
 config("angle_compression_config") {
   include_dirs = [ "//third_party/zlib/google" ]
+  if (angle_has_zstd) {
+    # Chromium's zstd targets export no include path for <zstd.h>.
+    include_dirs += [ "$angle_zstd_dir/src/lib" ]
+  }
 }
 
 group("angle_compression") {
@@ -1342,6 +1361,12 @@ group("angle_compression") {
   ]
   public_deps =
       [ "$angle_zlib_compression_utils_dir:compression_utils_portable" ]
+  if (angle_has_zstd) {
+    public_deps += [
+      "$angle_zstd_dir:compress",
+      "$angle_zstd_dir:decompress",
+    ]
+  }
 }
 
 if (angle_has_rapidjson) {
@@ -1713,7 +1738,7 @@ if (angle_standalone || build_with_chromium ||
       "src",
     ]
     defines = [ "LIBFEATURE_SUPPORT_IMPLEMENTATION" ]
-    if (is_debug) {
+    if (is_debug && is_android) {
       defines += [ "ANGLE_FEATURE_UTIL_LOG_VERBOSE" ]
     }
   }

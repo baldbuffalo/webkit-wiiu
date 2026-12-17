@@ -39,6 +39,56 @@ PASS: cookie.type should be WI.Cookie.Type.Request.
 PASS: cookie.name should be 'beta'.
 PASS: cookie.value should be 'gamma'.
 
+HEADER: Cookie: flag
+PASS: Should have 1 cookies.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be ''.
+PASS: cookie.value should be 'flag'.
+
+HEADER: Cookie: foo=bar; flag; alpha=beta
+PASS: Should have 3 cookies.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be 'foo'.
+PASS: cookie.value should be 'bar'.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be ''.
+PASS: cookie.value should be 'flag'.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be 'alpha'.
+PASS: cookie.value should be 'beta'.
+
+HEADER: Cookie: foo bar=baz; alpha=beta
+PASS: Should have 2 cookies.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be 'foo bar'.
+PASS: cookie.value should be 'baz'.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be 'alpha'.
+PASS: cookie.value should be 'beta'.
+
+HEADER: Cookie:  foo = bar
+PASS: Should have 1 cookies.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be 'foo'.
+PASS: cookie.value should be 'bar'.
+
+HEADER: Cookie: =v
+PASS: Should have 1 cookies.
+PASS: Value should be a WI.Cookie.
+PASS: cookie.type should be WI.Cookie.Type.Request.
+PASS: cookie.name should be ''.
+PASS: cookie.value should be 'v'.
+
+HEADER: Cookie: =
+PASS: Should have 0 cookies.
+
 
 -- Running test case: WI.Cookie.parseSetCookieResponseHeader
 PASS: Empty header should produce null.
@@ -211,7 +261,6 @@ PASS: cookie.httpOnly should be 'true'.
 PASS: cookie.sameSite should be 'None'.
 
 HEADER: Set-Cookie: name=value; Unknown; path=/one/two
-WARN: Unknown Cookie attribute: Unknown
 PASS: Value should be a WI.Cookie.
 PASS: cookie.header should be the original header text.
 PASS: cookie.type should be WI.Cookie.Type.Response.
@@ -226,7 +275,6 @@ PASS: cookie.httpOnly should be 'false'.
 PASS: cookie.sameSite should be 'None'.
 
 HEADER: Set-Cookie: name=value; Unknown=Ignored; path=/one/two
-WARN: Unknown Cookie attribute: Unknown=Ignored
 PASS: Value should be a WI.Cookie.
 PASS: cookie.header should be the original header text.
 PASS: cookie.type should be WI.Cookie.Type.Response.
@@ -268,6 +316,21 @@ PASS: cookie.secure should be 'false'.
 PASS: cookie.httpOnly should be 'false'.
 PASS: cookie.sameSite should be 'None'.
 
+
+-- Running test case: WI.Cookie.session
+PASS: A cookie without Expires or Max-Age should be a session cookie.
+PASS: Session cookie expirationDate should be null.
+PASS: A cookie with Expires should be persistent.
+PASS: A cookie with Max-Age should be persistent.
+PASS: A cookie with Max-Age=0 should be persistent.
+PASS: cookie.maxAge should be 0 for Max-Age=0.
+PASS: A cookie with a negative Max-Age should be persistent.
+PASS: cookie.maxAge should be -1 for Max-Age=-1.
+PASS: A cookie with a huge negative Max-Age should be persistent.
+PASS: A huge negative Max-Age should have the epoch as its expiration date.
+PASS: A cookie with a huge Max-Age should be persistent.
+PASS: A cookie with both attributes should still have its Expires date.
+PASS: Max-Age should take precedence over Expires for the expiration date.
 
 -- Running test case: WI.Cookie.url
 PASS: Cookie url should include domain.

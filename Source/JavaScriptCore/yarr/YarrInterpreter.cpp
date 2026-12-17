@@ -32,17 +32,25 @@
 #include "SuperSampler.h"
 #include "Yarr.h"
 #include "YarrCanonicalize.h"
+#include <array>
 #include <numeric>
 #include <wtf/BitVector.h>
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/StackCheck.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if HAVE(MUST_TAIL_CALL)
+#define YARR_INTERPRETER_PRESERVE_NONE PRESERVE_NONE
+#else
+#define YARR_INTERPRETER_PRESERVE_NONE
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodePattern);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ByteDisjunction);
@@ -89,14 +97,14 @@ public:
         ParenthesesDisjunctionContext* lastContext;
     };
 
-    static inline void LEGACY_NODELETE appendParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack, ParenthesesDisjunctionContext* context)
+    NODELETE static inline void appendParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack, ParenthesesDisjunctionContext* context)
     {
         context->next = backTrack->lastContext;
         backTrack->lastContext = context;
         ++backTrack->matchAmount;
     }
 
-    static inline void LEGACY_NODELETE popParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack)
+    NODELETE static inline void popParenthesesDisjunctionContext(BackTrackInfoParentheses* backTrack)
     {
         RELEASE_ASSERT(backTrack->matchAmount);
         RELEASE_ASSERT(backTrack->lastContext);
@@ -108,7 +116,7 @@ public:
     {
         DisjunctionContext() = default;
 
-        void* LEGACY_NODELETE operator new(size_t, void* where)
+        NODELETE void* operator new(size_t, void* where)
         {
             return where;
         }
@@ -142,7 +150,7 @@ public:
         return new (allocatorPool->alloc(size)) DisjunctionContext();
     }
 
-    void LEGACY_NODELETE freeDisjunctionContext(DisjunctionContext* context)
+    NODELETE void freeDisjunctionContext(DisjunctionContext* context)
     {
 #if ASSERT_ENABLED
         ASSERT(context->m_magicNumber == DisjunctionContext::magicNumber);
@@ -178,7 +186,7 @@ public:
             new (getDisjunctionContext()) DisjunctionContext();
         }
 
-        void* LEGACY_NODELETE operator new(size_t, void* where)
+        NODELETE void* operator new(size_t, void* where)
         {
             return where;
         }
@@ -200,7 +208,7 @@ public:
             return std::bit_cast<DisjunctionContext*>(std::bit_cast<uintptr_t>(this) + allocationSize(m_numBackupIds));
         }
 
-        unsigned LEGACY_NODELETE backupOffsetForDuplicateNamedGroup(unsigned duplicateNamedGroup)
+        NODELETE unsigned backupOffsetForDuplicateNamedGroup(unsigned duplicateNamedGroup)
         {
             unsigned offset = (m_numNestedSubpatterns << 1) + duplicateNamedGroup;
             ASSERT(offset < m_numBackupIds);
@@ -280,12 +288,12 @@ public:
         {
         }
 
-        void LEGACY_NODELETE next()
+        NODELETE void next()
         {
             ++pos;
         }
 
-        unsigned LEGACY_NODELETE characterIndex(MatchDirection direction, unsigned negativePositionOffset)
+        NODELETE unsigned characterIndex(MatchDirection direction, unsigned negativePositionOffset)
         {
             unsigned position = positionAt(direction, negativePositionOffset);
             if (direction == Forward)
@@ -294,7 +302,7 @@ public:
             return position - 1;
         }
 
-        char32_t LEGACY_NODELETE readChecked(MatchDirection direction, unsigned negativePositionOffset)
+        NODELETE char32_t readChecked(MatchDirection direction, unsigned negativePositionOffset)
         {
             auto result = readCheckedDontAdvance(direction, negativePositionOffset);
             if (result == errorCodePoint || U_IS_BMP(result))
@@ -304,19 +312,19 @@ public:
             return result;
         }
 
-        char32_t LEGACY_NODELETE readCheckedDontAdvance(MatchDirection direction, unsigned negativePositionOffset)
+        NODELETE char32_t readCheckedDontAdvance(MatchDirection direction, unsigned negativePositionOffset)
         {
             return readCodePoint(direction, characterIndex(direction, negativePositionOffset));
         }
 
-        char32_t LEGACY_NODELETE readSurrogatePairChecked(MatchDirection direction, unsigned negativePositionOffset)
+        NODELETE char32_t readSurrogatePairChecked(MatchDirection direction, unsigned negativePositionOffset)
         {
             ASSERT(decodeSurrogatePairs);
             auto result = readCheckedDontAdvance(direction, negativePositionOffset);
             return U_IS_BMP(result) ? errorCodePoint : result;
         }
 
-        char32_t LEGACY_NODELETE readCodePoint(MatchDirection direction, unsigned index)
+        NODELETE char32_t readCodePoint(MatchDirection direction, unsigned index)
         {
             ASSERT(index < length);
             auto result = input[index];
@@ -338,37 +346,37 @@ public:
             return result;
         }
 
-        char32_t LEGACY_NODELETE reread(unsigned from)
+        NODELETE char32_t reread(unsigned from)
         {
             return readCodePoint(Forward, from);
         }
 
-        unsigned LEGACY_NODELETE getPos()
+        NODELETE unsigned getPos()
         {
             return pos;
         }
 
-        void LEGACY_NODELETE setPos(unsigned p)
+        NODELETE void setPos(unsigned p)
         {
             pos = p;
         }
 
-        bool LEGACY_NODELETE atEnd()
+        NODELETE bool atEnd()
         {
             return pos == length;
         }
 
-        unsigned LEGACY_NODELETE end()
+        NODELETE unsigned end()
         {
             return length;
         }
 
-        static unsigned LEGACY_NODELETE positionAt(MatchDirection direction, unsigned position, unsigned negativePositionOffset)
+        NODELETE static unsigned positionAt(MatchDirection direction, unsigned position, unsigned negativePositionOffset)
         {
             return direction == Forward ? position - negativePositionOffset : position + negativePositionOffset;
         }
 
-        unsigned LEGACY_NODELETE positionAt(MatchDirection direction, unsigned negativePositionOffset)
+        NODELETE unsigned positionAt(MatchDirection direction, unsigned negativePositionOffset)
         {
             if (direction == Forward)
                 RELEASE_ASSERT(pos >= negativePositionOffset);
@@ -377,7 +385,7 @@ public:
             return positionAt(direction, pos, negativePositionOffset);
         }
 
-        bool LEGACY_NODELETE checkInput(MatchDirection direction, unsigned count)
+        NODELETE bool checkInput(MatchDirection direction, unsigned count)
         {
             if (direction == Forward) {
                 if (((pos + count) <= length) && ((pos + count) >= pos)) {
@@ -393,7 +401,7 @@ public:
             return false;
         }
 
-        void LEGACY_NODELETE uncheckInput(MatchDirection direction, unsigned count)
+        NODELETE void uncheckInput(MatchDirection direction, unsigned count)
         {
             if (direction == Forward) {
                 RELEASE_ASSERT(pos >= count);
@@ -405,7 +413,7 @@ public:
         }
 
         template<MatchDirection direction>
-        ALWAYS_INLINE void LEGACY_NODELETE uncheckCodePoint(unsigned negativePositionOffset)
+        NODELETE ALWAYS_INLINE void uncheckCodePoint(unsigned negativePositionOffset)
         {
             uncheckInput(direction, 1);
             if (!decodeSurrogatePairs)
@@ -414,12 +422,12 @@ public:
                 uncheckInput(direction, 1);
         }
 
-        bool LEGACY_NODELETE isAvailableInput(unsigned offset)
+        NODELETE bool isAvailableInput(unsigned offset)
         {
             return (((pos + offset) <= length) && ((pos + offset) >= pos));
         }
 
-        bool LEGACY_NODELETE isValidNegativeInputOffset(MatchDirection direction, unsigned offset)
+        NODELETE bool isValidNegativeInputOffset(MatchDirection direction, unsigned offset)
         {
             if (direction == Forward)
                 return (pos >= offset) && ((pos - offset) < length);
@@ -555,21 +563,21 @@ public:
     }
 
     template<MatchDirection direction>
-    ALWAYS_INLINE bool LEGACY_NODELETE checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE ALWAYS_INLINE bool checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
         return term.atom.patternCharacter == input.readChecked(direction, negativeInputOffset);
     }
 
     template<MatchDirection direction>
-    ALWAYS_INLINE bool LEGACY_NODELETE checkSurrogatePair(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE ALWAYS_INLINE bool checkSurrogatePair(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
         return term.atom.patternCharacter == input.readSurrogatePairChecked(direction, negativeInputOffset);
     }
 
     template<MatchDirection direction>
-    ALWAYS_INLINE bool LEGACY_NODELETE checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE ALWAYS_INLINE bool checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCasedCharacterType());
         char32_t ch = input.readChecked(direction, negativeInputOffset);
@@ -604,7 +612,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool LEGACY_NODELETE tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
+    NODELETE bool tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
     {
         unsigned matchSize = (unsigned)(matchEnd - matchBegin);
 
@@ -629,11 +637,17 @@ public:
                     // See ES 6.0, 21.2.2.8.2 for the definition of Canonicalize(). For non-Unicode
                     // patterns, Unicode values are never allowed to match against ASCII ones.
                     // For Unicode, we need to check all canonical equivalents of a character.
-                    if (isLegacyCompilation() && (isASCII(oldCh) || isASCII(ch))) {
+                    if (isEitherUnicodeCompilation()) {
+                        if (areUnicodeCanonicallyEquivalent(oldCh, ch))
+                            continue;
+                    } else if (isASCII(oldCh) || isASCII(ch)) {
                         if (toASCIIUpper(oldCh) == toASCIIUpper(ch))
                             continue;
-                    } else if (areCanonicallyEquivalent(oldCh, ch, isEitherUnicodeCompilation() ? CanonicalMode::Unicode : CanonicalMode::UCS2))
-                        continue;
+                    } else {
+                        ASSERT(U_IS_BMP(oldCh) && U_IS_BMP(ch));
+                        if (areUCS2CanonicallyEquivalent(static_cast<char16_t>(oldCh), static_cast<char16_t>(ch)))
+                            continue;
+                    }
                 }
             }
 
@@ -746,7 +760,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool backtrackPatternCharacter(ByteTerm& term, DisjunctionContext* context)
+    ALWAYS_INLINE bool backtrackPatternCharacter(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.matchDirection() == direction);
         BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + term.frameLocation);
@@ -773,7 +787,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool backtrackPatternCasedCharacter(ByteTerm& term, DisjunctionContext* context)
+    ALWAYS_INLINE bool backtrackPatternCasedCharacter(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.matchDirection() == direction);
         BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + term.frameLocation);
@@ -800,7 +814,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool matchCharacterClass(ByteTerm& term, DisjunctionContext* context)
+    ALWAYS_INLINE bool matchCharacterClass(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.isCharacterClass());
         ASSERT(term.matchDirection() == direction);
@@ -845,7 +859,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool backtrackCharacterClass(ByteTerm& term, DisjunctionContext* context)
+    ALWAYS_INLINE bool backtrackCharacterClass(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.isCharacterClass());
         ASSERT(term.matchDirection() == direction);
@@ -952,7 +966,7 @@ public:
     }
 
     template<MatchDirection direction>
-    bool LEGACY_NODELETE backtrackBackReference(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackBackReference(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.isBackReference());
         ASSERT(term.matchDirection() == direction);
@@ -1093,7 +1107,7 @@ public:
         return JSRegExpResult::NoMatch;
     }
 
-    bool LEGACY_NODELETE matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1124,7 +1138,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1220,7 +1234,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE matchParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalBegin);
         ASSERT(term.atom.quantityType == QuantifierType::Greedy);
@@ -1234,7 +1248,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalEnd);
         ASSERT(!term.atom.quantityMinCount || term.atom.quantityMinCount == 1);
@@ -1259,7 +1273,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalBegin);
         ASSERT(term.atom.quantityType == QuantifierType::Greedy);
@@ -1280,7 +1294,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParenthesesTerminalEnd(ByteTerm&, DisjunctionContext*)
+    NODELETE bool backtrackParenthesesTerminalEnd(ByteTerm&, DisjunctionContext*)
     {
         // 'Terminal' parentheses are at the end of the regex, and as such a match past end
         // should always be returned as a successful match - we should never backtrack to here.
@@ -1288,7 +1302,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE matchParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1301,7 +1315,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1325,7 +1339,7 @@ public:
         return true;
     }
 
-    bool LEGACY_NODELETE backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1342,7 +1356,7 @@ public:
         return false;
     }
 
-    bool LEGACY_NODELETE backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
+    NODELETE bool backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1662,18 +1676,6 @@ public:
         return true;
     }
 
-#define MATCH_NEXT() { if (verbose) { dataLog(" - Match\n"); if (btrack) { dataLog("  Matching\n"); btrack = false; } }  ++context->term; goto matchAgain; }
-#define BACKTRACK() { if (verbose) { dataLog(" - Backtrack\n"); if (!btrack) { dataLog("  Backtracking\n"); btrack = true; } } --context->term; goto backtrack; }
-#define currentTerm() (disjunction->terms[context->term])
-
-#define DUMP_TERM() \
-{ \
-    if (verbose) { \
-        termDumper.dumpTerm(context->term, currentTerm()); \
-        dataLog(" pos:", input.getPos()); \
-    } \
-}
-
 #define DUMP_EXTRA(...) \
 { \
     dataLogIf(verbose, " ", __VA_ARGS__); \
@@ -1684,22 +1686,580 @@ public:
     dataLogIf(verbose && predicate, " ", __VA_ARGS__); \
 }
 
-#define DUMP_CURR_CHAR() \
-{ \
-    if (verbose) { \
-        dataLog(" off:", currentTerm().inputPosition, " got:'"); \
-        char32_t ch = errorCodePoint; \
-        if (input.isValidNegativeInputOffset(currentTerm().matchDirection(), currentTerm().inputPosition)) \
-            ch = input.readCheckedDontAdvance(currentTerm().matchDirection(), currentTerm().inputPosition); \
-        if (ch == errorCodePoint) \
-            dataLog("<illegal>"); \
-        else if (ch < 0x10000 && (ch < 0xd800 || ch > 0xdfff))\
-            dataLog(static_cast<char16_t>(ch)); \
-        else \
-            dataLogF("\\u{%x}", ch); \
-        dataLog("'"); \
-    } \
-}
+    // Every term type has one handler for matching and one for backtracking. A handler moves the
+    // term cursor and then tail-calls the handler of the next term, so there is no single large
+    // dispatch function whose frame and register pressure every term has to pay for. The cursor is
+    // passed in a register; context->term is only written where a helper or a caller reads it.
+    // Without guaranteed tail calls, the handlers are instead inlined into one dispatch loop.
+#if HAVE(MUST_TAIL_CALL)
+    using HandlerResult = JSRegExpResult;
+#else
+    enum class Continuation : uint8_t {
+        Match,
+        Backtrack,
+        Return,
+    };
+    struct HandlerResult {
+        ByteTerm* term;
+        Continuation continuation;
+        JSRegExpResult result;
+    };
+#endif
+    using TermHandler = HandlerResult (YARR_INTERPRETER_PRESERVE_NONE *)(Interpreter*, ByteDisjunction*, DisjunctionContext*, ByteTerm*);
+    static constexpr size_t numberOfTermTypes = static_cast<size_t>(ByteTerm::Type::DotStarEnclosure) + 1;
+
+#if HAVE(MUST_TAIL_CALL)
+    // A power of two so that dispatch masks the type instead of bounds-checking it. The bounds check
+    // would add a call to a trap, which forces every small handler to build a frame.
+    static constexpr size_t termDispatchTableSize = roundUpToPowerOfTwo(numberOfTermTypes);
+    using TermDispatchTable = std::array<TermHandler, termDispatchTableSize>;
+
+#define YARR_CONTINUE_MATCHING() MUST_TAIL_CALL return nextHandler(s_matchHandlers, self, disjunction, term)(self, disjunction, context, term)
+#define YARR_CONTINUE_BACKTRACKING() MUST_TAIL_CALL return nextHandler(s_backtrackHandlers, self, disjunction, term)(self, disjunction, context, term)
+#define YARR_RETURN(result) do { \
+        context->term = termIndex(disjunction, term); \
+        return (result); \
+    } while (false)
+#define YARR_TERM_HANDLER(name) static YARR_INTERPRETER_PRESERVE_NONE HandlerResult name(Interpreter* self, ByteDisjunction* disjunction, DisjunctionContext* context, ByteTerm* term)
+#else
+#define YARR_CONTINUE_MATCHING() do { \
+        UNUSED_PARAM(self); \
+        UNUSED_PARAM(disjunction); \
+        UNUSED_PARAM(context); \
+        return HandlerResult { term, Continuation::Match, JSRegExpResult::NoMatch }; \
+    } while (false)
+#define YARR_CONTINUE_BACKTRACKING() do { \
+        UNUSED_PARAM(self); \
+        UNUSED_PARAM(disjunction); \
+        UNUSED_PARAM(context); \
+        return HandlerResult { term, Continuation::Backtrack, JSRegExpResult::NoMatch }; \
+    } while (false)
+#define YARR_RETURN(result) do { \
+        context->term = termIndex(disjunction, term); \
+        return HandlerResult { term, Continuation::Return, (result) }; \
+    } while (false)
+#define YARR_TERM_HANDLER(name) ALWAYS_INLINE static HandlerResult name(Interpreter* self, ByteDisjunction* disjunction, DisjunctionContext* context, ByteTerm* term)
+#endif
+
+#define YARR_MATCH_NEXT() do { \
+        self->traceMatch(); \
+        ++term; \
+        YARR_CONTINUE_MATCHING(); \
+    } while (false)
+
+#define YARR_BACKTRACK() do { \
+        self->traceBacktrack(); \
+        --term; \
+        YARR_CONTINUE_BACKTRACKING(); \
+    } while (false)
+
+    ALWAYS_INLINE static ByteTerm* termAt(ByteDisjunction* disjunction, int index)
+    {
+        ASSERT(static_cast<unsigned>(index) < disjunction->terms.size());
+        return disjunction->terms.mutableSpan().data() + index;
+    }
+
+    ALWAYS_INLINE static int termIndex(ByteDisjunction* disjunction, const ByteTerm* term)
+    {
+        return static_cast<int>(term - disjunction->terms.span().data());
+    }
+
+#if HAVE(MUST_TAIL_CALL)
+    ALWAYS_INLINE static TermHandler nextHandler(const TermDispatchTable& table, Interpreter* self, ByteDisjunction* disjunction, ByteTerm* term)
+    {
+        ASSERT(static_cast<unsigned>(termIndex(disjunction, term)) < disjunction->terms.size());
+        if constexpr (verbose)
+            self->dumpTerm(termIndex(disjunction, term), *term);
+        return table.data()[static_cast<size_t>(term->type) & (termDispatchTableSize - 1)];
+    }
+#endif
+
+    void dumpTerm(int index, const ByteTerm& term)
+    {
+        ByteTermDumper termDumper(compileMode);
+        termDumper.dumpTerm(index, term);
+        dataLog(" pos:", input.getPos());
+    }
+
+    void dumpCurrentCharacter(ByteTerm& term)
+    {
+        dataLog(" off:", term.inputPosition, " got:'");
+        char32_t ch = errorCodePoint;
+        if (input.isValidNegativeInputOffset(term.matchDirection(), term.inputPosition))
+            ch = input.readCheckedDontAdvance(term.matchDirection(), term.inputPosition);
+        if (ch == errorCodePoint)
+            dataLog("<illegal>");
+        else if (ch < 0x10000 && (ch < 0xd800 || ch > 0xdfff))
+            dataLog(static_cast<char16_t>(ch));
+        else
+            SAFE_DATALOGF("\\u{%x}", ch);
+        dataLog("'");
+    }
+
+    ALWAYS_INLINE void traceMatch()
+    {
+        if constexpr (verbose) {
+            dataLog(" - Match\n");
+            if (m_traceBacktracking) {
+                dataLog("  Matching\n");
+                m_traceBacktracking = false;
+            }
+        }
+    }
+
+    ALWAYS_INLINE void traceBacktrack()
+    {
+        if constexpr (verbose) {
+            dataLog(" - Backtrack\n");
+            if (!m_traceBacktracking) {
+                dataLog("  Backtracking\n");
+                m_traceBacktracking = true;
+            }
+        }
+    }
+
+    YARR_TERM_HANDLER(matchNext)
+    {
+        YARR_MATCH_NEXT();
+    }
+
+    YARR_TERM_HANDLER(backtrackPrevious)
+    {
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(unreachableTerm)
+    {
+        UNUSED_PARAM(self);
+        UNUSED_PARAM(disjunction);
+        UNUSED_PARAM(context);
+        UNUSED_PARAM(term);
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    template<bool (Interpreter::*matcher)(ByteTerm&), bool dumpsCharacter = false>
+    YARR_TERM_HANDLER(matchNextOrBacktrack)
+    {
+        if constexpr (verbose && dumpsCharacter)
+            self->dumpCurrentCharacter(*term);
+        if ((self->*matcher)(*term))
+            YARR_MATCH_NEXT();
+        YARR_BACKTRACK();
+    }
+
+    template<bool (Interpreter::*matcher)(ByteTerm&, DisjunctionContext*), bool dumpsCharacter = false>
+    YARR_TERM_HANDLER(matchNextOrBacktrackWithContext)
+    {
+        if constexpr (verbose && dumpsCharacter)
+            self->dumpCurrentCharacter(*term);
+        if ((self->*matcher)(*term, context))
+            YARR_MATCH_NEXT();
+        YARR_BACKTRACK();
+    }
+
+    // For the parentheses and assertion helpers, which skip over a whole group by moving context->term.
+    template<bool (Interpreter::*matcher)(ByteTerm&, DisjunctionContext*)>
+    YARR_TERM_HANDLER(matchNextOrBacktrackSyncingTerm)
+    {
+        context->term = termIndex(disjunction, term);
+        bool matched = (self->*matcher)(*term, context);
+        term = termAt(disjunction, context->term);
+        if (matched)
+            YARR_MATCH_NEXT();
+        YARR_BACKTRACK();
+    }
+
+    template<void (Interpreter::*matcher)(ByteTerm&, DisjunctionContext*)>
+    YARR_TERM_HANDLER(matchGreedyCharacter)
+    {
+        if constexpr (verbose)
+            self->dumpCurrentCharacter(*term);
+        (self->*matcher)(*term, context);
+        YARR_MATCH_NEXT();
+    }
+
+    template<bool isCased>
+    YARR_TERM_HANDLER(matchNonGreedyCharacter)
+    {
+        // Case insensitive matching of unicode characters is handled as Type::CharacterClass.
+        if constexpr (isCased)
+            ASSERT(!self->isEitherUnicodeCompilation() || U_IS_BMP(term->atom.patternCharacter));
+        if constexpr (verbose)
+            self->dumpCurrentCharacter(*term);
+        BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + term->frameLocation);
+        backTrack->begin = self->input.getPos();
+        backTrack->matchAmount = 0;
+        YARR_MATCH_NEXT();
+    }
+
+    YARR_TERM_HANDLER(matchSubpatternBegin)
+    {
+        DUMP_EXTRA_IF(term->capture(), "id:", term->subpatternId());
+        YARR_MATCH_NEXT();
+    }
+
+    YARR_TERM_HANDLER(matchSubpatternEnd)
+    {
+        DUMP_EXTRA_IF(term->capture(), "id:", term->subpatternId(), " - Return Match\n");
+        context->matchEnd = self->input.getPos();
+        YARR_RETURN(JSRegExpResult::Match);
+    }
+
+    YARR_TERM_HANDLER(matchBodyAlternativeEnd)
+    {
+        context->matchEnd = self->input.getPos();
+        DUMP_EXTRA("- Return Match\n");
+        YARR_RETURN(JSRegExpResult::Match);
+    }
+
+    YARR_TERM_HANDLER(matchAlternativeEnd)
+    {
+        int offset = term->alternative.end;
+        BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + term->frameLocation);
+        backTrack->offset = offset;
+        term += offset;
+        YARR_MATCH_NEXT();
+    }
+
+    YARR_TERM_HANDLER(matchParenthesesSubpattern)
+    {
+        DUMP_EXTRA("\n");
+        JSRegExpResult result = self->matchParentheses(*term, context);
+        if (result == JSRegExpResult::Match) {
+            DUMP_EXTRA("     ParenthesesSubpattern");
+            YARR_MATCH_NEXT();
+        }
+        if (result != JSRegExpResult::NoMatch)
+            YARR_RETURN(result);
+        DUMP_EXTRA("     ParenthesesSubpattern");
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(matchCheckInput)
+    {
+        DUMP_EXTRA("count:", term->checkInputCount);
+        if (self->input.checkInput(term->matchDirection(), term->checkInputCount))
+            YARR_MATCH_NEXT();
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(matchDotStarEnclosureTerm)
+    {
+        if (self->matchDotStarEnclosure(*term, context)) {
+            DUMP_EXTRA("- Return Match\n");
+            YARR_RETURN(JSRegExpResult::Match);
+        }
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(backtrackSubpatternBegin)
+    {
+        DUMP_EXTRA("id:", term->subpatternId(), " - Return NoMatch\n");
+        UNUSED_PARAM(self);
+        YARR_RETURN(JSRegExpResult::NoMatch);
+    }
+
+    YARR_TERM_HANDLER(backtrackBodyAlternative)
+    {
+        int offset = term->alternative.next;
+        term += offset;
+        if (offset > 0)
+            YARR_MATCH_NEXT();
+
+        if (self->input.atEnd() || self->pattern->sticky()) {
+            DUMP_EXTRA("- Return NoMatch\n");
+            YARR_RETURN(JSRegExpResult::NoMatch);
+        }
+
+        self->input.next();
+
+        context->matchBegin = self->input.getPos();
+
+        while (term->alternative.onceThrough) {
+            int next = term->alternative.next;
+            if (next <= 0) {
+                DUMP_EXTRA("- Return NoMatch\n");
+                YARR_RETURN(JSRegExpResult::NoMatch);
+            }
+            term += next;
+        }
+
+        YARR_MATCH_NEXT();
+    }
+
+    YARR_TERM_HANDLER(backtrackAlternative)
+    {
+        int offset = term->alternative.next;
+        term += offset;
+        if (offset > 0)
+            YARR_MATCH_NEXT();
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(backtrackAlternativeEnd)
+    {
+        BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + term->frameLocation);
+        unsigned offset = backTrack->offset;
+        term -= offset;
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(backtrackParenthesesSubpattern)
+    {
+        JSRegExpResult result = self->backtrackParentheses(*term, context);
+        if (result == JSRegExpResult::Match)
+            YARR_MATCH_NEXT();
+        if (result != JSRegExpResult::NoMatch)
+            YARR_RETURN(result);
+        YARR_BACKTRACK();
+    }
+
+    YARR_TERM_HANDLER(backtrackCheckInput)
+    {
+        DUMP_EXTRA("count:", term->checkInputCount);
+        self->input.uncheckInput(term->matchDirection(), term->checkInputCount);
+        YARR_BACKTRACK();
+    }
+
+    static constexpr TermHandler matchHandlerFor(ByteTerm::Type type)
+    {
+        switch (type) {
+        case ByteTerm::Type::SubpatternBegin:
+            return &matchSubpatternBegin;
+        case ByteTerm::Type::SubpatternEnd:
+            return &matchSubpatternEnd;
+        case ByteTerm::Type::BodyAlternativeBegin:
+        case ByteTerm::Type::AlternativeBegin:
+            return &matchNext;
+        case ByteTerm::Type::BodyAlternativeDisjunction:
+        case ByteTerm::Type::BodyAlternativeEnd:
+            return &matchBodyAlternativeEnd;
+        case ByteTerm::Type::AlternativeDisjunction:
+        case ByteTerm::Type::AlternativeEnd:
+            return &matchAlternativeEnd;
+        case ByteTerm::Type::AssertionBOL:
+            return &matchNextOrBacktrack<&Interpreter::matchAssertionBOL>;
+        case ByteTerm::Type::AssertionEOL:
+            return &matchNextOrBacktrack<&Interpreter::matchAssertionEOL>;
+        case ByteTerm::Type::AssertionBOI:
+            return &matchNextOrBacktrack<&Interpreter::matchAssertionBOI>;
+        case ByteTerm::Type::AssertionEOI:
+            return &matchNextOrBacktrack<&Interpreter::matchAssertionEOI>;
+        case ByteTerm::Type::AssertionWordBoundary:
+            return &matchNextOrBacktrack<&Interpreter::matchAssertionWordBoundary>;
+        case ByteTerm::Type::PatternCharacterOnce:
+        case ByteTerm::Type::PatternCharacterFixed:
+            return &matchNextOrBacktrack<&Interpreter::matchPatternCharacterFixed<Forward>, true>;
+        case ByteTerm::Type::PatternCharacterOnceBackward:
+        case ByteTerm::Type::PatternCharacterFixedBackward:
+            return &matchNextOrBacktrack<&Interpreter::matchPatternCharacterFixed<Backward>, true>;
+        case ByteTerm::Type::PatternCharacterGreedy:
+            return &matchGreedyCharacter<&Interpreter::matchPatternCharacterGreedy<Forward>>;
+        case ByteTerm::Type::PatternCharacterGreedyBackward:
+            return &matchGreedyCharacter<&Interpreter::matchPatternCharacterGreedy<Backward>>;
+        case ByteTerm::Type::PatternCharacterNonGreedy:
+        case ByteTerm::Type::PatternCharacterNonGreedyBackward:
+            return &matchNonGreedyCharacter<false>;
+        case ByteTerm::Type::PatternCasedCharacterOnce:
+        case ByteTerm::Type::PatternCasedCharacterFixed:
+            return &matchNextOrBacktrack<&Interpreter::matchPatternCasedCharacterFixed<Forward>, true>;
+        case ByteTerm::Type::PatternCasedCharacterOnceBackward:
+        case ByteTerm::Type::PatternCasedCharacterFixedBackward:
+            return &matchNextOrBacktrack<&Interpreter::matchPatternCasedCharacterFixed<Backward>, true>;
+        case ByteTerm::Type::PatternCasedCharacterGreedy:
+            return &matchGreedyCharacter<&Interpreter::matchPatternCasedCharacterGreedy<Forward>>;
+        case ByteTerm::Type::PatternCasedCharacterGreedyBackward:
+            return &matchGreedyCharacter<&Interpreter::matchPatternCasedCharacterGreedy<Backward>>;
+        case ByteTerm::Type::PatternCasedCharacterNonGreedy:
+        case ByteTerm::Type::PatternCasedCharacterNonGreedyBackward:
+            return &matchNonGreedyCharacter<true>;
+        case ByteTerm::Type::CharacterClass:
+            return &matchNextOrBacktrackWithContext<&Interpreter::matchCharacterClass<Forward>, true>;
+        case ByteTerm::Type::CharacterClassBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::matchCharacterClass<Backward>, true>;
+        case ByteTerm::Type::BackReference:
+            return &matchNextOrBacktrackWithContext<&Interpreter::matchBackReference<Forward>>;
+        case ByteTerm::Type::BackReferenceBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::matchBackReference<Backward>>;
+        case ByteTerm::Type::ParenthesesSubpattern:
+            return &matchParenthesesSubpattern;
+        case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParenthesesOnceBegin>;
+        case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParenthesesOnceEnd>;
+        case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParenthesesTerminalBegin>;
+        case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParenthesesTerminalEnd>;
+        case ByteTerm::Type::ParentheticalAssertionBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParentheticalAssertionBegin>;
+        case ByteTerm::Type::ParentheticalAssertionEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::matchParentheticalAssertionEnd>;
+        case ByteTerm::Type::CheckInput:
+            return &matchCheckInput;
+        case ByteTerm::Type::DotStarEnclosure:
+            return &matchDotStarEnclosureTerm;
+        }
+        return nullptr;
+    }
+
+    static constexpr TermHandler backtrackHandlerFor(ByteTerm::Type type)
+    {
+        switch (type) {
+        case ByteTerm::Type::SubpatternBegin:
+            return &backtrackSubpatternBegin;
+        case ByteTerm::Type::SubpatternEnd:
+        case ByteTerm::Type::BodyAlternativeEnd:
+        case ByteTerm::Type::DotStarEnclosure:
+            return &unreachableTerm;
+        case ByteTerm::Type::BodyAlternativeBegin:
+        case ByteTerm::Type::BodyAlternativeDisjunction:
+            return &backtrackBodyAlternative;
+        case ByteTerm::Type::AlternativeBegin:
+        case ByteTerm::Type::AlternativeDisjunction:
+            return &backtrackAlternative;
+        case ByteTerm::Type::AlternativeEnd:
+            return &backtrackAlternativeEnd;
+        case ByteTerm::Type::AssertionBOL:
+        case ByteTerm::Type::AssertionEOL:
+        case ByteTerm::Type::AssertionBOI:
+        case ByteTerm::Type::AssertionEOI:
+        case ByteTerm::Type::AssertionWordBoundary:
+            return &backtrackPrevious;
+        case ByteTerm::Type::PatternCharacterOnce:
+        case ByteTerm::Type::PatternCharacterFixed:
+        case ByteTerm::Type::PatternCharacterGreedy:
+        case ByteTerm::Type::PatternCharacterNonGreedy:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackPatternCharacter<Forward>>;
+        case ByteTerm::Type::PatternCharacterOnceBackward:
+        case ByteTerm::Type::PatternCharacterFixedBackward:
+        case ByteTerm::Type::PatternCharacterGreedyBackward:
+        case ByteTerm::Type::PatternCharacterNonGreedyBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackPatternCharacter<Backward>>;
+        case ByteTerm::Type::PatternCasedCharacterOnce:
+        case ByteTerm::Type::PatternCasedCharacterFixed:
+        case ByteTerm::Type::PatternCasedCharacterGreedy:
+        case ByteTerm::Type::PatternCasedCharacterNonGreedy:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackPatternCasedCharacter<Forward>>;
+        case ByteTerm::Type::PatternCasedCharacterOnceBackward:
+        case ByteTerm::Type::PatternCasedCharacterFixedBackward:
+        case ByteTerm::Type::PatternCasedCharacterGreedyBackward:
+        case ByteTerm::Type::PatternCasedCharacterNonGreedyBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackPatternCasedCharacter<Backward>>;
+        case ByteTerm::Type::CharacterClass:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackCharacterClass<Forward>>;
+        case ByteTerm::Type::CharacterClassBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackCharacterClass<Backward>>;
+        case ByteTerm::Type::BackReference:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackBackReference<Forward>>;
+        case ByteTerm::Type::BackReferenceBackward:
+            return &matchNextOrBacktrackWithContext<&Interpreter::backtrackBackReference<Backward>>;
+        case ByteTerm::Type::ParenthesesSubpattern:
+            return &backtrackParenthesesSubpattern;
+        case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParenthesesOnceBegin>;
+        case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParenthesesOnceEnd>;
+        case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParenthesesTerminalBegin>;
+        case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParenthesesTerminalEnd>;
+        case ByteTerm::Type::ParentheticalAssertionBegin:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParentheticalAssertionBegin>;
+        case ByteTerm::Type::ParentheticalAssertionEnd:
+            return &matchNextOrBacktrackSyncingTerm<&Interpreter::backtrackParentheticalAssertionEnd>;
+        case ByteTerm::Type::CheckInput:
+            return &backtrackCheckInput;
+        }
+        return nullptr;
+    }
+
+#if HAVE(MUST_TAIL_CALL)
+    static consteval TermDispatchTable makeTermDispatchTable(bool backtracking)
+    {
+        TermDispatchTable table { };
+        for (size_t i = 0; i < termDispatchTableSize; ++i) {
+            if (i >= numberOfTermTypes) {
+                table[i] = &unreachableTerm;
+                continue;
+            }
+            auto type = static_cast<ByteTerm::Type>(i);
+            table[i] = backtracking ? backtrackHandlerFor(type) : matchHandlerFor(type);
+            if (!table[i])
+                return { };
+        }
+        return table;
+    }
+
+    static constexpr TermDispatchTable s_matchHandlers = makeTermDispatchTable(false);
+    static constexpr TermDispatchTable s_backtrackHandlers = makeTermDispatchTable(true);
+#endif
+
+#undef YARR_TERM_HANDLER
+#undef YARR_BACKTRACK
+#undef YARR_MATCH_NEXT
+#undef YARR_RETURN
+#undef YARR_CONTINUE_BACKTRACKING
+#undef YARR_CONTINUE_MATCHING
+#undef DUMP_EXTRA_IF
+#undef DUMP_EXTRA
+
+#if !HAVE(MUST_TAIL_CALL)
+    template<TermHandler handler>
+    ALWAYS_INLINE HandlerResult invokeHandler(ByteDisjunction* disjunction, DisjunctionContext* context, ByteTerm* term)
+    {
+        return handler(this, disjunction, context, term);
+    }
+
+    template<bool backtracking, size_t type>
+    ALWAYS_INLINE HandlerResult callHandler(ByteDisjunction* disjunction, DisjunctionContext* context, ByteTerm* term)
+    {
+        constexpr TermHandler handler = backtracking ? backtrackHandlerFor(static_cast<ByteTerm::Type>(type)) : matchHandlerFor(static_cast<ByteTerm::Type>(type));
+        return invokeHandler<handler>(disjunction, context, term);
+    }
+
+    // Expands to a switch over the term types with every handler inlined at its case.
+    template<bool backtracking, size_t... types>
+    ALWAYS_INLINE HandlerResult dispatchInlined(std::index_sequence<types...>, ByteDisjunction* disjunction, DisjunctionContext* context, ByteTerm* term)
+    {
+        ASSERT(static_cast<unsigned>(termIndex(disjunction, term)) < disjunction->terms.size());
+        if constexpr (verbose)
+            dumpTerm(termIndex(disjunction, term), *term);
+        HandlerResult result { };
+        size_t type = static_cast<size_t>(term->type);
+        bool dispatched = ((type == types && (result = callHandler<backtracking, types>(disjunction, context, term), true)) || ...);
+        RELEASE_ASSERT(dispatched);
+        return result;
+    }
+#endif
+
+    JSRegExpResult runTerms(ByteDisjunction* disjunction, DisjunctionContext* context, bool btrack)
+    {
+        ByteTerm* term;
+        if (btrack) {
+            traceBacktrack();
+            term = termAt(disjunction, context->term - 1);
+        } else {
+            context->matchBegin = input.getPos();
+            term = termAt(disjunction, 0);
+        }
+
+#if HAVE(MUST_TAIL_CALL)
+        const TermDispatchTable& table = btrack ? s_backtrackHandlers : s_matchHandlers;
+        return nextHandler(table, this, disjunction, term)(this, disjunction, context, term);
+#else
+        bool backtracking = btrack;
+        while (true) {
+            HandlerResult step = backtracking
+                ? dispatchInlined<true>(std::make_index_sequence<numberOfTermTypes>(), disjunction, context, term)
+                : dispatchInlined<false>(std::make_index_sequence<numberOfTermTypes>(), disjunction, context, term);
+            if (step.continuation == Continuation::Return)
+                return step.result;
+            backtracking = step.continuation == Continuation::Backtrack;
+            term = step.term;
+        }
+#endif
+    }
 
     JSRegExpResult matchDisjunction(ByteDisjunction* disjunction, DisjunctionContext* context, bool btrack)
     {
@@ -1711,352 +2271,11 @@ public:
             return JSRegExpResult::ErrorHitLimit;
         }
 
-        ByteTermDumper termDumper(compileMode);
-
-        if (btrack)
-            BACKTRACK();
-
-        context->matchBegin = input.getPos();
-        context->term = 0;
-
-    matchAgain:
-        ASSERT(context->term < static_cast<int>(disjunction->terms.size()));
-
-        DUMP_TERM();
-
-        switch (currentTerm().type) {
-        case ByteTerm::Type::SubpatternBegin:
-            DUMP_EXTRA_IF(currentTerm().capture(), "id:", currentTerm().subpatternId());
-            MATCH_NEXT();
-        case ByteTerm::Type::SubpatternEnd:
-            DUMP_EXTRA_IF(currentTerm().capture(), "id:", currentTerm().subpatternId(), " - Return Match\n");
-            context->matchEnd = input.getPos();
-            return JSRegExpResult::Match;
-
-        case ByteTerm::Type::BodyAlternativeBegin:
-            MATCH_NEXT();
-        case ByteTerm::Type::BodyAlternativeDisjunction:
-        case ByteTerm::Type::BodyAlternativeEnd:
-            context->matchEnd = input.getPos();
-            DUMP_EXTRA("- Return Match\n");
-            return JSRegExpResult::Match;
-
-        case ByteTerm::Type::AlternativeBegin:
-            MATCH_NEXT();
-        case ByteTerm::Type::AlternativeDisjunction:
-        case ByteTerm::Type::AlternativeEnd: {
-            int offset = currentTerm().alternative.end;
-            BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + currentTerm().frameLocation);
-            backTrack->offset = offset;
-            context->term += offset;
-            MATCH_NEXT();
+        if constexpr (verbose) {
+            SetForScope traceScope(m_traceBacktracking, btrack);
+            return runTerms(disjunction, context, btrack);
         }
-
-        case ByteTerm::Type::AssertionBOL:
-            if (matchAssertionBOL(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::AssertionEOL:
-            if (matchAssertionEOL(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::AssertionBOI:
-            if (matchAssertionBOI(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::AssertionEOI:
-            if (matchAssertionEOI(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::AssertionWordBoundary:
-            if (matchAssertionWordBoundary(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-
-        case ByteTerm::Type::PatternCharacterOnce:
-        case ByteTerm::Type::PatternCharacterFixed:
-            DUMP_CURR_CHAR();
-            if (matchPatternCharacterFixed<Forward>(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCharacterOnceBackward:
-        case ByteTerm::Type::PatternCharacterFixedBackward:
-            DUMP_CURR_CHAR();
-            if (matchPatternCharacterFixed<Backward>(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCharacterGreedy:
-            DUMP_CURR_CHAR();
-            matchPatternCharacterGreedy<Forward>(currentTerm(), context);
-            MATCH_NEXT();
-        case ByteTerm::Type::PatternCharacterGreedyBackward:
-            DUMP_CURR_CHAR();
-            matchPatternCharacterGreedy<Backward>(currentTerm(), context);
-            MATCH_NEXT();
-
-        case ByteTerm::Type::PatternCasedCharacterNonGreedy:
-        case ByteTerm::Type::PatternCasedCharacterNonGreedyBackward:
-            // Case insensitive matching of unicode characters is handled as Type::CharacterClass.
-            ASSERT(!isEitherUnicodeCompilation() || U_IS_BMP(currentTerm().atom.patternCharacter));
-            [[fallthrough]];
-        case ByteTerm::Type::PatternCharacterNonGreedy:
-        case ByteTerm::Type::PatternCharacterNonGreedyBackward: {
-            DUMP_CURR_CHAR();
-            BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + currentTerm().frameLocation);
-            backTrack->begin = input.getPos();
-            backTrack->matchAmount = 0;
-            MATCH_NEXT();
-        }
-
-        case ByteTerm::Type::PatternCasedCharacterOnce:
-        case ByteTerm::Type::PatternCasedCharacterFixed:
-            DUMP_CURR_CHAR();
-            if (matchPatternCasedCharacterFixed<Forward>(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCasedCharacterOnceBackward:
-        case ByteTerm::Type::PatternCasedCharacterFixedBackward:
-            DUMP_CURR_CHAR();
-            if (matchPatternCasedCharacterFixed<Backward>(currentTerm()))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCasedCharacterGreedy:
-            DUMP_CURR_CHAR();
-            matchPatternCasedCharacterGreedy<Forward>(currentTerm(), context);
-            MATCH_NEXT();
-        case ByteTerm::Type::PatternCasedCharacterGreedyBackward:
-            DUMP_CURR_CHAR();
-            matchPatternCasedCharacterGreedy<Backward>(currentTerm(), context);
-            MATCH_NEXT();
-
-        case ByteTerm::Type::CharacterClass:
-            DUMP_CURR_CHAR();
-            if (matchCharacterClass<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::CharacterClassBackward:
-            DUMP_CURR_CHAR();
-            if (matchCharacterClass<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::BackReference:
-            if (matchBackReference<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::BackReferenceBackward:
-            if (matchBackReference<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpattern: {
-            DUMP_EXTRA("\n");
-            JSRegExpResult result = matchParentheses(currentTerm(), context);
-
-            if (result == JSRegExpResult::Match) {
-                DUMP_EXTRA("     ParenthesesSubpattern");
-                MATCH_NEXT();
-            }  else if (result != JSRegExpResult::NoMatch)
-                return result;
-
-            DUMP_EXTRA("     ParenthesesSubpattern");
-            BACKTRACK();
-        }
-        case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
-            if (matchParenthesesOnceBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
-            if (matchParenthesesOnceEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
-            if (matchParenthesesTerminalBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
-            if (matchParenthesesTerminalEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParentheticalAssertionBegin:
-            if (matchParentheticalAssertionBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParentheticalAssertionEnd:
-            if (matchParentheticalAssertionEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-
-        case ByteTerm::Type::CheckInput:
-            DUMP_EXTRA("count:", currentTerm().checkInputCount);
-            if (input.checkInput(currentTerm().matchDirection(), currentTerm().checkInputCount))
-                MATCH_NEXT();
-            BACKTRACK();
-
-        case ByteTerm::Type::DotStarEnclosure:
-            if (matchDotStarEnclosure(currentTerm(), context)) {
-                DUMP_EXTRA("- Return Match\n");
-                return JSRegExpResult::Match;
-            }
-            BACKTRACK();
-        }
-
-        // We should never fall-through to here.
-        RELEASE_ASSERT_NOT_REACHED();
-
-    backtrack:
-        ASSERT(context->term < static_cast<int>(disjunction->terms.size()));
-
-        DUMP_TERM();
-
-        switch (currentTerm().type) {
-        case ByteTerm::Type::SubpatternBegin:
-            DUMP_EXTRA("id:", currentTerm().subpatternId(), " - Return NoMatch\n");
-            return JSRegExpResult::NoMatch;
-        case ByteTerm::Type::SubpatternEnd:
-            RELEASE_ASSERT_NOT_REACHED();
-
-        case ByteTerm::Type::BodyAlternativeBegin:
-        case ByteTerm::Type::BodyAlternativeDisjunction: {
-            int offset = currentTerm().alternative.next;
-            context->term += offset;
-            if (offset > 0)
-                MATCH_NEXT();
-
-            if (input.atEnd() || pattern->sticky()) {
-                DUMP_EXTRA("- Return NoMatch\n");
-                return JSRegExpResult::NoMatch;
-            }
-
-            input.next();
-
-            context->matchBegin = input.getPos();
-
-            while (currentTerm().alternative.onceThrough) {
-                int next = currentTerm().alternative.next;
-                if (next <= 0) {
-                    DUMP_EXTRA("- Return NoMatch\n");
-                    return JSRegExpResult::NoMatch;
-                }
-                context->term += next;
-            }
-
-            MATCH_NEXT();
-        }
-        case ByteTerm::Type::BodyAlternativeEnd:
-            RELEASE_ASSERT_NOT_REACHED();
-
-        case ByteTerm::Type::AlternativeBegin:
-        case ByteTerm::Type::AlternativeDisjunction: {
-            int offset = currentTerm().alternative.next;
-            context->term += offset;
-            if (offset > 0)
-                MATCH_NEXT();
-            BACKTRACK();
-        }
-        case ByteTerm::Type::AlternativeEnd: {
-            // We should never backtrack back into an alternative of the main body of the regex.
-            BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + currentTerm().frameLocation);
-            unsigned offset = backTrack->offset;
-            context->term -= offset;
-            BACKTRACK();
-        }
-
-        case ByteTerm::Type::AssertionBOL:
-        case ByteTerm::Type::AssertionEOL:
-        case ByteTerm::Type::AssertionBOI:
-        case ByteTerm::Type::AssertionEOI:
-        case ByteTerm::Type::AssertionWordBoundary:
-            BACKTRACK();
-
-        case ByteTerm::Type::PatternCharacterOnce:
-        case ByteTerm::Type::PatternCharacterFixed:
-        case ByteTerm::Type::PatternCharacterGreedy:
-        case ByteTerm::Type::PatternCharacterNonGreedy:
-            if (backtrackPatternCharacter<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCharacterOnceBackward:
-        case ByteTerm::Type::PatternCharacterFixedBackward:
-        case ByteTerm::Type::PatternCharacterGreedyBackward:
-        case ByteTerm::Type::PatternCharacterNonGreedyBackward:
-            if (backtrackPatternCharacter<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCasedCharacterOnce:
-        case ByteTerm::Type::PatternCasedCharacterFixed:
-        case ByteTerm::Type::PatternCasedCharacterGreedy:
-        case ByteTerm::Type::PatternCasedCharacterNonGreedy:
-            if (backtrackPatternCasedCharacter<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::PatternCasedCharacterOnceBackward:
-        case ByteTerm::Type::PatternCasedCharacterFixedBackward:
-        case ByteTerm::Type::PatternCasedCharacterGreedyBackward:
-        case ByteTerm::Type::PatternCasedCharacterNonGreedyBackward:
-            if (backtrackPatternCasedCharacter<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::CharacterClass:
-            if (backtrackCharacterClass<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::CharacterClassBackward:
-            if (backtrackCharacterClass<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::BackReference:
-            if (backtrackBackReference<Forward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::BackReferenceBackward:
-            if (backtrackBackReference<Backward>(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpattern: {
-            JSRegExpResult result = backtrackParentheses(currentTerm(), context);
-
-            if (result == JSRegExpResult::Match) {
-                MATCH_NEXT();
-            } else if (result != JSRegExpResult::NoMatch)
-                return result;
-
-            BACKTRACK();
-        }
-        case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
-            if (backtrackParenthesesOnceBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
-            if (backtrackParenthesesOnceEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
-            if (backtrackParenthesesTerminalBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
-            if (backtrackParenthesesTerminalEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParentheticalAssertionBegin:
-            if (backtrackParentheticalAssertionBegin(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-        case ByteTerm::Type::ParentheticalAssertionEnd:
-            if (backtrackParentheticalAssertionEnd(currentTerm(), context))
-                MATCH_NEXT();
-            BACKTRACK();
-
-        case ByteTerm::Type::CheckInput:
-            DUMP_EXTRA("count:", currentTerm().checkInputCount);
-            input.uncheckInput(currentTerm().matchDirection(), currentTerm().checkInputCount);
-            BACKTRACK();
-
-        case ByteTerm::Type::DotStarEnclosure:
-            RELEASE_ASSERT_NOT_REACHED();
-        }
-
-        RELEASE_ASSERT_NOT_REACHED();
-        return JSRegExpResult::ErrorNoMatch;
+        return runTerms(disjunction, context, btrack);
     }
 
     JSRegExpResult matchNonZeroDisjunction(ByteDisjunction* disjunction, DisjunctionContext* context, bool btrack)
@@ -2129,10 +2348,10 @@ public:
     }
 
 private:
-    inline bool LEGACY_NODELETE isLegacyCompilation() const { return compileMode == CompileMode::Legacy; }
-    inline bool LEGACY_NODELETE isUnicodeCompilation() const { return compileMode == CompileMode::Unicode; }
-    inline bool LEGACY_NODELETE isUnicodeSetsCompilation() const { return compileMode == CompileMode::UnicodeSets; }
-    inline bool LEGACY_NODELETE isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
+    NODELETE inline bool isLegacyCompilation() const { return compileMode == CompileMode::Legacy; }
+    NODELETE inline bool isUnicodeCompilation() const { return compileMode == CompileMode::Unicode; }
+    NODELETE inline bool isUnicodeSetsCompilation() const { return compileMode == CompileMode::UnicodeSets; }
+    NODELETE inline bool isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
 
     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
 
@@ -2144,6 +2363,7 @@ private:
     WTF::BumpPointerPool* allocatorPool { nullptr };
     unsigned startOffset;
     unsigned remainingMatchCount;
+    bool m_traceBacktracking { false };
 };
 
 class ByteCompiler {
@@ -2220,7 +2440,7 @@ public:
     {
         // For case-insesitive compares, non-ascii characters that have different
         // upper & lower case representations are converted to a character class.
-        ASSERT(!flags.contains(Flags::IgnoreCase) || isASCIIAlpha(ch) || isCanonicallyUnique(ch, m_pattern.eitherUnicode() ? CanonicalMode::Unicode : CanonicalMode::UCS2));
+        ASSERT(!flags.contains(Flags::IgnoreCase) || isASCIIAlpha(ch) || (m_pattern.eitherUnicode() ? isUnicodeCanonicallyUnique(ch) : (U_IS_BMP(ch) && isUCS2CanonicallyUnique(static_cast<char16_t>(ch)))));
         if (flags.contains(Flags::IgnoreCase) && isASCIIAlpha(ch)) {
             auto lo = toASCIILower(static_cast<Latin1Character>(ch));
             auto hi = toASCIIUpper(static_cast<Latin1Character>(ch));
@@ -2345,7 +2565,7 @@ public:
         m_bodyDisjunction->terms.append(ByteTerm::DotStarEnclosure(bolAnchored, eolAnchored, m_currentFlags));
     }
 
-    unsigned LEGACY_NODELETE popParenthesesStack()
+    NODELETE unsigned popParenthesesStack()
     {
         ASSERT(m_parenthesesStack.size());
         unsigned beginTerm = m_parenthesesStack.last().beginTerm;
@@ -3076,7 +3296,6 @@ static_assert(sizeof(BackTrackInfoParenthesesOnce) == (YarrStackSpaceForBackTrac
 static_assert(sizeof(BackTrackInfoParenthesesTerminal) == (YarrStackSpaceForBackTrackInfoParenthesesTerminal * sizeof(uintptr_t)));
 static_assert(sizeof(Interpreter<char16_t>::BackTrackInfoParentheses) <= (YarrStackSpaceForBackTrackInfoParentheses * sizeof(uintptr_t)));
 
-
-} }
+}
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

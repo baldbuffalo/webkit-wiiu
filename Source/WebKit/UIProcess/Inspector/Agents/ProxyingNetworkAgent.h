@@ -25,7 +25,9 @@
 
 #pragma once
 
+#include "InstrumentedFrameRecord.h"
 #include "MessageReceiver.h"
+#include "Untrusted.h"
 #include "WebPageInspectorAgentBase.h"
 #include <JavaScriptCore/InspectorBackendDispatchers.h>
 #include <JavaScriptCore/InspectorFrontendDispatchers.h>
@@ -33,6 +35,7 @@
 #include <WebCore/HTTPHeaderMap.h>
 #include <WebCore/InspectorResourceType.h>
 #include <WebCore/InspectorResourceUtilities.h>
+#include <WebCore/NetworkInterception.h>
 #include <WebCore/PageIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/ResourceLoaderIdentifier.h>
@@ -40,18 +43,22 @@
 #include <WebCore/ResourceResponse.h>
 #include <optional>
 #include <wtf/CheckedPtr.h>
+#include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/JSONValues.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/RefCounted.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/text/StringHash.h>
 
 namespace WebCore {
 class NetworkLoadMetrics;
 }
 
 namespace WebKit {
+class ProvisionalFrameProxy;
+class WebFrameProxy;
 class WebProcessProxy;
 }
 
@@ -79,8 +86,19 @@ public:
     void willDestroyFrontendAndBackend(DisconnectReason) final;
 
     bool isEnabled() const { return m_enabled; }
-    void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
-    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
+
+    // Each frame in the page's attached frame tree holds a registration for its document, and one for its provisional
+    // frame if it has one. Registering does nothing while the agent is disabled.
+    void registerFrame(WebKit::WebFrameProxy&);
+    void registerProvisionalFrame(const WebKit::ProvisionalFrameProxy&);
+    // Returns whether the frame held that registration. WebContent is not told when the registration's key is closedPage,
+    // a WebPage that was closed.
+    bool unregisterFrame(WebCore::FrameIdentifier, IsProvisionalFrame, std::optional<InstrumentedFrameRecord::Key> closedPage = std::nullopt);
+    // The provisional frame's registration replaces the frame's old one.
+    void didCommitProvisionalFrame(WebCore::FrameIdentifier);
+    Vector<WebCore::FrameIdentifier> registeredFrameIDs() const { return m_frameRecord.frameIDs(); }
+
+    void processDidTerminate(WebKit::WebProcessProxy&);
 
     // NetworkBackendDispatcherHandler
     CommandResult<void> enable() final;
@@ -91,10 +109,10 @@ public:
     CommandResult<void> setClearResourceDataOnNavigate(bool) final;
     void loadResource(const Protocol::Network::FrameId&, const String& url, Ref<LoadResourceCallback>&&) final;
     void getSerializedCertificate(const Protocol::Network::RequestId&, Ref<GetSerializedCertificateCallback>&&) final;
-    CommandResult<Ref<Protocol::Runtime::RemoteObject>> resolveWebSocket(const Protocol::Network::RequestId&, const String& objectGroup) final;
-    CommandResult<void> setInterceptionEnabled(bool) final;
-    CommandResult<void> addInterception(const String& url, Protocol::Network::NetworkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex) final;
-    CommandResult<void> removeInterception(const String& url, Protocol::Network::NetworkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex) final;
+    void resolveWebSocket(const Protocol::Network::RequestId&, const String& objectGroup, Ref<ResolveWebSocketCallback>&&) final;
+    void setInterceptionEnabled(bool, Ref<SetInterceptionEnabledCallback>&&) final;
+    void addInterception(const String& url, Protocol::Network::NetworkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<AddInterceptionCallback>&&) final;
+    void removeInterception(const String& url, Protocol::Network::NetworkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<RemoveInterceptionCallback>&&) final;
     CommandResult<void> interceptContinue(const Protocol::Network::RequestId&, Protocol::Network::NetworkStage) final;
     CommandResult<void> interceptWithRequest(const Protocol::Network::RequestId&, const String& url, const String& method, RefPtr<JSON::Object>&& headers, const String& postData) final;
     CommandResult<void> interceptWithResponse(const Protocol::Network::RequestId&, const String& content, bool base64Encoded, const String& mimeType, std::optional<int>&& status, const String& statusText, RefPtr<JSON::Object>&& headers) final;
@@ -105,6 +123,10 @@ public:
 #endif
 
 private:
+    // Reference counted per (process, page): one message receiver and one Enable/Disable message per key.
+    void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
+    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier, WebKit::ShouldNotifyWebProcess);
+    void didRemoveLastRegistrationForProcess(WebCore::ProcessIdentifier);
     // IPC::MessageReceiver
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
@@ -113,8 +135,22 @@ private:
     void responseReceived(ResourceID, FrameID, const String& loaderId, const WebCore::ResourceResponse&, ResourceType, double timestamp, std::optional<MonotonicTime> resourceLoadStartTime);
     void dataReceived(ResourceID, int dataLength, int encodedDataLength, double timestamp);
     void loadingFinished(ResourceID, double timestamp, const String& sourceMapURL, WebCore::NetworkLoadMetrics&&);
-    void loadingFailed(ResourceID, double timestamp, const String& errorText, bool canceled);
-    void requestServedFromMemoryCache(ResourceID, FrameID, const String& loaderId, const String& documentURL, const WebCore::ResourceResponse&, ResourceType, const String& sourceMapURL, uint64_t bodySize, double timestamp, InitiatorData&&);
+    void loadingFailed(IPC::Connection&, ResourceID, double timestamp, const String& errorText, bool canceled);
+    void requestServedFromMemoryCache(ResourceID, FrameID, const String& loaderId, const String& documentURL, IPC::Untrusted<URL>&&, const WebCore::ResourceResponse&, ResourceType, const String& sourceMapURL, uint64_t bodySize, double timestamp, InitiatorData&&);
+    void requestIntercepted(IPC::Connection&, ResourceID, const WebCore::ResourceRequest&);
+    void responseIntercepted(IPC::Connection&, ResourceID, const WebCore::ResourceResponse&);
+
+    void updateInterceptPatterns(CompletionHandler<void()>&& = [] { });
+    CommandResult<void> resolveInterception(const Protocol::Network::RequestId&, NetworkInterceptionPhase, NetworkInterceptionResolution&&);
+    void continuePendingInterceptions();
+
+    void webSocketCreated(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, FrameID, const String& loaderId, const String& requestURL);
+    void webSocketWillSendHandshakeRequest(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp, double walltime, const WebCore::HTTPHeaderMap&);
+    void webSocketHandshakeResponseReceived(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp, int statusCode, const String& statusText, const WebCore::HTTPHeaderMap&);
+    void webSocketFrameReceived(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp, int opcode, bool mask, const String& payloadData, uint64_t payloadLength);
+    void webSocketFrameSent(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp, int opcode, bool mask, const String& payloadData, uint64_t payloadLength);
+    void webSocketFrameError(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp, const String& errorMessage);
+    void webSocketClosed(IPC::Connection&, WebCore::ProcessIdentifier, uint64_t channelID, double timestamp);
 
     void removeAllRegisteredReceivers();
 
@@ -124,9 +160,19 @@ private:
 
     bool m_enabled { false };
     HashMap<std::pair<WebCore::ProcessIdentifier, WebCore::PageIdentifier>, unsigned> m_instrumentedProcessPageCounts;
+    InstrumentedFrameRecord m_frameRecord;
 
     WebCore::HTTPHeaderMap m_extraRequestHeaders;
     bool m_resourceCachingDisabled { false };
+
+    // Web Inspector's interception state. The page's interception authority holds the patterns
+    // only while interception is enabled (WebPageProxy::setNetworkInterceptPatterns).
+    bool m_interceptionEnabled { false };
+    Vector<InterceptPattern> m_interceptPatterns;
+    // Loads paused for Web Inspector, by protocol request id, each waiting in the process that
+    // started it.
+    HashMap<String, ResourceID> m_pendingInterceptRequests;
+    HashMap<String, ResourceID> m_pendingInterceptResponses;
 
     // Pin each instrumented WebProcessProxy alive while we hold an IPC message
     // receiver registration on it. Without this, the process can be destructed

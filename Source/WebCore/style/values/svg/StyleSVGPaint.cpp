@@ -32,8 +32,7 @@
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleForVisitedLink.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 bool containsCurrentColor(const Style::SVGPaint& paint)
 {
@@ -64,7 +63,7 @@ auto CSSValueConversion<SVGPaint>::operator()(BuilderState& state, const CSSValu
                 return SVGPaint::URLNone { url, CSS::Keyword::None { } };
 
             case CSSValueID::Currentcolor:
-                state.style().setDisallowsFastPathInheritance();
+                state.setDisallowsFastPathInheritance();
                 return SVGPaint::URLColor { url, Color::currentColor() };
 
             default:
@@ -84,7 +83,7 @@ auto CSSValueConversion<SVGPaint>::operator()(BuilderState& state, const CSSValu
             return CSS::Keyword::None { };
 
         case CSSValueID::Currentcolor:
-            state.style().setDisallowsFastPathInheritance();
+            state.setDisallowsFastPathInheritance();
             return Color { Color::currentColor() };
 
         default:
@@ -128,5 +127,4 @@ auto Blending<SVGPaint>::blend(const SVGPaint& a, const SVGPaint& b, const Style
     return Style::blend(a.colorDisregardingType(), b.colorDisregardingType(), aStyle, bStyle, context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -69,6 +69,7 @@
 #include "TrustedType.h"
 #include "WorkerFetchResult.h"
 #include "WorkerSWClientConnection.h"
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
@@ -82,7 +83,7 @@
 
 namespace WebCore {
 
-static inline SWClientConnection& mainThreadConnection()
+static inline Ref<SWClientConnection> mainThreadConnection()
 {
     return ServiceWorkerProvider::singleton().serviceWorkerConnection();
 }
@@ -107,7 +108,7 @@ ServiceWorkerContainer::ServiceWorkerContainer(ScriptExecutionContext* context, 
 
 ServiceWorkerContainer::~ServiceWorkerContainer()
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 }
 
 ScriptExecutionContext* ServiceWorkerContainer::scriptExecutionContext() const
@@ -161,11 +162,12 @@ ServiceWorker* ServiceWorkerContainer::controller() const
 {
     RefPtr context = scriptExecutionContext();
     ASSERT_WITH_MESSAGE(!context || is<Document>(*context) || is<DedicatedWorkerGlobalScope>(*context)  || is<SharedWorkerGlobalScope>(*context) || !context->activeServiceWorker(), "Only documents, dedicated and shared workers can have a controller.");
-    return context ? context->activeServiceWorker() : nullptr;
+    return context ? scriptExecutionContext()->activeServiceWorker() : nullptr;
 }
 
-void ServiceWorkerContainer::addRegistration(Variant<Ref<TrustedScriptURL>, String>&& relativeScriptURL, const RegistrationOptions& options, Ref<DeferredPromise>&& promise)
+void ServiceWorkerContainer::addRegistration(Variant<Ref<TrustedScriptURL>, String>&& relativeScriptURL, const RegistrationOptions& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     auto stringValueHolder = trustedTypeCompliantString(*protect(scriptExecutionContext()), WTF::move(relativeScriptURL), "ServiceWorkerContainer register"_s);
 
     if (stringValueHolder.hasException()) {
@@ -283,8 +285,9 @@ void ServiceWorkerContainer::unregisterRegistration(ServiceWorkerRegistrationIde
     });
 }
 
-void ServiceWorkerContainer::updateRegistration(const URL& scopeURL, const URL& scriptURL, WorkerType workerType, Ref<DeferredPromise>&& promise)
+void ServiceWorkerContainer::updateRegistration(const URL& scopeURL, const URL& scriptURL, WorkerType workerType, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     ASSERT(!m_isStopped);
 
     Ref context = *scriptExecutionContext();
@@ -312,7 +315,7 @@ void ServiceWorkerContainer::updateRegistration(const URL& scopeURL, const URL& 
 
 void ServiceWorkerContainer::scheduleJob(Ref<ServiceWorkerJob>&& job)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
     RefPtr swConnection = m_swConnection;
     ASSERT(swConnection);
     ASSERT(!isStopped());
@@ -325,8 +328,9 @@ void ServiceWorkerContainer::scheduleJob(Ref<ServiceWorkerJob>&& job)
     swConnection->scheduleJob(contextIdentifier(), jobData);
 }
 
-void ServiceWorkerContainer::getRegistration(const String& clientURL, Ref<DeferredPromise>&& promise)
+void ServiceWorkerContainer::getRegistration(const String& clientURL, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (m_isStopped) {
         promise->reject(Exception { ExceptionCode::InvalidStateError });
         return;
@@ -376,8 +380,9 @@ void ServiceWorkerContainer::updateWorkerState(ServiceWorkerIdentifier identifie
     });
 }
 
-void ServiceWorkerContainer::getRegistrations(Ref<DeferredPromise>&& promise)
+void ServiceWorkerContainer::getRegistrations(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (m_isStopped) {
         promise->reject(Exception { ExceptionCode::InvalidStateError });
         return;
@@ -412,13 +417,13 @@ void ServiceWorkerContainer::startMessages()
 
 void ServiceWorkerContainer::jobFailedWithException(ServiceWorkerJob& job, const Exception& exception)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     auto guard = makeScopeExit([this, protectedThis = Ref { *this }, job = Ref { job }] {
         destroyJob(job);
     });
 
-    CONTAINER_RELEASE_LOG_ERROR("jobFailedWithException: Job %" PRIu64 " failed with error %s", job.identifier().toUInt64(), exception.message().utf8());
+    CONTAINER_RELEASE_LOG_ERROR("jobFailedWithException: Job %" PRIu64 " failed with error %s", job.identifier().toUInt64(), exception.message());
 
     if (job.data().type == ServiceWorkerJobType::Register)
         willSettleRegistrationPromise(false);
@@ -430,7 +435,7 @@ void ServiceWorkerContainer::jobFailedWithException(ServiceWorkerJob& job, const
 
 void ServiceWorkerContainer::queueTaskToFireUpdateFoundEvent(ServiceWorkerRegistrationIdentifier identifier)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     if (RefPtr registration = m_registrations.get(identifier))
         registration->queueTaskToFireUpdateFoundEvent();
@@ -438,7 +443,7 @@ void ServiceWorkerContainer::queueTaskToFireUpdateFoundEvent(ServiceWorkerRegist
 
 void ServiceWorkerContainer::jobResolvedWithRegistration(ServiceWorkerJob& job, ServiceWorkerRegistrationData&& data, ShouldNotifyWhenResolved shouldNotifyWhenResolved)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     if (job.data().type == ServiceWorkerJobType::Register) {
         CONTAINER_RELEASE_LOG("jobResolvedWithRegistration: Registration job %" PRIu64 " succeeded", job.identifier().toUInt64());
@@ -470,11 +475,10 @@ void ServiceWorkerContainer::jobResolvedWithRegistration(ServiceWorkerJob& job, 
         if (shouldNotifyWhenResolved == ShouldNotifyWhenResolved::Yes) {
             container.m_ongoingSettledRegistrations.add(++container.m_lastOngoingSettledRegistrationIdentifier, registration->data().key);
             promise->whenSettled([container = Ref { container }, identifier = container.m_lastOngoingSettledRegistrationIdentifier] {
-                auto iterator = container->m_ongoingSettledRegistrations.find(identifier);
-                if (iterator == container->m_ongoingSettledRegistrations.end())
+                auto registrationKey = container->m_ongoingSettledRegistrations.takeOptional(identifier);
+                if (!registrationKey)
                     return;
-                container->notifyRegistrationIsSettled(iterator->value);
-                container->m_ongoingSettledRegistrations.remove(iterator);
+                container->notifyRegistrationIsSettled(*registrationKey);
             });
             if (promise->needsAbort()) [[unlikely]]
                 return;
@@ -523,7 +527,7 @@ void ServiceWorkerContainer::notifyRegistrationIsSettled(const ServiceWorkerRegi
 
 void ServiceWorkerContainer::jobResolvedWithUnregistrationResult(ServiceWorkerJob& job, bool unregistrationResult)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     auto guard = makeScopeExit([this, protectedThis = Ref { *this }, job = Ref { job }] {
         destroyJob(job);
@@ -543,7 +547,7 @@ void ServiceWorkerContainer::jobResolvedWithUnregistrationResult(ServiceWorkerJo
 
 void ServiceWorkerContainer::startScriptFetchForJob(ServiceWorkerJob& job, FetchOptions::Cache cachePolicy)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     CONTAINER_RELEASE_LOG("startScriptFetchForJob: Starting script fetch for job %" PRIu64, job.identifier().toUInt64());
 
@@ -560,7 +564,7 @@ void ServiceWorkerContainer::startScriptFetchForJob(ServiceWorkerJob& job, Fetch
 
 void ServiceWorkerContainer::jobFinishedLoadingScript(ServiceWorkerJob& job, WorkerFetchResult&& fetchResult)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     CONTAINER_RELEASE_LOG("jobFinishedLoadingScript: Successfuly finished fetching script for job %" PRIu64, job.identifier().toUInt64());
 
@@ -569,9 +573,9 @@ void ServiceWorkerContainer::jobFinishedLoadingScript(ServiceWorkerJob& job, Wor
 
 void ServiceWorkerContainer::jobFailedLoadingScript(ServiceWorkerJob& job, const ResourceError& error, Exception&& exception)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
-    CONTAINER_RELEASE_LOG_ERROR("jobFinishedLoadingScript: Failed to fetch script for job %" PRIu64 ", error: %s", job.identifier().toUInt64(), error.localizedDescription().utf8());
+    CONTAINER_RELEASE_LOG_ERROR("jobFinishedLoadingScript: Failed to fetch script for job %" PRIu64 ", error: %s", job.identifier().toUInt64(), error.localizedDescription());
 
     if (job.data().type == ServiceWorkerJobType::Register)
         willSettleRegistrationPromise(false);
@@ -591,7 +595,7 @@ void ServiceWorkerContainer::notifyFailedFetchingScript(ServiceWorkerJob& job, c
 
 void ServiceWorkerContainer::destroyJob(ServiceWorkerJob& job)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
     ASSERT(m_jobMap.contains(job.identifier()));
 
     bool isRegisterJob = job.data().type == ServiceWorkerJobType::Register;
@@ -619,7 +623,7 @@ SWClientConnection& ServiceWorkerContainer::ensureSWClientConnection()
 
 void ServiceWorkerContainer::addRegistration(ServiceWorkerRegistration& registration)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     protect(ensureSWClientConnection())->addServiceWorkerRegistrationInServer(registration.identifier());
     m_registrations.add(registration.identifier(), registration);
@@ -627,7 +631,7 @@ void ServiceWorkerContainer::addRegistration(ServiceWorkerRegistration& registra
 
 void ServiceWorkerContainer::removeRegistration(ServiceWorkerRegistration& registration)
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     Ref { *m_swConnection }->removeServiceWorkerRegistrationInServer(registration.identifier());
     m_registrations.remove(registration.identifier());
@@ -702,7 +706,7 @@ void ServiceWorkerContainer::getNotifications(const URL& serviceWorkerRegistrati
 
 void ServiceWorkerContainer::queueTaskToDispatchControllerChangeEvent()
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
     queueTaskToDispatchEvent(*this, TaskSource::DOMManipulation, Event::create(eventNames().controllerchangeEvent, Event::CanBubble::No, Event::IsCancelable::No));
 }
@@ -713,19 +717,19 @@ void ServiceWorkerContainer::stop()
     removeAllEventListeners();
     m_readyPromise = nullptr;
     auto jobMap = WTF::move(m_jobMap);
-    for (auto& ongoingJob : jobMap.values()) {
+    for (auto& ongoingJob : borrow(jobMap).values()) {
         if (Ref { *ongoingJob.job }->cancelPendingLoad())
             notifyFailedFetchingScript(*ongoingJob.job.get(), ResourceError { errorDomainWebKitInternal, 0, ongoingJob.job->data().scriptURL, "Job cancelled"_s, ResourceError::Type::Cancellation });
     }
 
     auto registrationMap = WTF::move(m_ongoingSettledRegistrations);
-    for (auto& registration : registrationMap.values())
+    for (auto& registration : borrow(registrationMap).values())
         notifyRegistrationIsSettled(registration);
 }
 
 ServiceWorkerOrClientIdentifier ServiceWorkerContainer::contextIdentifier()
 {
-    ASSERT(m_creationThreadID == currentThreadID());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
     ASSERT(scriptExecutionContext());
     if (RefPtr serviceWorkerGlobal = dynamicDowncast<ServiceWorkerGlobalScope>(*scriptExecutionContext()))
         return serviceWorkerGlobal->thread()->identifier();
@@ -740,8 +744,9 @@ ServiceWorkerJob* ServiceWorkerContainer::job(ServiceWorkerJobIdentifier identif
     return iterator->value.job.get();
 }
 
-bool ServiceWorkerContainer::addEventListener(const AtomString& eventType, Ref<EventListener>&& eventListener, const AddEventListenerOptions& options)
+bool ServiceWorkerContainer::addEventListener(const AtomString& eventType, Ref<EventListener>&& eventListenerMoveIn, const AddEventListenerOptions& options)
 {
+    Ref eventListener = WTF::move(eventListenerMoveIn);
     // Setting the onmessage EventHandler attribute on the ServiceWorkerContainer should start the messages
     // automatically.
     if (eventListener->isAttribute() && eventType == eventNames().messageEvent)

@@ -360,6 +360,10 @@ declare_args() {
 
   angle_always_log_info = false
 
+  # Log OpenGLES errors at ERROR severity even in release builds.
+  # Enabled for the Android system driver build in scripts/roll_aosp.sh.
+  angle_always_log_gles_errors = false
+
   # Unwind backtrace support. This feature is currently only implemented
   # on Android for debugging purposes. Disabled by default.
   angle_enable_unwind_backtrace_support = false
@@ -425,6 +429,13 @@ declare_args() {
 if (!defined(angle_zlib_compression_utils_dir)) {
   angle_zlib_compression_utils_dir = "//third_party/zlib/google"
 }
+
+# zstd is only used if build_overrides/angle.gni provides it, so that embedders
+# without it can roll ANGLE.
+# (TODO: b/576387973) It is off until Android has a zstd that ANGLE's
+# libraries, which are built against the NDK, can link; restore
+# defined(angle_zstd_dir) then.
+angle_has_zstd = false
 
 angle_common_configs = [
   angle_root + ":angle_asserts_config",
@@ -702,6 +713,8 @@ if (angle_standalone || build_with_chromium ||
       if (angle_has_rapidjson) {
         sources += [
           "$angle_root/src/tests/test_utils/runner/HistogramWriter.h",
+          "$angle_root/src/tests/test_utils/runner/PartitionAllocSupport.cpp",
+          "$angle_root/src/tests/test_utils/runner/PartitionAllocSupport.h",
           "$angle_root/src/tests/test_utils/runner/TestSuite.cpp",
           "$angle_root/src/tests/test_utils/runner/TestSuite.h",
         ]

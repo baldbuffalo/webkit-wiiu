@@ -31,11 +31,15 @@
 #include <WebCore/ParentalControlsURLFilterParameters.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
-#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && HAVE(UI_VIEW)
 #include <WebCore/CocoaView.h>
 #endif
 
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && !HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
+OBJC_CLASS BEWebContentFilter;
+#else
 OBJC_CLASS WCRBrowserEngineClient;
+#endif
 
 namespace WTF {
 class WorkQueue;
@@ -52,13 +56,13 @@ public:
 #else
     WEBCORE_EXPORT static ParentalControlsURLFilter& singleton();
     WEBCORE_EXPORT static void setGlobalFilter(Ref<ParentalControlsURLFilter>&&);
-    WEBCORE_EXPORT static bool LEGACY_NODELETE hasGlobalFilter();
+    NODELETE WEBCORE_EXPORT static bool hasGlobalFilter();
 #endif
     WEBCORE_EXPORT static void setFilterForTesting(Ref<ParentalControlsURLFilter>&&);
     WEBCORE_EXPORT static void allowURL(const ParentalControlsURLFilterParameters&, CompletionHandler<void(bool)>&&);
     WEBCORE_EXPORT static WorkQueue& workQueueSingleton();
     WEBCORE_EXPORT bool isEnabled() const;
-    void LEGACY_NODELETE resetIsEnabled();
+    NODELETE void resetIsEnabled();
 
     WEBCORE_EXPORT virtual ~ParentalControlsURLFilter();
     virtual bool isEnabledImpl() const;
@@ -66,7 +70,7 @@ public:
     WEBCORE_EXPORT void isURLAllowed(IsMainFrameLoad, const URL& mainDocumentURL, const URL&, CompletionHandler<void(bool, NSData *)>&&);
     virtual void allowURL(const URL&, CompletionHandler<void(bool)>&&);
 #if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
-#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && HAVE(UI_VIEW)
     virtual void requestPermissionForURL(const URL&, const URL& referrerURL, CompletionHandler<void(bool)>&&, CocoaView* presentingView = nullptr);
 #else
     WEBCORE_EXPORT void requestPermissionForURL(const URL&, const URL& referrerURL, CompletionHandler<void(bool)>&&);
@@ -82,11 +86,18 @@ protected:
     virtual void isURLAllowedImpl(IsMainFrameLoad, const URL& mainDocumentURL, const URL&, CompletionHandler<void(bool, NSData *)>&&);
 
 private:
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && !HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
+    BEWebContentFilter* ensureWebContentFilter();
+#else
     WCRBrowserEngineClient* effectiveWCRBrowserEngineClient();
-    bool isWCRBrowserEngineClientEnabled() const;
+#endif
 
     mutable std::optional<bool> m_isEnabled;
+#if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER) && !HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
+    const RetainPtr<BEWebContentFilter> m_webContentFilter WTF_GUARDED_BY_CAPABILITY(workQueueSingleton());
+#else
     const RetainPtr<WCRBrowserEngineClient> m_wcrBrowserEngineClient;
+#endif
 #if HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
     String m_configurationPath;
 #endif

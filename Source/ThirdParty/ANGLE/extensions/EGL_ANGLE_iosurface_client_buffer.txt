@@ -22,7 +22,7 @@ Status
     Draft
 
 Version
-    Version 6, Aug 25, 2020
+    Version 9, Dec 7, 2026
 
 Number
 
@@ -32,6 +32,9 @@ Dependencies
 
     This extension is written against the wording of the EGL 1.4
     Specification.
+
+    EXT_yuv_surface and ANGLE_yuv_internal_format affect the definition
+    of this extension.
 
 Overview
 
@@ -55,6 +58,18 @@ New Tokens
         EGL_TEXTURE_TYPE_ANGLE         0x345C
         EGL_TEXTURE_INTERNAL_FORMAT_ANGLE 0x345D
         EGL_IOSURFACE_USAGE_HINT_ANGLE 0x348A
+        EGL_IOSURFACE_ORIENTATION_ANGLE 0x34F9
+
+    Accepted as bits in the value of EGL_IOSURFACE_ORIENTATION_ANGLE:
+
+        EGL_IOSURFACE_ORIENTATION_INVERT_X_ANGLE 0x0001
+        EGL_IOSURFACE_ORIENTATION_INVERT_Y_ANGLE 0x0002
+        EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE  0x0004
+
+    Accepted as the value of EGL_YUV_COLOR_SPACE_HINT_EXT in the
+    <attrib_list> parameter of eglCreatePbufferFromClientBuffer:
+
+        EGL_SMPTE_240M_ANGLE           0x34FA
 
     Accepted in the <attribute> parameter of
     eglGetConfigAttrib:
@@ -125,6 +140,102 @@ Additions to Chapter 3 of the EGL 1.4 Specification (EGL Functions and Errors)
     ---------------------------------------------------------------------------
 
     Append to the end of Section 3.5.3.
+    "When a pbuffer created with <buftype> EGL_IOSURFACE_ANGLE is bound to
+    a texture with eglBindTexImage, the texture image has the sized
+    internal format that OpenGL ES 3.0 gives to the internal format
+    EGL_TEXTURE_INTERNAL_FORMAT_ANGLE with the type EGL_TEXTURE_TYPE_ANGLE
+    (OpenGL ES 3.0 section 3.8.3, tables 3.2 and 3.3) or the extension
+    that defines it, listed in table egl.iosurface.layouts. GL_RGBA with
+    GL_HALF_FLOAT gives GL_RGBA16F.
+    Commands that specify or read parts of the texture image, such as
+    glTexSubImage2D, follow the rules of the client API for that sized
+    internal format: glTexSubImage2D accepts the format and type
+    combinations that table 3.2 lists for it, and reads the client data
+    in the layout that its format and type define (OpenGL ES 3.0 section
+    3.7.2), whatever the layout of <buffer> is.
+
+    Table egl.iosurface.layouts lists the components of a pixel of
+    <buffer> in memory order, for each combination of table
+    egl.iosurface.formats. For GL_RGB, the layout depends on the pixel
+    format of <buffer>, and is undefined for pixel formats other than
+    'BGRA' and 'RGBA'. X is a byte that is not a component of the texture
+    image: the texture reads alpha as 1.0, as other textures without
+    alpha do (OpenGL ES 3.0 section 3.9.2.1, table 3.24). While the
+    pbuffer is bound to a texture, X holds 255: binding the pbuffer sets
+    it, and client API commands that write the texture image store 255
+    in it."
+
+    ---------------------------------------------------------------------------
+    Texture Type / Internal Format  IOSurface   Texture Sized    Pixel of
+                                    Pixel       Internal Format  <buffer>
+                                    Format
+    ---------------------------------------------------------------------------
+    GL_UNSIGNED_BYTE / GL_RED       any         GL_R8            R
+    GL_UNSIGNED_SHORT / GL_RED      any         GL_R16_EXT       R
+    GL_UNSIGNED_BYTE / GL_RG        any         GL_RG8           R, G
+    GL_UNSIGNED_SHORT / GL_RG       any         GL_RG16_EXT      R, G
+    GL_UNSIGNED_BYTE / GL_RGB       'BGRA'      GL_RGB8          B, G, R, X
+    GL_UNSIGNED_BYTE / GL_RGB       'RGBA'      GL_RGB8          R, G, B, X
+    GL_UNSIGNED_BYTE / GL_RGBA      any         GL_RGBA8         R, G, B, A
+    GL_UNSIGNED_BYTE / GL_BGRA_EXT  any         GL_BGRA_EXT      B, G, R, A
+    GL_UNSIGNED_INT_2_10_10_10_REV  any         GL_RGB10_A2      a 32-bit
+      / GL_RGB10_A2                                              word of B in
+                                                                 bits 0-9, G
+                                                                 in 10-19, R
+                                                                 in 20-29
+                                                                 and A in
+                                                                 30-31
+    GL_HALF_FLOAT / GL_RGBA         any         GL_RGBA16F       R, G, B, A
+    ---------------------------------------------------------------------------
+    Table egl.iosurface.layouts - Sized internal formats of the textures
+    bound to IOSurface-backed pbuffers, and the components of the pixels
+    of <buffer>. Components are 8 bits for GL_UNSIGNED_BYTE, 16 bits for
+    GL_UNSIGNED_SHORT and 16-bit floating point for GL_HALF_FLOAT.
+    ---------------------------------------------------------------------------
+
+    Append to the end of Section 3.5.3.
+    "When <buftype> is EGL_IOSURFACE_ANGLE, EGL_TEXTURE_TYPE_ANGLE is
+    GL_UNSIGNED_BYTE and EGL_TEXTURE_INTERNAL_FORMAT_ANGLE is
+    GL_G8_B8R8_2PLANE_420_UNORM_ANGLE, <buffer> must have at least two planes,
+    the first holding 8-bit Y samples and the second holding 8-bit Cb and Cr
+    samples at half the width and height, rounded up, otherwise
+    EGL_BAD_ATTRIBUTE is generated. EGL_IOSURFACE_PLANE_ANGLE is ignored. The
+    pbuffer covers the whole <buffer>: EGL_WIDTH and EGL_HEIGHT must be equal
+    to the width and height of the first plane, swapped if
+    EGL_IOSURFACE_ORIENTATION_ANGLE contains
+    EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE, otherwise EGL_BAD_ATTRIBUTE is
+    generated.
+
+    The attributes EGL_YUV_COLOR_SPACE_HINT_EXT and EGL_SAMPLE_RANGE_HINT_EXT
+    may optionally be specified to select the YCbCr to RGB conversion.
+    EGL_YUV_COLOR_SPACE_HINT_EXT is one of EGL_ITU_REC601_EXT,
+    EGL_ITU_REC709_EXT, EGL_ITU_REC2020_EXT or EGL_SMPTE_240M_ANGLE, and
+    defaults to EGL_ITU_REC601_EXT. EGL_SAMPLE_RANGE_HINT_EXT is one of
+    EGL_YUV_NARROW_RANGE_EXT or EGL_YUV_FULL_RANGE_EXT, and defaults to
+    EGL_YUV_NARROW_RANGE_EXT. Other values generate EGL_BAD_ATTRIBUTE.
+    Specifying either attribute for other internal formats generates
+    EGL_BAD_ATTRIBUTE, as a non-zero EGL_IOSURFACE_ORIENTATION_ANGLE does.
+
+    The attribute EGL_IOSURFACE_ORIENTATION_ANGLE may optionally be specified
+    as a combination of the bits EGL_IOSURFACE_ORIENTATION_INVERT_X_ANGLE,
+    EGL_IOSURFACE_ORIENTATION_INVERT_Y_ANGLE and
+    EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE, and defaults to 0. Other bits
+    generate EGL_BAD_ATTRIBUTE. A non-zero value for other internal formats
+    generates EGL_BAD_ATTRIBUTE. The attribute describes how <buffer> maps to
+    the texture image of the pbuffer: the texel at normalized coordinates
+    (s, t) of the texture image is the RGB conversion of <buffer> sampled at
+    normalized coordinates computed by the following steps:
+      - If EGL_IOSURFACE_ORIENTATION_INVERT_Y_ANGLE is set, t becomes 1 - t.
+      - If EGL_IOSURFACE_ORIENTATION_INVERT_X_ANGLE is set, s becomes 1 - s.
+      - If EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE is set, (s, t) becomes
+        (t, s).
+
+    A texture bound to such a pbuffer can only be used as the source of
+    glCopyTextureCHROMIUM and glCopySubTextureCHROMIUM, which copy the texture
+    image defined above. Such a pbuffer cannot be made current: if <draw> or
+    <read> of eglMakeCurrent is such a pbuffer, EGL_BAD_MATCH is generated."
+
+    Append to the end of Section 3.5.3.
     "When a pbuffer is created with type EGL_IOSURFACE_ANGLE, the contents
     of the associcated IOSurface object are undefined while the pbuffer is
     bound to a client texture."
@@ -156,3 +267,8 @@ Revision History
     Version 5, 2020/06/30 - Allow RGB10_A2 internal formats
     Version 6, 2020/08/25 - Allow R16 and RG16 formats for P010 surfaces
     Version 7, 2023/09/19 - Allow RGBA/RGBX surfaces
+    Version 8, 2026/09/30 - Allow G8_B8R8_2PLANE_420_UNORM_ANGLE surfaces
+                            with YUV hints and orientation
+    Version 9, 2026/12/07 - Specify the sized internal formats of the bound
+                            textures and the layouts of the IOSurface
+                            pixels

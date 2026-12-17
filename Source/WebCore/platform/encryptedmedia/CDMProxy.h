@@ -114,7 +114,7 @@ private:
 };
 
 using KeyStoreIDType = unsigned;
-KeyStoreIDType LEGACY_NODELETE keyStoreBaseNextID();
+NODELETE KeyStoreIDType keyStoreBaseNextID();
 
 template<typename T>
 class KeyStoreBase {
@@ -126,8 +126,9 @@ public:
     {
     }
 
-    bool add(Ref<T>&& key)
+    bool add(Ref<T>&& keyMoveIn)
     {
+        Ref key = WTF::move(keyMoveIn);
         auto findingResult = m_keys.find(key->id());
         if (findingResult != m_keys.end() && findingResult->value.ptr() == key.ptr())
             return false;
@@ -200,8 +201,9 @@ public:
         return adoptRef(*new ReferenceAwareKeyHandle(other->status(), other->id(), other->value(), keyStoreID));
     }
 
-    void updateKeyFrom(Ref<ReferenceAwareKeyHandle>&& other)
+    void updateKeyFrom(Ref<ReferenceAwareKeyHandle>&& otherMoveIn)
     {
+        const Ref other = WTF::move(otherMoveIn);
         ASSERT(isMainThread());
         ASSERT(m_id == other->id());
         m_status = other->status();
@@ -249,7 +251,7 @@ public:
 
     void updateKeyStore(const KeyStore&);
     void unrefAllKeysFrom(const KeyStore&);
-    void LEGACY_NODELETE setInstance(CDMInstanceProxy*);
+    NODELETE void setInstance(CDMInstanceProxy*);
     void abortWaitingForKey() const;
 
 protected:
@@ -261,7 +263,7 @@ protected:
     std::optional<KeyHandleValueVariant> getOrWaitForKeyValue(const KeyIDType&, WeakPtr<CDMProxyDecryptionClient>&&) const;
     void startedWaitingForKey() const;
     void stoppedWaitingForKey() const;
-    const CDMInstanceProxy* LEGACY_NODELETE instance() const;
+    NODELETE const CDMInstanceProxy* instance() const;
 
 private:
     mutable Lock m_instanceLock;
@@ -301,7 +303,7 @@ class CDMInstanceProxy;
 class CDMInstanceSessionProxy : public CDMInstanceSession, public CanMakeWeakPtr<CDMInstanceSessionProxy, WeakPtrFactoryInitialization::Eager> {
 protected:
     CDMInstanceSessionProxy(CDMInstanceProxy&);
-    const WeakPtr<CDMInstanceProxy>& cdmInstanceProxy() const { return m_instance; }
+    const WeakPtr<CDMInstanceProxy>& cdmInstanceProxy() const LIFETIME_BOUND { return m_instance; }
 
 private:
     WeakPtr<CDMInstanceProxy> m_instance;

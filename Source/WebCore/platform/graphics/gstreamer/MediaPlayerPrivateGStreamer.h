@@ -146,6 +146,7 @@ public:
     void pause() override;
     bool paused() const final;
     bool ended() const final;
+    void setBufferingPolicy(MediaPlayer::BufferingPolicy) override;
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) override;
     void setRate(float) override;
     double rate() const final;
@@ -189,7 +190,7 @@ public:
     GstElement* pipeline() const { return m_pipeline.get(); }
 
 #if USE(COORDINATED_GRAPHICS)
-    PlatformLayer* LEGACY_NODELETE platformLayer() override { return nullptr; }
+    NODELETE PlatformLayer* platformLayer() override { return nullptr; }
     bool supportsAcceleratedRendering() const override { return true; }
     void setPlatformLayerBufferProxy(Ref<CoordinatedPlatformLayerBufferProxy>&&) override;
     RefPtr<CoordinatedPlatformLayerBufferProxy> platformLayerBufferProxy() const override;
@@ -305,6 +306,29 @@ protected:
     };
     ChangePipelineStateResult changePipelineState(GstState);
 
+    struct VideoSinkStats {
+    public:
+        // This second videoSink reference is used to ensure access to a valid videoSink from any
+        // thread for statistics computing purposes. All the videoSink assignments happen on the
+        // main thread.
+        GRefPtr<GstElement> videoSink;
+        bool isProbeInstalled { false };
+        gulong videoSinkStatsProbeId { 0 };
+
+        // Used to avoid resetting during the mediaplayer load() that happens after restoring the
+        // player from suspend. The rest of the load() calls must reset the stats, as per the
+        // Media playback quality support spec.
+        bool isResetAllowed { true };
+
+        // Cached 3-state condition.
+        std::optional<bool> supportsLifetimeStats;
+
+        uint64_t totalDecodedVideoFrames { 0 };
+        uint64_t decodedVideoFrames { 0 };
+        uint64_t totalDroppedVideoFrames { 0 };
+        uint64_t droppedVideoFrames { 0 };
+    };
+
     static bool isAvailable();
 
     virtual void durationChanged();
@@ -347,9 +371,10 @@ protected:
     void ensureAudioSourceProvider();
     virtual void checkPlayingConsistency();
 
-    virtual bool doSeek(const SeekTarget&, float rate, bool isAsync = false, bool isSegment = false);
+    virtual bool doSeek(const SeekTarget&, float rate, bool isSegment = false);
     void invalidateCachedPosition() const;
-    bool prepareSeek(const SeekTarget&);
+    enum class IsResumingDataFlow : bool { No, Yes };
+    bool prepareSeek(const SeekTarget&, IsResumingDataFlow = IsResumingDataFlow::No);
 
     static void sourceSetupCallback(MediaPlayerPrivateGStreamer*, GstElement*);
 
@@ -364,6 +389,19 @@ protected:
 
     virtual void didEnd();
     void tearDown(bool clearMediaPlayer);
+    virtual void willSetPipelineToNull() { }
+
+    // Data flow suspension, driven by setBufferingPolicy(). When the policy becomes purgeable, the pipeline
+    // is flushed and its data flow stopped, as soon as the client has paused it, it has prerolled and no
+    // seek is in flight. Data flow is resumed with a flushing seek when the policy goes back to non-purgeable
+    // (e.g. before play()) or when the client seeks.
+    enum class RestorePosition : bool { No, Yes };
+    void suspendDataFlowIfNeeded();
+    bool isPipelineReadyForDataFlowSuspension() const;
+    virtual bool canSuspendDataFlow() const;
+    virtual void suspendDataFlow();
+    // RestorePosition::No is only for seekToTarget(), where the seek requested by the client restores the position.
+    virtual void resumeDataFlow(RestorePosition);
 
     URL m_url;
     const Ref<MainThreadNotifier<MainThreadNotification>> m_notifier;
@@ -380,6 +418,7 @@ protected:
     mutable std::optional<bool> m_isLiveStream;
 
     bool isSeamlessSeekingEnabled() const;
+    void primeInitialSegmentSeek();
     bool m_isSegmentSeekAllowed { true };
 
     // Must reflect whether the last successfull call to gst_element_set_state() was for PLAYING.
@@ -406,6 +445,8 @@ protected:
     bool m_isSeeking { false };
     std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
     bool m_isSeekPending { false };
+    bool m_isLoopRestartSeekPending { false };
+    bool m_isInitialPrimingSeekPending { false };
     SeekTarget m_seekTarget;
     GRefPtr<GstElement> m_source { nullptr };
     bool m_areVolumeAndMuteInitialized { false };
@@ -414,6 +455,9 @@ protected:
     bool isSuspended() const { return m_isSuspended; };
 
     GRefPtr<GstElement> m_audioSink;
+    // If m_videoSink is changed, change also the videoSink reference in m_videoSinkStatsDataMutex.
+    // This is important to prevent access to a stale or cleared m_videoSink from a non-main thread
+    // in updateVideoSinkStatistics(), while m_videoSink is being cleared from the main thread.
     GRefPtr<GstElement> m_videoSink;
     GRefPtr<GstElement> m_pipeline;
     IntSize m_size;
@@ -435,6 +479,8 @@ protected:
 
     ImageOrientation m_videoSourceOrientation;
 
+    DataMutex<VideoSinkStats> m_videoSinkStatsDataMutex;
+
 #if ENABLE(ENCRYPTED_MEDIA)
     Lock m_cdmAttachmentLock;
     Condition m_cdmAttachmentCondition;
@@ -448,6 +494,9 @@ protected:
 
     std::optional<GstVideoDecoderPlatform> m_videoDecoderPlatform;
 
+    bool m_dataFlowSuspended { false };
+    MediaTime m_dataFlowSuspendedCurrentTime { MediaTime::invalidTime() };
+
     TrackIDHashMap<Ref<AudioTrackPrivateGStreamer>> m_audioTracks;
     TrackIDHashMap<Ref<VideoTrackPrivateGStreamer>> m_videoTracks;
     TrackIDHashMap<Ref<InbandTextTrackPrivateGStreamer>> m_textTracks;
@@ -459,6 +508,7 @@ protected:
     String errorMessage() const override { return m_errorMessage; }
 
     bool updateVideoSinkStatistics();
+    void resetVideoSinkStatistics();
 
 private:
     class TaskAtMediaTimeScheduler {
@@ -505,6 +555,8 @@ private:
     GstElement* createVideoSink();
     GstElement* createAudioSink();
     GstElement* audioSink() const { return m_audioSink.get(); }
+    void installVideoSinkStatsProbe(const GRefPtr<GstElement>& videoSink);
+    void uninstallVideoSinkStatsProbe();
 
     friend class MediaPlayerFactoryGStreamer;
     static void getSupportedTypes(HashSet<String>&);
@@ -653,17 +705,10 @@ private:
     uint64_t m_networkReadPosition { 0 };
     mutable uint64_t m_readPositionAtLastDidLoadingProgress { 0 };
 
-    uint64_t m_totalVideoFrames { 0 };
-    uint64_t m_droppedVideoFrames { 0 };
-
     DataMutex<TaskAtMediaTimeScheduler> m_TaskAtMediaTimeSchedulerDataMutex;
 
 private:
     std::optional<VideoFrameMetadata> videoFrameMetadata() final;
-#if ENABLE(MEDIA_STREAM)
-    std::pair<String, GRefPtr<GstDevice>> resolveAudioOutputDevice(const String& deviceId);
-#endif
-    bool applyAudioSinkDevice(GstElement* audioSink, const GRefPtr<GstDevice>&, const String& deviceId);
 
     uint64_t m_sampleCount { 0 };
     uint64_t m_lastVideoFrameMetadataSampleCount { 0 };
@@ -703,7 +748,7 @@ private:
     const RefPtr<GStreamerQuirksManager> m_quirksManagerForTesting;
     HashMap<const GStreamerQuirk*, std::unique_ptr<GStreamerQuirkBase::GStreamerQuirkState>> m_quirkStates;
 
-    std::optional<VideoFrameGStreamer::Info> m_videoInfo;
+    std::optional<VideoFrameGStreamer::Info> m_videoInfo WTF_GUARDED_BY_LOCK(m_sampleMutex);
 
     bool m_volumeLocked { false };
 
@@ -716,6 +761,16 @@ private:
     ContainerType m_containerType { ContainerType::Other };
 
     GRefPtr<GstElement> m_urisourceBin;
+
+    void resetDataFlowSuspension();
+
+    MediaPlayer::BufferingPolicy m_bufferingPolicy { MediaPlayer::BufferingPolicy::Default };
+    bool m_isDataFlowSuspensionPending { false };
+    // Whether the client paused this player (pause()) or never started it, as opposed to playback paused
+    // for buffering or a zero rate. m_isPaused doesn't track this in this class (see its FIXME).
+    bool m_isPausedByClient { true };
+    // The source that got FLUSH_START when suspending the data flow.
+    GRefPtr<GstElement> m_dataFlowSuspendedSource;
 };
 
 } // namespace WebCore

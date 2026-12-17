@@ -99,13 +99,7 @@ struct FunctionOverridesAssertScope {
 FunctionOverrides& FunctionOverrides::overrides()
 {
     FunctionOverridesAssertScope assertScope;
-    static LazyNeverDestroyed<FunctionOverrides> overrides;
-    static std::once_flag initializeListFlag;
-    std::call_once(initializeListFlag, [] {
-        FunctionOverridesAssertScope assertScope;
-        const char8_t* overridesFileName = Options::functionOverrides();
-        overrides.construct(overridesFileName);
-    });
+    static NeverDestroyed<FunctionOverrides> overrides(Options::functionOverrides());
     return overrides;
 }
     
@@ -165,10 +159,10 @@ bool FunctionOverrides::initializeOverrideFor(const SourceCode& origCode, Functi
     String newBody;
     {
         Locker locker { overrides.m_lock };
-        auto it = overrides.m_entries.find(WTF::move(sourceBodyString).isolatedCopy());
+        auto it = overrides.m_entries.find(sourceBodyString);
         if (it == overrides.m_entries.end())
             return false;
-        newBody = it->value.isolatedCopy();
+        newBody = it->value;
     }
 
     initializeOverrideInfo(origCode, newBody, result);
@@ -186,7 +180,7 @@ bool FunctionOverrides::initializeOverrideFor(const SourceCode& origCode, Functi
     } while (false)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-static bool LEGACY_NODELETE hasDisallowedCharacters(const char* str, size_t length)
+NODELETE static bool hasDisallowedCharacters(const char* str, size_t length)
 {
     while (length--) {
         char c = *str++;
@@ -223,8 +217,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     if (hasDisallowedCharacters(delimiterStart, delimiterLength))
         FAIL_WITH_ERROR(SYNTAX_ERROR, ("Delimiter '", delimiter, "' cannot have '{', '}', or whitespace:\n", line, "\n"));
 
-    auto terminatorCString = makeString('}', delimiter).ascii();
-    const char* terminator = terminatorCString.data();
+    auto terminatorCString = makeLatin1CString(makeString('}', delimiter));
+    const char* terminator = byteCast<char>(terminatorCString.data());
     line = delimiterEnd; // Start from the {.
 
     StringBuilder builder;

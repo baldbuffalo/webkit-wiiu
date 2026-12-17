@@ -54,9 +54,11 @@ dictionary WebExtensionDNRTabUpdateOptions {
 
     [RaisesException] void updateDynamicRules([NSDictionary] any options, [Optional, CallbackHandler] function callback);
     void getDynamicRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
+    void getDynamicRuleIds([Optional, CallbackHandler] function callback);
 
     [RaisesException] void updateSessionRules([NSDictionary] any options, [Optional, CallbackHandler] function callback);
     void getSessionRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
+    void getSessionRuleIds([Optional, CallbackHandler] function callback);
 
     [RaisesException] void getMatchedRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
 
@@ -68,6 +70,9 @@ dictionary WebExtensionDNRTabUpdateOptions {
     [ImplementedAs=maxNumberOfStaticRulesets] readonly attribute double MAX_NUMBER_OF_STATIC_RULESETS;
     [ImplementedAs=maxNumberOfEnabledRulesets] readonly attribute double MAX_NUMBER_OF_ENABLED_STATIC_RULESETS;
     [ImplementedAs=maxNumberOfDynamicAndSessionRules] readonly attribute double MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES;
+
+    [ImplementedAs=resourceType] readonly attribute any ResourceType;
+    [ImplementedAs=unsupportedRegexReason] readonly attribute any UnsupportedRegexReason;
 
     // FIXME: <rdar://71865986> Define MAX_NUMBER_OF_RULES.
     // FIXME: <rdar://71868241> Define other constants.

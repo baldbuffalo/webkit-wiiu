@@ -197,8 +197,8 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
 {
     ASSERT(!RunLoop::isMain());
 
-    if (path != ":memory:"_s && !FileSystem::fileExists(path) && !FileSystem::makeAllDirectories(FileSystem::parentPath(path))) {
-        RELEASE_LOG_ERROR(Push, "Couldn't create PushDatabase parent directories for path %s", path.utf8());
+    if (path != ":memory:"_s && !FileSystem::fileExists(path.impl()) && !FileSystem::makeAllDirectories(FileSystem::parentPath(path.impl()))) {
+        RELEASE_LOG_ERROR(Push, "Couldn't create PushDatabase parent directories for path %s", path);
         return makeUnexpected(ShouldDeleteAndRetry::No);
     }
 
@@ -206,7 +206,7 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
     db->disableThreadingChecks();
 
     if (!db->open(path)) {
-        RELEASE_LOG_ERROR(Push, "Couldn't open PushDatabase at path %s", path.utf8());
+        RELEASE_LOG_ERROR(Push, "Couldn't open PushDatabase at path %s", path);
         return makeUnexpected(ShouldDeleteAndRetry::Yes);
     }
 
@@ -214,19 +214,19 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
     {
         auto sql = db->prepareStatement("PRAGMA user_version"_s);
         if (!sql || sql->step() != SQLITE_ROW) {
-            RELEASE_LOG_ERROR(Push, "Couldn't get PushDatabase version at path %s", path.utf8());
+            RELEASE_LOG_ERROR(Push, "Couldn't get PushDatabase version at path %s", path);
             return makeUnexpected(ShouldDeleteAndRetry::Yes);
         }
         version = sql->columnInt(0);
     }
 
     if (version < 0 || version > currentPushDatabaseVersion) {
-        RELEASE_LOG_ERROR(Push, "Found unexpected PushDatabase version: %d (expected: %d) at path: %s", version, currentPushDatabaseVersion, path.utf8());
+        RELEASE_LOG_ERROR(Push, "Found unexpected PushDatabase version: %d (expected: %d) at path: %s", version, currentPushDatabaseVersion, path);
         return makeUnexpected(ShouldDeleteAndRetry::Yes);
     }
 
     if (version < currentPushDatabaseVersion) {
-        FileSystem::setExcludedFromBackup(FileSystem::parentPath(path), true);
+        FileSystem::setExcludedFromBackup(FileSystem::parentPath(path.impl()), true);
 
         SQLiteTransaction transaction(db);
         transaction.begin();
@@ -234,14 +234,14 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
         for (auto i = version; i < currentPushDatabaseVersion; i++) {
             for (auto statement : pushDatabaseSchemaStatements[i]) {
                 if (!db->executeCommand(statement)) {
-                    RELEASE_LOG_ERROR(Push, "Error executing PushDatabase DDL statement %s at path %s: %d", statement.characters(), path.utf8(), db->lastError());
+                    RELEASE_LOG_ERROR(Push, "Error executing PushDatabase DDL statement %s at path %s: %d", statement, path, db->lastError());
                     return makeUnexpected(ShouldDeleteAndRetry::Yes);
                 }
             }
         }
 
         if (!db->executeCommandSlow(makeString("PRAGMA user_version = "_s, currentPushDatabaseVersion)))
-            RELEASE_LOG_ERROR(Push, "Error setting user version for PushDatabase at path %s: %d", path.utf8(), db->lastError());
+            RELEASE_LOG_ERROR(Push, "Error setting user version for PushDatabase at path %s: %d", path, db->lastError());
 
         transaction.commit();
     }
@@ -256,11 +256,11 @@ static std::unique_ptr<SQLiteDatabase> openAndMigrateDatabase(const String& path
     auto result = openAndMigrateDatabaseImpl(path);
     if (!result && result.error() == ShouldDeleteAndRetry::Yes) {
         if (path == SQLiteDatabase::inMemoryPath() || !SQLiteFileSystem::deleteDatabaseFile(path)) {
-            RELEASE_LOG_ERROR(Push, "Failed to delete PushDatabase at path %s; bailing on recreating from scratch", path.utf8());
+            RELEASE_LOG_ERROR(Push, "Failed to delete PushDatabase at path %s; bailing on recreating from scratch", path);
             return nullptr;
         }
 
-        RELEASE_LOG_ERROR(Push, "Deleted PushDatabase at path %s and recreating from scratch", path.utf8());
+        RELEASE_LOG_ERROR(Push, "Deleted PushDatabase at path %s and recreating from scratch", path);
         result = openAndMigrateDatabaseImpl(path);
     }
 
@@ -274,9 +274,9 @@ static std::unique_ptr<SQLiteDatabase> openAndMigrateDatabase(const String& path
 class PushDatabase::Storage : public ThreadSafeRefCounted<Storage, WTF::DestructionThread::Main> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(Storage);
 public:
-    static Ref<Storage> create(UniqueRef<SQLiteDatabase>&& database) { return adoptRef(*new Storage(WTF::move(database))); }
+    static Ref<Storage> create(Ref<WorkQueue>&& queue, UniqueRef<SQLiteDatabase>&& database) { return adoptRef(*new Storage(WTF::move(queue), WTF::move(database))); }
 
-    SQLiteDatabase& LEGACY_NODELETE database() { return m_db; }
+    NODELETE SQLiteDatabase& database() LIFETIME_BOUND { return m_db; }
 
     SQLiteStatementAutoResetScope cachedStatement(ASCIILiteral query);
     template<typename... Args> SQLiteStatementAutoResetScope bindStatement(ASCIILiteral query, Args&&...);
@@ -290,26 +290,27 @@ public:
     }
 
 private:
-    explicit Storage(UniqueRef<SQLiteDatabase>&& database)
-        : m_db(WTF::move(database))
+    Storage(Ref<WorkQueue>&& queue, UniqueRef<SQLiteDatabase>&& database)
+        : m_queue(WTF::move(queue))
+        , m_db(WTF::move(database))
     {
     }
 
+    const Ref<WorkQueue> m_queue;
     const UniqueRef<SQLiteDatabase> m_db;
     HashMap<ASCIILiteral, UniqueRef<SQLiteStatement>> m_statements;
 };
 
 SQLiteStatementAutoResetScope PushDatabase::Storage::cachedStatement(ASCIILiteral query)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue.get());
 
-    auto it = m_statements.find(query);
-    if (it != m_statements.end())
-        return SQLiteStatementAutoResetScope(it->value.ptr());
+    if (CheckedPtr statement = m_statements.get(query))
+        return SQLiteStatementAutoResetScope(WTF::move(statement));
 
     auto statement = m_db->prepareStatement(query);
     if (!statement) {
-        PUSHDB_RELEASE_LOG_ERROR("Failed with '%" PUBLIC_LOG_STRING "' preparing statement: %" PUBLIC_LOG_STRING, m_db->lastErrorMsg(), query.characters());
+        PUSHDB_RELEASE_LOG_ERROR("Failed with '%" PUBLIC_LOG_STRING "' preparing statement: %" PUBLIC_LOG_STRING, m_db->lastErrorMsg(), query);
         return SQLiteStatementAutoResetScope(nullptr);
     }
 
@@ -324,7 +325,7 @@ SQLiteStatementAutoResetScope PushDatabase::Storage::bindStatement(ASCIILiteral 
 {
     auto sql = cachedStatement(query);
     if (!sql || !sql->bind(std::forward<Args>(args)...)) {
-        PUSHDB_RELEASE_LOG_ERROR("Failed with %d (%" PUBLIC_LOG_STRING ") while binding statement: %" PUBLIC_LOG_STRING, m_db->lastError(), m_db->lastErrorMsg(), query.characters());
+        PUSHDB_RELEASE_LOG_ERROR("Failed with %d (%" PUBLIC_LOG_STRING ") while binding statement: %" PUBLIC_LOG_STRING, m_db->lastError(), m_db->lastErrorMsg(), query);
         return SQLiteStatementAutoResetScope(nullptr);
     }
 
@@ -353,7 +354,7 @@ void PushDatabase::create(const String& path, CreationHandler&& completionHandle
 
 PushDatabase::PushDatabase(Ref<WorkQueue>&& queue, UniqueRef<SQLiteDatabase>&& db)
     : m_queue(WTF::move(queue))
-    , m_storage(Storage::create(WTF::move(db)))
+    , m_storage(Storage::create(m_queue.copyRef(), WTF::move(db)))
 {
 }
 
@@ -375,7 +376,7 @@ void PushDatabase::dispatchOnWorkQueue(Function<void()>&& function)
     m_queue->dispatch(WTF::move(function));
 }
 
-static std::span<const uint8_t> LEGACY_NODELETE uuidToSpan(const std::optional<WTF::UUID>& uuid)
+NODELETE static std::span<const uint8_t> uuidToSpan(const std::optional<WTF::UUID>& uuid)
 {
     if (!uuid) {
         // We store a null UUID as a zero-length blob rather than a SQL NULL. This is because the
@@ -392,7 +393,7 @@ static std::span<const uint8_t> LEGACY_NODELETE uuidToSpan(const std::optional<W
     return uuid->span();
 }
 
-static SQLValue LEGACY_NODELETE expirationTimeToValue(std::optional<EpochTimeStamp> timestamp)
+NODELETE static SQLValue expirationTimeToValue(std::optional<EpochTimeStamp> timestamp)
 {
     if (!timestamp)
         return nullptr;

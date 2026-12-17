@@ -6,8 +6,12 @@
 // egl_ext_stubs.cpp: Stubs for EXT extension entry points.
 //
 
+#include "common/unsafe_buffers.h"
 #include "libGLESv2/egl_ext_stubs_autogen.h"
 
+#include <optional>
+
+#include "common/span.h"
 #include "libANGLE/Device.h"
 #include "libANGLE/Display.h"
 #include "libANGLE/EGLSync.h"
@@ -60,20 +64,19 @@ EGLint ClientWaitSyncKHR(Thread *thread,
 }
 
 EGLImageKHR CreateImageKHR(Thread *thread,
-                           Display *display,
-                           gl::ContextID contextID,
+                           ThreadSafeDisplay *display,
+                           gl::Context *context,
                            EGLenum target,
                            EGLClientBuffer buffer,
                            const AttributeMap &attributes)
 {
-    gl::Context *context = display->getContext(contextID);
-
-    Image *image = nullptr;
-    ANGLE_EGL_TRY_RETURN(thread, display->createImage(context, target, buffer, attributes, &image),
-                         "", display, EGL_NO_IMAGE);
+    ImageID imageID;
+    ANGLE_EGL_TRY_RETURN(thread,
+                         display->createImage(context, target, buffer, attributes, &imageID),
+                         "eglCreateImageKHR", display, EGL_NO_IMAGE);
 
     thread->setSuccess();
-    return reinterpret_cast<EGLImage>(static_cast<uintptr_t>(image->id().value));
+    return reinterpret_cast<EGLImage>(static_cast<uintptr_t>(imageID.value));
 }
 
 EGLClientBuffer CreateNativeClientBufferANDROID(Thread *thread, const AttributeMap &attribMap)
@@ -106,14 +109,8 @@ EGLSurface CreatePlatformWindowSurfaceEXT(Thread *thread,
 {
     Surface *surface = nullptr;
 
-    // In X11, eglCreatePlatformWindowSurfaceEXT expects the native_window argument to be a pointer
-    // to a Window while the EGLNativeWindowType for X11 is its actual value.
-    // https://www.khronos.org/registry/EGL/extensions/KHR/EGL_KHR_platform_x11.txt
-    void *actualNativeWindow =
-        display->getImplementation()->getWindowSystem() == angle::NativeWindowSystem::X11
-            ? *reinterpret_cast<void **>(native_window)
-            : native_window;
-    EGLNativeWindowType nativeWindow = reinterpret_cast<EGLNativeWindowType>(actualNativeWindow);
+    EGLNativeWindowType nativeWindow =
+        display->getNativeWindowForCreatePlatformWindowSurface(native_window);
 
     ANGLE_EGL_TRY_RETURN(
         thread, display->createWindowSurface(configPacked, nativeWindow, attributes, &surface),
@@ -122,7 +119,9 @@ EGLSurface CreatePlatformWindowSurfaceEXT(Thread *thread,
     return reinterpret_cast<EGLSurface>(static_cast<uintptr_t>(surface->id().value));
 }
 
-EGLStreamKHR CreateStreamKHR(Thread *thread, Display *display, const AttributeMap &attributes)
+EGLStreamKHR CreateStreamKHR(Thread *thread,
+                             ThreadSafeDisplay *display,
+                             const AttributeMap &attributes)
 {
     Stream *stream;
     ANGLE_EGL_TRY_RETURN(thread, display->createStream(attributes, &stream), "eglCreateStreamKHR",
@@ -157,27 +156,25 @@ EGLint DebugMessageControlKHR(Thread *thread,
     return EGL_SUCCESS;
 }
 
-EGLBoolean DestroyImageKHR(Thread *thread, Display *display, egl::ImageID imageID)
+EGLBoolean DestroyImageKHR(Thread *thread, ThreadSafeDisplay *, egl::Image *)
 {
-    Image *img = display->getImage(imageID);
-
-    display->destroyImage(img);
-
+    // ScopedImageDestroy releases the display map's image reference at entry-point scope exit
+    // after ANGLE_CAPTURE_EGL finishes recording the destruction.
     thread->setSuccess();
     return EGL_TRUE;
 }
 
-EGLBoolean DestroyStreamKHR(Thread *thread, Display *display, Stream *streamObject)
+EGLBoolean DestroyStreamKHR(Thread *thread, ThreadSafeDisplay *, Stream *)
 {
-    display->destroyStream(streamObject);
-
+    // ScopedStreamDestroy releases the display set's stream reference at entry-point scope exit
+    // after ANGLE_CAPTURE_EGL finishes recording the destruction.
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean DestroySyncKHR(Thread *thread, ThreadSafeDisplay *display, Sync *syncObject)
 {
-    display->destroySync(syncObject);
+    display->releaseSync(syncObject);
 
     thread->setSuccess();
     return EGL_TRUE;
@@ -243,11 +240,9 @@ EGLBoolean GetSyncAttribKHR(Thread *thread,
 EGLint LabelObjectKHR(Thread *thread,
                       Display *display,
                       ObjectType objectTypePacked,
-                      EGLObjectKHR object,
+                      LabeledObject *labeledObject,
                       EGLLabelKHR label)
 {
-    LabeledObject *labeledObject =
-        GetLabeledObjectIfValid(thread, display, objectTypePacked, object);
     ASSERT(labeledObject != nullptr);
     labeledObject->setLabel(label);
 
@@ -256,7 +251,7 @@ EGLint LabelObjectKHR(Thread *thread,
 }
 
 EGLBoolean PostSubBufferNV(Thread *thread,
-                           Display *display,
+                           ThreadSafeDisplay *display,
                            Surface *eglSurface,
                            EGLint x,
                            EGLint y,
@@ -275,7 +270,7 @@ EGLBoolean PostSubBufferNV(Thread *thread,
 }
 
 EGLBoolean PresentationTimeANDROID(Thread *thread,
-                                   Display *display,
+                                   ThreadSafeDisplay *display,
                                    Surface *eglSurface,
                                    EGLnsecsANDROID time)
 {
@@ -286,7 +281,7 @@ EGLBoolean PresentationTimeANDROID(Thread *thread,
 }
 
 EGLBoolean GetCompositorTimingSupportedANDROID(Thread *thread,
-                                               Display *display,
+                                               ThreadSafeDisplay *display,
                                                Surface *eglSurface,
                                                CompositorTiming nameInternal)
 {
@@ -295,7 +290,7 @@ EGLBoolean GetCompositorTimingSupportedANDROID(Thread *thread,
 }
 
 EGLBoolean GetCompositorTimingANDROID(Thread *thread,
-                                      Display *display,
+                                      ThreadSafeDisplay *display,
                                       Surface *eglSurface,
                                       EGLint numTimestamps,
                                       const EGLint *names,
@@ -309,7 +304,7 @@ EGLBoolean GetCompositorTimingANDROID(Thread *thread,
 }
 
 EGLBoolean GetNextFrameIdANDROID(Thread *thread,
-                                 Display *display,
+                                 ThreadSafeDisplay *display,
                                  Surface *eglSurface,
                                  EGLuint64KHR *frameId)
 {
@@ -321,7 +316,7 @@ EGLBoolean GetNextFrameIdANDROID(Thread *thread,
 }
 
 EGLBoolean GetFrameTimestampSupportedANDROID(Thread *thread,
-                                             Display *display,
+                                             ThreadSafeDisplay *display,
                                              Surface *eglSurface,
                                              Timestamp timestampInternal)
 {
@@ -330,7 +325,7 @@ EGLBoolean GetFrameTimestampSupportedANDROID(Thread *thread,
 }
 
 EGLBoolean GetFrameTimestampsANDROID(Thread *thread,
-                                     Display *display,
+                                     ThreadSafeDisplay *display,
                                      Surface *eglSurface,
                                      EGLuint64KHR frameId,
                                      EGLint numTimestamps,
@@ -411,7 +406,7 @@ EGLBoolean QueryDisplayAttribEXT(Thread *thread,
 }
 
 EGLBoolean QueryStreamKHR(Thread *thread,
-                          Display *display,
+                          ThreadSafeDisplay *display,
                           Stream *streamObject,
                           EGLenum attribute,
                           EGLint *value)
@@ -436,7 +431,7 @@ EGLBoolean QueryStreamKHR(Thread *thread,
 }
 
 EGLBoolean QueryStreamu64KHR(Thread *thread,
-                             Display *display,
+                             ThreadSafeDisplay *display,
                              Stream *streamObject,
                              EGLenum attribute,
                              EGLuint64KHR *value)
@@ -458,7 +453,7 @@ EGLBoolean QueryStreamu64KHR(Thread *thread,
 }
 
 EGLBoolean QuerySurfacePointerANGLE(Thread *thread,
-                                    Display *display,
+                                    ThreadSafeDisplay *display,
                                     Surface *eglSurface,
                                     EGLint attribute,
                                     void **value)
@@ -494,7 +489,7 @@ EGLBoolean SignalSyncKHR(Thread *thread, ThreadSafeDisplay *display, Sync *syncO
 }
 
 EGLBoolean StreamAttribKHR(Thread *thread,
-                           Display *display,
+                           ThreadSafeDisplay *display,
                            Stream *streamObject,
                            EGLenum attribute,
                            EGLint value)
@@ -515,52 +510,51 @@ EGLBoolean StreamAttribKHR(Thread *thread,
     return EGL_TRUE;
 }
 
-EGLBoolean StreamConsumerAcquireKHR(Thread *thread, Display *display, Stream *streamObject)
+EGLBoolean StreamConsumerAcquireKHR(Thread *thread,
+                                    ThreadSafeDisplay *display,
+                                    Stream *streamObject)
 {
     ANGLE_EGL_TRY_RETURN(thread, streamObject->consumerAcquire(thread->getContext()),
-                         "eglStreamConsumerAcquireKHR", GetStreamIfValid(display, streamObject),
-                         EGL_FALSE);
+                         "eglStreamConsumerAcquireKHR", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean StreamConsumerGLTextureExternalKHR(Thread *thread,
-                                              Display *display,
+                                              ThreadSafeDisplay *display,
                                               Stream *streamObject)
 {
     ANGLE_EGL_TRY_RETURN(
         thread, streamObject->createConsumerGLTextureExternal(AttributeMap(), thread->getContext()),
-        "eglStreamConsumerGLTextureExternalKHR", GetStreamIfValid(display, streamObject),
-        EGL_FALSE);
+        "eglStreamConsumerGLTextureExternalKHR", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean StreamConsumerGLTextureExternalAttribsNV(Thread *thread,
-                                                    Display *display,
+                                                    ThreadSafeDisplay *display,
                                                     Stream *streamObject,
                                                     const AttributeMap &attributes)
 {
-    gl::Context *context = gl::GetValidGlobalContext();
-    ANGLE_EGL_TRY_RETURN(thread, streamObject->createConsumerGLTextureExternal(attributes, context),
-                         "eglStreamConsumerGLTextureExternalAttribsNV",
-                         GetStreamIfValid(display, streamObject), EGL_FALSE);
+    ANGLE_EGL_TRY_RETURN(
+        thread, streamObject->createConsumerGLTextureExternal(attributes, thread->getContext()),
+        "eglStreamConsumerGLTextureExternalAttribsNV", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
-EGLBoolean StreamConsumerReleaseKHR(Thread *thread, Display *display, Stream *streamObject)
+EGLBoolean StreamConsumerReleaseKHR(Thread *thread,
+                                    ThreadSafeDisplay *display,
+                                    Stream *streamObject)
 {
-    gl::Context *context = gl::GetValidGlobalContext();
-    ANGLE_EGL_TRY_RETURN(thread, streamObject->consumerRelease(context),
-                         "eglStreamConsumerReleaseKHR", GetStreamIfValid(display, streamObject),
-                         EGL_FALSE);
+    ANGLE_EGL_TRY_RETURN(thread, streamObject->consumerRelease(thread->getContext()),
+                         "eglStreamConsumerReleaseKHR", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean SwapBuffersWithDamageKHR(Thread *thread,
-                                    Display *display,
+                                    ThreadSafeDisplay *display,
                                     Surface *eglSurface,
                                     const EGLint *rects,
                                     EGLint n_rects)
@@ -584,7 +578,7 @@ void UnlockVulkanQueueANGLE(Thread *thread, egl::Display *display)
     thread->setSuccess();
 }
 
-EGLBoolean PrepareSwapBuffersANGLE(Thread *thread, Display *display, Surface *eglSurface)
+EGLBoolean PrepareSwapBuffersANGLE(Thread *thread, ThreadSafeDisplay *display, Surface *eglSurface)
 {
     ANGLE_EGL_TRY_RETURN(thread, eglSurface->prepareSwap(thread->getContext()),
                          "eglPrepareSwapBuffersANGLE", eglSurface, EGL_FALSE);
@@ -625,32 +619,30 @@ EGLBoolean ReleaseDeviceANGLE(Thread *thread, Device *dev)
 }
 
 EGLBoolean CreateStreamProducerD3DTextureANGLE(Thread *thread,
-                                               Display *display,
+                                               ThreadSafeDisplay *display,
                                                Stream *streamObject,
                                                const AttributeMap &attributes)
 {
     ANGLE_EGL_TRY_RETURN(thread, streamObject->createProducerD3D11Texture(attributes),
-                         "eglCreateStreamProducerD3DTextureANGLE",
-                         GetStreamIfValid(display, streamObject), EGL_FALSE);
+                         "eglCreateStreamProducerD3DTextureANGLE", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean StreamPostD3DTextureANGLE(Thread *thread,
-                                     Display *display,
+                                     ThreadSafeDisplay *display,
                                      Stream *streamObject,
                                      void *texture,
                                      const AttributeMap &attributes)
 {
     ANGLE_EGL_TRY_RETURN(thread, streamObject->postD3D11Texture(texture, attributes),
-                         "eglStreamPostD3DTextureANGLE", GetStreamIfValid(display, streamObject),
-                         EGL_FALSE);
+                         "eglStreamPostD3DTextureANGLE", streamObject, EGL_FALSE);
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean GetMscRateANGLE(Thread *thread,
-                           Display *display,
+                           ThreadSafeDisplay *display,
                            Surface *eglSurface,
                            EGLint *numerator,
                            EGLint *denominator)
@@ -663,7 +655,7 @@ EGLBoolean GetMscRateANGLE(Thread *thread,
 }
 
 EGLBoolean GetSyncValuesCHROMIUM(Thread *thread,
-                                 Display *display,
+                                 ThreadSafeDisplay *display,
                                  Surface *eglSurface,
                                  EGLuint64KHR *ust,
                                  EGLuint64KHR *msc,
@@ -676,40 +668,77 @@ EGLBoolean GetSyncValuesCHROMIUM(Thread *thread,
     return EGL_TRUE;
 }
 
-EGLint ProgramCacheGetAttribANGLE(Thread *thread, Display *display, EGLenum attrib)
+EGLint ProgramCacheGetAttribANGLE(Thread *thread, ThreadSafeDisplay *display, EGLenum attrib)
 {
     thread->setSuccess();
     return display->programCacheGetAttrib(attrib);
 }
 
 void ProgramCacheQueryANGLE(Thread *thread,
-                            Display *display,
+                            ThreadSafeDisplay *display,
                             EGLint index,
                             void *key,
                             EGLint *keysize,
                             void *binary,
                             EGLint *binarysize)
 {
-    ANGLE_EGL_TRY(thread, display->programCacheQuery(index, key, keysize, binary, binarysize),
+    ASSERT(keysize && binarysize);
+
+    std::optional<angle::Span<uint8_t>> keyOut;
+    if (key)
+    {
+        ASSERT(*keysize == static_cast<EGLint>(angle::kProgramCacheControlKeySize));
+        // SAFETY: EGL_ANGLE_program_cache_control requires |key| to point to at least |*keysize|
+        // bytes when non-null.
+        keyOut = ANGLE_UNSAFE_BUFFERS(
+            angle::Span<uint8_t>(static_cast<uint8_t *>(key), static_cast<size_t>(*keysize)));
+    }
+
+    std::optional<angle::Span<uint8_t>> binaryOut;
+    if (binary)
+    {
+        ASSERT(*binarysize >= 0);
+        // SAFETY: EGL_ANGLE_program_cache_control requires |binary| to point to at least
+        // |*binarysize| bytes when non-null.
+        binaryOut = ANGLE_UNSAFE_BUFFERS(
+            angle::Span<uint8_t>(static_cast<uint8_t *>(binary), static_cast<size_t>(*binarysize)));
+    }
+
+    ANGLE_EGL_TRY(thread, display->programCacheQuery(index, keyOut, keysize, binaryOut, binarysize),
                   "eglProgramCacheQueryANGLE", display);
 
     thread->setSuccess();
 }
 
 void ProgramCachePopulateANGLE(Thread *thread,
-                               Display *display,
+                               ThreadSafeDisplay *display,
                                const void *key,
                                EGLint keysize,
                                const void *binary,
                                EGLint binarysize)
 {
-    ANGLE_EGL_TRY(thread, display->programCachePopulate(key, keysize, binary, binarysize),
+    ASSERT(key && binary);
+    ASSERT(keysize == static_cast<EGLint>(angle::kProgramCacheControlKeySize));
+    ASSERT(binarysize > 0);
+
+    // SAFETY: EGL_ANGLE_program_cache_control requires |key| to point to at least |keysize| bytes
+    angle::Span<const uint8_t> keySpan = ANGLE_UNSAFE_BUFFERS(angle::Span<const uint8_t>(
+        static_cast<const uint8_t *>(key), static_cast<size_t>(keysize)));
+    // SAFETY: EGL_ANGLE_program_cache_control requires |binary| to point to at least |binarysize|
+    // bytes.
+    angle::Span<const uint8_t> binarySpan = ANGLE_UNSAFE_BUFFERS(angle::Span<const uint8_t>(
+        static_cast<const uint8_t *>(binary), static_cast<size_t>(binarysize)));
+
+    ANGLE_EGL_TRY(thread, display->programCachePopulate(keySpan, binarySpan),
                   "eglProgramCachePopulateANGLE", display);
 
     thread->setSuccess();
 }
 
-EGLint ProgramCacheResizeANGLE(Thread *thread, Display *display, EGLint limit, EGLint mode)
+EGLint ProgramCacheResizeANGLE(Thread *thread,
+                               ThreadSafeDisplay *display,
+                               EGLint limit,
+                               EGLint mode)
 {
     thread->setSuccess();
     return display->programCacheResize(limit, mode);
@@ -721,17 +750,15 @@ const char *QueryStringiANGLE(Thread *thread, Display *display, EGLint name, EGL
     return display->queryStringi(name, index);
 }
 
-void ReleaseHighPowerGPUANGLE(Thread *thread, Display *display, gl::ContextID contextID)
+void ReleaseHighPowerGPUANGLE(Thread *thread, Display *display, gl::Context *context)
 {
-    gl::Context *context = display->getContext(contextID);
     ANGLE_EGL_TRY(thread, context->releaseHighPowerGPU(), "eglReleaseHighPowerGPUANGLE", display);
 
     thread->setSuccess();
 }
 
-void ReacquireHighPowerGPUANGLE(Thread *thread, Display *display, gl::ContextID contextID)
+void ReacquireHighPowerGPUANGLE(Thread *thread, Display *display, gl::Context *context)
 {
-    gl::Context *context = display->getContext(contextID);
     ANGLE_EGL_TRY(thread, context->reacquireHighPowerGPU(), "eglReacquireHighPowerGPUANGLE",
                   display);
 
@@ -761,6 +788,14 @@ void WaitUntilWorkScheduledANGLE(Thread *thread, Display *display)
     thread->setSuccess();
 }
 
+EGLBoolean LoseDeviceANGLE(Thread *thread, Display *display)
+{
+    ANGLE_EGL_TRY_RETURN(thread, display->loseDevice(), "eglLoseDeviceANGLE", display, EGL_FALSE);
+
+    thread->setSuccess();
+    return EGL_TRUE;
+}
+
 EGLBoolean QueryDisplayAttribANGLE(Thread *thread,
                                    Display *display,
                                    EGLint attribute,
@@ -772,7 +807,7 @@ EGLBoolean QueryDisplayAttribANGLE(Thread *thread,
 }
 
 EGLBoolean LockSurfaceKHR(Thread *thread,
-                          egl::Display *display,
+                          egl::ThreadSafeDisplay *display,
                           Surface *surface,
                           const AttributeMap &attributes)
 {
@@ -782,7 +817,7 @@ EGLBoolean LockSurfaceKHR(Thread *thread,
     return EGL_TRUE;
 }
 
-EGLBoolean UnlockSurfaceKHR(Thread *thread, egl::Display *display, Surface *surface)
+EGLBoolean UnlockSurfaceKHR(Thread *thread, egl::ThreadSafeDisplay *display, Surface *surface)
 {
     ANGLE_EGL_TRY_RETURN(thread, surface->unlockSurfaceKHR(display), "eglQuerySurface64KHR",
                          surface, EGL_FALSE);
@@ -791,7 +826,7 @@ EGLBoolean UnlockSurfaceKHR(Thread *thread, egl::Display *display, Surface *surf
 }
 
 EGLBoolean QuerySurface64KHR(Thread *thread,
-                             egl::Display *display,
+                             egl::ThreadSafeDisplay *display,
                              Surface *surface,
                              EGLint attribute,
                              EGLAttribKHR *value)
@@ -805,21 +840,19 @@ EGLBoolean QuerySurface64KHR(Thread *thread,
 
 EGLBoolean ExportVkImageANGLE(Thread *thread,
                               egl::Display *display,
-                              egl::ImageID imageID,
+                              egl::Image *image,
                               void *vk_image,
                               void *vk_image_create_info)
 {
-    Image *image = display->getImage(imageID);
-
     ANGLE_EGL_TRY_RETURN(thread, image->exportVkImage(vk_image, vk_image_create_info),
-                         "eglExportVkImageANGLE", GetImageIfValid(display, imageID), EGL_FALSE);
+                         "eglExportVkImageANGLE", image, EGL_FALSE);
 
     thread->setSuccess();
     return EGL_TRUE;
 }
 
 EGLBoolean SetDamageRegionKHR(Thread *thread,
-                              egl::Display *display,
+                              egl::ThreadSafeDisplay *display,
                               Surface *surface,
                               EGLint *rects,
                               EGLint n_rects)
@@ -868,7 +901,9 @@ void *CopyMetalSharedEventANGLE(Thread *thread, ThreadSafeDisplay *display, Sync
     return result;
 }
 
-void AcquireExternalContextANGLE(Thread *thread, egl::Display *display, Surface *eglSurface)
+void AcquireExternalContextANGLE(Thread *thread,
+                                 egl::ThreadSafeDisplay *display,
+                                 Surface *eglSurface)
 {
     ANGLE_EGL_TRY(thread, thread->getContext()->acquireExternalContext(eglSurface),
                   "eglAcquireExternalContextANGLE", display);

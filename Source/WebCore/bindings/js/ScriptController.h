@@ -57,7 +57,6 @@ class RootObject;
 namespace WebCore {
 
 class CachedScriptFetcher;
-class HTMLDocument;
 class Node;
 class HTMLPlugInElement;
 class LoadableModuleScript;
@@ -96,7 +95,8 @@ public:
 
     JSDOMGlobalObject* globalObject(DOMWrapperWorld& world)
     {
-        return jsWindowProxy(world).window();
+        auto* proxy = jsWindowProxy(world);
+        return proxy ? proxy->window() : nullptr;
     }
 
     static void getAllWorlds(Vector<Ref<DOMWrapperWorld>>&);
@@ -115,7 +115,7 @@ public:
     // This asserts that URL argument is a JavaScript URL.
     void executeJavaScriptURL(const URL&, const NavigationAction&, bool& didReplaceDocument);
 
-    static uint64_t LEGACY_NODELETE scriptExecutionCount();
+    NODELETE static uint64_t scriptExecutionCount();
 
     static void initializeMainThread();
 
@@ -150,9 +150,6 @@ public:
     // after the prototype may already have been created, and removes any that are no longer enabled.
     void reevaluateQuirkDependentProperties();
 
-    void namedItemAdded(HTMLDocument*, const AtomString&) { }
-    void namedItemRemoved(HTMLDocument*, const AtomString&) { }
-
     void clearScriptObjects();
     WEBCORE_EXPORT void cleanupScriptObjectsForPlugin(void*);
 
@@ -161,7 +158,7 @@ public:
     RefPtr<JSC::Bindings::Instance>  createScriptInstanceForWidget(Widget*);
     WEBCORE_EXPORT JSC::Bindings::RootObject* bindingRootObject();
     JSC::Bindings::RootObject* cacheableBindingRootObject();
-    JSC::Bindings::RootObject* existingCacheableBindingRootObject() const { return m_cacheableBindingRootObject.get(); }
+    JSC::Bindings::RootObject* existingCacheableBindingRootObject() const LIFETIME_BOUND { return m_cacheableBindingRootObject.get(); }
 
     WEBCORE_EXPORT Ref<JSC::Bindings::RootObject> createRootObject(void* nativeHandle);
 
@@ -191,8 +188,8 @@ private:
 
     void disconnectPlatformScriptObjects();
 
-    WEBCORE_EXPORT WindowProxy& LEGACY_NODELETE windowProxy();
-    WEBCORE_EXPORT JSWindowProxy& jsWindowProxy(DOMWrapperWorld&);
+    NODELETE WEBCORE_EXPORT WindowProxy& windowProxy();
+    WEBCORE_EXPORT JSWindowProxy* jsWindowProxy(DOMWrapperWorld&);
 
     WeakRef<LocalFrame> m_frame;
     const URL* m_sourceURL { nullptr };

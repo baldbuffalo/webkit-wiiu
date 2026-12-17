@@ -30,6 +30,7 @@
 
 #include "AudioMediaStreamTrackRendererInternalUnitManager.h"
 #include "AudioVideoRendererRemoteMessageReceiverMessages.h"
+#include "DisplayListData.h"
 #include "GPUConnectionToWebProcessMessages.h"
 #include "GPUProcessConnectionInfo.h"
 #include "GPUProcessConnectionMessages.h"
@@ -65,6 +66,10 @@
 #if USE(AUDIO_SESSION)
 #include "RemoteAudioSession.h"
 #include "RemoteAudioSessionMessages.h"
+#endif
+
+#if PLATFORM(COCOA)
+#include <WebCore/PDFDocumentBuffer.h>
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -107,6 +112,10 @@
 #include "AudioSessionRoutingArbitrator.h"
 #endif
 
+#if ENABLE(UNIFIED_PDF)
+#include <WebCore/PDFKitDocument.h>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -120,7 +129,7 @@ Ref<GPUProcessConnection> GPUProcessConnection::create(Ref<IPC::Connection>&& co
 GPUProcessConnection::GPUProcessConnection(Ref<IPC::Connection>&& connection)
     : m_connection(connection)
 {
-    connection->open(*this);
+    Ref { WTF::move(connection) }->open(*this);
 
     if (WebProcess::singleton().shouldUseRemoteRenderingFor(RenderingPurpose::MediaPainting)) {
     }
@@ -142,6 +151,7 @@ void GPUProcessConnection::didBecomeUnresponsive()
     // The function call might have been posted asynchronously from other thread.
     // Guard against notifying a problem for a GPUProcessConnection that has already been
     // switched away.
+    assertIsMainRunLoop();
     if (webProcess->existingGPUProcessConnection() != this)
         return;
     webProcess->gpuProcessConnectionDidBecomeUnresponsive();
@@ -169,17 +179,33 @@ void GPUProcessConnection::invalidate()
     m_hasInitialized = true;
 }
 
+void GPUProcessConnection::close()
+{
+    didClose(m_connection);
+}
+
 void GPUProcessConnection::didClose(IPC::Connection&)
 {
     RELEASE_LOG_ERROR(Process, "%p - GPUProcessConnection::didClose", this);
     auto protector = Ref { *this };
     Ref webProcess = WebProcess::singleton();
-    ASSERT(webProcess->existingGPUProcessConnection() == this);
+    assertIsMainRunLoop();
+    if (webProcess->existingGPUProcessConnection() != this)
+        return;
+    invalidate();
+    // Cancelled replies can re-enter ensureGPUProcessConnection(), which closes this connection and replaces it.
+    if (webProcess->existingGPUProcessConnection() != this)
+        return;
     webProcess->gpuProcessConnectionClosed();
 
 #if ENABLE(ROUTING_ARBITRATION)
     if (auto* arbitrator = webProcess->audioSessionRoutingArbitrator())
         arbitrator->leaveRoutingArbitration();
+#endif
+
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+    if (m_sampleBufferDisplayLayerManager)
+        m_sampleBufferDisplayLayerManager->gpuProcessConnectionDidClose();
 #endif
 
     m_clients.forEach([protectedThis = Ref { *this }] (auto& client) {
@@ -196,8 +222,18 @@ void GPUProcessConnection::didReceiveInvalidMessage(IPC::Connection&, IPC::Messa
 SampleBufferDisplayLayerManager& GPUProcessConnection::sampleBufferDisplayLayerManager()
 {
     if (!m_sampleBufferDisplayLayerManager)
-        lazyInitialize(m_sampleBufferDisplayLayerManager, makeUniqueWithoutRefCountedCheck<SampleBufferDisplayLayerManager>(*this));
+        lazyInitialize(m_sampleBufferDisplayLayerManager, makeUnique<SampleBufferDisplayLayerManager>());
     return *m_sampleBufferDisplayLayerManager;
+}
+
+void GPUProcessConnection::addSampleBufferDisplayLayer(SampleBufferDisplayLayer& layer)
+{
+    sampleBufferDisplayLayerManager().addLayer(layer);
+}
+
+void GPUProcessConnection::removeSampleBufferDisplayLayer(SampleBufferDisplayLayer& layer)
+{
+    sampleBufferDisplayLayerManager().removeLayer(layer);
 }
 
 void GPUProcessConnection::resetAudioMediaStreamTrackRendererInternalUnit(AudioMediaStreamTrackRendererInternalUnitIdentifier identifier)
@@ -207,7 +243,7 @@ void GPUProcessConnection::resetAudioMediaStreamTrackRendererInternalUnit(AudioM
 #endif
 
 #if ENABLE(VIDEO)
-RemoteVideoFrameObjectHeapProxy& GPUProcessConnection::videoFrameObjectHeapProxy()
+RemoteVideoFrameObjectHeapProxy& GPUProcessConnection::videoFrameObjectHeapProxy() LIFETIME_BOUND
 {
     if (!m_videoFrameObjectHeapProxy)
         lazyInitialize(m_videoFrameObjectHeapProxy, RemoteVideoFrameObjectHeapProxy::create(*this));
@@ -221,7 +257,7 @@ RemoteMediaPlayerManager& GPUProcessConnection::mediaPlayerManager()
 #endif
 
 #if PLATFORM(COCOA) && ENABLE(WEB_AUDIO)
-RemoteAudioSourceProviderManager& GPUProcessConnection::audioSourceProviderManager()
+RemoteAudioSourceProviderManager& GPUProcessConnection::audioSourceProviderManager() LIFETIME_BOUND
 {
     if (!m_audioSourceProviderManager)
         lazyInitialize(m_audioSourceProviderManager, RemoteAudioSourceProviderManager::create(m_connection));
@@ -251,7 +287,7 @@ bool GPUProcessConnection::dispatchMessage(IPC::Connection& connection, IPC::Dec
     }
 
     if (decoder.messageReceiverName() == Messages::SampleBufferDisplayLayer::messageReceiverName()) {
-        protect(sampleBufferDisplayLayerManager())->didReceiveLayerMessage(connection, decoder);
+        sampleBufferDisplayLayerManager().didReceiveLayerMessage(connection, decoder);
         return true;
     }
 #endif // PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
@@ -327,7 +363,7 @@ bool GPUProcessConnection::waitForDidInitialize()
     if (!m_hasInitialized) {
         auto result = m_connection->waitForAndDispatchImmediately<Messages::GPUProcessConnection::DidInitialize>(0, defaultTimeout);
         if (result != IPC::Error::NoError) {
-            RELEASE_LOG_ERROR(Process, "%p - GPUProcessConnection::waitForDidInitialize - failed, error:%" PUBLIC_LOG_STRING, this, IPC::errorAsString(result).characters());
+            RELEASE_LOG_ERROR(Process, "%p - GPUProcessConnection::waitForDidInitialize - failed, error:%" PUBLIC_LOG_STRING, this, IPC::errorAsString(result));
             invalidate();
             return false;
         }
@@ -365,6 +401,39 @@ void GPUProcessConnection::endRoutingArbitration()
 }
 #endif
 
+#if PLATFORM(COCOA)
+void GPUProcessConnection::drawDisplayListToPDF(DisplayListData&& displayListData, const FloatSize& size, CompletionHandler<void(RefPtr<SharedBuffer>&&)>&& completionHandler)
+{
+    Ref webProcess = WebProcess::singleton();
+    if (!webProcess->isPrintProcess()) {
+        ASSERT_NOT_REACHED();
+        completionHandler(nullptr);
+        return;
+    }
+
+    RefPtr displayList = WTF::move(displayListData).createDisplayList(webProcess->isLockdownModeEnabled(), [](Ref<SharedBuffer>&& data) -> Ref<SharedPDFDocument> {
+#if ENABLE(UNIFIED_PDF)
+        return PDFKitDocument::create(WTF::move(data));
+#else
+        return SharedPDFDocument::create(WTF::move(data));
+#endif
+    });
+    if (!displayList) {
+        completionHandler(nullptr);
+        return;
+    }
+
+    auto buffer = PDFDocumentBuffer::create(size);
+    if (!buffer) {
+        completionHandler(nullptr);
+        return;
+    }
+
+    buffer->context().drawDisplayList(*displayList);
+    completionHandler(buffer->takeData());
+}
+#endif
+
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 void GPUProcessConnection::createVisibilityPropagationContextForPage(WebPage& page)
 {
@@ -387,8 +456,13 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
 #if PLATFORM(COCOA)
     bool settingsChanged = forceUpdate;
 
-    if (m_mediaOverridesForTesting.systemHasAC != SystemBatteryStatusTestingOverrides::singleton().hasAC() || m_mediaOverridesForTesting.systemHasBattery != SystemBatteryStatusTestingOverrides::singleton().hasBattery())
+    if (m_mediaOverridesForTesting.systemHasBattery != SystemBatteryStatusTestingOverrides::singleton().hasBattery())
         settingsChanged = true;
+
+#if PLATFORM(MAC)
+    if (m_mediaOverridesForTesting.systemHasAC != SystemBatteryStatusTestingOverrides::singleton().hasAC())
+        settingsChanged = true;
+#endif
 
 #if ENABLE(VP9)
     if (m_mediaOverridesForTesting.vp9HardwareDecoderDisabled != VP9TestingOverrides::singleton().hardwareDecoderDisabled()
@@ -401,7 +475,9 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
         return;
 
     m_mediaOverridesForTesting = {
+#if PLATFORM(MAC)
         .systemHasAC = SystemBatteryStatusTestingOverrides::singleton().hasAC(),
+#endif
         .systemHasBattery = SystemBatteryStatusTestingOverrides::singleton().hasBattery(),
 
 #if ENABLE(VP9)
@@ -415,10 +491,10 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
 #endif
 }
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-void GPUProcessConnection::setMediaPlaybackEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+void GPUProcessConnection::setMediaPlaybackEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment, const String& environmentURL)
 {
-    m_connection->send(Messages::GPUConnectionToWebProcess::SetMediaPlaybackEnvironment(pageIdentifier, environment), { });
+    m_connection->send(Messages::GPUConnectionToWebProcess::SetMediaPlaybackEnvironment(pageIdentifier, environment, environmentURL), { });
 }
 
 void GPUProcessConnection::setDisplayCaptureEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment)
@@ -449,15 +525,17 @@ void GPUProcessConnection::releaseGraphicsContextGL(RemoteGraphicsContextGLIdent
 }
 #endif
 
-void GPUProcessConnection::createGPU(WebGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& serverHandle)
+#if ENABLE(WEBGPU)
+void GPUProcessConnection::createGPU(RemoteGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& serverHandle)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::CreateGPU(identifier, renderingBackendIdentifier, WTF::move(serverHandle)), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
 
-void GPUProcessConnection::releaseGPU(WebGPUIdentifier identifier)
+void GPUProcessConnection::releaseGPU(RemoteGPUIdentifier identifier)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::ReleaseGPU(identifier), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
+#endif
 
 } // namespace WebKit
 

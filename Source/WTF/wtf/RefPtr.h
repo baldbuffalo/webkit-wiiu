@@ -29,7 +29,7 @@
 namespace WTF {
 
 template<typename T, typename PtrTraits, typename RefDerefTraits> class RefPtr;
-template<typename T, typename PtrTraits = RawPtrTraits<T>, typename RefDerefTraits = DefaultRefDerefTraits<T>> RefPtr<T, PtrTraits, RefDerefTraits> adoptRef(T*);
+template<typename T, typename PtrTraits = RawPtrTraits<T>, typename RefDerefTraits = DefaultRefDerefTraits<T>> SWIFT_UNSAFE RefPtr<T, PtrTraits, RefDerefTraits> adoptRef(T*);
 
 /**
  * @brief RefPtr is a nullable intrusive reference-counting smart pointer.
@@ -119,7 +119,6 @@ public:
     ALWAYS_INLINE ~RefPtr() { SUPPRESS_FORWARD_DECL_ARG RefDerefTraits::derefIfNotNull(PtrTraits::exchange(m_ptr, nullptr)); }
 
     T* get() const LIFETIME_BOUND { return PtrTraits::unwrap(m_ptr); }
-    T* unsafeGet() const { return PtrTraits::unwrap(m_ptr); } // FIXME: Replace with get() then remove.
     operator T*() const LIFETIME_BOUND { return PtrTraits::unwrap(m_ptr); }
 
     Ref<T> releaseNonNull() { ASSERT(m_ptr); Ref<T> tmp(adoptRef(*m_ptr)); m_ptr = nullptr; return tmp; }
@@ -378,11 +377,12 @@ inline match_constness_t<Source, Target>* downcast(const RefPtr<Source, PtrTrait
 }
 
 template<typename Target, typename Source, typename PtrTraits, typename RefDerefTraits>
-inline RefPtr<match_constness_t<Source, Target>> downcast(RefPtr<Source, PtrTraits, RefDerefTraits>&& source)
+inline RefPtr<match_constness_t<Source, Target>> downcast(RefPtr<Source, PtrTraits, RefDerefTraits>&& sourceMoveIn)
 {
+    RefPtr source = WTF::move(sourceMoveIn);
     static_assert(!std::same_as<Source, Target>, "Unnecessary cast to same type");
     static_assert(std::derived_from<Target, Source>, "Should be a downcast");
-    RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(!source || is<Target>(*source));
+    RELEASE_ASSERT(!source || is<Target>(*source));
     return unsafeRefPtrDowncast<match_constness_t<Source, Target>>(WTF::move(source));
 }
 
@@ -410,11 +410,29 @@ inline RefPtr<match_constness_t<Source, Target>, TargetPtrTraits, TargetRefDeref
 }
 
 template<typename T, typename U>
-SUPPRESS_NODELETE ALWAYS_INLINE void LEGACY_NODELETE lazyInitialize(const RefPtr<T>& ptr, Ref<U>&& obj)
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE void lazyInitialize(const RefPtr<T>& ptr, Ref<U>&& obj)
 {
     RELEASE_ASSERT(!ptr);
     const_cast<RefPtr<T>&>(ptr) = WTF::move(obj);
 }
+
+namespace Detail {
+
+// For wrappers of a RefPtr to a string class (NeverDestroyed, ValueOrReference) that convert directly to the raw
+// pointer, since converting through const RefPtr& would take two user-defined conversions.
+template<typename> struct RefPtrRawPointer {
+    struct NotARefPtr;
+    using Type = NotARefPtr*;
+    static constexpr bool isRefPtr = false;
+};
+
+template<typename T, typename PtrTraits, typename RefDerefTraits> requires StringImplClass<T>
+struct RefPtrRawPointer<RefPtr<T, PtrTraits, RefDerefTraits>> {
+    using Type = T*;
+    static constexpr bool isRefPtr = true;
+};
+
+} // namespace Detail
 
 } // namespace WTF
 

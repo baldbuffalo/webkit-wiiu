@@ -29,6 +29,7 @@
 #include "Encoder.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/HashSet.h>
 #include <wtf/HashTraits.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/text/StringHash.h>
@@ -45,18 +46,18 @@ struct WebPreferencesStore {
     // NOTE: The getters in this class have non-standard names to aid in the use of the preference macros.
 
     bool setStringValueForKey(const String& key, const String& value);
-    String LEGACY_NODELETE getStringValueForKey(const String& key) const;
+    NODELETE String getStringValueForKey(const String& key) const;
 
     bool setBoolValueForKey(const String& key, bool value);
-    bool LEGACY_NODELETE getBoolValueForKey(const String& key) const;
+    NODELETE bool getBoolValueForKey(const String& key) const;
 
     bool setUInt32ValueForKey(const String& key, uint32_t value);
-    uint32_t LEGACY_NODELETE getUInt32ValueForKey(const String& key) const;
+    NODELETE uint32_t getUInt32ValueForKey(const String& key) const;
 
     bool setDoubleValueForKey(const String& key, double value);
-    double LEGACY_NODELETE getDoubleValueForKey(const String& key) const;
+    NODELETE double getDoubleValueForKey(const String& key) const;
 
-    void setOverrideDefaultsStringValueForKey(const String& key, String value);
+    void setOverrideDefaultsStringValueForKey(const String& key, String&& value);
     void setOverrideDefaultsBoolValueForKey(const String& key, bool value);
     void setOverrideDefaultsUInt32ValueForKey(const String& key, uint32_t value);
     void setOverrideDefaultsDoubleValueForKey(const String& key, double value);
@@ -65,15 +66,22 @@ struct WebPreferencesStore {
 
     void logNonDefaultValues() const;
 
+    void setOverriddenValues(ValueMap&&);
+    const ValueMap& overriddenValues() const LIFETIME_BOUND { return m_overriddenValues; }
+    void reportSetIfMasked(const String& key);
+
     // For WebKitTestRunner usage.
     static void overrideBoolValueForKey(const String& key, bool value);
     static void removeTestRunnerOverrides();
 
     ValueMap m_values { };
     ValueMap m_overriddenDefaults { };
+    ValueMap m_overriddenValues { };
 
-    WebPreferencesStore isolatedCopy() const & { return { crossThreadCopy(m_values), crossThreadCopy(m_overriddenDefaults) }; }
-    WebPreferencesStore isolatedCopy() && { return { crossThreadCopy(WTF::move(m_values)), crossThreadCopy(WTF::move(m_overriddenDefaults)) }; }
+    HashSet<String> m_reportedMaskedKeys { };
+
+    WebPreferencesStore isolatedCopy() const & { return { crossThreadCopy(m_values), crossThreadCopy(m_overriddenDefaults), crossThreadCopy(m_overriddenValues) }; }
+    WebPreferencesStore isolatedCopy() && { return { crossThreadCopy(WTF::move(m_values)), crossThreadCopy(WTF::move(m_overriddenDefaults)), crossThreadCopy(WTF::move(m_overriddenValues)) }; }
 
     static ValueMap& defaults();
 };

@@ -147,6 +147,24 @@ void WebSocketServer::removeResourceForSession(const String& sessionId)
     std::erase(m_listener->resources, resourceName);
 }
 
+void WebSocketServer::disconnectSession(const String& sessionId)
+{
+    // https://w3c.github.io/webdriver-bidi/#close-the-websocket-connections
+    // Connections that this side closes aren't reported as closed, so forget them now, as handling a
+    // connection closing would.
+    Vector<WebSocketMessageHandler::Connection> connections;
+    for (auto& [connection, connectionSessionID] : m_connectionToSession) {
+        if (connectionSessionID == sessionId)
+            connections.append(connection);
+    }
+    for (auto& connection : connections) {
+        m_connectionToSession.remove(connection);
+        closeSessionConnection(connection);
+    }
+
+    removeResourceForSession(sessionId);
+}
+
 WebSocketMessageHandler::Message WebSocketMessageHandler::Message::fail(CommandResult::ErrorCode errorCode, std::optional<Connection> connection, std::optional<String> errorMessage, std::optional<int> commandId)
 {
     auto reply = JSON::Object::create();
@@ -160,11 +178,12 @@ WebSocketMessageHandler::Message WebSocketMessageHandler::Message::fail(CommandR
     reply->setString("error"_s, CommandResult::errorCodeToString(errorCode));
     reply->setString("type"_s, "error"_s);
 
-    return { (connection ? (*connection) : nullptr), reply->toJSONString().utf8() };
+    return { (connection ? (*connection) : nullptr), makeUTF8CString(reply->toJSONString()) };
 }
 
-WebSocketMessageHandler::Message WebSocketMessageHandler::Message::reply(const String& type, unsigned id, Ref<JSON::Value>&& result)
+WebSocketMessageHandler::Message WebSocketMessageHandler::Message::reply(const String& type, unsigned id, Ref<JSON::Value>&& resultMoveIn)
 {
+    const Ref result = WTF::move(resultMoveIn);
     auto reply = JSON::Object::create();
     reply->setString("type"_s, type);
     reply->setInteger("id"_s, id);
@@ -175,7 +194,7 @@ WebSocketMessageHandler::Message WebSocketMessageHandler::Message::reply(const S
         reply->setObject("result"_s, JSON::Object::create());
 
     // Connection will be set when sending the message back to the client, from the incoming message.
-    return { nullptr, reply->toJSONString().utf8() };
+    return { nullptr, makeUTF8CString(reply->toJSONString()) };
 }
 
 std::optional<Command> Command::fromData(const char* data, size_t dataLength)
@@ -213,17 +232,25 @@ void WebSocketServer::sendMessage(const String& sessionId, const String& message
 {
     auto connection = this->connection(sessionId);
     if (!connection) {
-        RELEASE_LOG_ERROR(WebDriverBiDi, "No connection found for session %s when trying to send message: %s", sessionId.utf8(), message.utf8());
+        RELEASE_LOG_ERROR(WebDriverBiDi, "No connection found for session %s when trying to send message: %s", sessionId, message);
         return;
     }
     sendMessage(*connection, message);
+}
+
+void WebSocketServer::sendEvent(const String& sessionId, const String& message)
+{
+    for (auto& pair : m_connectionToSession) {
+        if (pair.value == sessionId)
+            sendMessage(pair.key, message);
+    }
 }
 
 void WebSocketServer::sendErrorResponse(const String& sessionId, std::optional<unsigned> commandId, CommandResult::ErrorCode errorCode, const String& errorMessage, std::optional<String> stacktrace)
 {
     auto connection = this->connection(sessionId);
     if (!connection) {
-        RELEASE_LOG_ERROR(WebDriverBiDi, "No connection found for session %s when trying to send error response", sessionId.utf8());
+        RELEASE_LOG_ERROR(WebDriverBiDi, "No connection found for session %s when trying to send error response", sessionId);
         return;
     }
     sendErrorResponse(*connection, commandId, errorCode, errorMessage, stacktrace);

@@ -33,6 +33,7 @@
 #include "DocumentResourceLoader.h"
 #include "DocumentView.h"
 #include "FontCache.h"
+#include "FontCascadeCache.h"
 #include "FrameTree.h"
 #include "LocalFrame.h"
 #include "LocalFrameView.h"
@@ -40,7 +41,6 @@
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "RenderWidget.h"
-#include "SVGImage.h"
 #include "Settings.h"
 #include "SystemFontDatabase.h"
 #include <wtf/StdLibExtras.h>
@@ -48,6 +48,10 @@
 
 #if ENABLE(MEDIA_STREAM)
 #include "MockRealtimeMediaSourceCenter.h"
+#endif
+
+#if PLATFORM(APPLETV)
+#include <pal/system/ios/Device.h>
 #endif
 
 #if __has_include(<WebKitAdditions/SettingsBaseAdditions.cpp>)
@@ -62,12 +66,19 @@ static void invalidateAfterGenericFamilyChange(Page* page)
 {
     // No need to invalidate FontCascadeCaches in worker threads, since workers
     // do not respond to changes in Settings values.
-    FontCascadeCache::forCurrentThread().invalidate();
+    protect(FontCascadeCache::forCurrentThread())->invalidate();
     SystemFontDatabase::singleton().invalidate();
 
     if (page)
         page->setNeedsRecalcStyleInAllFrames();
 }
+
+#if PLATFORM(APPLETV)
+bool defaultTextAutosizingEnabledAtLargeInitialScale()
+{
+    return !PAL::deviceClassIsHomeView();
+}
+#endif
 
 SettingsBase::SettingsBase(Page* page)
     : m_page(page)
@@ -197,6 +208,14 @@ void SettingsBase::setMathFontFamily(const String& family, UScriptCode script)
         invalidateAfterGenericFamilyChange(protect(m_page).get());
 }
 
+void SettingsBase::setFontGenericFamilies(const FontGenericFamilies& families)
+{
+    if (fontGenericFamilies() == families)
+        return;
+    fontGenericFamilies() = families;
+    invalidateAfterGenericFamilyChange(protect(m_page).get());
+}
+
 void SettingsBase::setMinimumDOMTimerInterval(Seconds interval)
 {
     auto oldTimerInterval = std::exchange(m_minimumDOMTimerInterval, interval);
@@ -213,11 +232,13 @@ void SettingsBase::setMinimumDOMTimerInterval(Seconds interval)
 void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const String& contentTypes)
 {
     m_mediaContentTypesRequiringHardwareSupport.shrink(0);
-    for (auto type : StringView(contentTypes).split(':'))
-        m_mediaContentTypesRequiringHardwareSupport.append(ContentType { type.toString() });
+    for (auto type : StringView(contentTypes).split(':')) {
+        if (auto mimeType = MIMEType::parse(type))
+            m_mediaContentTypesRequiringHardwareSupport.append(WTF::move(*mimeType));
+    }
 }
 
-void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const Vector<ContentType>& contentTypes)
+void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const Vector<MIMEType>& contentTypes)
 {
     m_mediaContentTypesRequiringHardwareSupport = contentTypes;
 }
@@ -454,6 +475,13 @@ void SettingsBase::layerBasedSVGEngineEnabledChanged()
     }
 }
 
+void SettingsBase::renderTreeSettingChanged()
+{
+    // RenderTreeUpdater transfers the RenderTreePageSettings to RenderView.
+    if (RefPtr page = m_page)
+        page->updateRenderViewStateInAllFrames();
+}
+
 void SettingsBase::userStyleSheetLocationChanged()
 {
     if (m_page)
@@ -481,12 +509,13 @@ void SettingsBase::backgroundShouldExtendBeyondPageChanged()
     if (!page)
         return;
 
-    RefPtr localMainFrame = page->localMainFrame();
-    if (!localMainFrame)
-        return;
+    if (RefPtr localMainFrame = page->localMainFrame()) {
+        if (RefPtr view = localMainFrame->view())
+            view->updateExtendBackgroundIfNecessary();
+    }
 
-    if (RefPtr view = localMainFrame->view())
-        view->updateExtendBackgroundIfNecessary();
+    // The main frame may be remote while a provisional main frame in this process already has a render tree.
+    renderTreeSettingChanged();
 }
 
 void SettingsBase::scrollingPerformanceTestingEnabledChanged()

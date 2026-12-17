@@ -32,8 +32,7 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(NonInheritedMiscData);
 
@@ -96,8 +95,6 @@ NonInheritedMiscData::NonInheritedMiscData(const NonInheritedMiscData& o)
     , objectViewBox(o.objectViewBox)
     , order(o.order)
     , textOverflow(o.textOverflow)
-    , hasAttrContent(o.hasAttrContent)
-    , hasDisplayAffectedByAnimations(o.hasDisplayAffectedByAnimations)
 #if ENABLE(DARK_MODE_CSS)
     , hasExplicitlySetColorScheme(o.hasExplicitlySetColorScheme)
 #endif
@@ -147,8 +144,6 @@ bool NonInheritedMiscData::operator==(const NonInheritedMiscData& o) const
         && objectViewBox == o.objectViewBox
         && order == o.order
         && textOverflow == o.textOverflow
-        && hasAttrContent == o.hasAttrContent
-        && hasDisplayAffectedByAnimations == o.hasDisplayAffectedByAnimations
 #if ENABLE(DARK_MODE_CSS)
         && hasExplicitlySetColorScheme == o.hasExplicitlySetColorScheme
 #endif
@@ -204,9 +199,6 @@ void NonInheritedMiscData::dumpDifferences(TextStream& ts, const NonInheritedMis
     LOG_IF_DIFFERENT(order);
     LOG_IF_DIFFERENT(textOverflow);
 
-    LOG_IF_DIFFERENT_WITH_CAST(bool, hasAttrContent);
-    LOG_IF_DIFFERENT_WITH_CAST(bool, hasDisplayAffectedByAnimations);
-
 #if ENABLE(DARK_MODE_CSS)
     LOG_IF_DIFFERENT_WITH_CAST(bool, hasExplicitlySetColorScheme);
 #endif
@@ -227,5 +219,4 @@ void NonInheritedMiscData::dumpDifferences(TextStream& ts, const NonInheritedMis
 }
 #endif // !LOG_DISABLED
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

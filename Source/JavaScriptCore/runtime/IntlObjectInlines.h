@@ -84,7 +84,7 @@ JSValue constructIntlInstanceWithWorkaroundForLegacyIntlConstructor(JSGlobalObje
     if (thisValue.isObject()) {
         JSObject* thisObject = asObject(thisValue);
         ASSERT(!callee->template inherits<JSBoundFunction>());
-        JSValue prototype = callee->getDirect(vm, vm.propertyNames->prototype); // Passed constructors always have `prototype` which cannot be deleted.
+        JSValue prototype = callee->getDirect(vm, Identifiers::prototypeAtom()); // Passed constructors always have `prototype` which cannot be deleted.
         ASSERT(prototype);
         bool hasInstance = JSObject::defaultHasInstance(globalObject, thisObject, prototype);
         RETURN_IF_EXCEPTION(scope, JSValue());
@@ -113,7 +113,7 @@ InstanceType* unwrapForLegacyIntlConstructor(JSGlobalObject* globalObject, JSVal
         return instance;
 
     ASSERT(!constructor->template inherits<JSBoundFunction>());
-    JSValue prototype = constructor->getDirect(vm, vm.propertyNames->prototype); // Passed constructors always have `prototype` which cannot be deleted.
+    JSValue prototype = constructor->getDirect(vm, Identifiers::prototypeAtom()); // Passed constructors always have `prototype` which cannot be deleted.
     ASSERT(prototype);
     bool hasInstance = JSObject::defaultHasInstance(globalObject, thisObject, prototype);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -415,31 +415,6 @@ JSArray* createArrayFromIntVector(JSGlobalObject* globalObject, const Container&
     }
     return result;
 }
-
-class ListFormatInput {
-    WTF_MAKE_NONCOPYABLE(ListFormatInput);
-public:
-    ListFormatInput(Vector<String, 4>&& strings)
-        : m_strings(WTF::move(strings))
-    {
-        m_stringPointers.reserveInitialCapacity(m_strings.size());
-        m_stringLengths.reserveInitialCapacity(m_strings.size());
-        for (auto& string : m_strings) {
-            string.convertTo16Bit();
-            m_stringPointers.append(string.span16().data());
-            m_stringLengths.append(string.length());
-        }
-    }
-
-    int32_t size() const { return m_stringPointers.size(); }
-    const char16_t* const* stringPointers() const { return m_stringPointers.span().data(); }
-    const int32_t* stringLengths() const LIFETIME_BOUND { return m_stringLengths.span().data(); }
-
-private:
-    Vector<String, 4> m_strings;
-    Vector<const char16_t*, 4> m_stringPointers;
-    Vector<int32_t, 4> m_stringLengths;
-};
 
 } // namespace JSC
 

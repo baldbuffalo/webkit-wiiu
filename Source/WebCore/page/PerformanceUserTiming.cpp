@@ -38,6 +38,7 @@
 #include "SerializedScriptValue.h"
 #include "WorkerOrWorkletGlobalScope.h"
 #include <JavaScriptCore/JSCJSValueInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -104,11 +105,11 @@ ExceptionOr<Ref<PerformanceMark>> PerformanceUserTiming::mark(JSC::JSGlobalObjec
     if (markOptions && markOptions->startTime)
         timestamp = m_performance->monotonicTimeFromRelativeTime(*markOptions->startTime);
 
-    InspectorInstrumentation::performanceMark(context.get(), markName, timestamp);
-
     auto mark = PerformanceMark::create(globalObject, context, markName, WTF::move(markOptions));
     if (mark.hasException())
         return mark.releaseException();
+
+    InspectorInstrumentation::performanceMark(context.get(), markName, timestamp);
 
     addPerformanceEntry(m_marksMap, markName, mark.returnValue().get());
     return mark.releaseReturnValue();
@@ -146,9 +147,10 @@ ExceptionOr<double> PerformanceUserTiming::convertMarkToTimestamp(const String& 
         }
     }
 
-    auto iterator = m_marksMap.find(mark);
-    if (iterator != m_marksMap.end())
-        return protect(iterator->value.last())->startTime();
+    Borrow marksMap { m_marksMap };
+    auto iterator = marksMap->find(mark);
+    if (iterator != marksMap->end())
+        return protect(borrow(iterator->value)->last())->startTime();
 
     return Exception { ExceptionCode::SyntaxError, makeString("No mark named '"_s, mark, "' exists"_s) };
 }
@@ -230,7 +232,7 @@ ExceptionOr<Ref<PerformanceMeasure>> PerformanceUserTiming::measure(JSC::JSGloba
         detail = JSC::jsNull();
 
     Vector<Ref<MessagePort>> ignoredMessagePorts;
-    auto serializedDetail = SerializedScriptValue::create(globalObject, detail, { }, ignoredMessagePorts, SerializationForStorage::No);
+    auto serializedDetail = SerializedScriptValue::create(globalObject, detail, { }, ignoredMessagePorts, SerializationForStorage::No, SerializationContext::Default, SerializationStringSharing::Yes);
     if (serializedDetail.hasException())
         return serializedDetail.releaseException();
 
@@ -242,7 +244,7 @@ ExceptionOr<Ref<PerformanceMeasure>> PerformanceUserTiming::measure(JSC::JSGloba
     return measure.releaseReturnValue();
 }
 
-static bool LEGACY_NODELETE isEmptyDictionary(const PerformanceMeasureOptions& measureOptions)
+NODELETE static bool isEmptyDictionary(const PerformanceMeasureOptions& measureOptions)
 {
     return measureOptions.detail.isUndefined()
         && !measureOptions.start
@@ -279,7 +281,7 @@ void PerformanceUserTiming::clearMeasures(const String& measureName)
 static Vector<Ref<PerformanceEntry>> convertToEntrySequence(const PerformanceEntryMap& map)
 {
     Vector<Ref<PerformanceEntry>> entries;
-    for (auto& entry : map.values())
+    for (auto& entry : borrow(map).values())
         entries.appendVector(entry);
     return entries;
 }

@@ -27,8 +27,7 @@
 #include <WebCore/StyleColor.h>
 #include <WebCore/StyleURL.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class ForVisitedLink : bool;
 
@@ -150,7 +149,7 @@ private:
     Color m_color { WebCore::Color { } };
 };
 
-template<size_t I> const auto& get(const SVGPaint::URLNone& value)
+template<size_t I> const auto& get(const SVGPaint::URLNone& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.url;
@@ -158,7 +157,7 @@ template<size_t I> const auto& get(const SVGPaint::URLNone& value)
         return value.none;
 }
 
-template<size_t I> const auto& get(const SVGPaint::URLColor& value)
+template<size_t I> const auto& get(const SVGPaint::URLColor& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.url;
@@ -176,12 +175,11 @@ template<> struct CSSValueConversion<SVGPaint> { auto operator()(BuilderState&, 
 
 template<> struct Blending<SVGPaint> {
     auto equals(const SVGPaint&, const SVGPaint&, const Style::ComputedStyle&, const Style::ComputedStyle&) -> bool;
-    bool LEGACY_NODELETE canBlend(const SVGPaint&, const SVGPaint&);
+    NODELETE bool canBlend(const SVGPaint&, const SVGPaint&);
     auto blend(const SVGPaint&, const SVGPaint&, const Style::ComputedStyle&, const Style::ComputedStyle&, const BlendingContext&) -> SVGPaint;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::Style::SVGPaint::URLNone, 2)
 DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::Style::SVGPaint::URLColor, 2)

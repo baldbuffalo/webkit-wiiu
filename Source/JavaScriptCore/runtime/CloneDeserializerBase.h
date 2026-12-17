@@ -96,7 +96,7 @@ public:
     }
 
     JSValue jsString(CloneBase&);
-    const String& string() const { return m_string; }
+    const String& string() const LIFETIME_BOUND { return m_string; }
     String takeString() { return WTF::move(m_string); }
 
 private:
@@ -143,7 +143,7 @@ public:
     JSValue toJSArrayBuffer(Ref<ArrayBuffer>&& arrayBuffer)
     {
         VM& vm = m_lexicalGlobalObject->vm();
-        return vm.m_typedArrayController->toJS(m_lexicalGlobalObject, m_globalObject, arrayBuffer.get());
+        return vm.m_typedArrayController->toJS(m_lexicalGlobalObject, m_globalObject, Ref { WTF::move(arrayBuffer) }.get());
     }
 
     // END: hooks for embedders.
@@ -320,6 +320,16 @@ protected:
             cachedString = CachedStringRef(&m_constantPool, *index);
             return true;
         }
+        if (length == SharedStringTag) {
+            if (!m_sideChannels.sharedStrings || m_constantPool.size() >= m_sideChannels.sharedStrings->size()) [[unlikely]] {
+                SERIALIZE_TRACE("FAIL deserialize");
+                fail();
+                return false;
+            }
+            m_constantPool.append(String { m_sideChannels.sharedStrings->at(m_constantPool.size()).string() });
+            cachedString = CachedStringRef(&m_constantPool, m_constantPool.size() - 1);
+            return true;
+        }
         bool is8Bit = length & StringDataIs8BitFlag;
         length &= ~StringDataIs8BitFlag;
         String str;
@@ -413,7 +423,7 @@ protected:
         appendObjectPoolTag(tag);
     }
 
-    bool LEGACY_NODELETE readArrayBufferViewSubtag(ArrayBufferViewSubtag& tag)
+    NODELETE bool readArrayBufferViewSubtag(ArrayBufferViewSubtag& tag)
     {
         if (m_data.empty())
             return false;
@@ -922,7 +932,7 @@ protected:
 
         Identifier identifier = Identifier::fromString(vm, cachedString->string());
         if constexpr (endState == WalkerState::ArrayEndVisitNamedMember)
-            RELEASE_ASSERT(identifier != vm.propertyNames->length);
+            RELEASE_ASSERT(identifier != Identifiers::lengthAtom());
 
         JSValue terminal = readTerminal();
         RETURN_IF_EXCEPTION(scope, VisitNamedMemberResult::Error);

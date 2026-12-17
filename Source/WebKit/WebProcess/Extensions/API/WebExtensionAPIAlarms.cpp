@@ -33,6 +33,7 @@
 #include "Logging.h"
 #include "MessageSenderInlines.h"
 #include "WebExtensionAPINamespace.h"
+#include "WebExtensionAlarmParameters.h"
 #include "WebExtensionConstants.h"
 #include "WebExtensionContextMessages.h"
 #include "WebExtensionContextProxy.h"
@@ -57,10 +58,11 @@ static inline JSValueRef toWebAPI(JSContextRef context, const WebExtensionAlarmP
     return result;
 }
 
-void WebExtensionAPIAlarms::createAlarm(const String& name, RefPtr<JSON::Value> alarmInfo, Ref<WebExtensionCallbackHandler>&& callback, String& outExceptionString)
+void WebExtensionAPIAlarms::createAlarm(const String& name, RefPtr<JSON::Value> alarmInfo, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, String& outExceptionString)
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/alarms/create
 
+    Ref callback = WTF::move(callbackMoveIn);
     if (!validateDictionary(alarmInfo, "info"_s, { }, {
         { nameKey, JSON::Value::Type::String },
         { whenKey, JSON::Value::Type::Double },
@@ -117,7 +119,12 @@ void WebExtensionAPIAlarms::createAlarm(const String& name, RefPtr<JSON::Value> 
 
     String alarmName = !name.isEmpty() ? name : infoName;
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::AlarmsCreate(!alarmName.isEmpty() ? alarmName : emptyAlarmName, initialInterval, repeatInterval), [protectedThis = Ref { *this }, callback = WTF::move(callback)]() {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::AlarmsCreate(!alarmName.isEmpty() ? alarmName : emptyAlarmName, initialInterval, repeatInterval), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<void, WebExtensionError>&& result) {
+        if (!result) {
+            callback->reportError(result.error());
+            return;
+        }
+
         callback->call();
     }, extensionContext().identifier());
 }
@@ -158,7 +165,7 @@ void WebExtensionAPIAlarms::clearAll(Ref<WebExtensionCallbackHandler>&& callback
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIEvent& WebExtensionAPIAlarms::onAlarm()
+WebExtensionAPIEvent& WebExtensionAPIAlarms::onAlarm() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/alarms/onAlarm
 
@@ -173,7 +180,7 @@ void WebExtensionContextProxy::dispatchAlarmsEvent(const WebExtensionAlarmParame
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/alarms/onAlarm
 
     enumerateNamespaceObjects([&](auto& namespaceObject) {
-        namespaceObject.alarms().onAlarm().invokeListenersWithParametersArgument(alarm);
+        protect(protect(namespaceObject.alarms())->onAlarm())->invokeListenersWithParametersArgument(alarm);
     });
 }
 

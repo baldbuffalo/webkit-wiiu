@@ -36,6 +36,7 @@
 #import "WebPageProxy.h"
 #import <WebCore/FloatPoint.h>
 #import <WebCore/FloatSize.h>
+#import <wtf/BlockPtr.h>
 #import <wtf/RefPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 
@@ -43,7 +44,6 @@
 #import "WKPortalVolumetricSceneController.h"
 #import "WebPreferences.h"
 #import <WebCore/TransformationMatrix.h>
-#import <wtf/BlockPtr.h>
 #endif
 
 namespace WebKit {
@@ -124,6 +124,10 @@ void PortalPresentationManagerProxy::pageScaleDidChange(CGFloat newScale)
             newTransform.m33 = newScale;
             modelView.get().transform3D = newTransform;
         }
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        if (RetainPtr pageHostedPortalView = modelPresentation->pageHostedPortalView)
+            [pageHostedPortalView remoteModelViewGeometryDidChange];
+#endif
     }
 }
 
@@ -144,6 +148,10 @@ void PortalPresentationManagerProxy::invalidateModel(const WebCore::PlatformLaye
     }
 
     m_portalPresentations.remove(layerIdentifier);
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    if (RefPtr webPageProxy = m_page)
+        webPageProxy->setPortalInteractionRegionContexts(layerIdentifier, { });
+#endif
     RELEASE_LOG_INFO(ModelElement, "%p - PortalPresentationManagerProxy removed model presentation for layer ID: %" PRIu64, this, layerIdentifier.object().toUInt64());
 }
 
@@ -219,19 +227,19 @@ void PortalPresentationManagerProxy::showVolumetricScene(WebCore::NodeIdentifier
             page->updateVolumetricSceneSize(nodeID, volumeSizeInMeters);
 
         [sceneController installInputSurfaceWithBegan:makeBlockPtr([weakThis, nodeID](CGPoint location) {
-            if (RefPtr protectedThis = weakThis.get()) {
-                if (RefPtr page = protectedThis->m_page.get())
-                    page->stageModeSessionDidBegin(nodeID, stageModeTransformForLocation(location));
+            if (RefPtr protectedThis = weakThis) {
+                if (RefPtr page = protectedThis->m_page)
+                    page->stageModeSessionDidBegin(std::nullopt, nodeID, stageModeTransformForLocation(location));
             }
         }).get() changed:makeBlockPtr([weakThis, nodeID](CGPoint location) {
-            if (RefPtr protectedThis = weakThis.get()) {
-                if (RefPtr page = protectedThis->m_page.get())
-                    page->stageModeSessionDidUpdate(nodeID, stageModeTransformForLocation(location));
+            if (RefPtr protectedThis = weakThis) {
+                if (RefPtr page = protectedThis->m_page)
+                    page->stageModeSessionDidUpdate(std::nullopt, nodeID, stageModeTransformForLocation(location));
             }
         }).get() ended:makeBlockPtr([weakThis, nodeID] {
-            if (RefPtr protectedThis = weakThis.get()) {
-                if (RefPtr page = protectedThis->m_page.get())
-                    page->stageModeSessionDidEnd(nodeID);
+            if (RefPtr protectedThis = weakThis) {
+                if (RefPtr page = protectedThis->m_page)
+                    page->stageModeSessionDidEnd(std::nullopt, nodeID);
             }
         }).get()];
 
@@ -331,6 +339,12 @@ PortalPresentationManagerProxy::PortalPresentation& PortalPresentationManagerPro
         modelPresentation.modelContext = modelContext;
     } else {
         RetainPtr pageHostedPortalView = adoptNS([[WKPageHostedPortalView alloc] init]);
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        [pageHostedPortalView setInteractionRegionContextsDidChangeHandler:makeBlockPtr([weakPage = m_page, layerIdentifier](const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts) {
+            if (RefPtr page = weakPage)
+                page->setPortalInteractionRegionContexts(layerIdentifier, contexts);
+        }).get()];
+#endif
         RetainPtr remoteModelView = adoptNS([[_UIRemoteView alloc] initWithFrame:CGRectZero pid:webPageProxy.legacyMainFrameProcessID() contextID:modelContext->modelContentsLayerHostingContextIdentifier().toUInt64()]);
         [pageHostedPortalView setRemoteModelView:remoteModelView.get()];
         auto modelPresentation = PortalPresentation {

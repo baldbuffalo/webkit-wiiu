@@ -195,7 +195,7 @@ void MediaPlayerPrivateAVFoundation::load(const String& url)
     setNetworkState(m_preload == MediaPlayer::Preload::None ? MediaPlayer::NetworkState::Idle : MediaPlayer::NetworkState::Loading);
     setReadyState(MediaPlayer::ReadyState::HaveNothing);
 
-    m_assetURL = URL({ }, url);
+    m_assetURL = URL({ }, url.impl());
     m_requestedOrigin = SecurityOrigin::create(m_assetURL);
 
     // Don't do any more work if the url is empty.
@@ -350,10 +350,13 @@ void MediaPlayerPrivateAVFoundation::setNaturalSize(FloatSize size)
 
 void MediaPlayerPrivateAVFoundation::setHasVideo(bool b)
 {
-    if (m_cachedHasVideo != b) {
-        m_cachedHasVideo = b;
-        characteristicsChanged();
-    }
+    if (m_cachedHasVideo == b)
+        return;
+
+    ALWAYS_LOG(LOGIDENTIFIER, b);
+    m_cachedHasVideo = b;
+    characteristicsChanged();
+    updateIsAudible();
 }
 
 void MediaPlayerPrivateAVFoundation::setHasAudio(bool b)
@@ -395,6 +398,8 @@ void MediaPlayerPrivateAVFoundation::setReadyState(MediaPlayer::ReadyState state
     RefPtr player = m_player.get();
     if (player)
         player->readyStateChanged();
+
+    updateIsAudible();
 
     if (oldState >= MediaPlayer::ReadyState::HaveMetadata)
         return;
@@ -486,7 +491,8 @@ bool MediaPlayerPrivateAVFoundation::isReadyForVideoSetup() const
     // AVFoundation will not return true for firstVideoFrameAvailable until
     // an AVPlayerLayer has been added to the AVPlayerItem, so allow video setup
     // here if a video track to trigger allocation of a AVPlayerLayer.
-    return (m_isAllowedToRender || m_cachedHasVideo) && m_readyState >= MediaPlayer::ReadyState::HaveMetadata && m_pageIsVisible;
+    bool isVisible = m_pageIsVisible || m_isInFullscreenOrPictureInPicture;
+    return (m_isAllowedToRender || m_cachedHasVideo) && m_readyState >= MediaPlayer::ReadyState::HaveMetadata && isVisible;
 }
 
 void MediaPlayerPrivateAVFoundation::prepareForRendering()
@@ -935,7 +941,7 @@ bool MediaPlayerPrivateAVFoundation::shouldEnableInheritURIQueryComponent() cons
 
 void MediaPlayerPrivateAVFoundation::queueTaskOnEventLoop(Function<void()>&& task)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr player = m_player.get())
         player->queueTaskOnEventLoop(WTF::move(task));
 }

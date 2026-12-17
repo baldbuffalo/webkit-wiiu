@@ -39,10 +39,12 @@
 
 namespace JSC {
 class CachedBitVector;
+class LLIntOffsetsExtractor;
 }
 
 namespace WTF {
 
+class FastBitVector;
 class FixedBitVector;
 
 // This is a space-efficient, resizeable bitvector class. In the common case it
@@ -87,6 +89,8 @@ public:
     {
         (*this) = other;
     }
+
+    WTF_EXPORT_PRIVATE explicit BitVector(const FastBitVector&);
 
     BitVector(BitVector&& other)
         : m_bitsOrPointer(std::exchange(other.m_bitsOrPointer, makeInlineBits(0)))
@@ -344,7 +348,7 @@ public:
         return IntHash<uintptr_t>::hash(value);
     }
     
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
     public:
         iterator() = default;
@@ -401,6 +405,7 @@ public:
 
 private:
     friend class JSC::CachedBitVector;
+    friend class JSC::LLIntOffsetsExtractor;
     friend class FixedBitVector;
 
     static constexpr unsigned bitsInPointer()
@@ -506,15 +511,15 @@ private:
     
     WTF_EXPORT_PRIVATE void mergeSlow(const BitVector& other);
     WTF_EXPORT_PRIVATE void filterSlow(const BitVector& other);
-    WTF_EXPORT_PRIVATE void LEGACY_NODELETE excludeSlow(const BitVector& other);
+    NODELETE WTF_EXPORT_PRIVATE void excludeSlow(const BitVector& other);
     
-    WTF_EXPORT_PRIVATE size_t LEGACY_NODELETE bitCountSlow() const;
+    NODELETE WTF_EXPORT_PRIVATE size_t bitCountSlow() const;
     WTF_EXPORT_PRIVATE bool isEmptySlow() const;
     
     WTF_EXPORT_PRIVATE bool equalsSlowCase(const BitVector& other) const;
     bool equalsSlowCaseFast(const BitVector& other) const;
-    bool LEGACY_NODELETE equalsSlowCaseSimple(const BitVector& other) const;
-    WTF_EXPORT_PRIVATE uintptr_t LEGACY_NODELETE hashSlowCase() const;
+    NODELETE bool equalsSlowCaseSimple(const BitVector& other) const;
+    NODELETE WTF_EXPORT_PRIVATE uintptr_t hashSlowCase() const;
     
     std::span<uintptr_t> words() LIFETIME_BOUND
     {

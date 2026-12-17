@@ -31,8 +31,7 @@
 #include <WebCore/StyleValueTypes.h>
 #include <WebCore/StyleViewTimelineInsetItem.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // macro(ownerType, property, type, lowercaseName, uppercaseName)
 
@@ -54,9 +53,9 @@ struct ViewTimeline {
     ViewTimeline();
     ViewTimeline(ProgressTimelineName&&);
 
-    const ProgressTimelineName& name() const { return data().m_name; }
+    const ProgressTimelineName& name() const LIFETIME_BOUND { return data().m_name; }
     ProgressTimelineAxis axis() const { return data().m_axis; }
-    const ViewTimelineInsetItem& inset() const { return data().m_inset; }
+    const ViewTimelineInsetItem& inset() const LIFETIME_BOUND { return data().m_inset; }
 
     static ProgressTimelineName initialName() { return CSS::Keyword::None { }; }
     static ProgressTimelineAxis initialAxis() { return ProgressTimelineAxis::Block; }
@@ -108,5 +107,4 @@ TextStream& operator<<(TextStream&, const ViewTimeline&);
 #undef FOR_EACH_VIEW_TIMELINE_VALUE
 #undef FOR_EACH_VIEW_TIMELINE_PROPERTY
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

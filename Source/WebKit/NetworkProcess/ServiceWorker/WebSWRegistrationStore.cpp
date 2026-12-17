@@ -123,11 +123,11 @@ void WebSWRegistrationStore::scheduleUpdateIfNecessary()
 
 void WebSWRegistrationStore::updateToStorage(CompletionHandler<void()>&& callback)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     Vector<WebCore::ServiceWorkerRegistrationKey> registrationsToDelete;
     Vector<WebCore::ServiceWorkerContextData> registrationsToUpdate;
-    for (auto& [key, registation] : m_updates) {
+    for (auto& [key, registation] : borrow(m_updates)) {
         if (!registation)
             registrationsToDelete.append(key);
         else

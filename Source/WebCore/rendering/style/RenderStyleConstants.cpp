@@ -98,6 +98,18 @@ TextStream& operator<<(TextStream& ts, AnimationPlayState playState)
     return ts;
 }
 
+#if ENABLE(ADAPTIVE_DARK_MODE)
+TextStream& operator<<(TextStream& ts, AppleColorFilterOverride colorFilterOverride)
+{
+    switch (colorFilterOverride) {
+    case AppleColorFilterOverride::None: ts << "none"_s; break;
+    case AppleColorFilterOverride::Preserve: ts << "preserve"_s; break;
+    case AppleColorFilterOverride::Force: ts << "force"_s; break;
+    }
+    return ts;
+}
+#endif
+
 TextStream& operator<<(TextStream& ts, AspectRatioType aspectRatioType)
 {
     switch (aspectRatioType) {
@@ -164,6 +176,15 @@ TextStream& operator<<(TextStream& ts, BorderCollapse collapse)
     switch (collapse) {
     case BorderCollapse::Separate: ts << "separate"_s; break;
     case BorderCollapse::Collapse: ts << "collapse"_s; break;
+    }
+    return ts;
+}
+
+TextStream& operator<<(TextStream& ts, BorderRadiusPercentageBasis basis)
+{
+    switch (basis) {
+    case BorderRadiusPercentageBasis::Normal: ts << "normal"_s; break;
+    case BorderRadiusPercentageBasis::BlockSize: ts << "block-size"_s; break;
     }
     return ts;
 }
@@ -287,6 +308,7 @@ TextStream& operator<<(TextStream& ts, CSSBoxType boxType)
     case CSSBoxType::BoxMissing: ts << "missing"_s; break;
     case CSSBoxType::MarginBox: ts << "margin-box"_s; break;
     case CSSBoxType::BorderBox: ts << "border-box"_s; break;
+    case CSSBoxType::HalfBorderBox: ts << "half-border-box"_s; break;
     case CSSBoxType::PaddingBox: ts << "padding-box"_s; break;
     case CSSBoxType::ContentBox: ts << "content-box"_s; break;
     case CSSBoxType::FillBox: ts << "fill-box"_s; break;
@@ -545,6 +567,24 @@ TextStream& operator<<(TextStream& ts, FieldSizing sizing)
     return ts;
 }
 
+TextStream& operator<<(TextStream& ts, DisplayVisibility visibility)
+{
+    switch (visibility) {
+    case DisplayVisibility::Normal: ts << "normal"_s; break;
+    case DisplayVisibility::None: ts << "none"_s; break;
+    }
+    return ts;
+}
+
+TextStream& operator<<(TextStream& ts, ViewTransitionScope scope)
+{
+    switch (scope) {
+    case ViewTransitionScope::None: ts << "none"_s; break;
+    case ViewTransitionScope::All: ts << "all"_s; break;
+    }
+    return ts;
+}
+
 TextStream& operator<<(TextStream& ts, BaselineSource source)
 {
     switch (source) {
@@ -573,6 +613,7 @@ TextStream& operator<<(TextStream& ts, FillBox fill)
     case FillBox::ContentBox: ts << "content-box"_s; break;
     case FillBox::BorderArea: ts << "border-area"_s; break;
     case FillBox::Text: ts << "text"_s; break;
+    case FillBox::BorderAreaText: ts << "border-area text"_s; break;
     case FillBox::NoClip: ts << "no-clip"_s; break;
     }
     return ts;
@@ -888,18 +929,6 @@ TextStream& operator<<(TextStream& ts, PointerEvents pointerEvents)
     case PointerEvents::VisibleFill: ts << "visible-fill"_s; break;
     case PointerEvents::VisiblePainted: ts << "visible-painted"_s; break;
     case PointerEvents::All: ts << "all"_s; break;
-    }
-    return ts;
-}
-
-TextStream& operator<<(TextStream& ts, PositionType position)
-{
-    switch (position) {
-    case PositionType::Static: ts << "static"_s; break;
-    case PositionType::Relative: ts << "relative"_s; break;
-    case PositionType::Absolute: ts << "absolute"_s; break;
-    case PositionType::Sticky: ts << "sticky"_s; break;
-    case PositionType::Fixed: ts << "fixed"_s; break;
     }
     return ts;
 }
@@ -1441,6 +1470,8 @@ TextStream& operator<<(TextStream& ts, AlignmentBaseline value)
     case AlignmentBaseline::Alphabetic: ts << "alphabetic"_s; break;
     case AlignmentBaseline::Hanging: ts << "hanging"_s; break;
     case AlignmentBaseline::Mathematical: ts << "mathematical"_s; break;
+    case AlignmentBaseline::TextTop: ts << "text-top"_s; break;
+    case AlignmentBaseline::TextBottom: ts << "text-bottom"_s; break;
     }
     return ts;
 }
@@ -1477,6 +1508,8 @@ TextStream& operator<<(TextStream& ts, DominantBaseline value)
     case DominantBaseline::Middle: ts << "middle"_s; break;
     case DominantBaseline::TextAfterEdge: ts << "text-after-edge"_s; break;
     case DominantBaseline::TextBeforeEdge: ts << "text-before-edge"_s; break;
+    case DominantBaseline::TextTop: ts << "text-top"_s; break;
+    case DominantBaseline::TextBottom: ts << "text-bottom"_s; break;
     }
     return ts;
 }

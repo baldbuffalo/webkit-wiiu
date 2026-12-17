@@ -192,8 +192,14 @@ if (COMPILER_IS_GCC_OR_CLANG)
     # https://webkit.org/b/317542
     WEBKIT_APPEND_GLOBAL_COMPILER_FLAGS(-fno-strict-aliasing)
 
-    # Make signed integer overflow two's compliment rather than UB.
-    WEBKIT_APPEND_GLOBAL_COMPILER_FLAGS(-fwrapv)
+    # Define behavior that C and C++ leave undefined: signed overflow wraps, loops without side
+    # effects may run forever, a bool byte reads as its low bit, and out-of-range float-to-int
+    # conversions saturate.
+    WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS(-fwrapv -fno-finite-loops -fno-strict-float-cast-overflow)
+    check_cxx_compiler_flag(-fno-strict-bool=truncate CXX_COMPILER_SUPPORTS_NO_STRICT_BOOL_TRUNCATE)
+    if (CXX_COMPILER_SUPPORTS_NO_STRICT_BOOL_TRUNCATE)
+        WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS(-fno-strict-bool=truncate)
+    endif ()
 
     # clang-cl.exe impersonates cl.exe so some clang arguments like -fno-rtti are
     # represented using cl.exe's options and should not be passed as flags, so
@@ -223,7 +229,9 @@ if (COMPILER_IS_GCC_OR_CLANG)
     if (NOT WTF_CPU_ARM)
         WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS(-Wcast-align)
     endif ()
-    WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS(-Wformat-security
+    WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS(-Wvla
+                                         -Walloca
+                                         -Wformat-security
                                          -Wmissing-format-attribute
                                          -Wpointer-arith
                                          -Wundef)
@@ -249,6 +257,10 @@ if (COMPILER_IS_GCC_OR_CLANG)
             $<$<COMPILE_LANGUAGE:CXX>:-D__cpp_concepts=202002>
             $<$<COMPILE_LANGUAGE:CXX>:-Wno-builtin-macro-redefined>
         )
+    endif ()
+
+    if ((CMAKE_CXX_COMPILER_ID STREQUAL Clang) AND (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 22))
+        WEBKIT_PREPEND_GLOBAL_CXX_FLAGS(-Wno-dangling)
     endif ()
 
     # GCC gives false warnings for subobject-linkage <https://gcc.gnu.org/bugzilla/show_bug.cgi?id=105595>
@@ -407,12 +419,13 @@ if (COMPILER_IS_GCC_OR_CLANG)
                 # FIXME: Consider passing -sanitize=address to swift.
                 webkit_add_compile_definitions(__SANITIZE_ADDRESS__)
             elseif (${SANITIZER} MATCHES "undefined")
-                # Please keep these options synchronized with Tools/sanitizer/ubsan.xcconfig
+                # Please keep these options synchronized with WK_UNDEFINED_BEHAVIOR_SANITIZER_OTHER_CFLAGS_YES in Configurations/Sanitizers.xcconfig
                 WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS("-fno-omit-frame-pointer -fno-delete-null-pointer-checks -fno-optimize-sibling-calls")
                 # -fsanitize=vptr is disabled because incompatible with -fno-rtti.
-                # swiftc rejects -fno-sanitize=, so that one is C-family only.
+                # swiftc rejects -fno-sanitize= and -fsanitize=local-bounds, so those are C-family only.
                 add_compile_options("${_cc_sanitize}=undefined"
-                                    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-fno-sanitize=vptr>")
+                                    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-fno-sanitize=vptr>"
+                                    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-fsanitize=local-bounds>")
                 add_link_options("${_ld_sanitize}=undefined")
                 list(APPEND ENABLED_COMPILER_SANITIZERS "-fsanitize=undefined")
 

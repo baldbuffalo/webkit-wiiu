@@ -627,6 +627,11 @@ ledger
 legal
 letter
 
+// @page page-orientation
+// upright
+rotate-left
+rotate-right
+
 //
 // Unordered rest
 //
@@ -1019,6 +1024,7 @@ verso
 
 // CSS Shapes
 margin-box
+half-border-box
 
 // clip-path
 stroke-box
@@ -1303,6 +1309,7 @@ alphabetic
 // position
 sticky
 -webkit-sticky
+spatial-absolute enable-if=ENABLE_SPATIAL_PORTAL
 
 // (pointer:) media feature
 // none
@@ -1385,6 +1392,8 @@ repeating-conic-gradient
 filter
 -webkit-filter
 paint
+mesh-gradient
+freeform-gradient
 
 // image-set's MIME type
 type
@@ -1686,6 +1695,9 @@ display-p3
 display-p3-linear
 prophoto-rgb
 // rec2020
+rec2100-hlg
+rec2100-linear
+rec2100-pq
 // sRGB
 srgb-linear
 xyz
@@ -1767,6 +1779,7 @@ fullscreen enable-if=ENABLE_APPLICATION_MANIFEST
 standalone enable-if=ENABLE_APPLICATION_MANIFEST
 minimal-ui enable-if=ENABLE_APPLICATION_MANIFEST
 browser enable-if=ENABLE_APPLICATION_MANIFEST
+picture-in-picture enable-if=ENABLE_DOCUMENT_PIP
 
 // text-decoration-line
 grammar-error
@@ -1868,6 +1881,10 @@ layout
 // size
 inline-size
 scroll-state
+
+// -internal-border-radius-percentage-basis
+// normal
+block-size
 
 // offset-path
 // https://drafts.fxtf.org/motion-1/#offset-path-property

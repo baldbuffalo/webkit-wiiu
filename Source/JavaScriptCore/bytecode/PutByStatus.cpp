@@ -36,6 +36,7 @@
 #include "InlineCallFrame.h"
 #include "PropertyInlineCache.h"
 #include "StructureInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -82,8 +83,13 @@ PutByStatus PutByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     UniquedStringImpl* uid = identifier->impl();
 
     StructureID structureID = metadata.m_oldStructureID;
-    if (!structureID)
+    if (!structureID) {
+        // This site has executed even though nothing is cached now, so give it a put IC rather than an OSR exit.
+        // m_sawReplace stays set when the cache is later cleared.
+        if (metadata.m_sawReplace)
+            return PutByStatus(LikelyTakesSlowPath);
         return PutByStatus(NoInformation);
+    }
     
     Structure* structure = structureID.decode();
 
@@ -283,7 +289,7 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
             case AccessCase::Setter: {
                 Structure* structure = access.structure();
                 
-                ComplexGetStatus complexGetStatus = ComplexGetStatus::computeFor(structure, access.conditionSet(), access.uid());
+                ComplexGetStatus complexGetStatus = ComplexGetStatus::computeFor(structure, access.conditionSet(), access.uid(), /* isPrivate */ false);
                 
                 switch (complexGetStatus.kind()) {
                 case ComplexGetStatus::ShouldSkip:
@@ -432,7 +438,13 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
 
         // Our hypothesis is that we're doing a transition. Before we prove that this is really
         // true, we want to do some sanity checks.
-    
+
+        // getConcurrently above saw only the property table. If this structure's static property
+        // table has not been reified, it can still own the property, in which case the put is not
+        // a transition at all and goes through the static entry's setter or replaces it in place.
+        if (structure->hasNonReifiedStaticProperty(uid))
+            return PutByStatus(LikelyTakesSlowPath);
+
         // Don't cache put transitions on dictionaries.
         if (structure->isDictionary())
             return PutByStatus(LikelyTakesSlowPath);
@@ -445,7 +457,10 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
         // If the structure is for prototype, we should do a slow path which can invalidate MegamorphicCache.
         if (structure->mayBePrototype())
             return PutByStatus(LikelyTakesSlowPath);
-    
+
+        if (privateFieldPutKind.isDefine() && !structure->privateElementAdditionsAreCacheable())
+            return PutByStatus(LikelyTakesSlowPath);
+
         ObjectPropertyConditionSet conditionSet;
         if (!isDirect) {
             ASSERT(privateFieldPutKind.isNone());
@@ -636,7 +651,7 @@ void PutByStatus::dump(PrintStream& out) const
         out.print("ObservedSlowPathAndMakesCalls");
         break;
     }
-    out.print(", ", listDump(m_variants), ")");
+    out.print(", ", listDump(borrow(m_variants)), ")");
 }
 
 } // namespace JSC

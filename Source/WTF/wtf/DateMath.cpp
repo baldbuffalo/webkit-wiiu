@@ -96,7 +96,7 @@
 namespace WTF {
 
 static Lock innerTimeZoneOverrideLock;
-static Vector<char16_t>& LEGACY_NODELETE innerTimeZoneOverride() WTF_REQUIRES_LOCK(innerTimeZoneOverrideLock)
+NODELETE static Vector<char16_t>& innerTimeZoneOverride() WTF_REQUIRES_LOCK(innerTimeZoneOverrideLock)
 {
     static NeverDestroyed<Vector<char16_t>> timeZoneOverride;
     return timeZoneOverride;
@@ -148,7 +148,7 @@ static inline double msToMilliseconds(double ms)
 
 // There is a hard limit at 2038 that we currently do not have a workaround
 // for (rdar://problem/5052975).
-static inline int LEGACY_NODELETE maximumYearForDST()
+NODELETE static inline int maximumYearForDST()
 {
     return 2037;
 }
@@ -389,7 +389,7 @@ static constexpr auto knownZones = WTF::toArray<KnownZone>({
     { "pdt"_s, -420 }
 });
 
-inline static void LEGACY_NODELETE skipSpacesAndComments(std::span<const Latin1Character>& s)
+NODELETE inline static void skipSpacesAndComments(std::span<const Latin1Character>& s)
 {
     int nesting = 0;
     while (!s.empty()) {
@@ -995,7 +995,7 @@ double parseDate(std::span<const Latin1Character> dateString)
 }
 
 // See http://tools.ietf.org/html/rfc2822#section-3.3 for more information.
-String makeRFC2822DateString(unsigned dayOfWeek, unsigned day, unsigned month, unsigned year, unsigned hours, unsigned minutes, unsigned seconds, int utcOffset)
+RefPtr<StringImpl> makeRFC2822DateString(unsigned dayOfWeek, unsigned day, unsigned month, unsigned year, unsigned hours, unsigned minutes, unsigned seconds, int utcOffset)
 {
     StringBuilder stringBuilder;
     stringBuilder.append(weekdayName[dayOfWeek], ", "_s, day, ' ', monthName[month], ' ', year, ' ');
@@ -1012,7 +1012,7 @@ String makeRFC2822DateString(unsigned dayOfWeek, unsigned day, unsigned month, u
     appendTwoDigitNumber(stringBuilder, absoluteUTCOffset / 60);
     appendTwoDigitNumber(stringBuilder, absoluteUTCOffset % 60);
 
-    return stringBuilder.toString();
+    return stringBuilder.toString().impl();
 }
 
 static std::optional<Vector<char16_t, 32>> validateTimeZone(StringView timeZone)

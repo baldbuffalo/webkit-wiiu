@@ -33,8 +33,6 @@
 #include "WKBundleFrame.h"
 #include "WKContextPrivate.h"
 #include "WKMutableDictionary.h"
-#include "WKPageGroup.h"
-#include "WKPreferencesRefPrivate.h"
 #include "WebPageGroup.h"
 #include "WebUserContentControllerProxy.h"
 
@@ -48,15 +46,6 @@ void WKContextSetProcessModel(WKContextRef, WKProcessModel)
 {
 }
 
-void WKPreferencesSetQTKitEnabled(WKPreferencesRef, bool)
-{
-}
-
-bool WKPreferencesGetQTKitEnabled(WKPreferencesRef)
-{
-    return false;
-}
-
 JSValueRef WKBundleFrameGetJavaScriptWrapperForFileForWorld(WKBundleFrameRef, WKBundleFileHandleRef, WKBundleScriptWorldRef)
 {
     return nullptr;
@@ -65,13 +54,4 @@ JSValueRef WKBundleFrameGetJavaScriptWrapperForFileForWorld(WKBundleFrameRef, WK
 WKBundleFileHandleRef WKBundleFileHandleCreateWithPath(WKStringRef)
 {
     return nullptr;
-}
-
-void WKPreferencesSetAccelerated2DCanvasEnabled(WKPreferencesRef, bool)
-{
-}
-
-bool WKPreferencesGetAccelerated2DCanvasEnabled(WKPreferencesRef)
-{
-    return false;
 }

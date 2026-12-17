@@ -36,7 +36,6 @@ namespace WebCore {
 class DateComponents;
 
 #if PLATFORM(IOS_FAMILY)
-class FontCascade;
 #endif
 
 class Locale : public CanMakeCheckedPtr<Locale> {
@@ -121,7 +120,7 @@ public:
     // December. These strings should not be abbreviations.
     virtual const Vector<String>& monthLabels() = 0;
 
-    const String& localizedDecimalSeparator();
+    const String& localizedDecimalSeparator() LIFETIME_BOUND;
 
     // Converts digit and decimal separator characters to their localized
     // equivalents, passing through all other characters unchanged. Unlike
@@ -152,8 +151,8 @@ protected:
     void setLocaleData(const Vector<String, DecimalSymbolsSize>&, const String& positivePrefix, const String& positiveSuffix, const String& negativePrefix, const String& negativeSuffix);
 
 private:
-    bool LEGACY_NODELETE detectSignAndGetDigitRange(const String& input, bool& isNegative, unsigned& startIndex, unsigned& endIndex);
-    unsigned LEGACY_NODELETE matchedDecimalSymbolIndex(const String& input, unsigned& position);
+    NODELETE bool detectSignAndGetDigitRange(const String& input, bool& isNegative, unsigned& startIndex, unsigned& endIndex);
+    NODELETE unsigned matchedDecimalSymbolIndex(const String& input, unsigned& position);
 
     std::array<String, DecimalSymbolsSize> m_decimalSymbols;
     String m_positivePrefix;
@@ -165,7 +164,7 @@ private:
 
 inline std::unique_ptr<Locale> Locale::createDefault()
 {
-    return Locale::create(AtomString { defaultLanguage() });
+    return Locale::create(AtomString { defaultLanguage().get() });
 }
 
 } // namespace WebCore

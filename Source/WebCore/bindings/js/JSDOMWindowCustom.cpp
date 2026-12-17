@@ -147,7 +147,7 @@ bool jsDOMWindowGetOwnPropertySlotRestrictedAccess(JSDOMGlobalObject* thisObject
         || propertyName == builtinNames.locationPublicName()
         || propertyName == builtinNames.closedPublicName()
         || propertyName == builtinNames.framesPublicName()
-        || propertyName == vm.propertyNames->length
+        || propertyName == JSC::Identifiers::lengthAtom()
         || propertyName == builtinNames.topPublicName()
         || propertyName == builtinNames.openerPublicName()
         || propertyName == builtinNames.parentPublicName()) {
@@ -169,7 +169,7 @@ bool jsDOMWindowGetOwnPropertySlotRestrictedAccess(JSDOMGlobalObject* thisObject
         }
     }
 
-    if (handleCommonCrossOriginProperties(thisObject, vm, propertyName, slot))
+    if (handleCommonCrossOriginProperties(thisObject, propertyName, slot))
         return true;
 
     throwSecurityError(lexicalGlobalObject, scope, errorMessage);
@@ -178,10 +178,9 @@ bool jsDOMWindowGetOwnPropertySlotRestrictedAccess(JSDOMGlobalObject* thisObject
 }
 
 // https://html.spec.whatwg.org/#crossorigingetownpropertyhelper-(-o,-p-)
-bool handleCommonCrossOriginProperties(JSObject* thisObject, VM& vm, PropertyName propertyName, PropertySlot& slot)
+bool handleCommonCrossOriginProperties(JSObject* thisObject, PropertyName propertyName, PropertySlot& slot)
 {
-    auto& propertyNames =  vm.propertyNames;
-    if (propertyName == propertyNames->builtinNames().thenPublicName() || propertyName == propertyNames->toStringTagSymbol || propertyName == propertyNames->hasInstanceSymbol || propertyName == propertyNames->isConcatSpreadableSymbol) {
+    if (propertyName == JSC::Identifiers::thenAtom() || propertyName == JSC::Identifiers::toStringTagSymbol() || propertyName == JSC::Identifiers::hasInstanceSymbol() || propertyName == JSC::Identifiers::isConcatSpreadableSymbol()) {
         slot.setValue(thisObject, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum, jsUndefined());
         return true;
     }
@@ -201,7 +200,7 @@ bool JSDOMWindow::getOwnPropertySlot(JSObject* object, JSGlobalObject* lexicalGl
 
     auto* thisObject = downcast<JSDOMWindow>(object);
 
-    ASSERT(lexicalGlobalObject->vm().currentThreadIsHoldingAPILock());
+    ASSERT_WITH_SECURITY_IMPLICATION(lexicalGlobalObject->vm().currentThreadIsHoldingAPILock());
 
     // Hand off all cross-domain access to jsDOMWindowGetOwnPropertySlotRestrictedAccess.
     Ref window = thisObject->wrapped();
@@ -241,7 +240,7 @@ bool JSDOMWindow::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject* le
     // Indexed getters take precendence over regular properties, so caching would be invalid.
     slot.disableCaching();
 
-    ASSERT(lexicalGlobalObject->vm().currentThreadIsHoldingAPILock());
+    ASSERT_WITH_SECURITY_IMPLICATION(lexicalGlobalObject->vm().currentThreadIsHoldingAPILock());
     // These are also allowed cross-origin, so come before the access check.
     if (RefPtr frame = window->frame()) {
         // FIXME: scopedChild/scopedChildCount and RemoteFrame need to work together well. We're using using child/childCount until then.
@@ -359,7 +358,7 @@ static void addCrossOriginPropertyNames(VM& vm, PropertyNameArrayBuilder& proper
     auto& builtinNames = WebCore::builtinNames(vm);
     switch (objectType) {
     case CrossOriginObject::Location: {
-        static const Identifier* const properties[] = { &builtinNames.hrefPublicName(), &vm.propertyNames->replace };
+        static const Identifier* const properties[] = { &builtinNames.hrefPublicName(), &JSC::Identifiers::replaceAtom() };
         for (auto* property : properties)
             propertyNames.add(*property);
         break;
@@ -367,7 +366,7 @@ static void addCrossOriginPropertyNames(VM& vm, PropertyNameArrayBuilder& proper
     case CrossOriginObject::Window: {
         static const Identifier* const properties[] = {
             &builtinNames.blurPublicName(), &builtinNames.closePublicName(), &builtinNames.closedPublicName(),
-            &builtinNames.focusPublicName(), &builtinNames.framesPublicName(), &vm.propertyNames->length,
+            &builtinNames.focusPublicName(), &builtinNames.framesPublicName(), &JSC::Identifiers::lengthAtom(),
             &builtinNames.locationPublicName(), &builtinNames.openerPublicName(), &builtinNames.parentPublicName(),
             &builtinNames.postMessagePublicName(), &builtinNames.selfPublicName(), &builtinNames.topPublicName(),
             &builtinNames.windowPublicName()
@@ -388,7 +387,7 @@ void addCrossOriginOwnPropertyNames(JSC::JSGlobalObject& lexicalGlobalObject, JS
     addCrossOriginPropertyNames<objectType>(vm, propertyNames);
 
     static const Identifier* const properties[] = {
-        &vm.propertyNames->builtinNames().thenPublicName(), &vm.propertyNames->toStringTagSymbol, &vm.propertyNames->hasInstanceSymbol, &vm.propertyNames->isConcatSpreadableSymbol
+        &JSC::Identifiers::thenAtom(), &JSC::Identifiers::toStringTagSymbol(), &JSC::Identifiers::hasInstanceSymbol(), &JSC::Identifiers::isConcatSpreadableSymbol()
     };
 
     for (auto* property : properties)
@@ -462,7 +461,7 @@ JSValue JSDOMWindow::getPrototype(JSObject* object, JSGlobalObject* lexicalGloba
     return Base::getPrototype(object, lexicalGlobalObject);
 }
 
-bool LEGACY_NODELETE JSDOMWindow::preventExtensions(JSObject*, JSGlobalObject*)
+NODELETE bool JSDOMWindow::preventExtensions(JSObject*, JSGlobalObject*)
 {
     return false;
 }
@@ -509,7 +508,7 @@ inline void DialogHandler::dialogCreated(DOMWindow& dialog)
     //        world if dialogArguments comes from an isolated world.
     auto* globalObject = toJSDOMWindow(frame.get(), protect(normalWorld(vm)));
     if (JSValue dialogArguments = m_callFrame.argument(1))
-        globalObject->putDirect(vm, Identifier::fromString(vm, "dialogArguments"_s), dialogArguments);
+        globalObject->putDirect(vm, JSC::Identifiers::dialogArgumentsAtom(), dialogArguments);
 }
 
 inline JSValue DialogHandler::returnValue() const
@@ -521,7 +520,7 @@ inline JSValue DialogHandler::returnValue() const
     auto* globalObject = toJSDOMWindow(frame.get(), protect(normalWorld(vm)));
     if (!globalObject)
         return jsUndefined();
-    Identifier identifier = Identifier::fromString(vm, "returnValue"_s);
+    Identifier identifier = JSC::Identifiers::returnValueAtom();
     PropertySlot slot(globalObject, PropertySlot::InternalMethodType::Get);
     if (!JSGlobalObject::getOwnPropertySlot(globalObject, &m_globalObject, identifier, slot))
         return jsUndefined();
@@ -612,7 +611,7 @@ JSValue JSDOMWindow::queueMicrotask(JSGlobalObject& lexicalGlobalObject, CallFra
     return jsUndefined();
 }
 
-DOMWindow* LEGACY_NODELETE JSDOMWindow::toWrapped(VM&, JSValue value)
+NODELETE DOMWindow* JSDOMWindow::toWrapped(VM&, JSValue value)
 {
     if (!value.isObject())
         return nullptr;
@@ -641,17 +640,17 @@ void JSDOMWindow::setOpener(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSVal
     createDataProperty(&lexicalGlobalObject, builtinNames(lexicalGlobalObject.vm()).openerPublicName(), value, shouldThrow);
 }
 
-JSValue LEGACY_NODELETE JSDOMWindow::self(JSC::JSGlobalObject&) const
+NODELETE JSValue JSDOMWindow::self(JSC::JSGlobalObject&) const
 {
     return globalThis();
 }
 
-JSValue LEGACY_NODELETE JSDOMWindow::window(JSC::JSGlobalObject&) const
+NODELETE JSValue JSDOMWindow::window(JSC::JSGlobalObject&) const
 {
     return globalThis();
 }
 
-JSValue LEGACY_NODELETE JSDOMWindow::frames(JSC::JSGlobalObject&) const
+NODELETE JSValue JSDOMWindow::frames(JSC::JSGlobalObject&) const
 {
     return globalThis();
 }

@@ -30,8 +30,8 @@
 #import "APINavigation.h"
 #import "FrameInfoData.h"
 #import "WKFrameInfoInternal.h"
+#import "WKObject.h"
 #import "WebFrameProxy.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/AlignedStorage.h>
 
 @implementation WKNavigation {
@@ -40,11 +40,10 @@
 
 WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKNavigation);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKNavigation.class, self))
-        return;
-
     Ref { *_navigation }->~Navigation();
 
     [super dealloc];
@@ -67,11 +66,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
 - (WKFrameInfo *)_initiatingFrame
 {
-    auto& frameInfo = _navigation->originatingFrameInfo();
-    if (!frameInfo)
-        return nil;
-    RefPtr frame = WebKit::WebFrameProxy::webFrame(frameInfo->frameID);
-    return wrapper(API::FrameInfo::create(WebKit::FrameInfoData { *frameInfo })).autorelease();
+    return wrapper(_navigation->originatingFrameInfo());
 }
 
 #if PLATFORM(IOS_FAMILY)

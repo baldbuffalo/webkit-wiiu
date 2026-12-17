@@ -146,7 +146,8 @@ void MediaSessionManageriOS::sessionDidCompleteAdmission(PlatformMediaSessionInt
 {
     MediaSessionManagerCocoa::sessionDidCompleteAdmission(session);
 
-    applyActiveVideoRouteToSession(session);
+    if (&session == nowPlayingEligibleSession().get())
+        applyActiveVideoRouteToSession(session);
 }
 
 void MediaSessionManageriOS::activeNowPlayingSessionChanged(PlatformMediaSessionInterface* session)
@@ -160,7 +161,7 @@ void MediaSessionManageriOS::sessionWillEndPlayback(PlatformMediaSessionInterfac
     MediaSessionManagerCocoa::sessionWillEndPlayback(session, delayCallingUpdateNowPlaying);
 
 #if USE(AUDIO_SESSION)
-    if (isApplicationInBackground())
+    if (!isApplicationInBackground())
         return;
 
     if (!anyOfSessions([] (auto& session) {

@@ -30,12 +30,13 @@
 #include "CryptoAlgorithmRegistry.h"
 #include "ExceptionOr.h"
 #include "JsonWebKey.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-static std::optional<size_t> LEGACY_NODELETE getKeyLengthFromHash(CryptoAlgorithmIdentifier hash)
+NODELETE static std::optional<size_t> getKeyLengthFromHash(CryptoAlgorithmIdentifier hash)
 {
     switch (hash) {
     case CryptoAlgorithmIdentifier::SHA_1:
@@ -121,8 +122,8 @@ JsonWebKey CryptoKeyHMAC::exportJwk() const
 {
     JsonWebKey result;
     result.kty = "oct"_s;
-    result.k = base64URLEncodeToString(m_key);
-    result.key_ops = usages();
+    result.k = base64URLEncodeToString(borrow(m_key)->span());
+    result.key_ops = keyOps();
     result.usages = usagesBitmap();
     result.ext = extractable();
     return result;

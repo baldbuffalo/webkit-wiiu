@@ -749,6 +749,15 @@ FloatRect PDFPluginBase::convertFromRootViewToMainFrameView(FloatRect rect) cons
     return rootView->convertToRootViewAcrossIsolatedFrames(rect);
 }
 
+FloatPoint PDFPluginBase::convertFromMainFrameViewToRootView(FloatPoint point) const
+{
+    RefPtr view = rootView();
+    if (!view)
+        return point;
+
+    return view->convertFromRootViewAcrossIsolatedFrames(point);
+}
+
 #if ENABLE(PDF_HUD)
 bool PDFPluginBase::shouldShowHUD() const
 {
@@ -811,7 +820,7 @@ IntRect PDFPluginBase::boundsOnScreen() const
         RefPtr page = protectedThis->page();
         if (!page)
             return { };
-        return page->chrome().rootViewToScreen(enclosingIntRect(rectInRootViewCoordinates));
+        return page->chrome().rootViewToScreen(enclosingIntRect(protectedThis->convertFromRootViewToMainFrameView(rectInRootViewCoordinates)));
     });
 }
 
@@ -962,6 +971,13 @@ void PDFPluginBase::scrollbarStyleChanged(ScrollbarStyle style, bool forceUpdate
     ScrollableArea::scrollbarStyleChanged(style, forceUpdate);
     // As size of the content area changes, scrollbars may need to appear or to disappear.
     updateScrollbars();
+}
+
+std::optional<ScrollbarStyle> PDFPluginBase::scrollbarStyleOverride() const
+{
+    if (RefPtr page = this->page())
+        return page->scrollbarStyleOverride();
+    return std::nullopt;
 }
 
 IntRect PDFPluginBase::convertFromScrollbarToContainingView(const Scrollbar& scrollbar, const IntRect& scrollbarRect) const
@@ -1214,8 +1230,9 @@ SUPPRESS_NODELETE NSString *PDFPluginBase::rtfPasteboardType()
 #endif
 }
 
-void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& pasteboardItems) const
+void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& pasteboardItemsMoveIn) const
 {
+    const auto pasteboardItems = WTF::move(pasteboardItemsMoveIn);
     auto originIdentifier = [frame = m_frame] -> String {
         if (!frame || !frame->coreLocalFrame())
             return { };
@@ -1246,7 +1263,7 @@ void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& paste
         return content;
     };
 
-    for (auto&& [data, type] : borrow(pasteboardItems)) {
+    for (auto&& [data, type] : pasteboardItems) {
         if (![data length]) {
             ASSERT_NOT_REACHED();
             continue;
@@ -1380,7 +1397,7 @@ bool PDFPluginBase::showContextMenuAtPoint(const IntPoint& point)
         .globalPosition = contentsPoint,
         .clickCount = 1,
         .force = WebCore::ForceAtClick,
-        .inputSource = WebEventInputSource::UserDriven,
+        .inputSource = WebEventInputSource::Default,
     });
     return handleContextMenuEvent(event);
 }
@@ -1400,7 +1417,7 @@ bool PDFPluginBase::performImmediateActionHitTestAtLocation(const WebCore::Float
 
 WebCore::AXObjectCache* PDFPluginBase::axObjectCache() const
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     RefPtr frame = m_frame.get();
     if (!frame)
         return nullptr;
@@ -1522,7 +1539,7 @@ static void verboseLog(PDFIncrementalLoader* incrementalLoader, std::optional<ui
         stream << " not";
     stream << " complete";
 
-    LOG(IncrementalPDFVerbose, "%s", stream.release().utf8());
+    LOG(IncrementalPDFVerbose, "%s", stream.release());
 }
 #endif
 

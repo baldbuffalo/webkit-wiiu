@@ -28,6 +28,7 @@
 
 #if ENABLE(CONTEXT_MENUS)
 
+#include "IdentifierTypes.h"
 #include "WebContextMenuItemData.h"
 #include "WebHitTestResultData.h"
 #include <WebCore/ContextMenuContext.h>
@@ -79,6 +80,9 @@ public:
         , std::optional<WebCore::HTMLMediaElementIdentifier> mediaElementIdentifier
 #endif
         , std::optional<WebEventInputSource> inputSource
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+        , std::optional<ContextMenuForDragRequestIdentifier> dragRequestID
+#endif
     );
 
     Type type() const { return m_type; }
@@ -112,9 +116,9 @@ public:
     {
     }
 
-    ContextMenuContextData(const WebCore::IntPoint& menuLocation, WebCore::Image&, bool isEditable, const WebCore::IntRect& imageRect, const String& attachmentID, std::optional<WebCore::ElementContext>&&, const String& sourceImageMIMEType);
+    ContextMenuContextData(const WebCore::IntPoint& menuLocation, RefPtr<WebCore::ShareableBitmap>&& controlledImage, bool isEditable, const WebCore::IntRect& imageRect, const String& attachmentID, std::optional<WebCore::ElementContext>&&, const String& sourceImageMIMEType);
 
-    WebCore::ShareableBitmap* controlledImage() const { return m_controlledImage.get(); }
+    WebCore::ShareableBitmap* controlledImage() const LIFETIME_BOUND { return m_controlledImage.get(); }
     std::optional<WebCore::ShareableBitmap::Handle> createControlledImageReadOnlyHandle() const;
 
     const WebCore::AttributedString& controlledSelection() const LIFETIME_BOUND { return m_controlledSelection; }
@@ -123,7 +127,7 @@ public:
     bool selectionIsEditable() const { return m_selectionIsEditable; }
 
     bool isServicesMenu() const { return m_type == ContextMenuContextData::Type::ServicesMenu; }
-    bool LEGACY_NODELETE controlledDataIsEditable() const;
+    NODELETE bool controlledDataIsEditable() const;
     WebCore::IntRect controlledImageBounds() const { return m_controlledImageBounds; };
     String controlledImageAttachmentID() const { return m_controlledImageAttachmentID; };
     std::optional<WebCore::ElementContext> controlledImageElementContext() const { return m_controlledImageElementContext; }
@@ -131,9 +135,9 @@ public:
 #endif // ENABLE(SERVICE_CONTROLS)
 
 #if ENABLE(CONTEXT_MENU_QR_CODE_DETECTION)
-    WebCore::ShareableBitmap* potentialQRCodeNodeSnapshotImage() const { return m_potentialQRCodeNodeSnapshotImage.get(); }
+    WebCore::ShareableBitmap* potentialQRCodeNodeSnapshotImage() const LIFETIME_BOUND { return m_potentialQRCodeNodeSnapshotImage.get(); }
     std::optional<WebCore::ShareableBitmap::Handle> createPotentialQRCodeNodeSnapshotImageReadOnlyHandle() const;
-    WebCore::ShareableBitmap* potentialQRCodeViewportSnapshotImage() const { return m_potentialQRCodeViewportSnapshotImage.get(); }
+    WebCore::ShareableBitmap* potentialQRCodeViewportSnapshotImage() const LIFETIME_BOUND { return m_potentialQRCodeViewportSnapshotImage.get(); }
     std::optional<WebCore::ShareableBitmap::Handle> createPotentialQRCodeViewportSnapshotImageReadOnlyHandle() const;
 
     const String& qrCodePayloadString() const LIFETIME_BOUND { return m_qrCodePayloadString; }
@@ -146,6 +150,11 @@ public:
 #endif
 
     std::optional<WebEventInputSource> inputSource() const { return m_inputSource; }
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    // The touch drag this menu was requested for, if any.
+    void setDragRequestID(ContextMenuForDragRequestIdentifier requestID) { m_dragRequestID = requestID; }
+    std::optional<ContextMenuForDragRequestIdentifier> dragRequestID() const { return m_dragRequestID; }
+#endif
 
 private:
     Type m_type;
@@ -162,8 +171,6 @@ private:
     bool m_allowsFollowingImageURL { false };
 
 #if ENABLE(SERVICE_CONTROLS)
-    void setImage(WebCore::Image&);
-    
     RefPtr<WebCore::ShareableBitmap> m_controlledImage;
     WebCore::AttributedString m_controlledSelection;
     Vector<String> m_selectedTelephoneNumbers;
@@ -177,8 +184,8 @@ private:
 #endif
 
 #if ENABLE(CONTEXT_MENU_QR_CODE_DETECTION)
-    void setPotentialQRCodeNodeSnapshotImage(WebCore::BitmapImage&);
-    void setPotentialQRCodeViewportSnapshotImage(WebCore::BitmapImage&);
+    void setPotentialQRCodeNodeSnapshotImage(WebCore::NativeImage&);
+    void setPotentialQRCodeViewportSnapshotImage(WebCore::NativeImage&);
 
     RefPtr<WebCore::ShareableBitmap> m_potentialQRCodeNodeSnapshotImage;
     RefPtr<WebCore::ShareableBitmap> m_potentialQRCodeViewportSnapshotImage;
@@ -191,6 +198,9 @@ private:
 #endif
 
     std::optional<WebEventInputSource> m_inputSource;
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    std::optional<ContextMenuForDragRequestIdentifier> m_dragRequestID;
+#endif
 };
 
 } // namespace WebKit

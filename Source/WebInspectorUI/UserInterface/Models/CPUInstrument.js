@@ -23,7 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-WI.CPUInstrument = class CPUInstrument extends WI.Instrument
+WI.CPUInstrument = class CPUInstrument extends WI.ProcessSampleInstrument
 {
     // Protected
 
@@ -32,19 +32,13 @@ WI.CPUInstrument = class CPUInstrument extends WI.Instrument
         return WI.TimelineRecord.Type.CPU;
     }
 
-    startInstrumentation(initiatedByBackend)
+    get trackingDomain()
     {
-        if (!initiatedByBackend) {
-            let target = WI.assumingMainTarget();
-            target.CPUProfilerAgent.startTracking();
-        }
+        return "CPUProfiler";
     }
 
-    stopInstrumentation(initiatedByBackend)
+    startTrackingForTarget(target)
     {
-        if (!initiatedByBackend) {
-            let target = WI.assumingMainTarget();
-            target.CPUProfilerAgent.stopTracking();
-        }
+        target.CPUProfilerAgent.startTracking();
     }
 };

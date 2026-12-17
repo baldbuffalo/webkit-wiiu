@@ -64,14 +64,14 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderFlexibleBox);
 
-RenderFlexibleBox::RenderFlexibleBox(Type type, Element& element, Style::ComputedStyle&& style)
+RenderFlexibleBox::RenderFlexibleBox(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlock(type, element, WTF::move(style), TypeFlag::IsFlexibleBox)
 {
     ASSERT(isRenderFlexibleBox());
     setChildrenInline(false); // All of our children must be block-level.
 }
 
-RenderFlexibleBox::RenderFlexibleBox(Type type, Document& document, Style::ComputedStyle&& style)
+RenderFlexibleBox::RenderFlexibleBox(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlock(type, document, WTF::move(style), TypeFlag::IsFlexibleBox)
 {
     ASSERT(isRenderFlexibleBox());
@@ -141,14 +141,13 @@ void RenderFlexibleBox::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
         repaintFlexItemsDuringLayoutIfMoved(oldFlexItemRects);
         // FIXME: css3/flexbox/repaint-rtl-column.html seems to repaint more overflow than it needs to.
         updateInFlowDescendantTransformsAfterLayout();
-        computeInFlowOverflow(flippedContentBoxRect(),  { ComputeOverflowOptions::MarginsExtendContentAreaX, ComputeOverflowOptions::MarginsExtendContentAreaY });
+        computeInFlowOverflow(blockStartRelativeContentBoxRect(),  { ComputeOverflowOptions::MarginsExtendContentAreaX, ComputeOverflowOptions::MarginsExtendContentAreaY });
         // FIXME: Only the items at the edges should contribute to the content area. But this distinction only matters in some weird cases with extreme negative margins.
 
         if (isDocumentElementRenderer() || logicalHeight() != previousHeight)
             layoutOutOfFlowBoxes(RelayoutChildren::Yes);
         else
             layoutOutOfFlowBoxes(relayoutChildren);
-        updateOutOfFlowDescendantTransformsAfterLayout();
         addOverflowFromOutOfFlowBoxes();
     }
 
@@ -167,46 +166,27 @@ std::optional<LayoutUnit> RenderFlexibleBox::lastLineBaseline() const
     return m_flexLayout.lastLineBaseline();
 }
 
-bool RenderFlexibleBox::hitTestChildren(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& adjustedLocation, HitTestAction hitTestAction)
-{
-    return m_flexLayout.hitTest(request, result, locationInContainer, adjustedLocation, hitTestAction);
-}
-
-void RenderFlexibleBox::paintChildren(PaintInfo& paintInfo, const LayoutPoint& paintOffset, PaintInfo& paintInfoForFlexItem, bool usePrintRect)
-{
-    m_flexLayout.paint(paintInfo, paintOffset, paintInfoForFlexItem, usePrintRect);
-}
-
-void RenderFlexibleBox::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlock::styleDidChange(diff, oldStyle);
-    if (!oldStyle || diff != Style::DifferenceResult::Layout)
-        return;
-
-    auto oldAlignItems = oldStyle->alignItems().resolve().position();
-    auto newAlignItems = style().alignItems().resolve().position();
-    auto alignItemsStretchChanged = (oldAlignItems == ItemPosition::Normal || oldAlignItems == ItemPosition::Stretch) != (newAlignItems == ItemPosition::Normal || newAlignItems == ItemPosition::Stretch);
-    for (auto& flexItem : childrenOfType<RenderBox>(*this)) {
-        // Flex items that were previously stretching need to be relayed out so we
-        // can compute new available cross axis space. This is only necessary for
-        // stretching since other alignment values don't change the size of the
-        // box.
-        if (alignItemsStretchChanged && flexItem.style().alignSelf().isAuto())
-            flexItem.setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
-    }
-}
-
 bool RenderFlexibleBox::willStretchItem(const RenderBox& item, LogicalBoxAxis containingAxis, StretchingMode mode) const
 {
     return FlexFormattingUtils::willStretchFlexItem(*this, item, containingAxis, mode);
 }
 
+bool RenderFlexibleBox::intrinsicLogicalWidthsDependOnLogicalHeight() const
+{
+    return FlexFormattingUtils::isColumnFlow(*this) && FlexFormattingUtils::isMultiline(*this) && hasRelativeLogicalHeight();
+}
+
+bool RenderFlexibleBox::shouldInvalidateContentWidths() const
+{
+    return RenderBlock::shouldInvalidateContentWidths() || intrinsicLogicalWidthsDependOnLogicalHeight();
+}
+
 RenderFlexibleBox::FlexItemBorderBoxRects RenderFlexibleBox::flexItemBorderBoxRects() const
 {
     FlexItemBorderBoxRects flexItemBorderBoxRects;
-    for (auto& flexItem : childrenOfType<RenderBox>(*this)) {
-        if (!flexItem.isOutOfFlowPositioned() && !flexItem.isExcludedFromNormalLayout())
-            flexItemBorderBoxRects.append(flexItem.borderBoxRectInContainer());
+    for (CheckedRef flexItem : childrenOfType<RenderBox>(*this)) {
+        if (!flexItem->isOutOfFlowPositioned() && !flexItem->isExcludedFromNormalLayout())
+            flexItemBorderBoxRects.append(flexItem->borderBoxRectInContainer());
     }
     return flexItemBorderBoxRects;
 }
@@ -214,15 +194,15 @@ RenderFlexibleBox::FlexItemBorderBoxRects RenderFlexibleBox::flexItemBorderBoxRe
 void RenderFlexibleBox::repaintFlexItemsDuringLayoutIfMoved(const FlexItemBorderBoxRects& oldFlexItemRects)
 {
     size_t index = 0;
-    for (auto& flexItem : childrenOfType<RenderBox>(*this)) {
-        if (flexItem.isOutOfFlowPositioned() || flexItem.isExcludedFromNormalLayout())
+    for (CheckedRef flexItem : childrenOfType<RenderBox>(*this)) {
+        if (flexItem->isOutOfFlowPositioned() || flexItem->isExcludedFromNormalLayout())
             continue;
 
         // If the child moved, we have to repaint it as well as any floating/positioned
         // descendants. An exception is if we need a layout. In this case, we know we're going to
         // repaint ourselves (and the child) anyway.
-        if (!selfNeedsLayout() && flexItem.checkForRepaintDuringLayout())
-            flexItem.repaintDuringLayoutIfMoved(oldFlexItemRects[index]);
+        if (!selfNeedsLayout() && flexItem->checkForRepaintDuringLayout())
+            flexItem->repaintDuringLayoutIfMoved(oldFlexItemRects[index]);
         ++index;
     }
     ASSERT(index == oldFlexItemRects.size());
@@ -235,7 +215,9 @@ LayoutOptionalOutsets RenderFlexibleBox::allowedLayoutOverflow() const
 
 std::pair<LayoutUnit, LayoutUnit> RenderFlexibleBox::computeIntrinsicLogicalWidths() const
 {
-    return m_flexLayout.computeIntrinsicLogicalWidths();
+    // Computing a multi-line column container's intrinsic widths lays out its items (see FlexLayout::maximumContentSizeForMultilineColumn).
+    SUPPRESS_MEMORY_UNSAFE_CAST auto& flexLayout = const_cast<LayoutIntegration::FlexLayout&>(m_flexLayout);
+    return flexLayout.computeIntrinsicLogicalWidths();
 }
 
 // This method is only called whenever a descendant of a flex item wants to resolve a percentage in its

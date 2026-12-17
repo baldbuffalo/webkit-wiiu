@@ -32,8 +32,7 @@
 #include <WebCore/StyleComputedStyleProperties+GettersInlines.h>
 #undef COMPUTED_STYLE_PROPERTIES_GETTERS_INLINES_INCLUDE_TRAP
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 inline bool ComputedStyle::columnSpanEqual(const ComputedStyle& other) const
 {
@@ -138,6 +137,7 @@ inline TransformStyle3D ComputedStyle::usedTransformStyle3D() const
     return transformStyleForcedToFlat() ? TransformStyle3D::Flat : transformStyle3D();
 }
 
+// The setters of everything read here update ComputedStyle::hasZeroEffectiveBorderWidths().
 template<BoxSide side> struct UsedBorderWidthsAccessor {
     static Style::LineWidth get(const BorderData& data)
     {
@@ -219,6 +219,11 @@ inline bool ComputedStyle::hasBackground() const
         || Style::hasImageInAnyLayer(backgroundLayers());
 }
 
+inline bool ComputedStyle::hasBorderShape() const
+{
+    return !borderShape().isNone();
+}
+
 inline bool ComputedStyle::hasBorderImageOutsets() const
 {
     return !borderImageSource().isNone() && !borderImageOutset().isZero();
@@ -252,7 +257,7 @@ inline bool ComputedStyle::hasOutlineInVisualOverflow() const
 
 inline bool ComputedStyle::hasOutOfFlowPosition() const
 {
-    return position() == PositionType::Absolute || position() == PositionType::Fixed;
+    return isOutOfFlowPosition(position());
 }
 
 inline bool ComputedStyle::hasPositionedMask() const
@@ -260,8 +265,29 @@ inline bool ComputedStyle::hasPositionedMask() const
     return Style::hasImageInAnyLayer(maskLayers());
 }
 
+inline bool ComputedStyle::insetsAffectPageLayout() const
+{
+#if ENABLE(SPATIAL_PORTAL)
+    return position() != PositionType::SpatialAbsolute || !hasSpatialPortalAncestor();
+#else
+    return true;
+#endif
+}
+
+inline bool ComputedStyle::insetsConstrainLogicalWidth() const
+{
+    return insetsAffectPageLayout() && !logicalLeft().isAuto() && !logicalRight().isAuto();
+}
+
+inline bool ComputedStyle::insetsConstrainLogicalHeight() const
+{
+    return insetsAffectPageLayout() && !logicalTop().isAuto() && !logicalBottom().isAuto();
+}
+
 inline bool ComputedStyle::hasStaticBlockPosition(bool horizontal) const
 {
+    if (!insetsAffectPageLayout())
+        return true;
     return horizontal
         ? (top().isAuto() && bottom().isAuto())
         : (left().isAuto() && right().isAuto());
@@ -269,6 +295,8 @@ inline bool ComputedStyle::hasStaticBlockPosition(bool horizontal) const
 
 inline bool ComputedStyle::hasStaticInlinePosition(bool horizontal) const
 {
+    if (!insetsAffectPageLayout())
+        return true;
     return horizontal
         ? (left().isAuto() && right().isAuto())
         : (top().isAuto() && bottom().isAuto());
@@ -462,5 +490,4 @@ inline const Style::GridTemplateList& ComputedStyle::gridTemplateList(Style::Gri
     return direction == Style::GridTrackSizingDirection::Columns ? gridTemplateColumns() : gridTemplateRows();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

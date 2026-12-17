@@ -30,8 +30,7 @@
 #include <WebCore/CSSTypeSpecifier.h>
 #include <WebCore/CSSValueTypes.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <param-spec> = color | accent-color | [ <dashed-ident> <css-type>? ]
 struct ParamSpec {
@@ -54,7 +53,7 @@ struct ParamSpec {
     bool operator==(const ParamSpec&) const = default;
 };
 
-template<size_t I> const auto& get(const ParamSpec::Custom& custom)
+template<size_t I> const auto& get(const ParamSpec::Custom& custom LIFETIME_BOUND)
 {
     if constexpr (!I)
         return custom.name;
@@ -62,8 +61,8 @@ template<size_t I> const auto& get(const ParamSpec::Custom& custom)
         return custom.type;
 }
 
-// The arguments of param(): a spec and the value it sets, serialized comma
-// separated. The comma is always present, so an empty value is not coalesced away.
+// The arguments of param(): a spec and the value it sets, serialized colon
+// separated. The colon is always present, so an empty value is not coalesced away.
 struct LinkParameter {
     ParamSpec spec;
     DeclarationValue value;
@@ -71,7 +70,7 @@ struct LinkParameter {
     bool operator==(const LinkParameter&) const = default;
 };
 
-template<size_t I> const auto& get(const LinkParameter& parameter)
+template<size_t I> const auto& get(const LinkParameter& parameter LIFETIME_BOUND)
 {
     if constexpr (!I)
         return parameter.spec;
@@ -79,7 +78,7 @@ template<size_t I> const auto& get(const LinkParameter& parameter)
         return parameter.value;
 }
 
-// <param()> = param( <param-spec> , <declaration-value>? )
+// <param()> = param( <param-spec> : <declaration-value>? )
 // https://drafts.csswg.org/css-link-params/#funcdef-param
 using ParamFunction = FunctionNotation<CSSValueID::Param, LinkParameter>;
 
@@ -92,10 +91,14 @@ struct LinkParameters : ListOrNone<LinkParameterList> {
     using ListOrNone<LinkParameterList>::ListOrNone;
 };
 
-} // namespace CSS
-} // namespace WebCore
+// MARK: - Hashing
+
+void add(Hasher&, const ParamSpec&);
+void add(Hasher&, const LinkParameter&);
+
+} // namespace WebCore::CSS
 
 DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::ParamSpec::Custom, 2)
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::CSS::ParamSpec)
-DEFINE_COMMA_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::LinkParameter, 2)
+DEFINE_COLON_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::LinkParameter, 2)
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::CSS::LinkParameters)

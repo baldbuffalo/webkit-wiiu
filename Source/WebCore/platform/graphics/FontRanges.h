@@ -26,16 +26,11 @@
 #pragma once
 
 #include <WebCore/Font.h>
+#include <WebCore/FontAccessor.h>
+#include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
 namespace WebCore {
-
-class FontAccessor;
-
-enum class ExternalResourceDownloadPolicy : bool {
-    Forbid,
-    Allow
-};
 
 enum class IsGenericFontFamily : bool {
     No,
@@ -43,6 +38,7 @@ enum class IsGenericFontFamily : bool {
 };
 
 class FontRanges {
+    WTF_MAKE_TZONE_ALLOCATED(FontRanges);
 public:
     struct Range {
         Range(char32_t from, char32_t to, Ref<FontAccessor>&& fontAccessor)
@@ -60,7 +56,8 @@ public:
         char32_t from() const { return m_from; }
         char32_t to() const { return m_to; }
         WEBCORE_EXPORT const Font* font(ExternalResourceDownloadPolicy) const;
-        const FontAccessor& fontAccessor() const { return m_fontAccessor; }
+        const Font* fontIfRealized() const;
+        const FontAccessor& fontAccessor() const LIFETIME_BOUND { return m_fontAccessor; }
 
     private:
         char32_t m_from;
@@ -80,7 +77,7 @@ public:
 
     void appendRange(Range&& range) { m_ranges.append(WTF::move(range)); }
     unsigned size() const { return m_ranges.size(); }
-    const Range& rangeAt(unsigned i) const { return m_ranges[i]; }
+    const Range& rangeAt(unsigned i) const LIFETIME_BOUND { return m_ranges[i]; }
 
     void shrinkToFit() { m_ranges.shrinkToFit(); }
 

@@ -51,7 +51,7 @@ Ref<PlatformRawAudioData> PlatformRawAudioData::create(Ref<MediaSample>&& sample
     return PlatformRawAudioDataCocoa::create(downcast<MediaSampleAVFObjC>(WTF::move(sample)));
 }
 
-static AudioStreamDescription::PCMFormat LEGACY_NODELETE audioSampleFormatToPCMFormat(AudioSampleFormat format)
+NODELETE static AudioStreamDescription::PCMFormat audioSampleFormatToPCMFormat(AudioSampleFormat format)
 {
     switch (format) {
     case AudioSampleFormat::U8:
@@ -73,13 +73,14 @@ static AudioStreamDescription::PCMFormat LEGACY_NODELETE audioSampleFormatToPCMF
     }
 }
 
-static CAAudioStreamDescription::IsInterleaved LEGACY_NODELETE interleavedFormat(AudioSampleFormat format)
+NODELETE static CAAudioStreamDescription::IsInterleaved interleavedFormat(AudioSampleFormat format)
 {
     return isAudioSampleFormatInterleaved(format) ? CAAudioStreamDescription::IsInterleaved::Yes : CAAudioStreamDescription::IsInterleaved::No;
 }
 
-static RetainPtr<CMSampleBufferRef> createSampleBuffer(const CAAudioStreamDescription& description, const CMTime& time, size_t numberOfFrames, Ref<SharedBuffer>&& data, size_t dataSize)
+static RetainPtr<CMSampleBufferRef> createSampleBuffer(const CAAudioStreamDescription& description, const CMTime& time, size_t numberOfFrames, Ref<SharedBuffer>&& dataMoveIn, size_t dataSize)
 {
+    const Ref data = WTF::move(dataMoveIn);
     // This is an out-parameter which is immediately adopted below.
     SUPPRESS_UNRETAINED_LOCAL CMAudioFormatDescriptionRef rawFormatDescription;
     if (PAL::CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &description.streamDescription(), 0, nullptr, 0, nullptr, nullptr, &rawFormatDescription))
@@ -143,9 +144,32 @@ RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(Ref<SharedBuffer>&& so
     return PlatformRawAudioDataCocoa::create(MediaSampleAVFObjC::create(sample, 0));
 }
 
+// Without a known layout, two channels are the front left and right, and other channels are discrete.
+static MediaChannelLayout channelLayoutForSample(const MediaSampleAVFObjC& sample)
+{
+    RetainPtr format = PAL::CMSampleBufferGetFormatDescription(RetainPtr { sample.sampleBuffer() });
+    const auto* asbd = format ? PAL::CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
+    if (!asbd || !asbd->mChannelsPerFrame)
+        return { .kind = MediaChannelLayout::Kind::Discrete };
+    uint32_t numberOfChannels = asbd->mChannelsPerFrame;
+
+    size_t layoutSize = 0;
+    const auto* layout = PAL::CMAudioFormatDescriptionGetChannelLayout(format, &layoutSize);
+    if (layout && layoutSize >= offsetof(AudioChannelLayout, mChannelDescriptions)
+        && layoutSize >= offsetof(AudioChannelLayout, mChannelDescriptions) + sizeof(AudioChannelDescription) * static_cast<size_t>(layout->mNumberChannelDescriptions)) {
+        if (auto channelLayout = mediaChannelLayoutFromChannelLayout(*layout); channelLayout && channelLayout->isValid(numberOfChannels))
+            return *channelLayout;
+    }
+
+    if (numberOfChannels == 2)
+        return { .kind = MediaChannelLayout::Kind::Positional, .mask = webAudioChannelBit(WebAudioChannel::FrontLeft) | webAudioChannelBit(WebAudioChannel::FrontRight) };
+    return { .kind = MediaChannelLayout::Kind::Discrete };
+}
+
 PlatformRawAudioDataCocoa::PlatformRawAudioDataCocoa(Ref<MediaSampleAVFObjC>&& sample)
     : m_sample(WTF::move(sample))
     , m_description(asbd())
+    , m_channelLayout(channelLayoutForSample(m_sample))
 {
 }
 

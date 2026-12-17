@@ -31,8 +31,8 @@
 #include "AudioSampleBufferConverter.h"
 #include "CARingBuffer.h"
 #include "CMUtilities.h"
-#include "ContentType.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaRecorderPrivateOptions.h"
 #include "MediaRecorderPrivateWriter.h"
 #include "MediaSampleAVFObjC.h"
@@ -43,7 +43,6 @@
 #include <CoreAudio/CoreAudioTypes.h>
 #include <CoreMedia/CMTime.h>
 #include <mutex>
-#include <numbers>
 #include <wtf/Locker.h>
 #include <wtf/MediaTime.h>
 
@@ -53,7 +52,7 @@ namespace WebCore {
 
 class MediaRecorderPrivateEncoder::Listener : public MediaRecorderPrivateWriterListener {
 public:
-    static Ref<Listener> LEGACY_NODELETE create(MediaRecorderPrivateEncoder& encoder) { return adoptRef(*new Listener(encoder)); }
+    NODELETE static Ref<Listener> create(MediaRecorderPrivateEncoder& encoder) { return adoptRef(*new Listener(encoder)); }
 
 private:
     Listener(MediaRecorderPrivateEncoder& encoder)
@@ -73,11 +72,10 @@ private:
 RefPtr<MediaRecorderPrivateEncoder> MediaRecorderPrivateEncoder::create(bool hasAudio, bool hasVideo, const MediaRecorderPrivateOptions& options)
 {
 #if PLATFORM(COCOA)
-    ContentType mimeType(options.mimeType);
-    auto containerType = mimeType.containerType();
+    auto mimeType = MIMEType::parse(options.mimeType);
     Ref encoder = adoptRef(*new MediaRecorderPrivateEncoder(hasAudio, hasVideo));
 
-    auto writer = MediaRecorderPrivateWriter::create(containerType.isEmpty() ? "video/mp4"_s : containerType, encoder->listener());
+    auto writer = MediaRecorderPrivateWriter::create(mimeType ? mimeType->essence() : "video/mp4"_s, encoder->listener());
     if (!writer || !encoder->initialize(options, makeUniqueRefFromNonNullUniquePtr(WTF::move(writer))))
         return nullptr;
 
@@ -134,15 +132,17 @@ bool MediaRecorderPrivateEncoder::initialize(const MediaRecorderPrivateOptions& 
 
     lazyInitialize(m_writer, writer.moveToUniquePtr());
 
-    ContentType mimeType(options.mimeType);
-    auto containerType = mimeType.containerType();
+    auto mimeType = MIMEType::parse(options.mimeType);
+    if (!mimeType)
+        return false;
+    auto& containerType = mimeType->essence();
 
-    bool isWebM = equalLettersIgnoringASCIICase(containerType, "audio/webm"_s) || equalLettersIgnoringASCIICase(containerType, "video/webm"_s);
+    bool isWebM = containerType == "audio/webm"_s || containerType == "video/webm"_s;
 
     m_videoCodec = isWebM ? 'vp08' : kCMVideoCodecType_H264;
     m_audioCodec = isWebM ? kAudioFormatOpus : kAudioFormatMPEG4AAC;
 
-    for (auto& codec : mimeType.codecs()) {
+    for (auto& codec : mimeType->codecs()) {
         if (isWebM && (codec.startsWith("vp09.02"_s)))
             m_videoCodec = 'vp92';
         else if (isWebM && (codec.startsWith("vp09"_s) || equal(codec, "vp9"_s) || equal(codec, "vp9.0"_s)))
@@ -186,7 +186,7 @@ bool MediaRecorderPrivateEncoder::initialize(const MediaRecorderPrivateOptions& 
         m_audioCodecMimeType = codecStringForMediaVideoCodecId(m_audioCodec);
     if (hasVideo())
         m_videoCodecMimeType = codecStringForMediaVideoCodecId(m_videoCodec);
-    m_mimeType = makeString(containerType);
+    m_mimeType = containerType;
 
     generateMIMEType();
 
@@ -197,8 +197,8 @@ void MediaRecorderPrivateEncoder::generateMIMEType()
 {
     assertIsMainThread();
 
-    ContentType mimeType(m_mimeType);
-    m_mimeType = makeString(mimeType.containerType(), "; codecs="_s, m_videoCodecMimeType, hasVideo() && hasAudio() ? ","_s : ""_s, m_audioCodecMimeType);
+    auto mimeType = MIMEType::parse(m_mimeType);
+    m_mimeType = makeString(mimeType ? mimeType->essence() : emptyString(), "; codecs="_s, m_videoCodecMimeType, hasVideo() && hasAudio() ? ","_s : ""_s, m_audioCodecMimeType);
 }
 
 void MediaRecorderPrivateEncoder::pause()
@@ -449,18 +449,16 @@ void MediaRecorderPrivateEncoder::appendVideoFrame(VideoFrame& frame)
     });
 }
 
-void MediaRecorderPrivateEncoder::appendVideoFrame(MediaTime sampleTime, Ref<VideoFrame>&& frame)
+void MediaRecorderPrivateEncoder::appendVideoFrame(MediaTime sampleTime, Ref<VideoFrame>&& frameMoveIn)
 {
+    Ref frame = WTF::move(frameMoveIn);
     assertIsCurrent(queueSingleton());
 
     if (!m_firstVideoFrameProcessed) {
         m_firstVideoFrameProcessed = true;
 
-        if (frame->rotation() != VideoFrame::Rotation::None || frame->isMirrored()) {
-            m_videoTransform = CGAffineTransformMakeRotation(static_cast<int>(frame->rotation()) * std::numbers::pi / 180);
-            if (frame->isMirrored())
-                m_videoTransform = CGAffineTransformScale(*m_videoTransform, -1, 1);
-        }
+        if (!frame->hasNoTransformation())
+            m_videoTransform = frame->affineTransform();
         VideoEncoder::Config config { static_cast<uint64_t>(frame->presentationSize().width()), static_cast<uint64_t>(frame->presentationSize().height()), false, videoBitRate() };
 
         Ref promise = VideoEncoder::create(codecStringForMediaVideoCodecId(m_videoCodec), config, [weakThis = ThreadSafeWeakPtr { *this }, config](auto&& configuration) mutable {
@@ -1008,8 +1006,7 @@ Ref<GenericPromise> MediaRecorderPrivateEncoder::flushPendingData(const MediaTim
 
     LOG(MediaStream, "MediaRecorderPrivateEncoder::FlushPendingData upTo:%f", currentTime.toDouble());
 
-    Vector<Ref<GenericPromise>> promises;
-    promises.reserveInitialCapacity(size_t(!!m_videoEncoder) + size_t(!!m_audioConverter) + 1);
+    Vector<Ref<GenericPromise>> promises(ReserveCapacityTag { }, size_t(!!m_videoEncoder) + size_t(!!m_audioConverter) + 1);
     promises.append(encodePendingVideoFrames(currentTime));
     if (m_videoEncoder)
         promises.append(Ref { *m_videoEncoder }->flush());

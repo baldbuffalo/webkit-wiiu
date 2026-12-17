@@ -45,6 +45,7 @@
 #include "RemotePageVisitedLinkStoreRegistration.h"
 #include "RemotePageWebAuthenticatorCoordinatorProxy.h"
 #include "RemotePageWebDeviceOrientationUpdateProviderProxy.h"
+#include "URLSchemeTaskParameters.h"
 #include "UserMediaProcessManager.h"
 #include "WebAuthenticatorCoordinatorProxy.h"
 #include "WebBackForwardList.h"
@@ -55,13 +56,14 @@
 #include "WebPageMessages.h"
 #include "WebPageProxy.h"
 #include "WebPageProxyMessages.h"
-#include "WebProcessActivityState.h"
 #include "WebProcessMessages.h"
 #include "WebProcessProxy.h"
 #include "WebScreenOrientationManagerProxy.h"
 #include <WebCore/MediaProducer.h>
 #include <WebCore/PageIdentifier.h>
 #include <WebCore/RemoteUserInputEventData.h>
+#include <WebCore/ResourceError.h>
+#include <WebCore/ResourceResponse.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(FULLSCREEN_API)
@@ -106,7 +108,6 @@ RemotePageProxy::RemotePageProxy(WebPageProxy& page, WebProcessProxy& process, c
     , m_process(process)
     , m_page(page)
     , m_site(site)
-    , m_processActivityState(makeUniqueRef<WebProcessActivityState>(*this))
 {
     Ref backForwardListReceiver = protect(page)->backForwardListMessageReceiver();
     if (registrationToTransfer)
@@ -121,8 +122,6 @@ void RemotePageProxy::initializeAfterAdoption()
     RefPtr protectedPage = m_page.get();
     if (!protectedPage)
         return;
-
-    protectedPage->takeActivitiesOnRemotePage(*this);
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
     if (protectedPage->preferences().backgroundWebContentRunningBoardThrottlingEnabled())
@@ -145,9 +144,9 @@ void RemotePageProxy::disconnect(ShouldSendCloseMessage shouldSendCloseMessage)
     if (page)
         page->isNoLongerAssociatedWithRemotePage(*this);
     if (m_drawingArea) {
-        // The process's own stop messages would arrive after stopReceivingMessages() below, so stop its tasks here.
+        // The page's own stop messages would arrive after stopReceivingMessages() below, so stop its tasks here.
         if (page)
-            page->stopAllURLSchemeTasks(m_process.ptr());
+            page->stopAllURLSchemeTasks(m_process.ptr(), m_webPageID);
         if (shouldSendCloseMessage == ShouldSendCloseMessage::Yes)
             m_process->sendPageCloseMessage(page ? std::optional { page->identifier() } : std::nullopt, m_webPageID);
     }
@@ -179,9 +178,7 @@ void RemotePageProxy::disconnect(ShouldSendCloseMessage shouldSendCloseMessage)
         m_isReceivingXRMessages = false;
     }
 #endif
-#if ASSERT_ENABLED
     m_disconnected = true;
-#endif
 }
 
 void RemotePageProxy::injectPageIntoNewProcess()
@@ -197,7 +194,7 @@ void RemotePageProxy::injectPageIntoNewProcess()
     }
 
     Ref drawingArea = *page->drawingArea();
-    m_drawingArea = RemotePageDrawingAreaProxy::create(drawingArea.get(), m_process);
+    m_drawingArea = RemotePageDrawingAreaProxy::create(drawingArea.get(), m_process, m_webPageID);
 #if ENABLE(FULLSCREEN_API)
     m_fullscreenManager = RemotePageFullscreenManagerProxy::create(pageID(), protect(page->fullScreenManager()), m_process);
 #endif
@@ -226,8 +223,6 @@ void RemotePageProxy::injectPageIntoNewProcess()
     }
 #endif
 
-    m_visitedLinkStoreRegistration = makeUnique<RemotePageVisitedLinkStoreRegistration>(*page, m_process);
-
     RefPtr websitePolicies = page->mainFrameWebsitePolicies();
     m_process->send(
         Messages::WebProcess::CreateWebPage(
@@ -235,32 +230,25 @@ void RemotePageProxy::injectPageIntoNewProcess()
             page->creationParametersForRemotePage(m_process, drawingArea.get(), RemotePageParameters {
                 page->pageLoadState().url(),
                 protect(page->mainFrame())->frameTreeCreationParameters(),
-                websitePolicies ? std::make_optional(websitePolicies->dataForProcess(m_process)) : std::nullopt,
+                websitePolicies ? std::make_optional(websitePolicies->dataForRemotePage()) : std::nullopt,
                 page->topDocumentSyncData()
             })
         ), 0
     );
 
+    m_visitedLinkStoreRegistration = makeUnique<RemotePageVisitedLinkStoreRegistration>(*page, m_process);
+
+    page->sendPageLevelStorageAccessToProcess(m_process, m_webPageID);
+    page->sendCORSDisablingPatternsToNetworkProcessIfNecessary(m_process, m_webPageID);
+
+#if ENABLE(WRITING_TOOLS)
+    page->sendWritingToolsAvailabilityToProcess(m_process, m_webPageID);
+#endif
+
     // frameTreeCreationParameters above contains the main frame's current frameViewportInfo.
     m_lastSentMainFrameViewportInfo = protect(page->mainFrame())->frameViewportInfo();
 
     WebPageInspectorController::pageWasAddedToProcess(protect(page->browsingContextGroup()), m_process, m_webPageID);
-}
-
-void RemotePageProxy::processDidTerminate(WebProcessProxy& process, ProcessTerminationReason reason)
-{
-    m_processActivityState->reset();
-    m_processActivityState->dropNetworkActivity();
-
-    RefPtr page = m_page.get();
-    if (!page)
-        return;
-    page->stopAllURLSchemeTasks(&process);
-    if (RefPtr drawingArea = page->drawingArea())
-        drawingArea->remotePageProcessDidTerminate(process.coreProcessIdentifier());
-    if (RefPtr mainFrame = page->mainFrame())
-        mainFrame->remoteProcessDidTerminate(process, WebFrameProxy::ClearFrameTreeSyncData::Yes);
-    page->dispatchProcessDidTerminate(process, reason);
 }
 
 RemotePageProxy::~RemotePageProxy()
@@ -291,6 +279,22 @@ void RemotePageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Decode
         IPC::handleMessage<Messages::WebPageProxy::SetCanShortCircuitHorizontalWheelEvents>(connection, decoder, this, &RemotePageProxy::setCanShortCircuitHorizontalWheelEvents);
         return;
     }
+#if ENABLE(MEDIA_STREAM)
+    if (decoder.messageName() == Messages::WebPageProxy::SetShouldListenToVoiceActivity::name()) {
+        IPC::handleMessage<Messages::WebPageProxy::SetShouldListenToVoiceActivity>(connection, decoder, this, &RemotePageProxy::setShouldListenToVoiceActivity);
+        return;
+    }
+#endif
+    if (decoder.messageName() == Messages::WebPageProxy::StartURLSchemeTask::name()) {
+        IPC::handleMessage<Messages::WebPageProxy::StartURLSchemeTask>(connection, decoder, this, &RemotePageProxy::startURLSchemeTask);
+        return;
+    }
+#if ENABLE(MODEL_PROCESS)
+    if (decoder.messageName() == Messages::WebPageProxy::SetHasModelElement::name()) {
+        IPC::handleMessage<Messages::WebPageProxy::SetHasModelElement>(connection, decoder, this, &RemotePageProxy::setHasModelElement);
+        return;
+    }
+#endif
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     if (decoder.messageName() == Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation::name()) {
         IPC::handleMessage<Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation>(connection, decoder, this, &RemotePageProxy::didCreateContextInWebProcessForVisibilityPropagation);
@@ -319,6 +323,11 @@ void RemotePageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Decode
 
 void RemotePageProxy::didReceiveSyncMessage(IPC::Connection& connection, IPC::Decoder& decoder, UniqueRef<IPC::Encoder>& encoder)
 {
+    if (decoder.messageName() == Messages::WebPageProxy::LoadSynchronousURLSchemeTask::name()) {
+        IPC::handleMessageSynchronous<Messages::WebPageProxy::LoadSynchronousURLSchemeTask>(connection, decoder, encoder, this, &RemotePageProxy::loadSynchronousURLSchemeTask);
+        return;
+    }
+
     if (RefPtr page = m_page.get()) {
         if (decoder.messageReceiverName() == Messages::WebBackForwardList::messageReceiverName()) {
             Ref backForwardListReceiver = page->backForwardListMessageReceiver();
@@ -340,9 +349,18 @@ WebPageProxy* RemotePageProxy::page() const
     return m_page.get();
 }
 
-WebProcessActivityState& RemotePageProxy::processActivityState()
+void RemotePageProxy::startURLSchemeTask(IPC::Connection& connection, URLSchemeTaskParameters&& parameters)
 {
-    return m_processActivityState;
+    if (RefPtr page = m_page)
+        page->startURLSchemeTaskShared(connection, m_process.copyRef(), m_webPageID, WTF::move(parameters));
+}
+
+void RemotePageProxy::loadSynchronousURLSchemeTask(IPC::Connection& connection, URLSchemeTaskParameters&& parameters, CompletionHandler<void(const WebCore::ResourceResponse&, const WebCore::ResourceError&, Vector<uint8_t>&&)>&& reply)
+{
+    if (RefPtr page = m_page)
+        page->loadSynchronousURLSchemeTaskShared(connection, m_process.copyRef(), m_webPageID, WTF::move(parameters), WTF::move(reply));
+    else
+        reply({ }, { }, { });
 }
 
 void RemotePageProxy::isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFlags newState)
@@ -353,6 +371,9 @@ void RemotePageProxy::isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFl
 #endif
 
     m_mediaState = newState;
+
+    m_process->updateAudibleMediaAssertions();
+    m_process->updateMediaStreamingActivity();
 
     RefPtr page = m_page.get();
     if (!page || page->isClosed())
@@ -376,6 +397,22 @@ void RemotePageProxy::setNetworkRequestsInProgress(bool hasNetworkRequestsInProg
 
     page->networkRequestsInProgressDidChange();
 }
+
+#if ENABLE(MEDIA_STREAM)
+void RemotePageProxy::setShouldListenToVoiceActivity(bool shouldListen)
+{
+    if (m_shouldListenToVoiceActivity == shouldListen)
+        return;
+
+    m_shouldListenToVoiceActivity = shouldListen;
+
+    RefPtr page { m_page };
+    if (!page || page->isClosed())
+        return;
+
+    page->updateShouldListenToVoiceActivity();
+}
+#endif
 
 void RemotePageProxy::setCanShortCircuitHorizontalWheelEvents(bool canShortCircuitHorizontalWheelEvents)
 {
@@ -409,7 +446,7 @@ void RemotePageProxy::setDrawingArea(DrawingAreaProxy* drawingArea)
     if (m_drawingArea && m_drawingArea->identifier() == drawingArea->identifier())
         return;
 
-    m_drawingArea = RemotePageDrawingAreaProxy::create(*drawingArea, m_process);
+    m_drawingArea = RemotePageDrawingAreaProxy::create(*drawingArea, m_process, m_webPageID);
     RefPtr websitePolicies = page->mainFrameWebsitePolicies();
     m_process->send(
         Messages::WebProcess::CreateWebPage(
@@ -417,7 +454,7 @@ void RemotePageProxy::setDrawingArea(DrawingAreaProxy* drawingArea)
             page->creationParametersForRemotePage(m_process, *drawingArea, RemotePageParameters {
                 page->pageLoadState().url(),
                 mainFrame->frameTreeCreationParameters(),
-                websitePolicies ? std::make_optional(websitePolicies->dataForProcess(m_process)) : std::nullopt,
+                websitePolicies ? std::make_optional(websitePolicies->dataForRemotePage()) : std::nullopt,
                 page->topDocumentSyncData()
             })
         ), 0

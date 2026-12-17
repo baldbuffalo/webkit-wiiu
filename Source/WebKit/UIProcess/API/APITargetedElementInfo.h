@@ -56,7 +56,7 @@ public:
     const WTF::String& searchableText() const LIFETIME_BOUND { return m_info.searchableText; }
     const WTF::String& screenReaderText() const LIFETIME_BOUND { return m_info.screenReaderText; }
     const Vector<Vector<WTF::String>>& selectors() const LIFETIME_BOUND { return m_info.selectors; }
-    WebCore::PositionType positionType() const { return m_info.positionType; }
+    WebCore::Style::PositionType positionType() const { return m_info.positionType; }
     WebCore::FloatRect boundsInRootView() const { return m_info.boundsInRootView; }
     WebCore::FloatRect boundsInWebView() const;
     WebCore::FloatRect boundsInClientCoordinates() const { return m_info.boundsInClientCoordinates; }
@@ -70,7 +70,7 @@ public:
 
     const HashSet<WTF::URL>& mediaAndLinkURLs() const LIFETIME_BOUND { return m_info.mediaAndLinkURLs; }
 
-    bool LEGACY_NODELETE isSameElement(const TargetedElementInfo&) const;
+    NODELETE bool isSameElement(const TargetedElementInfo&) const;
 
     WebCore::NodeIdentifier nodeIdentifier() const { return m_info.nodeIdentifier; }
     WebCore::ScriptExecutionContextIdentifier documentIdentifier() const { return m_info.documentIdentifier; }

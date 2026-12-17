@@ -29,6 +29,7 @@
 
 #if ENABLE(MODEL_PROCESS)
 
+#import "CALayerTreeAsText.h"
 #import "LayerHostingContext.h"
 #import "Logging.h"
 #import "ModelConnectionToWebProcess.h"
@@ -42,7 +43,9 @@
 #import <RealitySystemSupport/RealitySystemSupport.h>
 #import <SurfBoardServices/SurfBoardServices.h>
 #endif
+#import <WebCore/CSSUnits.h>
 #import <WebCore/Color.h>
+#import <WebCore/IOSurface.h>
 #import <WebCore/LayerHostingContextIdentifier.h>
 #import <WebCore/Model.h>
 #import <WebCore/ModelPlayerGraphicsLayerConfiguration.h>
@@ -67,6 +70,7 @@
 #import <wtf/ThreadSafeWeakPtr.h>
 #import <wtf/WeakPtr.h>
 #import <wtf/WorkQueue.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/text/TextStream.h>
 
@@ -204,7 +208,7 @@ private:
     WeakPtr<REModelLoaderClient> m_client;
 };
 
-static ResourceError toResourceError(String payload, Model& model)
+static ResourceError toResourceError(const String& payload, Model& model)
 {
     return ResourceError { [NSError errorWithDomain:@"RKModelLoaderUSD" code:-1 userInfo:@{
         NSLocalizedDescriptionKey: payload.createNSString().get(),
@@ -239,7 +243,7 @@ public:
     RKUSDModelLoadScheduler() = default;
 
     Ref<REModelLoader> scheduleModelLoad(Model&, const std::optional<String>& attributionTaskID, std::optional<int> entityMemoryLimit, REModelLoaderClient&);
-    void scheduleModelConversion(Ref<WebCore::SharedBuffer>&&, const String& mimeType, ThreadSafeWeakPtr<ModelProcessModelPlayerProxy>&&, Function<void(ModelProcessModelPlayerProxy&, RetainPtr<NSData>&&)>&&);
+    void scheduleModelConversion(Ref<WebCore::SharedBuffer>&&, const String& mimeType, RetainPtr<CGColorRef>&& surfaceColor, ThreadSafeWeakPtr<ModelProcessModelPlayerProxy>&&, Function<void(ModelProcessModelPlayerProxy&, RetainPtr<NSData>&&)>&&);
 
 private:
     void loadNextModel();
@@ -270,14 +274,14 @@ Ref<REModelLoader> RKUSDModelLoadScheduler::scheduleModelLoad(Model& model, cons
     return loader;
 }
 
-void RKUSDModelLoadScheduler::scheduleModelConversion(Ref<WebCore::SharedBuffer>&& modelData, const String& mimeType, ThreadSafeWeakPtr<ModelProcessModelPlayerProxy>&& player, Function<void(ModelProcessModelPlayerProxy&, RetainPtr<NSData>&&)>&& completion)
+void RKUSDModelLoadScheduler::scheduleModelConversion(Ref<WebCore::SharedBuffer>&& modelData, const String& mimeType, RetainPtr<CGColorRef>&& surfaceColor, ThreadSafeWeakPtr<ModelProcessModelPlayerProxy>&& player, Function<void(ModelProcessModelPlayerProxy&, RetainPtr<NSData>&&)>&& completion)
 {
-    m_conversionQueue->dispatch([modelData = WTF::move(modelData), mimeType = mimeType.isolatedCopy(), player = WTF::move(player), completion = WTF::move(completion)] mutable {
+    m_conversionQueue->dispatch([modelData = WTF::move(modelData), mimeType = mimeType.isolatedCopy(), surfaceColor = WTF::move(surfaceColor), player = WTF::move(player), completion = WTF::move(completion)] mutable {
         // Skip the copy + conversion if the player is already gone (e.g. its <model> element was unloaded).
         if (!player.get())
             return;
 
-        RetainPtr usdzData = [WKUSDStageConverter convert:modelData->createNSData() mimeType:mimeType.createNSString().get()];
+        RetainPtr usdzData = [WKUSDStageConverter convert:modelData->createNSData() mimeType:mimeType.createNSString().get() surfaceColor:surfaceColor.get()];
 
         dispatch_async(mainDispatchQueueSingleton(), makeBlockPtr([player = WTF::move(player), completion = WTF::move(completion), usdzData = WTF::move(usdzData)] () mutable {
             if (RefPtr protectedPlayer = player.get())
@@ -420,7 +424,8 @@ void ModelProcessModelPlayerProxy::loadModel(WebCore::NodeIdentifier nodeID, Ref
     if (model->mimeType() != usdzMIMEType) {
         Ref<WebCore::SharedBuffer> modelData = model->data();
         String mimeType = model->mimeType();
-        RKUSDModelLoadScheduler::singleton().scheduleModelConversion(WTF::move(modelData), mimeType, ThreadSafeWeakPtr { *this }, [model = WTF::move(model), layoutSize, isForImmersive, nodeID](ModelProcessModelPlayerProxy& proxy, RetainPtr<NSData>&& usdzData) mutable {
+        RetainPtr surfaceColor = model->surfaceColor() ? WebCore::cachedCGColor(*model->surfaceColor()) : nullptr;
+        RKUSDModelLoadScheduler::singleton().scheduleModelConversion(WTF::move(modelData), mimeType, WTF::move(surfaceColor), ThreadSafeWeakPtr { *this }, [model = WTF::move(model), layoutSize, isForImmersive, nodeID](ModelProcessModelPlayerProxy& proxy, RetainPtr<NSData>&& usdzData) mutable {
             dispatch_assert_queue(mainDispatchQueueSingleton());
 
             if (usdzData) {
@@ -429,7 +434,7 @@ void ModelProcessModelPlayerProxy::loadModel(WebCore::NodeIdentifier nodeID, Ref
                 // Send converted data back to WebContent for drag-and-drop
                 proxy.send(Messages::ModelProcessModelPlayer::DidConvertModelData(convertedBuffer.copyRef(), usdzMIMEType));
 
-                auto convertedModel = WebCore::Model::create(WTF::move(convertedBuffer), usdzMIMEType, model->url());
+                auto convertedModel = WebCore::Model::create(WTF::move(convertedBuffer), usdzMIMEType, URL { model->url() });
                 proxy.load(nodeID, convertedModel, layoutSize, isForImmersive);
                 return;
             }
@@ -491,6 +496,10 @@ void ModelProcessModelPlayerProxy::unloadModelTimerFired()
 // MARK: - RE stuff
 
 constexpr float defaultScaleFactor = 0.36f;
+
+#if ENABLE(SPATIAL_PORTAL)
+static constexpr float kCSSPixelsPerMeter = WebCore::CSS::pixelsPerCm * 100.f;
+#endif
 
 static inline simd_float2 makeMeterSizeFromPointSize(CGSize pointSize, CGFloat pointsPerMeter)
 {
@@ -648,15 +657,18 @@ static RESRT contentTransformedEntitySRT(const simd_float4x4& contentTransform, 
 
 #if ENABLE(SPATIAL_PORTAL)
 // Converts the trailing list's lengths from CSS pixels into the scaled (auto fit) coordinate system.
-simd_float4x4 ModelProcessModelPlayerProxy::contentTransformMatrix() const
+simd_float4x4 ModelProcessModelPlayerProxy::contentTransformMatrix(TranslationUnits translationUnits) const
 {
     auto beforeAuto = static_cast<simd_float4x4>(m_portalTransform.transformBeforeAuto);
     auto afterAuto = static_cast<simd_float4x4>(m_portalTransform.transformAfterAuto);
 
-    simd_float4x4 enclosing = simd_mul(RESRTMatrix(modelStandardizedTransformSRT(m_transformSRT)), beforeAuto);
+    RESRT enclosingSRT = translationUnits == TranslationUnits::Rendering ? m_transformSRT : modelStandardizedTransformSRT(m_transformSRT);
+    float pixelsPerUnit = translationUnits == TranslationUnits::Rendering ? static_cast<float>(effectivePointsPerMeter(m_layer.get())) : 1;
+
+    simd_float4x4 enclosing = simd_mul(RESRTMatrix(enclosingSRT), beforeAuto);
     simd_float3x3 enclosingLinear = simd_matrix(simd_make_float3(enclosing.columns[0]), simd_make_float3(enclosing.columns[1]), simd_make_float3(enclosing.columns[2]));
 
-    simd_float3 translation = simd_mul(simd_inverse(enclosingLinear), simd_make_float3(afterAuto.columns[3]));
+    simd_float3 translation = simd_mul(simd_inverse(enclosingLinear), simd_make_float3(afterAuto.columns[3]) / pixelsPerUnit);
 
     if (std::isfinite(translation.x) && std::isfinite(translation.y) && std::isfinite(translation.z))
         afterAuto.columns[3] = simd_make_float4(translation, afterAuto.columns[3].w);
@@ -760,13 +772,15 @@ void ModelProcessModelPlayerProxy::notifyModelPlayerOfTransformChange()
 
 #if ENABLE(SPATIAL_PORTAL)
     if (m_portalTransform.hasContentTransform())
-        matrix = simd_mul(matrix, contentTransformMatrix());
+        matrix = simd_mul(matrix, contentTransformMatrix(TranslationUnits::Reporting));
 #endif
 
     WebCore::TransformationMatrix transform = WebCore::TransformationMatrix(matrix);
 
 #if ENABLE(SPATIAL_PORTAL)
     send(Messages::ModelProcessModelPlayer::DidUpdatePortalTransform(transform));
+    updatePortalSceneLayerGeometry();
+    updateAnchoredPortalChildTransforms();
 #endif
 
     if (!m_nodeID)
@@ -800,11 +814,11 @@ RESRT ModelProcessModelPlayerProxy::childEntityTransformSRT(const TrackedModel& 
     }
 
     // The author's `portal-transform` list applies to the whole portal content, so it sits outside of a child's own transform.
-    simd_float4x4 matrix = hasContentTransform ? contentTransformMatrix() : matrix_identity_float4x4;
+    simd_float4x4 matrix = hasContentTransform ? contentTransformMatrix(TranslationUnits::Rendering) : matrix_identity_float4x4;
 
     if (hasChildTransform) {
         RESRT childSRT = REMakeSRTFromMatrix(tracked.childTransform);
-        childSRT.translation /= effectivePointsPerMeter(m_layer.get()) * anchorPlacementScale(tracked);
+        childSRT.translation /= kCSSPixelsPerMeter * anchorPlacementScale(tracked);
         matrix = simd_mul(matrix, RESRTMatrix(childSRT));
     }
 
@@ -833,7 +847,7 @@ void ModelProcessModelPlayerProxy::updateAnchorParenting()
             desiredParent = [anchor->entity coreEntity];
 
             if (!tracked->anchorPlacement.isEmpty()) {
-                auto placementName = tracked->anchorPlacement.utf8();
+                auto placementName = makeUTF8CString(tracked->anchorPlacement);
                 if (REEntityRef placement = REEntityFindInHierarchyByName(desiredParent, placementName.legacyCStringPointer()))
                     desiredParent = placement;
                 else
@@ -883,6 +897,8 @@ void ModelProcessModelPlayerProxy::updateAnchorParenting()
         [trackedEntity setReferenceEntity:placementEntity.get()];
     }
 #endif // HAVE(CORE_RE)
+
+    updatePortalChildAnchoring();
 }
 
 void ModelProcessModelPlayerProxy::setAnchor(WebCore::NodeIdentifier nodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement)
@@ -922,6 +938,9 @@ void ModelProcessModelPlayerProxy::updateTransform()
 #endif
         [tracked->entity setTransform:WKEntityTransform({ childSRT.scale, childSRT.rotation, childSRT.translation })];
     }
+#if ENABLE(SPATIAL_PORTAL)
+    updateAnchoredPortalChildTransforms();
+#endif
 #else
     RetainPtr reportingEntity = m_modelRKEntity;
     if (!reportingEntity)
@@ -930,7 +949,7 @@ void ModelProcessModelPlayerProxy::updateTransform()
     RESRT entitySRT = REMakeSRT(m_transformSRT.scale * reportingModelScale(), m_transformSRT.rotation, m_transformSRT.translation);
 #if ENABLE(SPATIAL_PORTAL)
     if (m_portalTransform.hasContentTransform())
-        entitySRT = REMakeSRTFromMatrix(simd_mul(RESRTMatrix(m_transformSRT), RESRTMatrix(contentTransformedEntitySRT(contentTransformMatrix(), reportingModelScale()))));
+        entitySRT = REMakeSRTFromMatrix(simd_mul(RESRTMatrix(m_transformSRT), RESRTMatrix(contentTransformedEntitySRT(contentTransformMatrix(TranslationUnits::Rendering), reportingModelScale()))));
 #endif
     [reportingEntity setTransform:WKEntityTransform({ entitySRT.scale, entitySRT.rotation, entitySRT.translation })];
 #endif
@@ -1057,7 +1076,7 @@ void ModelProcessModelPlayerProxy::didFinishLoading(WebCore::REModelLoader& load
         setEntityTransform(nodeID, *entityTransformToRestore);
         notifyModelPlayerOfTransformChange();
     } else {
-        computeTransform(true);
+        computeTransform(effectiveStageModeOperation() == WebCore::StageModeOperation::None);
         updateTransform();
     }
 
@@ -1258,7 +1277,7 @@ void ModelProcessModelPlayerProxy::unloadModel(WebCore::NodeIdentifier nodeID)
 #endif
 
     // The portal-wide fit covered the removed model, so it has to be recomputed without it.
-    computeTransform(true);
+    computeTransform(effectiveStageModeOperation() == WebCore::StageModeOperation::None);
     updateTransform();
 }
 
@@ -1307,7 +1326,7 @@ RetainPtr<WKRKEntity> ModelProcessModelPlayerProxy::entityForNode(WebCore::NodeI
     return nil;
 }
 
-ModelProcessModelPlayerProxy::TrackedModel& ModelProcessModelPlayerProxy::ensureTrackedModel(WebCore::NodeIdentifier nodeID)
+ModelProcessModelPlayerProxy::TrackedModel& ModelProcessModelPlayerProxy::ensureTrackedModel(WebCore::NodeIdentifier nodeID) LIFETIME_BOUND
 {
     return m_trackedModels.ensure(nodeID, [] {
         return makeUniqueRef<TrackedModel>();
@@ -1362,6 +1381,11 @@ void ModelProcessModelPlayerProxy::sizeDidChange(WebCore::LayoutSize layoutSize)
 
     m_layoutSize = layoutSize;
 
+#if ENABLE(SPATIAL_PORTAL)
+    updatePortalSceneLayerGeometry();
+    updateAnchoredPortalChildTransforms();
+#endif
+
     if (!isPresentedInline())
         return;
 
@@ -1395,6 +1419,7 @@ void ModelProcessModelPlayerProxy::setEntityTransform(WebCore::NodeIdentifier no
         if (RetainPtr entity = tracked.entity) {
             RESRT childSRT = childEntityTransformSRT(tracked);
             [entity setTransform:WKEntityTransform({ childSRT.scale, childSRT.rotation, childSRT.translation })];
+            updateAnchoredPortalChildTransforms();
         }
         return;
     }
@@ -1660,7 +1685,7 @@ void ModelProcessModelPlayerProxy::animateModelToFitPortal(CompletionHandler<voi
 #if HAVE(MODEL_MEMORY_ATTRIBUTION)
 static void setIBLAssetOwnership(const String& attributionTaskID, REAssetRef iblAsset)
 {
-    auto attributionIDString = attributionTaskID.utf8();
+    auto attributionIDString = makeUTF8CString(attributionTaskID);
 
     if (REPtr<REAssetRef> skyboxTexture = REIBLAssetGetSkyboxTexture(iblAsset)) {
         RELEASE_LOG_DEBUG(ModelElement, "Attributing skyboxTexture to task ID: %s", attributionIDString);
@@ -1756,6 +1781,7 @@ void ModelProcessModelPlayerProxy::setPortalTransform(const WebCore::UsedPortalT
 
     computeTransform(effectiveStageModeOperation() == WebCore::StageModeOperation::None);
     updateTransform();
+    updatePortalSceneLayerGeometry();
 }
 
 void ModelProcessModelPlayerProxy::setPortalAction(WebCore::PortalActionKind kind)
@@ -1771,6 +1797,753 @@ void ModelProcessModelPlayerProxy::setPortalAction(WebCore::PortalActionKind kin
     }
 
     updateForCurrentStageMode();
+}
+
+static bool isFinite(const WebCore::TransformationMatrix& matrix)
+{
+    return std::isfinite(matrix.m11()) && std::isfinite(matrix.m12()) && std::isfinite(matrix.m13()) && std::isfinite(matrix.m14())
+        && std::isfinite(matrix.m21()) && std::isfinite(matrix.m22()) && std::isfinite(matrix.m23()) && std::isfinite(matrix.m24())
+        && std::isfinite(matrix.m31()) && std::isfinite(matrix.m32()) && std::isfinite(matrix.m33()) && std::isfinite(matrix.m34())
+        && std::isfinite(matrix.m41()) && std::isfinite(matrix.m42()) && std::isfinite(matrix.m43()) && std::isfinite(matrix.m44());
+}
+
+static bool isValidHostedLayer(const WebCore::PortalHostedLayer& layer)
+{
+    auto& rect = layer.quadRectInChildSpace;
+    if (!(std::isfinite(rect.x()) && std::isfinite(rect.y()) && std::isfinite(rect.width()) && std::isfinite(rect.height()) && !rect.isEmpty()
+        && std::isfinite(layer.childOriginInPortal.x()) && std::isfinite(layer.childOriginInPortal.y()) && isFinite(layer.transform)))
+        return false;
+
+#if ENABLE(VIDEO)
+    if (layer.kind == WebCore::PortalHostedLayerKind::Video) {
+        if (!layer.videoLayerHostingContextID)
+            return false;
+    } else if (layer.videoLayerHostingContextID)
+        return false;
+#endif
+
+    return true;
+}
+
+static RetainPtr<CALayer> makePortalSceneLayer()
+{
+    RetainPtr layer = adoptNS([[CALayer alloc] init]);
+    [layer setName:@"WebKit:PortalHostedLayer"];
+    [layer setDelegate:[WebActionDisablingCALayerDelegate shared]];
+    // The transform maps the layer's top left corner, so it is positioned entirely by the transform.
+    [layer setAnchorPoint:CGPointZero];
+    [layer setPosition:CGPointZero];
+    // Hidden until the child it belongs to can be shown whole.
+    [layer setHidden:YES];
+
+    // A separated layer is drawn by RealityKit, in the scene of the portal, where it intersects the models. It has no
+    // collider, so input lands on the portal, and WebCore hit tests through the projection of the scene.
+    [layer setSeparatedState:kCALayerSeparatedStateSeparated];
+    [layer setValue:@0 forKeyPath:@"separatedOptions.separatedThickness"];
+    [layer setValue:@YES forKeyPath:@"separatedOptions.updates.transform"];
+    [layer setValue:@YES forKeyPath:@"separatedOptions.updates.mesh"];
+    [layer setValue:@YES forKeyPath:@"separatedOptions.updates.material"];
+    [layer setValue:@YES forKeyPath:@"separatedOptions.updates.texture"];
+    return layer;
+}
+
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+void ModelProcessModelPlayerProxy::updateInteractionRegionsHost(PortalSceneLayer& sceneLayer)
+{
+    auto contextID = sceneLayer.hostedLayer.kind == WebCore::PortalHostedLayerKind::Content ? m_portalInteractionRegionContexts.getOptional(sceneLayer.hostedLayer.nodeID) : std::nullopt;
+    if (RetainPtr host = sceneLayer.interactionRegionsHost; host && (!contextID || [host contextId] != *contextID)) {
+        [host removeFromSuperlayer];
+        sceneLayer.interactionRegionsHost = nil;
+    }
+
+    if (!contextID || sceneLayer.interactionRegionsHost)
+        return;
+
+    RetainPtr host = checked_objc_cast<CALayerHost>(LayerHostingContext::createPlatformLayerForHostingContext(*contextID));
+    [host setName:@"InteractionRegions Host"];
+    [host setDelegate:[WebActionDisablingCALayerDelegate shared]];
+    [host setAnchorPoint:CGPointZero];
+    [host setPosition:CGPointZero];
+    [sceneLayer.layer addSublayer:host.get()];
+    sceneLayer.interactionRegionsHost = WTF::move(host);
+}
+#endif
+
+static bool isValidSelectionRect(const WebCore::FloatRect& rect)
+{
+    return std::isfinite(rect.x()) && std::isfinite(rect.y()) && std::isfinite(rect.width()) && std::isfinite(rect.height()) && !rect.isEmpty();
+}
+
+static CALayer *findPortalSelectionOverlayLayer(CALayer *sceneLayer)
+{
+    for (CALayer *sublayer in [sceneLayer sublayers]) {
+        if ([[sublayer name] isEqualToString:@"WebKit:PortalSelectionOverlay"])
+            return sublayer;
+    }
+    return nil;
+}
+
+#if HAVE(CORE_RE)
+static REEntityRef entityForCALayer(CALayer *layer)
+{
+    REPtr<REComponentRef> clientComponent = layer ? RECALayerGetCALayerClientComponent(layer) : nullptr;
+    return clientComponent ? REComponentGetEntity(clientComponent.get()) : nullptr;
+}
+
+static void setEntityNameForCALayer(CALayer *layer, ASCIILiteral name)
+{
+    REEntityRef entity = entityForCALayer(layer);
+    if (entity && !equalSpans(unsafeSpan(REEntityGetName(entity)), name.span()))
+        REEntitySetName(entity, name.characters());
+}
+#endif
+
+void ModelProcessModelPlayerProxy::PortalSceneLayerContentsDeleter::operator()(WebCore::IOSurface* surface) const
+{
+    IOSurfaceDecrementUseCount(surface->surface());
+    delete surface;
+}
+
+void ModelProcessModelPlayerProxy::setPortalHostedLayers(Vector<WebCore::PortalHostedLayer>&& hostedLayers)
+{
+    MESSAGE_CHECK_BASE(hostedLayers.size() <= WebCore::maximumPortalHostedLayers, m_webProcessConnection.get());
+
+    if (!m_layer)
+        return;
+
+    if (!m_portalSceneLayerContainer && !hostedLayers.isEmpty()) {
+        m_portalSceneLayerContainer = adoptNS([[CALayer alloc] init]);
+        [m_portalSceneLayerContainer setName:@"WebKit:PortalHostedLayerContainer"];
+        [m_portalSceneLayerContainer setDelegate:[WebActionDisablingCALayerDelegate shared]];
+        [m_portalSceneLayerContainer setAnchorPoint:CGPointZero];
+        [m_portalSceneLayerContainer setSeparatedState:kCALayerSeparatedStateTracked];
+        [m_layer addSublayer:m_portalSceneLayerContainer.get()];
+    }
+
+#if HAVE(CORE_RE)
+    // The model process only draws its layers in the portal scene once it has a root entity for them, which a portal
+    // without models has to create here.
+    if (!hostedLayers.isEmpty() && !m_hostingEntity) {
+        WKREEngine::singleton().runWithSharedScene([weakThis = WeakPtr { *this }](RESceneRef scene) {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis || protectedThis->m_hostingEntity)
+                return;
+
+            protectedThis->m_scene = scene;
+            protectedThis->ensurePortalEntityHierarchy();
+            protectedThis->updateDisplayedPortalChildren();
+        });
+    }
+#endif
+
+    Vector<PortalSceneLayer> sceneLayers;
+    sceneLayers.reserveInitialCapacity(hostedLayers.size());
+    for (auto& hostedLayer : hostedLayers) {
+        // A layer that can't be placed is never drawn, which keeps the child it belongs to flat.
+        if (!isValidHostedLayer(hostedLayer)) {
+            sceneLayers.append({ hostedLayer, nullptr, nullptr, nullptr });
+            continue;
+        }
+
+        // A layer the scene already draws keeps its contents until the next ones arrive.
+        auto existingIndex = m_portalSceneLayers.findIf([&](auto& sceneLayer) {
+            return sceneLayer.layer && sceneLayer.hostedLayer.nodeID == hostedLayer.nodeID && sceneLayer.hostedLayer.kind == hostedLayer.kind;
+        });
+
+        bool isNewSceneLayer = existingIndex == notFound;
+        auto sceneLayer = isNewSceneLayer ? PortalSceneLayer { hostedLayer, makePortalSceneLayer(), nullptr, nullptr } : WTF::move(m_portalSceneLayers[existingIndex]);
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        if (isNewSceneLayer)
+            updateInteractionRegionsHost(sceneLayer);
+#endif
+#if ENABLE(VIDEO)
+        if (hostedLayer.kind == WebCore::PortalHostedLayerKind::Video && hostedLayer.videoLayerHostingContextID) {
+            if (!sceneLayer.videoHostLayer || sceneLayer.hostedLayer.videoLayerHostingContextID != hostedLayer.videoLayerHostingContextID) {
+                [sceneLayer.videoHostLayer removeFromSuperlayer];
+                sceneLayer.videoHostLayer = nullptr;
+                if (RetainPtr hostLayer = LayerHostingContext::createPlatformLayerForHostingContext(static_cast<LayerHostingContextID>(hostedLayer.videoLayerHostingContextID->toUInt64()))) {
+                    [hostLayer setName:@"WebKit:PortalHostedVideoLayer"];
+                    [hostLayer setDelegate:[WebActionDisablingCALayerDelegate shared]];
+                    [hostLayer setAnchorPoint:CGPointZero];
+                    [hostLayer setPosition:CGPointZero];
+                    [sceneLayer.layer addSublayer:hostLayer.get()];
+                    sceneLayer.videoHostLayer = WTF::move(hostLayer);
+                }
+            }
+        } else if (sceneLayer.videoHostLayer) {
+            [sceneLayer.videoHostLayer removeFromSuperlayer];
+            sceneLayer.videoHostLayer = nullptr;
+        }
+#endif
+        sceneLayer.hostedLayer = hostedLayer;
+
+        [sceneLayer.layer setContentsOpaque:hostedLayer.isOpaque];
+        if (hostedLayer.cornerRadius > 0 && std::isfinite(hostedLayer.cornerRadius)) {
+            [sceneLayer.layer setCornerRadius:hostedLayer.cornerRadius];
+            [sceneLayer.layer setMasksToBounds:YES];
+        } else {
+            [sceneLayer.layer setCornerRadius:0];
+            [sceneLayer.layer setMasksToBounds:NO];
+        }
+        sceneLayers.append(WTF::move(sceneLayer));
+    }
+
+    m_portalSceneLayers = WTF::move(sceneLayers);
+
+    updatePortalSelectionOverlayLayers();
+    updatePortalChildAnchoring();
+    updateDisplayedPortalChildren();
+}
+
+void ModelProcessModelPlayerProxy::setPortalInteractionRegionContexts(Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>&& contexts)
+{
+    MESSAGE_CHECK_BASE(contexts.size() <= WebCore::maximumPortalHostedLayers, m_webProcessConnection.get());
+
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    m_portalInteractionRegionContexts.clear();
+    for (auto& [nodeID, contextID] : contexts) {
+        if (contextID)
+            m_portalInteractionRegionContexts.set(nodeID, contextID);
+    }
+
+    for (auto& sceneLayer : m_portalSceneLayers) {
+        if (sceneLayer.layer)
+            updateInteractionRegionsHost(sceneLayer);
+    }
+#endif
+}
+
+void ModelProcessModelPlayerProxy::setPortalHostedLayerContents(WebCore::NodeIdentifier nodeID, WebCore::PortalHostedLayerKind kind, MachSendRight&& sendRight)
+{
+    auto index = m_portalSceneLayers.findIf([&](auto& sceneLayer) {
+        return sceneLayer.layer && sceneLayer.hostedLayer.nodeID == nodeID && sceneLayer.hostedLayer.kind == kind;
+    });
+    if (index == notFound)
+        return;
+
+    auto surface = WebCore::IOSurface::createFromSendRight(WTF::move(sendRight));
+    if (!surface)
+        return;
+
+    auto& sceneLayer = m_portalSceneLayers[index];
+
+    // The GPU process doesn't paint a buffer while it is in use, so the one the layer shows is still current.
+    if (sceneLayer.contents && sceneLayer.contents->surfaceID() == surface->surfaceID())
+        return;
+
+    // Put the new front buffer in use before the previous one leaves it, so that the GPU process always paints its next
+    // frames into a buffer the scene doesn't show.
+    IOSurfaceIncrementUseCount(surface->surface());
+
+    RetainPtr layer = sceneLayer.layer;
+    [layer setContents:surface->asCAIOSurfaceLayerContents().get()];
+
+    // The layer may have shown this surface before it was painted again, so all of it is new. The rect is in the
+    // surface's pixels, not in the layer's points.
+    if ([CALayer instancesRespondToSelector:@selector(setContentsDirtyRect:)]) {
+        auto size = surface->size();
+        [layer setContentsDirtyRect:CGRectMake(0, 0, size.width(), size.height())];
+    }
+
+    sceneLayer.contents = std::unique_ptr<WebCore::IOSurface, PortalSceneLayerContentsDeleter> { surface.release() };
+    updateDisplayedPortalChildren();
+}
+
+void ModelProcessModelPlayerProxy::setPortalHostedLayerSelections(Vector<WebCore::PortalHostedLayerSelection>&& selections)
+{
+    MESSAGE_CHECK_BASE(selections.size() <= WebCore::maximumPortalHostedLayers, m_webProcessConnection.get());
+    for (const auto& selection : selections)
+        MESSAGE_CHECK_BASE(selection.highlightRects.size() <= maximumSelectionHighlightRects, m_webProcessConnection.get());
+
+    m_portalLayerSelections.clear();
+    for (auto& selection : selections) {
+        if (!selection.isEmpty())
+            m_portalLayerSelections.set(selection.nodeID, WTF::move(selection));
+    }
+
+    updatePortalSelectionOverlayLayers();
+}
+
+void ModelProcessModelPlayerProxy::updatePortalSelectionOverlayLayers()
+{
+    static constexpr float grabberKnobDiameter = 9.0f;
+    static constexpr float grabberKnobRadius = grabberKnobDiameter / 2.0f;
+    static constexpr float grabberStemWidth = 2.0f;
+    static constexpr float selectionHighlightAlphaComponent = 0.2f;
+
+    for (auto& sceneLayer : m_portalSceneLayers) {
+        RetainPtr parentLayer = sceneLayer.layer;
+        if (!parentLayer)
+            continue;
+
+        RetainPtr<CALayer> overlay = findPortalSelectionOverlayLayer(parentLayer.get());
+        if (sceneLayer.hostedLayer.kind != WebCore::PortalHostedLayerKind::Content) {
+            [overlay removeFromSuperlayer];
+            continue;
+        }
+        auto it = m_portalLayerSelections.find(sceneLayer.hostedLayer.nodeID);
+        if (it == m_portalLayerSelections.end() || it->value.isEmpty() || !it->value.tintColor.isValid()) {
+            [overlay removeFromSuperlayer];
+            continue;
+        }
+
+        const auto& selection = it->value;
+        WebCore::FloatRect overlayBounds;
+        for (const auto& rect : selection.highlightRects) {
+            if (isValidSelectionRect(rect))
+                overlayBounds.unite(rect);
+        }
+        if (selection.caretRect && isValidSelectionRect(*selection.caretRect))
+            overlayBounds.unite(*selection.caretRect);
+
+        auto uniteGrabberBounds = [&](const std::optional<WebCore::FloatRect>& caretRect, bool knobAtTop) {
+            if (!caretRect || !isValidSelectionRect(*caretRect))
+                return;
+            WebCore::FloatRect stemRect(caretRect->center().x() - grabberStemWidth / 2.0f, caretRect->y(), grabberStemWidth, caretRect->height());
+            float knobY = knobAtTop ? (caretRect->y() - grabberKnobDiameter) : caretRect->maxY();
+            WebCore::FloatRect knobRect(caretRect->center().x() - grabberKnobRadius, knobY, grabberKnobDiameter, grabberKnobDiameter);
+            overlayBounds.unite(stemRect);
+            overlayBounds.unite(knobRect);
+        };
+        uniteGrabberBounds(selection.startGrabberCaretRect, true);
+        uniteGrabberBounds(selection.endGrabberCaretRect, false);
+
+        if (overlayBounds.isEmpty()) {
+            [overlay removeFromSuperlayer];
+            continue;
+        }
+        overlayBounds.inflate(2.0f);
+
+        if (!overlay) {
+            overlay = adoptNS([[CALayer alloc] init]);
+            [overlay setName:@"WebKit:PortalSelectionOverlay"];
+            [overlay setDelegate:[WebActionDisablingCALayerDelegate shared]];
+            [overlay setAnchorPoint:CGPointZero];
+            [overlay setZPosition:0.5];
+            [overlay setSeparatedState:kCALayerSeparatedStateSeparated];
+            [overlay setValue:@0 forKeyPath:@"separatedOptions.separatedThickness"];
+            [overlay setValue:@YES forKeyPath:@"separatedOptions.updates.transform"];
+            [overlay setValue:@YES forKeyPath:@"separatedOptions.updates.mesh"];
+            [overlay setValue:@YES forKeyPath:@"separatedOptions.updates.material"];
+            [overlay setValue:@YES forKeyPath:@"separatedOptions.updates.texture"];
+            [parentLayer addSublayer:overlay.get()];
+        }
+
+        [overlay setPosition:CGPointMake(overlayBounds.x(), overlayBounds.y())];
+        [overlay setBounds:CGRectMake(0, 0, overlayBounds.width(), overlayBounds.height())];
+
+        auto toOverlayRect = [&](WebCore::FloatRect rect) -> CGRect {
+            rect.move(-overlayBounds.x(), -overlayBounds.y());
+            return rect;
+        };
+
+        Vector<RetainPtr<CALayer>> existingHighlights;
+        RetainPtr<CALayer> existingCaret;
+        RetainPtr<CALayer> existingStartStem;
+        RetainPtr<CALayer> existingStartKnob;
+        RetainPtr<CALayer> existingEndStem;
+        RetainPtr<CALayer> existingEndKnob;
+        for (CALayer *existingSublayer in [overlay sublayers]) {
+            NSString *name = [existingSublayer name];
+            if ([name isEqualToString:@"WebKit:PortalSelectionHighlight"])
+                existingHighlights.append(existingSublayer);
+            else if ([name isEqualToString:@"WebKit:PortalSelectionCaret"])
+                existingCaret = existingSublayer;
+            else if ([name isEqualToString:@"WebKit:PortalSelectionStartGrabberStem"])
+                existingStartStem = existingSublayer;
+            else if ([name isEqualToString:@"WebKit:PortalSelectionStartGrabberKnob"])
+                existingStartKnob = existingSublayer;
+            else if ([name isEqualToString:@"WebKit:PortalSelectionEndGrabberStem"])
+                existingEndStem = existingSublayer;
+            else if ([name isEqualToString:@"WebKit:PortalSelectionEndGrabberKnob"])
+                existingEndKnob = existingSublayer;
+        }
+
+        auto solidColor = WebCore::cachedCGColor(selection.tintColor);
+        auto highlightColor = WebCore::cachedCGColor(selection.tintColor.colorWithAlphaMultipliedBy(selectionHighlightAlphaComponent));
+        RetainPtr sublayers = adoptNS([[NSMutableArray alloc] init]);
+
+        size_t highlightIndex = 0;
+        for (const auto& rect : selection.highlightRects) {
+            if (!isValidSelectionRect(rect))
+                continue;
+            RetainPtr<CALayer> highlight;
+            if (highlightIndex < existingHighlights.size())
+                highlight = existingHighlights[highlightIndex++];
+            else {
+                highlight = adoptNS([[CALayer alloc] init]);
+                [highlight setName:@"WebKit:PortalSelectionHighlight"];
+                [highlight setDelegate:[WebActionDisablingCALayerDelegate shared]];
+                [highlight setCornerRadius:3.0];
+                [highlight setCornerCurve:kCACornerCurveContinuous];
+            }
+            [highlight setFrame:toOverlayRect(rect)];
+            [highlight setBackgroundColor:highlightColor.get()];
+            [sublayers addObject:highlight.get()];
+        }
+
+        if (selection.caretRect && isValidSelectionRect(*selection.caretRect)) {
+            RetainPtr caret = existingCaret;
+            CGRect targetFrame = toOverlayRect(*selection.caretRect);
+            bool needsBlinkAnimation = !caret || ![caret animationForKey:@"caretBlink"] || !CGRectEqualToRect([caret frame], targetFrame);
+            if (!caret) {
+                caret = adoptNS([[CALayer alloc] init]);
+                [caret setName:@"WebKit:PortalSelectionCaret"];
+                [caret setDelegate:[WebActionDisablingCALayerDelegate shared]];
+                [caret setCornerRadius:1.0];
+            }
+            [caret setFrame:targetFrame];
+            [caret setBackgroundColor:solidColor.get()];
+
+            if (needsBlinkAnimation) {
+                RetainPtr blink = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+                [blink setValues:@[ @1.0, @1.0, @0.0, @0.0, @1.0 ]];
+                [blink setKeyTimes:@[ @0.0, @0.5, @0.55, @0.95, @1.0 ]];
+                [blink setDuration:1.0];
+                [blink setRepeatCount:HUGE_VALF];
+                [caret addAnimation:blink.get() forKey:@"caretBlink"];
+            }
+            [sublayers addObject:caret.get()];
+        }
+
+        auto appendGrabber = [&](const std::optional<WebCore::FloatRect>& caretRect, bool knobAtTop, RetainPtr<CALayer>& existingStem, RetainPtr<CALayer>& existingKnob, NSString *stemName, NSString *knobName) {
+            if (!caretRect || !isValidSelectionRect(*caretRect))
+                return;
+            WebCore::FloatRect stemRect(caretRect->center().x() - grabberStemWidth / 2.0f, caretRect->y(), grabberStemWidth, caretRect->height());
+            RetainPtr stem = existingStem;
+            if (!stem) {
+                stem = adoptNS([[CALayer alloc] init]);
+                [stem setName:stemName];
+                [stem setDelegate:[WebActionDisablingCALayerDelegate shared]];
+                [stem setCornerRadius:1.0];
+            }
+            [stem setFrame:toOverlayRect(stemRect)];
+            [stem setBackgroundColor:solidColor.get()];
+            [sublayers addObject:stem.get()];
+
+            float knobY = knobAtTop ? (caretRect->y() - grabberKnobDiameter) : caretRect->maxY();
+            WebCore::FloatRect knobRect(caretRect->center().x() - grabberKnobRadius, knobY, grabberKnobDiameter, grabberKnobDiameter);
+            RetainPtr knob = existingKnob;
+            if (!knob) {
+                knob = adoptNS([[CALayer alloc] init]);
+                [knob setName:knobName];
+                [knob setDelegate:[WebActionDisablingCALayerDelegate shared]];
+                [knob setCornerRadius:grabberKnobRadius];
+            }
+            [knob setFrame:toOverlayRect(knobRect)];
+            [knob setBackgroundColor:solidColor.get()];
+            [sublayers addObject:knob.get()];
+        };
+        appendGrabber(selection.startGrabberCaretRect, true, existingStartStem, existingStartKnob, @"WebKit:PortalSelectionStartGrabberStem", @"WebKit:PortalSelectionStartGrabberKnob");
+        appendGrabber(selection.endGrabberCaretRect, false, existingEndStem, existingEndKnob, @"WebKit:PortalSelectionEndGrabberStem", @"WebKit:PortalSelectionEndGrabberKnob");
+
+        if (![[overlay sublayers] isEqualToArray:sublayers.get()])
+            [overlay setSublayers:sublayers.get()];
+#if HAVE(CORE_RE)
+        setEntityNameForCALayer(overlay.get(), "WebKit:PortalSelectionOverlay"_s);
+#endif
+    }
+}
+
+void ModelProcessModelPlayerProxy::updatePortalSceneLayerGeometry()
+{
+    if (m_portalSceneLayers.isEmpty())
+        return;
+
+    float width = m_layoutSize.width().toFloat();
+    float height = m_layoutSize.height().toFloat();
+    [m_portalSceneLayerContainer setBounds:CGRectMake(0, 0, width, height)];
+    [m_portalSceneLayerContainer setPosition:CGPointZero];
+
+    WebCore::TransformationMatrix sceneTransform { simd_matrix4x4(m_transformSRT.rotation) };
+    sceneTransform.multiply(m_portalTransform.transformAfterAuto);
+
+    WebCore::TransformationMatrix portalToLayer;
+    portalToLayer.translate(width / 2, height / 2);
+    portalToLayer.scaleNonUniform(1, -1);
+    portalToLayer.multiply(sceneTransform);
+    portalToLayer.scaleNonUniform(1, -1);
+    portalToLayer.translate(-width / 2, -height / 2);
+
+    for (auto& sceneLayer : m_portalSceneLayers) {
+        if (!sceneLayer.layer)
+            continue;
+
+        auto& hostedLayer = sceneLayer.hostedLayer;
+        auto quadRect = hostedLayer.quadRectInChildSpace;
+
+        WebCore::TransformationMatrix transform;
+        auto anchoredChild = m_anchoredPortalChildren.find(hostedLayer.rootNodeID);
+        if (anchoredChild != m_anchoredPortalChildren.end() && anchoredChild->value.isAttached)
+            transform.translate(-hostedLayer.childSize.width() / 2, -hostedLayer.childSize.height() / 2);
+        else {
+            transform = portalToLayer;
+            transform.translate(hostedLayer.childOriginInPortal.x(), hostedLayer.childOriginInPortal.y());
+        }
+        transform.multiply(hostedLayer.transform);
+        transform.translate(quadRect.x(), quadRect.y());
+
+        RetainPtr layer = sceneLayer.layer;
+        [layer setBounds:CGRectMake(0, 0, quadRect.width(), quadRect.height())];
+        [layer setTransform:transform];
+        if (RetainPtr videoHostLayer = sceneLayer.videoHostLayer)
+            [videoHostLayer setBounds:CGRectMake(0, 0, quadRect.width(), quadRect.height())];
+    }
+}
+
+void ModelProcessModelPlayerProxy::updateDisplayedPortalChildren()
+{
+    Vector<WebCore::NodeIdentifier> displayedRoots;
+#if HAVE(CORE_RE)
+    // Hosted layers are only drawn in the portal scene once the layer of the model has its root entity.
+    bool canDisplay = !!m_hostingEntity;
+#else
+    bool canDisplay = false;
+#endif
+    if (canDisplay) {
+        // A child is shown when every one of its layers has contents, so that it never appears in pieces.
+        Vector<WebCore::NodeIdentifier> incompleteRoots;
+        for (auto& sceneLayer : m_portalSceneLayers) {
+            auto rootNodeID = sceneLayer.hostedLayer.rootNodeID;
+            bool hasContents = sceneLayer.contents || sceneLayer.videoHostLayer;
+            auto& roots = hasContents ? displayedRoots : incompleteRoots;
+            if (!roots.contains(rootNodeID))
+                roots.append(rootNodeID);
+        }
+        displayedRoots.removeAllMatching([&](auto rootNodeID) {
+            return incompleteRoots.contains(rootNodeID);
+        });
+    }
+
+    for (auto& sceneLayer : m_portalSceneLayers)
+        [sceneLayer.layer setHidden:!displayedRoots.contains(sceneLayer.hostedLayer.rootNodeID)];
+
+    if (displayedRoots == m_displayedPortalChildren)
+        return;
+
+    m_displayedPortalChildren = displayedRoots;
+    send(Messages::ModelProcessModelPlayer::DidUpdateDisplayedPortalChildren(WTF::move(displayedRoots)));
+}
+
+static RetainPtr<CALayer> makeAnchoredPortalChildGroupLayer()
+{
+    RetainPtr layer = adoptNS([[CALayer alloc] init]);
+    [layer setName:@"WebKit:PortalAnchoredChild"];
+    [layer setDelegate:[WebActionDisablingCALayerDelegate shared]];
+    [layer setAnchorPoint:CGPointZero];
+    [layer setBounds:CGRectZero];
+    [layer setPosition:CGPointZero];
+    [layer setValue:@NO forKeyPath:@"separatedOptions.updates.transform"];
+    [layer setSeparatedState:kCALayerSeparatedStateTracked];
+    return layer;
+}
+
+void ModelProcessModelPlayerProxy::setPromotedChildAnchor(WebCore::NodeIdentifier rootNodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement)
+{
+    MESSAGE_CHECK_BASE(m_anchoredPortalChildren.size() < WebCore::maximumPortalHostedLayers || m_anchoredPortalChildren.contains(rootNodeID), m_webProcessConnection.get());
+
+    if (!anchorNode && !m_anchoredPortalChildren.contains(rootNodeID))
+        return;
+
+    auto& child = m_anchoredPortalChildren.add(rootNodeID, AnchoredPortalChild { }).iterator->value;
+    if (child.anchorNode == anchorNode && child.placement == placement)
+        return;
+
+    child.anchorNode = anchorNode;
+    child.placement = placement;
+    child.isAttached = false;
+
+    updatePortalChildAnchoring();
+}
+
+void ModelProcessModelPlayerProxy::updatePortalChildAnchoring()
+{
+#if HAVE(CORE_RE)
+    for (auto& [rootNodeID, child] : m_anchoredPortalChildren) {
+        auto* anchor = child.anchorNode ? trackedModel(*child.anchorNode) : nullptr;
+        RetainPtr anchorEntity = anchor ? anchor->entity : nil;
+        bool hasLayers = m_portalSceneLayers.containsIf([&](auto& sceneLayer) {
+            return sceneLayer.layer && sceneLayer.hostedLayer.rootNodeID == rootNodeID;
+        });
+
+        if (!anchorEntity || !hasLayers || !m_portalSceneLayerContainer) {
+            [child.groupLayer removeFromSuperlayer];
+            child.groupLayer = nil;
+            child.groupEntity = nil;
+            child.placementEntity = nil;
+            child.isAttached = false;
+            continue;
+        }
+
+        if (!child.groupLayer) {
+            child.groupLayer = makeAnchoredPortalChildGroupLayer();
+            [m_portalSceneLayerContainer addSublayer:child.groupLayer.get()];
+        }
+
+        if (!child.groupEntity) {
+            REEntityRef entity = entityForCALayer(child.groupLayer.get());
+            if (!entity) {
+                child.isAttached = false;
+                continue;
+            }
+            REEntitySetName(entity, "WebKit:PortalAnchoredChild");
+            child.groupEntity = adoptNS([allocWKRKEntityInstance() initWithCoreEntity:entity]);
+        }
+
+        REEntityRef placementEntity = [anchorEntity coreEntity];
+        if (!child.placement.isEmpty()) {
+            auto placementName = makeUTF8CString(child.placement);
+            if (REEntityRef namedEntity = REEntityFindInHierarchyByName(placementEntity, placementName.legacyCStringPointer()))
+                placementEntity = namedEntity;
+            else if (!child.isAttached)
+                RELEASE_LOG_ERROR(ModelElement, "%p - ModelProcessModelPlayerProxy::updatePortalChildAnchoring: the anchor's asset has no entity named '%s', anchoring to its root instead. nodeID=%" PRIu64, this, placementName.legacyCStringPointer(), rootNodeID.toUInt64()); // NOLINT
+        }
+
+        if (child.isAttached && REEntityGetParent([child.groupEntity coreEntity]) == placementEntity)
+            continue;
+
+        RetainPtr placementInAnchor = adoptNS([allocWKRKEntityInstance() initWithCoreEntity:placementEntity]);
+        [placementInAnchor setReferenceEntity:anchorEntity.get()];
+        child.correction = simd_inverse([placementInAnchor transform].rotation);
+
+        child.placementEntity = adoptNS([allocWKRKEntityInstance() initWithCoreEntity:placementEntity]);
+        [child.groupEntity setParentCoreEntity:placementEntity preservingWorldTransform:NO];
+        [child.groupEntity setReferenceEntity:child.placementEntity.get()];
+        child.isAttached = true;
+    }
+
+    m_anchoredPortalChildren.removeIf([](auto& entry) {
+        return !entry.value.anchorNode && !entry.value.groupLayer;
+    });
+#endif
+
+    updatePortalSceneLayerHierarchy();
+    updatePortalSceneLayerGeometry();
+    updateAnchoredPortalChildTransforms();
+}
+
+void ModelProcessModelPlayerProxy::updatePortalSceneLayerHierarchy()
+{
+    if (!m_portalSceneLayerContainer)
+        return;
+
+    auto attachedChild = [&](WebCore::NodeIdentifier rootNodeID) -> AnchoredPortalChild* {
+        auto it = m_anchoredPortalChildren.find(rootNodeID);
+        return it != m_anchoredPortalChildren.end() && it->value.isAttached ? &it->value : nullptr;
+    };
+
+    // Sublayers are drawn in order, which keeps hosted layers in the same plane in paint order.
+    RetainPtr containerSublayers = adoptNS([[NSMutableArray alloc] initWithCapacity:m_portalSceneLayers.size()]);
+    HashMap<WebCore::NodeIdentifier, RetainPtr<NSMutableArray>> groupSublayers;
+    for (auto& sceneLayer : m_portalSceneLayers) {
+        if (!sceneLayer.layer)
+            continue;
+
+        auto rootNodeID = sceneLayer.hostedLayer.rootNodeID;
+        auto* child = attachedChild(rootNodeID);
+        if (!child) {
+            [containerSublayers addObject:sceneLayer.layer.get()];
+            continue;
+        }
+
+        auto& sublayers = groupSublayers.ensure(rootNodeID, [&] {
+            [containerSublayers addObject:child->groupLayer.get()];
+            return adoptNS([[NSMutableArray alloc] init]);
+        }).iterator->value;
+        [sublayers addObject:sceneLayer.layer.get()];
+    }
+
+    for (auto& [rootNodeID, child] : m_anchoredPortalChildren) {
+        if (!child.groupLayer)
+            continue;
+
+        auto it = groupSublayers.find(rootNodeID);
+        if (it == groupSublayers.end()) {
+            [child.groupLayer setSublayers:nil];
+            [containerSublayers addObject:child.groupLayer.get()];
+        } else
+            [child.groupLayer setSublayers:it->value.get()];
+    }
+
+    [m_portalSceneLayerContainer setSublayers:containerSublayers.get()];
+
+#if HAVE(CORE_RE)
+    for (auto& child : m_anchoredPortalChildren.values()) {
+        if (child.isAttached && child.groupEntity && child.placementEntity)
+            [child.groupEntity setParentCoreEntity:[child.placementEntity coreEntity] preservingWorldTransform:NO];
+    }
+
+    // Named so that the scene graph dumps for testing find them.
+    setEntityNameForCALayer(m_portalSceneLayerContainer.get(), "WebKit:PortalHostedLayerContainer"_s);
+    for (auto& sceneLayer : m_portalSceneLayers) {
+        if (sceneLayer.layer) {
+            setEntityNameForCALayer(sceneLayer.layer.get(), "WebKit:PortalHostedLayer"_s);
+            if (CALayer *selectionOverlay = findPortalSelectionOverlayLayer(sceneLayer.layer.get()))
+                setEntityNameForCALayer(selectionOverlay, "WebKit:PortalSelectionOverlay"_s);
+        }
+    }
+#endif
+}
+
+void ModelProcessModelPlayerProxy::updateAnchoredPortalChildTransforms()
+{
+#if HAVE(CORE_RE)
+    REEntityRef glassEntity = entityForCALayer(m_layer.get());
+    RetainPtr glass = glassEntity ? adoptNS([allocWKRKEntityInstance() initWithCoreEntity:glassEntity]) : nil;
+
+    float width = m_layoutSize.width().toFloat();
+    float height = m_layoutSize.height().toFloat();
+    float pointsPerMeter = effectivePointsPerMeter(m_layer.get());
+
+    Vector<std::pair<WebCore::NodeIdentifier, WebCore::TransformationMatrix>> transforms;
+    for (auto& [rootNodeID, child] : m_anchoredPortalChildren) {
+        if (!child.isAttached || !glass)
+            continue;
+
+        RetainPtr placementInGlass = adoptNS([allocWKRKEntityInstance() initWithCoreEntity:[child.placementEntity coreEntity]]);
+        [placementInGlass setReferenceEntity:glass.get()];
+        simd_float3 placementScale = [placementInGlass transform].scale;
+        if (simd_reduce_min(simd_abs(placementScale)) <= std::numeric_limits<float>::epsilon())
+            placementScale = simd_make_float3(1, 1, 1);
+        [child.groupEntity setTransform:WKEntityTransform({
+            .scale = simd_make_float3(1, 1, 1) / placementScale,
+            .rotation = child.correction,
+            .translation = simd_make_float3(0, 0, 0)
+        })];
+
+        auto rootLayerIndex = m_portalSceneLayers.findIf([&](auto& sceneLayer) {
+            return sceneLayer.hostedLayer.rootNodeID == rootNodeID;
+        });
+        if (rootLayerIndex == notFound)
+            continue;
+        auto childSize = m_portalSceneLayers[rootLayerIndex].hostedLayer.childSize;
+
+        RetainPtr groupInGlass = adoptNS([allocWKRKEntityInstance() initWithCoreEntity:[child.groupEntity coreEntity]]);
+        [groupInGlass setReferenceEntity:glass.get()];
+        auto groupTransform = [groupInGlass transform];
+
+        auto translation = [](float x, float y) {
+            simd_float4x4 matrix = matrix_identity_float4x4;
+            matrix.columns[3] = simd_make_float4(x, y, 0, 1);
+            return matrix;
+        };
+        auto scale = [](float x, float y, float z) {
+            return simd_diagonal_matrix(simd_make_float4(x, y, z, 1));
+        };
+
+        simd_float4x4 transform = simd_mul(translation(width / 2, height / 2), scale(pointsPerMeter, -pointsPerMeter, pointsPerMeter));
+        transform = simd_mul(transform, RESRTMatrix(REMakeSRT(groupTransform.scale, groupTransform.rotation, groupTransform.translation)));
+        transform = simd_mul(transform, scale(1 / pointsPerMeter, -1 / pointsPerMeter, 1 / pointsPerMeter));
+        transform = simd_mul(transform, translation(-childSize.width() / 2, -childSize.height() / 2));
+        transforms.append({ rootNodeID, WebCore::TransformationMatrix { transform } });
+    }
+
+    if (transforms == m_lastSentAnchoredPortalChildTransforms)
+        return;
+
+    m_lastSentAnchoredPortalChildTransforms = transforms;
+    send(Messages::ModelProcessModelPlayer::DidUpdateAnchoredPortalChildTransforms(WTF::move(transforms)));
+#endif
 }
 
 #endif
@@ -2046,6 +2819,10 @@ void ModelProcessModelPlayerProxy::sceneGraphAsTextForTesting(std::optional<WebC
 {
 #if HAVE(CORE_RE)
     [m_layer layoutIfNeeded];
+#if ENABLE(SPATIAL_PORTAL)
+    // The entities of hosted layers follow their layers as Core Animation commits them.
+    [CATransaction flush];
+#endif
 
     REEntityRef rootEntity = rootNode ? [entityForNode(*rootNode) coreEntity] : m_containerEntity.get();
     if (!rootEntity) {
@@ -2055,17 +2832,39 @@ void ModelProcessModelPlayerProxy::sceneGraphAsTextForTesting(std::optional<WebC
 
     Vector<std::pair<REEntityRef, String>> labels;
     for (auto& [nodeID, label] : modelLabels) {
-        RetainPtr entity = entityForNode(nodeID);
-        if (entity)
+        if (RetainPtr entity = entityForNode(nodeID)) {
             labels.append({ [entity coreEntity], WTF::move(label) });
+            continue;
+        }
+#if ENABLE(SPATIAL_PORTAL)
+        if (auto it = m_anchoredPortalChildren.find(nodeID); it != m_anchoredPortalChildren.end() && it->value.isAttached)
+            labels.append({ [it->value.groupEntity coreEntity], label });
+        // The layers of promoted children are labeled by their elements.
+        for (auto& sceneLayer : m_portalSceneLayers) {
+            if (sceneLayer.layer && sceneLayer.hostedLayer.nodeID == nodeID) {
+                if (REEntityRef entity = entityForCALayer(sceneLayer.layer.get()))
+                    labels.append({ entity, label });
+            }
+        }
+#endif
     }
 
-    HashSet<REEntityRef> entitiesWithWebKitDescendants;
-    if (!options.includeAssetEntities)
-        collectEntitiesWithWebKitDescendants(rootEntity, entitiesWithWebKitDescendants);
-
     TextStream ts;
-    dumpSceneGraphEntity(ts, rootEntity, options, entitiesWithWebKitDescendants, labels);
+    auto dump = [&](REEntityRef entity) {
+        HashSet<REEntityRef> entitiesWithWebKitDescendants;
+        if (!options.includeAssetEntities)
+            collectEntitiesWithWebKitDescendants(entity, entitiesWithWebKitDescendants);
+        dumpSceneGraphEntity(ts, entity, options, entitiesWithWebKitDescendants, labels);
+    };
+
+    dump(rootEntity);
+#if ENABLE(SPATIAL_PORTAL)
+    // The layers of promoted children are drawn beside the container of the models, unless anchored to one of them.
+    if (!rootNode && !m_portalSceneLayers.isEmpty()) {
+        if (REEntityRef hostedLayerContainerEntity = entityForCALayer(m_portalSceneLayerContainer.get()))
+            dump(hostedLayerContainerEntity);
+    }
+#endif
     completionHandler(ts.release());
 #else
     UNUSED_PARAM(rootNode);
@@ -2073,6 +2872,16 @@ void ModelProcessModelPlayerProxy::sceneGraphAsTextForTesting(std::optional<WebC
     UNUSED_PARAM(options);
     completionHandler({ });
 #endif
+}
+
+void ModelProcessModelPlayerProxy::layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    if (!m_layer) {
+        completionHandler({ });
+        return;
+    }
+
+    completionHandler(caLayerTreeAsText(m_layer.get(), static_cast<_WKCALayerTreeAsTextOptions>(options)));
 }
 
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)

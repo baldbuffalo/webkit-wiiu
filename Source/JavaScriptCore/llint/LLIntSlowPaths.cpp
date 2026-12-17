@@ -80,7 +80,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace LLInt {
+namespace JSC::LLInt {
 
 #define LLINT_BEGIN_NO_SET_PC() \
     CodeBlock* codeBlock = callFrame->codeBlock(); \
@@ -105,8 +105,8 @@ namespace JSC { namespace LLInt {
     LLINT_BEGIN_NO_SET_PC();                    \
     LLINT_SET_PC_FOR_STUBS()
 
-static inline JSValue LEGACY_NODELETE getNonConstantOperand(CallFrame* callFrame, VirtualRegister operand) { return callFrame->uncheckedR(operand).jsValue(); }
-static inline JSValue LEGACY_NODELETE getOperand(CallFrame* callFrame, VirtualRegister operand) { return callFrame->r(operand).jsValue(); }
+NODELETE static inline JSValue getNonConstantOperand(CallFrame* callFrame, VirtualRegister operand) { return callFrame->uncheckedR(operand).jsValue(); }
+NODELETE static inline JSValue getOperand(CallFrame* callFrame, VirtualRegister operand) { return callFrame->r(operand).jsValue(); }
 
 #define LLINT_RETURN_TWO(first, second) do {       \
         return encodeResult(first, second);        \
@@ -227,9 +227,9 @@ ALLOW_NONLITERAL_FORMAT_END
 
 #else // not LLINT_TRACING
 
-template<typename... Types> void LEGACY_NODELETE slowPathLog(const Types&...) { }
+template<typename... Types> NODELETE void slowPathLog(const Types&...) { }
 template<typename... Types> void slowPathLogLn(const Types&...) { }
-template<typename... Types> void LEGACY_NODELETE slowPathLogF(const char*, const Types&...) { }
+template<typename... Types> NODELETE void slowPathLogF(const char*, const Types&...) { }
 
 #endif // LLINT_TRACING
 
@@ -359,26 +359,25 @@ enum EntryKind { Prologue, ArityCheck };
 #if ENABLE(JIT)
 static FunctionAllowlist& ensureGlobalJITAllowlist()
 {
-    static LazyNeverDestroyed<FunctionAllowlist> baselineAllowlist;
-    static std::once_flag initializeAllowlistFlag;
-    std::call_once(initializeAllowlistFlag, [] {
-        const char8_t* functionAllowlistFile = Options::jitAllowlist();
-        baselineAllowlist.construct(functionAllowlistFile);
-    });
+    static NeverDestroyed<FunctionAllowlist> baselineAllowlist(Options::jitAllowlist());
     return baselineAllowlist;
 }
 
 static inline bool shouldJIT(CodeBlock* codeBlock)
 {
-    if (!Options::bytecodeRangeToJITCompile().isInRange(codeBlock->instructionsSize())
+    unsigned instructionsSize = codeBlock->instructionsSize();
+    if (!WTF::isValidCapacityForVector<MacroAssembler::Label>(instructionsSize)
+        || !Options::bytecodeRangeToJITCompile().isInRange(instructionsSize)
         || !ensureGlobalJITAllowlist().contains(codeBlock))
         return false;
 
     return Options::useBaselineJIT();
 }
 
+enum class CountedAt : bool { CallOrReturn, LoopBackEdge };
+
 // Returns true if we should try to OSR.
-static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock)
+static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, CountedAt countedAt)
 {
     DeferGCForAWhile deferGC(vm); // My callers don't set top callframe, so we don't want to GC here at all.
     ASSERT(Options::useJIT());
@@ -400,6 +399,19 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock)
         CODEBLOCK_LOG_EVENT(codeBlock, "delayJITCompile", ("threshold not reached, counter = ", codeBlock->llintExecuteCounter()));
         dataLogLnIf(Options::verboseOSR(), "    JIT threshold should be lifted.");
         return false;
+    }
+
+    if (countedAt == CountedAt::CallOrReturn && codeBlock->bytecodeCost() >= Options::minimumBytecodeCostToScaleBaselineThresholdForCalls()) {
+        // The counter crossed the threshold at a function entry or return, which for a huge function usually means it runs
+        // straight through once per call. Its Baseline code is slow to compile and slow on its first runs, so it only pays off
+        // after many more calls than a small function needs. A loop back edge reaching the threshold still compiles right away.
+        JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull();
+        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
+        double threshold = codeBlock->unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITAfterWarmUp()) * codeBlock->optimizationThresholdScalingFactor();
+        if (!isQueued && codeBlock->llintExecuteCounter().count() < threshold) {
+            dataLogLnIf(Options::verboseOSR(), "    Delaying JIT of a large code block that reached the threshold at a call or return.");
+            return false;
+        }
     }
 
     // Must precede the worklist query so that a plan becoming ready afterwards can still force the slow path. finalize() overrides it.
@@ -440,7 +452,7 @@ static UGPRPair entryOSR(CodeBlock* codeBlock, const char *name, EntryKind kind)
         LLINT_RETURN_TWO(nullptr, nullptr);
     }
     VM& vm = codeBlock->vm();
-    if (!jitCompileAndSetHeuristics(vm, codeBlock))
+    if (!jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::CallOrReturn))
         LLINT_RETURN_TWO(nullptr, nullptr);
     
     CODEBLOCK_LOG_EVENT(codeBlock, "OSR entry", ("in prologue"));
@@ -511,7 +523,7 @@ LLINT_SLOW_PATH_DECL(loop_osr)
         LLINT_RETURN_TWO(nullptr, nullptr);
     }
 
-    if (!jitCompileAndSetHeuristics(vm, codeBlock))
+    if (!jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::LoopBackEdge))
         LLINT_RETURN_TWO(nullptr, nullptr);
 
     auto loopOSREntryBytecodeIndex = BytecodeIndex(codeBlock->bytecodeOffset(pc));
@@ -546,7 +558,7 @@ LLINT_SLOW_PATH_DECL(replace)
         codeBlock->llintExecuteCounter());
     
     if (shouldJIT(codeBlock))
-        jitCompileAndSetHeuristics(vm, codeBlock);
+        jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::CallOrReturn);
     else
         codeBlock->dontJITAnytimeSoon();
     LLINT_END_IMPL();
@@ -723,6 +735,43 @@ LLINT_SLOW_PATH_DECL(slow_path_create_lexical_environment)
     LLINT_RETURN(newScope);
 }
 
+LLINT_SLOW_PATH_DECL(slow_path_save_generator_locals)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpSaveGeneratorLocals>();
+    JSCell* frame = getNonConstantOperand(callFrame, bytecode.m_frame).asCell();
+    CodeType codeType = codeBlock->codeType();
+    validateGeneratorFrameSlots(codeType, frame, bytecode.m_firstSlot, bytecode.m_numberOfSlots);
+    bool storedCell = false;
+    forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
+        JSValue value = getNonConstantOperand(callFrame, local);
+        storedCell |= value && value.isCell();
+        generatorFrameSlot(codeType, frame, slot).setWithoutWriteBarrier(value);
+    });
+    forEachClearedGeneratorSlot(codeBlock, bytecode, [&](unsigned slot) {
+        generatorFrameSlot(codeType, frame, slot).setWithoutWriteBarrier(jsUndefined());
+    });
+    if (storedCell)
+        vm.writeBarrier(frame);
+    LLINT_END();
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_restore_generator_locals)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpRestoreGeneratorLocals>();
+    JSCell* frame = getNonConstantOperand(callFrame, bytecode.m_frame).asCell();
+    CodeType codeType = codeBlock->codeType();
+    validateGeneratorFrameSlots(codeType, frame, bytecode.m_firstSlot, codeBlock->bitVector(bytecode.m_liveLocals).bitCount());
+    unsigned valueProfile = bytecode.m_valueProfile;
+    forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
+        JSValue value = generatorFrameSlot(codeType, frame, slot).get();
+        callFrame->uncheckedR(local) = value;
+        codeBlock->valueProfileForOffset(valueProfile++).m_buckets[0] = JSValue::encode(value);
+    });
+    LLINT_END();
+}
+
 LLINT_SLOW_PATH_DECL(slow_path_create_direct_arguments)
 {
     LLINT_BEGIN();
@@ -820,7 +869,7 @@ static void setupGetByIdPrototypeCache(JSGlobalObject* globalObject, VM& vm, Cod
         return;
 
     if (structure->isDictionary()) {
-        if (structure->hasBeenFlattenedBefore())
+        if (!structure->canFlattenForCaching())
             return;
         structure->flattenDictionaryStructure(vm, uncheckedDowncast<JSObject>(baseCell));
     }
@@ -926,7 +975,7 @@ static JSValue performLLIntGetByID(BytecodeIndex bytecodeIndex, CodeBlock* codeB
             if (!(--metadata.hitCountForLLIntCaching))
                 setupGetByIdPrototypeCache(globalObject, vm, codeBlock, bytecodeIndex, metadata, baseCell, slot, ident);
         }
-    } else if (Options::useLLIntICs() && isJSArray(baseValue) && ident == vm.propertyNames->length)
+    } else if (Options::useLLIntICs() && isJSArray(baseValue) && ident == Identifiers::lengthAtom())
         metadata.setArrayLengthMode();
 
     return result;
@@ -949,7 +998,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_length)
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGetLength>();
     auto& metadata = bytecode.metadata(codeBlock);
-    const Identifier& ident = vm.propertyNames->length;
+    const Identifier& ident = Identifiers::lengthAtom();
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
 
     if (baseValue.isCell())
@@ -970,7 +1019,7 @@ LLINT_SLOW_PATH_DECL(slow_path_iterator_open_get_next)
     if (!iterator.isObject())
         LLINT_THROW(createTypeError(globalObject, "Iterator result interface is not an object."_s));
 
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorOpen::getNext), codeBlock, globalObject, iterator, vm.propertyNames->next, metadata.m_modeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorOpen::getNext), codeBlock, globalObject, iterator, Identifiers::nextAtom(), metadata.m_modeMetadata);
     LLINT_CHECK_EXCEPTION();
     nextRegister = result;
     codeBlock->valueProfileForOffset(bytecode.m_nextValueProfile).m_buckets[0] = JSValue::encode(result);
@@ -990,7 +1039,7 @@ LLINT_SLOW_PATH_DECL(slow_path_iterator_next_get_done)
     if (!iteratorReturn.isObject())
         LLINT_THROW(createTypeError(globalObject, "Iterator result interface is not an object."_s));
 
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorNext::getDone), codeBlock, globalObject, iteratorReturn, vm.propertyNames->done, metadata.m_doneModeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorNext::getDone), codeBlock, globalObject, iteratorReturn, Identifiers::doneAtom(), metadata.m_doneModeMetadata);
     LLINT_CHECK_EXCEPTION();
     doneRegister = result;
     codeBlock->valueProfileForOffset(bytecode.m_doneValueProfile).m_buckets[0] = JSValue::encode(result);
@@ -1010,7 +1059,7 @@ LLINT_SLOW_PATH_DECL(slow_path_iterator_next_get_value)
     if (callFrame->uncheckedR(bytecode.m_done).jsValue().toBoolean(globalObject))
         LLINT_END();
 
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorNext::getValue), codeBlock, globalObject, iteratorReturn, vm.propertyNames->value, metadata.m_valueModeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorNext::getValue), codeBlock, globalObject, iteratorReturn, Identifiers::valueAtom(), metadata.m_valueModeMetadata);
     LLINT_CHECK_EXCEPTION();
     valueRegister = result;
     codeBlock->valueProfileForOffset(bytecode.m_valueValueProfile).m_buckets[0] = JSValue::encode(result);
@@ -1023,7 +1072,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_hasInstance_from_instanceof)
     auto bytecode = pc->as<OpInstanceof>();
     auto& metadata = bytecode.metadata(codeBlock);
     JSValue constructor = getOperand(callFrame, bytecode.m_constructor);
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getHasInstance), codeBlock, globalObject, constructor, vm.propertyNames->hasInstanceSymbol, metadata.m_hasInstanceModeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getHasInstance), codeBlock, globalObject, constructor, Identifiers::hasInstanceSymbol(), metadata.m_hasInstanceModeMetadata);
     LLINT_CHECK_EXCEPTION();
 
     callFrame->uncheckedR(bytecode.m_hasInstanceOrPrototype) = result;
@@ -1037,7 +1086,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_prototype_from_instanceof)
     auto bytecode = pc->as<OpInstanceof>();
     auto& metadata = bytecode.metadata(codeBlock);
     JSValue constructor = getOperand(callFrame, bytecode.m_constructor);
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getPrototype), codeBlock, globalObject, constructor, vm.propertyNames->prototype, metadata.m_prototypeModeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getPrototype), codeBlock, globalObject, constructor, Identifiers::prototypeAtom(), metadata.m_prototypeModeMetadata);
     LLINT_CHECK_EXCEPTION();
 
     callFrame->uncheckedR(bytecode.m_hasInstanceOrPrototype) = result;
@@ -1066,14 +1115,14 @@ LLINT_SLOW_PATH_DECL(slow_path_instanceof)
         LLINT_THROW(createTypeError(globalObject, "Right hand side of instanceof is not an object"_s));
 
     bool result = false;
-    JSValue hasInstance = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getHasInstance), codeBlock, globalObject, constructor, vm.propertyNames->hasInstanceSymbol, metadata.m_hasInstanceModeMetadata);
+    JSValue hasInstance = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getHasInstance), codeBlock, globalObject, constructor, Identifiers::hasInstanceSymbol(), metadata.m_hasInstanceModeMetadata);
     LLINT_CHECK_EXCEPTION();
     if (hasInstance != globalObject->functionProtoHasInstanceSymbolFunction() || !constructor.getObject()->structure()->typeInfo().implementsDefaultHasInstance()) {
         result = constructor.getObject()->hasInstance(globalObject, value, hasInstance);
     } else if (!value.isObject())
         result = false;
     else {
-        JSValue prototype = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getPrototype), codeBlock, globalObject, constructor, vm.propertyNames->prototype, metadata.m_prototypeModeMetadata);
+        JSValue prototype = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpInstanceof::getPrototype), codeBlock, globalObject, constructor, Identifiers::prototypeAtom(), metadata.m_prototypeModeMetadata);
         LLINT_CHECK_EXCEPTION();
         bool hasInstanceResult = JSObject::defaultHasInstance(globalObject, value, prototype);
         LLINT_CHECK_EXCEPTION();
@@ -1162,6 +1211,15 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                 // know how to model these types of structure transitions (or any structure
                 // transition for that matter).
                 RELEASE_ASSERT(newStructure == oldStructure);
+                // Caching a replace permanently invalidates the property's replacement watchpoint, which DFG/FTL need to
+                // fold loads of it. Many properties are stored only once, so wait for a second store, as the baseline IC does.
+                if (!metadata.m_sawReplace && !newStructure->propertyReplacementWatchpointSet(slot.cachedOffset())) {
+                    {
+                        ConcurrentJSLocker locker(codeBlock->m_lock);
+                        metadata.m_sawReplace = true;
+                    }
+                    LLINT_END();
+                }
                 newStructure->didCachePropertyReplacement(vm, slot.cachedOffset());
                 {
                     ConcurrentJSLocker locker(codeBlock->m_lock);
@@ -1221,16 +1279,15 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
             if (JSValue result = object->tryGetIndexQuickly(i, arrayProfile))
                 return result;
 
-            bool skipMarkingOutOfBounds = false;
-
             if (object->indexingType() == ArrayWithContiguous && i < object->butterfly()->publicLength()) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
-                skipMarkingOutOfBounds = globalObject->isOriginalArrayStructure(object->structure()) && globalObject->arrayPrototypeChainIsSane();
+                if (globalObject->isOriginalArrayStructure(object->structure()) && globalObject->arrayPrototypeChainIsSane())
+                    return jsUndefined();
             }
 
-            if (!skipMarkingOutOfBounds && !CommonSlowPaths::canAccessArgumentIndexQuickly(*object, i))
+            if (!CommonSlowPaths::canAccessArgumentIndexQuickly(*object, i))
                 arrayProfile->setOutOfBounds();
         }
 
@@ -1344,6 +1401,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
         LLINT_END();
     }
 
+    baseValue.requireObjectCoercible(globalObject);
+    LLINT_CHECK_EXCEPTION();
+
     auto property = subscript.toPropertyKey(globalObject);
     LLINT_CHECK_EXCEPTION();
     PutPropertySlot slot(baseValue, isStrictMode);
@@ -1444,7 +1504,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_private_name)
         if (newStructure->propertyAccessesAreCacheable() && baseCell == slot.base()) {
             if (slot.type() == PutPropertySlot::NewProperty) {
                 DeferGC deferGC(vm);
-                if (!newStructure->isDictionary() && newStructure->previousID()->outOfLineCapacity() == newStructure->outOfLineCapacity() && oldStructure == newStructure->previousID()) {
+                if (!newStructure->isDictionary() && newStructure->previousID()->outOfLineCapacity() == newStructure->outOfLineCapacity() && oldStructure == newStructure->previousID() && oldStructure->privateElementAdditionsAreCacheable()) {
                     ASSERT(oldStructure->transitionWatchpointSetHasBeenInvalidated());
 
                     bool sawPolyProto = false;
@@ -1502,20 +1562,21 @@ LLINT_SLOW_PATH_DECL(slow_path_set_private_brand)
 
     if (Options::useLLIntICs() && !oldStructure->isDictionary()) {
         GCSafeConcurrentJSLocker locker(codeBlock->m_lock, vm);
-        Structure* newStructure = baseObject->structure();
-
-        ASSERT(oldStructure == newStructure->previousID());
-        ASSERT(oldStructure->transitionWatchpointSetHasBeenInvalidated());
 
         // Start out by clearing out the old cache.
         metadata.m_oldStructureID = StructureID();
         metadata.m_newStructureID = StructureID();
         metadata.m_brand.clear();
 
-        if (!newStructure->isDictionary()) {
-            metadata.m_oldStructureID = oldStructure->id();
-            metadata.m_newStructureID = newStructure->id();
-            metadata.m_brand.set(vm, codeBlock, brand.asCell());
+        if (oldStructure->propertyAccessesAreCacheable() && oldStructure->privateElementAdditionsAreCacheable()) {
+            SUPPRESS_UNCOUNTED_ARG Structure* newStructure = Structure::setBrandTransitionFromExistingStructureConcurrently(oldStructure, &asSymbol(brand)->uid());
+            if (newStructure && newStructure == baseObject->structure() && !newStructure->isDictionary()) {
+                ASSERT(newStructure->previousID() == oldStructure);
+                ASSERT(oldStructure->transitionWatchpointSetHasBeenInvalidated());
+                metadata.m_oldStructureID = oldStructure->id();
+                metadata.m_newStructureID = newStructure->id();
+                metadata.m_brand.set(vm, codeBlock, brand.asCell());
+            }
         }
         vm.writeBarrier(codeBlock);
     }
@@ -1977,7 +2038,9 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func_exp)
     auto bytecode = pc->as<OpNewFuncExp>();
     JSScope* scope = callFrame->uncheckedR(bytecode.m_scope).Register::scope();
     FunctionExecutable* executable = codeBlock->functionExpr(bytecode.m_functionDecl);
-    
+    if (isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()))
+        LLINT_RETURN(JSFunction::createGeneratorBody(vm, globalObject, executable, scope, callFrame->jsCallee()));
+
     LLINT_RETURN(JSFunction::create(vm, globalObject, executable, scope));
 }
 
@@ -2035,7 +2098,7 @@ LLINT_SLOW_PATH_DECL(slow_path_async_iterator_open_get_next)
     if (!iterator.isObject())
         LLINT_THROW(createTypeError(globalObject, "Iterator result interface is not an object."_s));
 
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpAsyncIteratorOpen::getNext), codeBlock, globalObject, iterator, vm.propertyNames->next, metadata.m_modeMetadata);
+    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpAsyncIteratorOpen::getNext), codeBlock, globalObject, iterator, Identifiers::nextAtom(), metadata.m_modeMetadata);
     LLINT_CHECK_EXCEPTION();
     nextRegister = result;
     codeBlock->valueProfileForOffset(bytecode.m_nextValueProfile).m_buckets[0] = JSValue::encode(result);
@@ -2216,9 +2279,27 @@ LLINT_SLOW_PATH_DECL(slow_path_size_frame_for_varargs)
     LLINT_RETURN_CALLEE_FRAME(calleeFrame);
 }
 
+LLINT_SLOW_PATH_DECL(slow_path_size_frame_for_varargs_with_spread)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpCallVarargsWithSpread>();
+    unsigned numUsedStackSlots = -bytecode.m_firstFree.offset();
+    const BitVector& bitVector = codeBlock->unlinkedCodeBlock()->bitVector(bytecode.m_bitVector);
+    JSValue* values = std::bit_cast<JSValue*>(&callFrame->r(bytecode.m_argv));
+    unsigned length = sizeFrameForVarargsWithSpread(globalObject, callFrame, vm, values, bytecode.m_argc, bitVector, numUsedStackSlots);
+    LLINT_CALL_CHECK_EXCEPTION(globalObject);
+
+    CallFrame* calleeFrame = calleeFrameForVarargs(callFrame, numUsedStackSlots, length + 1);
+    vm.varargsLength = length;
+    vm.newCallFrameReturnValue = calleeFrame;
+
+    LLINT_RETURN_CALLEE_FRAME(calleeFrame);
+}
+
 enum class SetArgumentsWith {
     Object,
-    CurrentArguments
+    CurrentArguments,
+    Spread
 };
 
 template<typename Op, SetArgumentsWith set>
@@ -2239,6 +2320,10 @@ static inline UGPRPair varargsSetup(CallFrame* callFrame, const JSInstruction* p
     if constexpr (set == SetArgumentsWith::Object) {
         setupVarargsFrameAndSetThis(globalObject, callFrame, calleeFrame, getOperand(callFrame, bytecode.m_thisValue), getOperand(callFrame, bytecode.m_arguments), bytecode.m_firstVarArg, vm.varargsLength);
         LLINT_CALL_CHECK_EXCEPTION(globalObject);
+    } else if constexpr (set == SetArgumentsWith::Spread) {
+        const BitVector& bitVector = codeBlock->unlinkedCodeBlock()->bitVector(bytecode.m_bitVector);
+        JSValue* values = std::bit_cast<JSValue*>(&callFrame->r(bytecode.m_argv));
+        setupVarargsFrameWithSpreadAndSetThis(globalObject, callFrame, calleeFrame, getOperand(callFrame, bytecode.m_thisValue), values, bytecode.m_argc, bitVector, vm.varargsLength);
     } else
         setupForwardArgumentsFrameAndSetThis(globalObject, callFrame, calleeFrame, getOperand(callFrame, bytecode.m_thisValue), vm.varargsLength);
 
@@ -2270,6 +2355,11 @@ LLINT_SLOW_PATH_DECL(slow_path_construct_varargs)
 LLINT_SLOW_PATH_DECL(slow_path_super_construct_varargs)
 {
     return varargsSetup<OpSuperConstructVarargs, SetArgumentsWith::Object>(callFrame, pc, CodeSpecializationKind::CodeForConstruct);
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_call_varargs_with_spread)
+{
+    return varargsSetup<OpCallVarargsWithSpread, SetArgumentsWith::Spread>(callFrame, pc, CodeSpecializationKind::CodeForCall);
 }
 
 static inline UGPRPair commonCallDirectEval(CallFrame* callFrame, const JSInstruction* pc, MacroAssemblerCodeRef<JSEntryPtrTag> returnPoint)
@@ -2522,21 +2612,21 @@ static void throwArityCheckStackOverflowError(JSGlobalObject* globalObject, Thro
 #endif
 }
 
-static ALWAYS_INLINE int LEGACY_NODELETE numberOfExtraSlots(int argumentCountIncludingThis)
+NODELETE static ALWAYS_INLINE int numberOfExtraSlots(int argumentCountIncludingThis)
 {
     int frameSize = argumentCountIncludingThis + CallFrame::headerSizeInRegisters;
     int alignedFrameSize = WTF::roundUpToMultipleOf(stackAlignmentRegisters(), frameSize);
     return alignedFrameSize - frameSize;
 }
 
-static ALWAYS_INLINE int LEGACY_NODELETE numberOfStackPaddingSlotsWithExtraSlots(CodeBlock* codeBlock, int argumentCountIncludingThis)
+NODELETE static ALWAYS_INLINE int numberOfStackPaddingSlotsWithExtraSlots(CodeBlock* codeBlock, int argumentCountIncludingThis)
 {
     if (static_cast<unsigned>(argumentCountIncludingThis) >= codeBlock->numParameters())
         return 0;
     return CommonSlowPaths::numberOfStackPaddingSlots(codeBlock, argumentCountIncludingThis) + numberOfExtraSlots(argumentCountIncludingThis);
 }
 
-static ALWAYS_INLINE int LEGACY_NODELETE arityCheckFor(VM& vm, CallFrame* callFrame, CodeBlock* newCodeBlock)
+NODELETE static ALWAYS_INLINE int arityCheckFor(VM& vm, CallFrame* callFrame, CodeBlock* newCodeBlock)
 {
     ASSERT(callFrame->argumentCountIncludingThis() < static_cast<unsigned>(newCodeBlock->numParameters()));
     int slotsToAdd = numberOfStackPaddingSlotsWithExtraSlots(newCodeBlock, callFrame->argumentCountIncludingThis());
@@ -2589,6 +2679,46 @@ static void handleVarargsCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalObject
     callFrame->uncheckedR(bytecode.m_dst) = result;
 }
 
+static void handleVarargsWithSpreadCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalObject* globalObject, CodeBlock* codeBlock, const OpCallVarargsWithSpread& bytecode, CheckpointOSRExitSideState& sideState)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const BitVector& bitVector = codeBlock->unlinkedCodeBlock()->bitVector(bytecode.m_bitVector);
+    JSValue* values = std::bit_cast<JSValue*>(&callFrame->r(bytecode.m_argv));
+    unsigned argc = bytecode.m_argc;
+    unsigned length = sideState.tmps[OpCallVarargsWithSpread::argCountIncludingThis].asUInt32() - 1;
+
+    if (length > maxArguments) [[unlikely]] {
+        throwStackOverflowError(globalObject, scope);
+        return;
+    }
+
+    MarkedArgumentBuffer args;
+    args.fill(vm, length, [&](JSValue* buffer) {
+        JSValue* dest = buffer;
+        for (unsigned i = 0; i < argc; ++i) {
+            JSValue value = values[-static_cast<int>(i)];
+            if (bitVector.get(i)) {
+                JSCellButterfly* array = uncheckedDowncast<JSCellButterfly>(value);
+                unsigned n = array->publicLength();
+                array->copyToArguments(globalObject, dest, 0, n);
+                dest += n;
+            } else
+                *dest++ = value;
+        }
+    });
+    if (args.hasOverflowed()) [[unlikely]] {
+        throwStackOverflowError(globalObject, scope);
+        return;
+    }
+
+    RETURN_IF_EXCEPTION(scope, void());
+
+    JSValue result = call(globalObject, getOperand(callFrame, bytecode.m_callee), getOperand(callFrame, bytecode.m_thisValue), args, ""_s);
+
+    RETURN_IF_EXCEPTION(scope, void());
+    callFrame->uncheckedR(bytecode.m_dst) = result;
+}
+
 static void handleIteratorOpenCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalObject* globalObject, const OpIteratorOpen& bytecode)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2598,7 +2728,7 @@ static void handleIteratorOpenCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
         return;
     }
 
-    JSValue next = iterator.get(globalObject, vm.propertyNames->next);
+    JSValue next = iterator.get(globalObject, Identifiers::nextAtom());
     RETURN_IF_EXCEPTION(scope, void());
     callFrame->uncheckedR(bytecode.m_next) = next;
 }
@@ -2612,7 +2742,7 @@ static void handleAsyncIteratorOpenCheckpoint(VM& vm, CallFrame* callFrame, JSGl
         return;
     }
 
-    JSValue next = iterator.get(globalObject, vm.propertyNames->next);
+    JSValue next = iterator.get(globalObject, Identifiers::nextAtom());
     RETURN_IF_EXCEPTION(scope, void());
     callFrame->uncheckedR(bytecode.m_next) = next;
 }
@@ -2633,7 +2763,7 @@ static void handleIteratorNextCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
 
     auto& doneRegister = callFrame->uncheckedR(bytecode.m_done);
     if (checkpointIndex == OpIteratorNext::getDone) {
-        doneRegister = iteratorResultObject.get(globalObject, vm.propertyNames->done);
+        doneRegister = iteratorResultObject.get(globalObject, Identifiers::doneAtom());
         RETURN_IF_EXCEPTION(scope, void());
     }
 
@@ -2642,7 +2772,7 @@ static void handleIteratorNextCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
     if (doneRegister.jsValue().toBoolean(globalObject))
         valueRegister = jsUndefined();
     else
-        valueRegister = iteratorResultObject.get(globalObject, vm.propertyNames->value);
+        valueRegister = iteratorResultObject.get(globalObject, Identifiers::valueAtom());
 }
 
 static void handleOpInstanceofCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalObject* globalObject, const OpInstanceof& bytecode, CheckpointOSRExitSideState& sideState)
@@ -2666,7 +2796,7 @@ static void handleOpInstanceofCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
             dst = jsBoolean(false);
             return;
         }
-        hasInstanceOrPrototype = constructor.get(globalObject, vm.propertyNames->prototype);
+        hasInstanceOrPrototype = constructor.get(globalObject, Identifiers::prototypeAtom());
         RETURN_IF_EXCEPTION(scope, void());
     }
 
@@ -2737,6 +2867,10 @@ extern "C" UGPRPair SYSV_ABI llint_slow_path_checkpoint_osr_exit_from_inlined_ca
         callFrame->uncheckedR(pc->as<OpCallVarargs>().m_dst) = JSValue::decode(result);
         break;
     }
+    case op_call_varargs_with_spread: {
+        callFrame->uncheckedR(pc->as<OpCallVarargsWithSpread>().m_dst) = JSValue::decode(result);
+        break;
+    }
     case op_construct_varargs: {
         callFrame->uncheckedR(pc->as<OpConstructVarargs>().m_dst) = JSValue::decode(result);
         break;
@@ -2771,7 +2905,7 @@ extern "C" UGPRPair SYSV_ABI llint_slow_path_checkpoint_osr_exit_from_inlined_ca
                 valueRegister = jsUndefined();
             else {
                 auto iteratorResultObject = sideState->tmps[OpIteratorNext::nextResult];
-                valueRegister = iteratorResultObject.get(globalObject, vm.propertyNames->value);
+                valueRegister = iteratorResultObject.get(globalObject, Identifiers::valueAtom());
             }
             break;
         }
@@ -2823,6 +2957,9 @@ extern "C" UGPRPair SYSV_ABI llint_slow_path_checkpoint_osr_exit(CallFrame* call
     switch (opcode) {
     case op_call_varargs:
         handleVarargsCheckpoint(vm, callFrame, globalObject, pc->as<OpCallVarargs>(), *sideState.get());
+        break;
+    case op_call_varargs_with_spread:
+        handleVarargsWithSpreadCheckpoint(vm, callFrame, globalObject, codeBlock, pc->as<OpCallVarargsWithSpread>(), *sideState.get());
         break;
     case op_construct_varargs:
         handleVarargsCheckpoint(vm, callFrame, globalObject, pc->as<OpConstructVarargs>(), *sideState.get());
@@ -2933,6 +3070,6 @@ extern "C" NO_RETURN_DUE_TO_CRASH void SYSV_ABI llint_crash()
     CRASH();
 }
 
-} } // namespace JSC::LLInt
+} // namespace JSC::LLInt
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

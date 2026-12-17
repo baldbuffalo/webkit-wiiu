@@ -49,7 +49,7 @@ enum class ProtocolVersion {
     kUnknown,
 };
 
-WEBCORE_EXPORT bool LEGACY_NODELETE isCtap2Protocol(ProtocolVersion);
+NODELETE WEBCORE_EXPORT bool isCtap2Protocol(ProtocolVersion);
 
 WEBCORE_EXPORT String toString(ProtocolVersion);
 
@@ -119,7 +119,7 @@ enum class CtapDeviceResponseCode : uint8_t {
     kCtap2ErrVendorLast = 0xFF
 };
 
-bool LEGACY_NODELETE isCtapDeviceResponseCode(CtapDeviceResponseCode);
+NODELETE bool isCtapDeviceResponseCode(CtapDeviceResponseCode);
 
 constexpr size_t kResponseCodeLength = 1;
 
@@ -137,7 +137,7 @@ enum class FidoHidDeviceCommand : uint8_t {
     kLock = 0x04,
 };
 
-bool LEGACY_NODELETE isFidoHidDeviceCommand(FidoHidDeviceCommand);
+NODELETE bool isFidoHidDeviceCommand(FidoHidDeviceCommand);
 
 // Parameters for fake U2F registration used to check for user presence.
 constexpr std::array<uint8_t, 32> kBogusAppParam {
@@ -188,8 +188,12 @@ constexpr size_t kPINMaxSizeInBytes = 63;
 constexpr std::array<uint8_t, 14> kHKDFInfoHMACKey { 'C', 'T', 'A', 'P', '2', ' ', 'H', 'M', 'A', 'C', ' ', 'k', 'e', 'y' };
 constexpr std::array<uint8_t, 13> kHKDFInfoAESKey { 'C', 'T', 'A', 'P', '2', ' ', 'A', 'E', 'S', ' ', 'k', 'e', 'y' };
 
-// Messages are limited to an initiation packet and 128 continuation packets.
+// Without sequence number wraparound, messages are limited to an initiation packet and 128 continuation packets.
 constexpr size_t kHidMaxMessageSize = 7609;
+// Authenticators that report a maxMsgSize above kHidMaxMessageSize support sequence number wraparound,
+// which leaves messages limited only by the 16-bit payload length.
+constexpr size_t kHidMaxExtendedMessageSize = 65535;
+constexpr uint8_t kHidMaxSequenceNumber = 0x7f;
 
 // CTAP/U2F devices only provide a single report so specify a report ID of 0 here.
 constexpr uint8_t kHidReportId = 0x00;
@@ -235,7 +239,7 @@ constexpr auto kAuthDataKey = "authData"_s;
 // https://w3c.github.io/webauthn/#credentialType
 constexpr auto kPublicKey = "public-key"_s;
 
-ASCIILiteral LEGACY_NODELETE publicKeyCredentialTypeToString(WebCore::PublicKeyCredentialType);
+NODELETE ASCIILiteral publicKeyCredentialTypeToString(WebCore::PublicKeyCredentialType);
 
 // FIXME: Add url to the official spec once it's standardized.
 constexpr auto kCtap2Version = "FIDO_2_0"_s;

@@ -29,6 +29,7 @@
 #include <WebCore/ScrollTypes.h>
 #include <WebCore/StyleAnchorName.h>
 #include <WebCore/StyleBlockStepSize.h>
+#include <WebCore/StyleBorderShape.h>
 #include <WebCore/StyleClip.h>
 #include <WebCore/StyleClipPath.h>
 #include <WebCore/StyleColor.h>
@@ -51,6 +52,7 @@
 #include <WebCore/StyleOffsetPosition.h>
 #include <WebCore/StyleOffsetRotate.h>
 #include <WebCore/StyleOverflowClipMargin.h>
+#include <WebCore/StylePageName.h>
 #include <WebCore/StylePageSize.h>
 #include <WebCore/StylePerspective.h>
 #include <WebCore/StylePerspectiveOrigin.h>
@@ -92,10 +94,10 @@
 
 #if ENABLE(SPATIAL_PORTAL)
 #include <WebCore/StyleEnvironmentMap.h>
+#include <WebCore/StyleInset.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class BackdropFilterData;
 class CustomPropertyData;
@@ -138,6 +140,9 @@ public:
 
     Clip clip;
     ClipPath clipPath;
+
+    BorderShape borderShape;
+
     OverflowClipMargin overflowClipMargin;
 
     ScrollMarginBox scrollMargin;
@@ -155,6 +160,7 @@ public:
 
     WebkitBoxReflect boxReflect;
 
+    PageName pageName;
     PageSize pageSize;
 
     ShapeOutside shapeOutside;
@@ -172,6 +178,8 @@ public:
     PortalTransform portalTransform;
 #if ENABLE(SPATIAL_PORTAL)
     EnvironmentMap environmentMap;
+    InsetEdge insetFront;
+    InsetEdge insetBack;
 #endif
 
     Style::ContainerType containerType;
@@ -214,8 +222,6 @@ public:
     std::optional<size_t> usedPositionOptionIndex;
 
     std::optional<BlendMode> overrideBlendMode;
-    // If set, this overrides the background color in NonInheritedData::backgroundData
-    Markable<Color> overrideBackgroundColor;
 
     BlockStepSize blockStepSize;
 
@@ -266,7 +272,10 @@ public:
     PREFERRED_TYPE(AppleVisualEffect) unsigned appleVisualEffect : 5;
 #endif
     PREFERRED_TYPE(FieldSizing) unsigned fieldSizing : 1;
+    PREFERRED_TYPE(ViewTransitionScope) unsigned viewTransitionScope : 1;
     PREFERRED_TYPE(bool) unsigned nativeAppearanceDisabled : 1;
+
+    PREFERRED_TYPE(DisplayVisibility) unsigned displayVisibility : 1;
 
     PREFERRED_TYPE(PositionTryOrder) unsigned positionTryOrder : 3;
     PREFERRED_TYPE(PositionVisibility) unsigned positionVisibility : 5;
@@ -281,5 +290,4 @@ private:
     NonInheritedRareData(const NonInheritedRareData&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

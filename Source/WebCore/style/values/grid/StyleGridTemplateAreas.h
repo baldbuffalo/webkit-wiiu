@@ -29,8 +29,7 @@
 #include <WebCore/StyleGridNamedLinesMap.h>
 #include <WebCore/StyleGridTrackSizingDirection.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'grid-template-areas'> = none | <string>+
 // https://drafts.csswg.org/css-grid/#propdef-grid-template-areas
@@ -59,7 +58,7 @@ struct GridTemplateAreas {
         return direction == GridTrackSizingDirection::Columns ? map.columnCount : map.rowCount;
     }
 
-    const GridNamedLinesMap& implicitNamedGridLines(GridTrackSizingDirection direction) const
+    const GridNamedLinesMap& implicitNamedGridLines(GridTrackSizingDirection direction) const LIFETIME_BOUND
     {
         return direction == GridTrackSizingDirection::Columns ? implicitNamedGridColumnLines : implicitNamedGridRowLines;
     }
@@ -81,7 +80,6 @@ template<> struct CSSValueCreation<GridTemplateAreas> { auto operator()(CSSValue
 
 template<> struct Serialize<GridTemplateAreas> { void operator()(StringBuilder&, const CSS::SerializationContext&, const Style::ComputedStyle&, const GridTemplateAreas&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::GridTemplateAreas);

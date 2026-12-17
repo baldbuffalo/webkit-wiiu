@@ -33,7 +33,10 @@
 
 namespace WebCore {
 
+enum class DocumentCompatibilityMode : uint8_t;
+
 class Document;
+struct RenderTreePageSettings;
 
 namespace LayoutIntegration {
 enum class LogicalWidthType : uint8_t;
@@ -42,7 +45,6 @@ enum class LogicalHeightType : uint8_t;
 
 namespace Layout {
 
-class BlockFormattingState;
 class BoxGeometry;
 class InlineContentCache;
 class InlineLayoutState;
@@ -65,12 +67,9 @@ public:
 
     Type type() const { return m_type; }
 
-    void updateQuirksMode(const Document&);
+    void setCompatibilityMode(DocumentCompatibilityMode);
 
     InlineContentCache& inlineContentCache(const ElementBox& formattingContextRoot);
-
-    BlockFormattingState& ensureBlockFormattingState(const ElementBox& formattingContextRoot) LIFETIME_BOUND;
-    void destroyBlockFormattingState(const ElementBox& formattingContextRoot);
 
     BoxGeometry& ensureGeometryForBox(const Box&) LIFETIME_BOUND;
     const BoxGeometry& geometryForBox(const Box&) const LIFETIME_BOUND;
@@ -81,8 +80,10 @@ public:
     bool inQuirksMode() const { return m_quirksMode == QuirksMode::Yes; }
     bool inLimitedQuirksMode() const { return m_quirksMode == QuirksMode::Limited; }
     bool inStandardsMode() const { return m_quirksMode == QuirksMode::No; }
-    const SecurityOrigin& securityOrigin() const { return m_securityOrigin.get(); }
+    const SecurityOrigin& securityOrigin() const LIFETIME_BOUND { return m_securityOrigin.get(); }
     bool isTextShapingAcrossInlineBoxesEnabled() const { return m_isTextShapingAcrossInlineBoxesEnabled; }
+    bool isAlignmentBaselineOnInlineBoxesEnabled() const { return m_isAlignmentBaselineOnInlineBoxesEnabled; }
+    void setPageSettings(const RenderTreePageSettings&);
 
     const ElementBox& root() const { return m_rootContainer; }
 
@@ -99,10 +100,10 @@ private:
 
     const Type m_type;
 
-    HashMap<CheckedRef<const ElementBox>, std::unique_ptr<BlockFormattingState>> m_blockFormattingStates;
     HashMap<const Box*, std::unique_ptr<BoxGeometry>> m_layoutBoxToBoxGeometry;
     QuirksMode m_quirksMode { QuirksMode::No };
     bool m_isTextShapingAcrossInlineBoxesEnabled { false };
+    bool m_isAlignmentBaselineOnInlineBoxesEnabled { false };
 
     const CheckedRef<const ElementBox> m_rootContainer;
     const Ref<SecurityOrigin> m_securityOrigin;

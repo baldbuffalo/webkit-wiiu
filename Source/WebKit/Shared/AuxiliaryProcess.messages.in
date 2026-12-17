@@ -28,8 +28,10 @@
 messages -> AuxiliaryProcess WantsDispatchMessage {
     ShutDown()
     SetProcessSuppressionEnabled(bool flag)
+    EnableIPCSendOnCallingThread()
 
     MainThreadPing() -> ()
+    SetSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure)
 
 #if ENABLE(CFPREFS_DIRECT_MODE)
     [DeferSendingIfSuspendedWithCoalescingKeys=(domain, key)] PreferenceDidUpdate(String domain, String key, std::optional<String> encodedValue)

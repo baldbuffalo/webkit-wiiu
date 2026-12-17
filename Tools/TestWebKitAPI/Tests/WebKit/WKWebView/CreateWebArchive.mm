@@ -32,11 +32,14 @@
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
+#import "Helpers/cocoa/TestUIDelegate.h"
 #import "TestURLSchemeHandler.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/_WKArchiveConfiguration.h>
 #import <WebKit/_WKArchiveExclusionRule.h>
+#import <WebKit/_WKFeature.h>
 
 #if PLATFORM(IOS_FAMILY)
 #import <MobileCoreServices/MobileCoreServices.h>
@@ -173,7 +176,7 @@ TEST(WebArchive, ApplicationXWebarchiveMIMETypeDoesNotLoadHTML)
 
 TEST(WebArchive, SaveResourcesBasic)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -264,7 +267,7 @@ div {
 
 TEST(WebArchive, SaveResourcesIframe)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -374,7 +377,7 @@ static const char* frameHTMLDataBytes = R"TESTRESOURCE(<p>thisisframe2</p><img s
 
 TEST(WebArchive, SaveResourcesFrame)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -455,7 +458,7 @@ TEST(WebArchive, SaveResourcesFrame)
 
 TEST(WebArchive, SaveResourcesValidFileName)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -556,7 +559,7 @@ createIframe();
 
 TEST(WebArchive, SaveResourcesBlobURL)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -667,7 +670,7 @@ function onImageLoad() {
 
 TEST(WebArchive, SaveResourcesResponsiveImages)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -739,7 +742,7 @@ function onLoad() {
 
 TEST(WebArchive, SaveResourcesDataURL)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -840,7 +843,7 @@ static const char* iframe2HTMLDataBytes = R"TESTRESOURCE(<p>thisisiframe2</p>)TE
 
 TEST(WebArchive, SaveResourcesIframeInIframe)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -945,7 +948,7 @@ window.addEventListener("message", function(event) {
 
 TEST(WebArchive, SaveResourcesIframesWithSameURL)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1036,7 +1039,7 @@ window.webkit.messageHandlers.testHandler.postMessage("start");
 
 TEST(WebArchive, SaveResourcesShadowDOM)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1101,7 +1104,7 @@ function loaded() {
 
 TEST(WebArchive, SaveResourcesDeclarativeShadowDOM)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1168,7 +1171,7 @@ div {
 
 TEST(WebArchive, SaveResourcesStyle)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1241,7 +1244,7 @@ static const char* htmlDataBytesForInlineStyle = R"TESTRESOURCE(
 
 TEST(WebArchive, SaveResourcesInlineStyle)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1338,7 +1341,7 @@ static const char* manifestDataBytesForLink = R"TESTRESOURCE(
 
 TEST(WebArchive, SaveResourcesLink)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1427,7 +1430,7 @@ window.webkit.messageHandlers.testHandler.postMessage("done");
 
 TEST(WebArchive, SaveResourcesEmptyStyleSheet)
 {
-    RetainPtr directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1506,7 +1509,7 @@ div {
 
 TEST(WebArchive, SaveResourcesLinksWithSameURL)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1594,7 +1597,7 @@ img.onload = onImageLoad;
 
 TEST(WebArchive, SaveResourcesCSSImportRule)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1683,7 +1686,7 @@ img.onload = onImageLoad;
 
 TEST(WebArchive, SaveResourcesCSSSupportsRule)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1762,7 +1765,7 @@ img.onload = onImageLoad;
 
 TEST(WebArchive, SaveResourcesCSSMediaRule)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1836,7 +1839,7 @@ div {
 
 TEST(WebArchive, SaveResourcesCrossOriginLink)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1905,7 +1908,7 @@ function onImageLoad() {
 
 TEST(WebArchive, SaveResourcesExcludeBaseElement)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -1974,7 +1977,7 @@ window.webkit.messageHandlers.testHandler.postMessage("done");
 
 TEST(WebArchive, SaveResourcesExclusionRules)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -2046,7 +2049,7 @@ static const char* cssDataBytesForExcludeCrossOriginAttribute = R"TESTRESOURCE(d
 
 TEST(WebArchive, SaveResourcesExcludeCrossOriginAttribute)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -2146,7 +2149,7 @@ div {
 
 TEST(WebArchive, SaveResourcesStyleWithUnloadedResources)
 {
-    RetainPtr directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -2211,7 +2214,7 @@ Hello World!
 
 TEST(WebArchive, SaveResourcesWithUTF8Encoding)
 {
-    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"SaveResourcesTest"] isDirectory:YES];
+    RetainPtr<NSURL> directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveResourcesTest-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSFileManager *fileManager = [NSFileManager defaultManager];
     [fileManager removeItemAtURL:directoryURL.get() error:nil];
 
@@ -2357,6 +2360,252 @@ TEST(WebArchive, ArchiveWithConfigurationSavesOriginalURLs)
         if ([path hasPrefix:@"host_files/frame_"])
             EXPECT_WK_STREQ(originalURLs[path], "webarchivetest://host/frame/iframe.html");
     }
+}
+
+enum class LoadWithEphemeralStorage : bool { No, Yes };
+static void runReplaceStateAfterLoadRequestTest(LoadWithEphemeralStorage loadWithEphemeralStorage)
+{
+    NSDictionary *archive = @{
+        @"WebMainResource" : @{
+            @"WebResourceData" : [@"<script>history.replaceState(null, '', '?replaced')</script>" dataUsingEncoding:NSUTF8StringEncoding],
+            @"WebResourceFrameName" : @"",
+            @"WebResourceMIMEType" : @"text/html",
+            @"WebResourceTextEncodingName" : @"UTF-8",
+            @"WebResourceURL" : @"https://webkit.org/"
+        }
+    };
+    NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    // Use a unique path since tests may run in parallel.
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ReplaceStateTest-%@.webarchive", NSUUID.UUID.UUIDString]];
+    EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    for (_WKFeature *feature in WKPreferences._features) {
+        if ([feature.key isEqualToString:@"LoadWebArchiveWithEphemeralStorageEnabled"])
+            [[configuration preferences] _setEnabled:loadWithEphemeralStorage == LoadWithEphemeralStorage::Yes forFeature:feature];
+    }
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    __block bool done = false;
+    __block bool webProcessTerminated = false;
+    navigationDelegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        done = true;
+    };
+    navigationDelegate.get().webContentProcessDidTerminate = ^(WKWebView *, _WKProcessTerminationReason) {
+        webProcessTerminated = true;
+        done = true;
+    };
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
+    Util::run(&done);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+
+    EXPECT_FALSE(webProcessTerminated);
+    if (!webProcessTerminated)
+        EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"location.href"], "https://webkit.org/?replaced");
+}
+
+TEST(WebArchive, ReplaceStateAfterLoadRequest)
+{
+    runReplaceStateAfterLoadRequestTest(LoadWithEphemeralStorage::Yes);
+}
+
+TEST(WebArchive, ReplaceStateAfterLoadRequestWithoutEphemeralStorage)
+{
+    runReplaceStateAfterLoadRequestTest(LoadWithEphemeralStorage::No);
+}
+
+TEST(WebArchive, CookieAccessWithoutEphemeralStorage)
+{
+    NSDictionary *archive = @{
+        @"WebMainResource" : @{
+            @"WebResourceData" : [@"<script>try { window.result = typeof document.cookie; } catch (error) { window.result = error.name; }</script>" dataUsingEncoding:NSUTF8StringEncoding],
+            @"WebResourceFrameName" : @"",
+            @"WebResourceMIMEType" : @"text/html",
+            @"WebResourceTextEncodingName" : @"UTF-8",
+            @"WebResourceURL" : @"https://webkit.org/"
+        }
+    };
+    NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CookieAccessTest-%@.webarchive", NSUUID.UUID.UUIDString]];
+    EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    for (_WKFeature *feature in WKPreferences._features) {
+        if ([feature.key isEqualToString:@"LoadWebArchiveWithEphemeralStorageEnabled"])
+            [[configuration preferences] _setEnabled:NO forFeature:feature];
+    }
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    __block bool done = false;
+    __block bool webProcessTerminated = false;
+    navigationDelegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        done = true;
+    };
+    navigationDelegate.get().webContentProcessDidTerminate = ^(WKWebView *, _WKProcessTerminationReason) {
+        webProcessTerminated = true;
+        done = true;
+    };
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
+    Util::run(&done);
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+
+    EXPECT_FALSE(webProcessTerminated);
+    if (!webProcessTerminated)
+        EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"window.result"], "string");
+}
+
+TEST(WebArchive, CancelledLoadKeepsWebsiteDataStore)
+{
+    HTTPServer server({ { "/"_s, { "<p>page</p>"_s } } }, HTTPServer::Protocol::HttpsProxy);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:server.httpsProxyConfiguration()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    navigationDelegate.get().decidePolicyForNavigationResponse = ^(WKNavigationResponse *response, void (^completionHandler)(WKNavigationResponsePolicy)) {
+        completionHandler(response.response.URL.isFileURL ? WKNavigationResponsePolicyCancel : WKNavigationResponsePolicyAllow);
+    };
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    __block bool done = false;
+    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"name",
+        NSHTTPCookieValue: @"value",
+        NSHTTPCookieDomain: @"example.com",
+    }];
+    [[webView configuration].websiteDataStore.httpCookieStore setCookie:cookie.get() completionHandler:^{
+        done = true;
+    }];
+    Util::run(&done);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    NSDictionary *archive = @{
+        @"WebMainResource" : @{
+            @"WebResourceData" : [@"<p>archive</p>" dataUsingEncoding:NSUTF8StringEncoding],
+            @"WebResourceFrameName" : @"",
+            @"WebResourceMIMEType" : @"text/html",
+            @"WebResourceTextEncodingName" : @"UTF-8",
+            @"WebResourceURL" : @"https://webkit.org/archive"
+        }
+    };
+    NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CancelledLoad-%@.webarchive", NSUUID.UUID.UUIDString]];
+    EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
+    [navigationDelegate waitForDidFailProvisionalNavigation];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.cookie"], "name=value");
+}
+
+TEST(WebArchive, LeavingSecondWebArchiveRestoresWebsiteDataStore)
+{
+    HTTPServer server({ { "/"_s, { "<p>page</p>"_s } } }, HTTPServer::Protocol::HttpsProxy);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:server.httpsProxyConfiguration()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    __block bool done = false;
+    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"name",
+        NSHTTPCookieValue: @"value",
+        NSHTTPCookieDomain: @"example.com",
+    }];
+    [[webView configuration].websiteDataStore.httpCookieStore setCookie:cookie.get() completionHandler:^{
+        done = true;
+    }];
+    Util::run(&done);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    for (NSString *name in @[ @"first", @"second" ]) {
+        NSDictionary *archive = @{
+            @"WebMainResource" : @{
+                @"WebResourceData" : [@"<p>archive</p>" dataUsingEncoding:NSUTF8StringEncoding],
+                @"WebResourceFrameName" : @"",
+                @"WebResourceMIMEType" : @"text/html",
+                @"WebResourceTextEncodingName" : @"UTF-8",
+                @"WebResourceURL" : [NSString stringWithFormat:@"https://webkit.org/%@", name]
+            }
+        };
+        NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@.webarchive", name, NSUUID.UUID.UUIDString]];
+        EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
+        [navigationDelegate waitForDidFinishNavigation];
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    }
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.cookie"], "name=value");
+}
+
+TEST(WebArchive, PopupLeavingWebArchiveShouldRestoreWebsiteDataStore)
+{
+    HTTPServer server({ { "/"_s, { "<p>page</p>"_s } } }, HTTPServer::Protocol::HttpsProxy);
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    [configuration preferences].javaScriptCanOpenWindowsAutomatically = YES;
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    __block RetainPtr<TestWKWebView> popup;
+    RetainPtr popupNavigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [popupNavigationDelegate allowAnyTLSCertificate];
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    uiDelegate.get().createWebViewWithConfiguration = ^WKWebView *(WKWebViewConfiguration *popupConfiguration, WKNavigationAction *, WKWindowFeatures *) {
+        popup = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:popupConfiguration]);
+        [popup setNavigationDelegate:popupNavigationDelegate.get()];
+        return popup.get();
+    };
+    [webView setUIDelegate:uiDelegate.get()];
+
+    __block bool done = false;
+    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"name",
+        NSHTTPCookieValue: @"value",
+        NSHTTPCookieDomain: @"example.com",
+    }];
+    [[webView configuration].websiteDataStore.httpCookieStore setCookie:cookie.get() completionHandler:^{
+        done = true;
+    }];
+    Util::run(&done);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    NSDictionary *archive = @{
+        @"WebMainResource" : @{
+            @"WebResourceData" : [@"<p>archive</p>" dataUsingEncoding:NSUTF8StringEncoding],
+            @"WebResourceFrameName" : @"",
+            @"WebResourceMIMEType" : @"text/html",
+            @"WebResourceTextEncodingName" : @"UTF-8",
+            @"WebResourceURL" : @"https://webkit.org/archive"
+        }
+    };
+    NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Popup-%@.webarchive", NSUUID.UUID.UUIDString]];
+    EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+
+    [webView evaluateJavaScript:@"window.open('https://example.com/')" completionHandler:nil];
+    [popupNavigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ([popup stringByEvaluatingJavaScript:@"document.cookie"], "name=value");
 }
 
 } // namespace TestWebKitAPI

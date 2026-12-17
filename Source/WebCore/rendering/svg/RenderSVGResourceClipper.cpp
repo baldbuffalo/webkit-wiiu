@@ -30,6 +30,7 @@
 #include "FrameView.h"
 #include "HitTestRequest.h"
 #include "HitTestResult.h"
+#include "PaintDispatcher.h"
 #include "ReferencedSVGResources.h"
 #include "RenderLayerInlines.h"
 #include "RenderSVGResourceClipperInlines.h"
@@ -49,7 +50,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGResourceClipper);
 
-RenderSVGResourceClipper::RenderSVGResourceClipper(SVGClipPathElement& element, Style::ComputedStyle&& style)
+RenderSVGResourceClipper::RenderSVGResourceClipper(SVGClipPathElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGResourceContainer(Type::SVGResourceClipper, element, WTF::move(style))
 {
     ASSERT(isRenderSVGResourceClipper());
@@ -63,7 +64,7 @@ enum class ClippingMode {
     MaskClipping
 };
 
-static ClippingMode& LEGACY_NODELETE currentClippingMode()
+NODELETE static ClippingMode& currentClippingMode()
 {
     static ClippingMode s_clippingMode { ClippingMode::NoClipping };
     return s_clippingMode;
@@ -99,7 +100,7 @@ void RenderSVGResourceClipper::repaintAllClients() const
     RenderSVGResourceContainer::repaintAllClients();
 }
 
-AffineTransform RenderSVGResourceClipper::clipContentTransform(const FloatRect& objectBoundingBox) const
+AffineTransform RenderSVGResourceClipper::computeClipContentTransform(const FloatRect& objectBoundingBox) const
 {
     AffineTransform transform;
     if (layer()->isTransformed())
@@ -149,9 +150,9 @@ void RenderSVGResourceClipper::applyPathClipping(GraphicsContext& context, const
         clipPathTransform.translate(objectBoundingBox.x(), objectBoundingBox.y());
         clipPathTransform.scale(targetRenderer.style().usedZoom());
     }
-    clipPathTransform.multiply(clipContentTransform(clipContentBox));
+    clipPathTransform.multiply(computeClipContentTransform(clipContentBox));
 
-    clipRenderer->computeClipContentTransform(clipPathTransform);
+    clipPathTransform.multiply(clipRenderer->computeClipChildUserSpaceTransform());
     const auto& clipPath = cachedPathClip(clipRenderer);
     auto windRule = clipRenderer->style().clipRule();
 
@@ -164,12 +165,8 @@ void RenderSVGResourceClipper::applyPathClipping(GraphicsContext& context, const
     // The SVG specification wants us to clip everything, if clip-path doesn't have a child.
     if (clipPath.isEmpty())
         context.clipPath(sharedClipAllPath(), windRule);
-    else {
-        auto ctm = context.getCTM();
-        context.concatCTM(clipPathTransform);
-        context.clipPath(clipPath, windRule);
-        context.setCTM(ctm);
-    }
+    else
+        context.clipTransformedPath(clipPathTransform, clipPath, windRule);
 }
 
 void RenderSVGResourceClipper::applyMaskClipping(PaintInfo& paintInfo, const RenderLayerModelObject& targetRenderer, const FloatRect& objectBoundingBox)
@@ -197,7 +194,7 @@ void RenderSVGResourceClipper::applyMaskClipping(PaintInfo& paintInfo, const Ren
     AffineTransform contentTransform;
 
     if (clipPathUnits() == SVGUnitTypes::SVG_UNIT_TYPE_OBJECTBOUNDINGBOX) {
-        contentTransform = clipContentTransform(objectBoundingBox);
+        contentTransform = computeClipContentTransform(objectBoundingBox);
         if (layer()->isTransformed())
             contentTransform.multiply(layer()->transform()->toAffineTransform().inverse().value_or(AffineTransform()));
     } else if (!targetRenderer.isSVGLayerAwareRenderer()) {
@@ -252,12 +249,12 @@ bool RenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectBoundin
             return false;
     }
 
-    auto contentTransform = clipContentTransform(objectBoundingBox);
+    auto contentTransform = computeClipContentTransform(objectBoundingBox);
 
     if (RefPtr graphicsElement = shouldApplyPathClipping()) {
         CheckedRef clipRenderer = downcast<RenderSVGModelObject>(*graphicsElement->renderer());
         auto clipPathTransform = contentTransform;
-        clipRenderer->computeClipContentTransform(clipPathTransform);
+        clipPathTransform.multiply(clipRenderer->computeClipChildUserSpaceTransform());
         auto inverseClipPathTransform = clipPathTransform.inverse();
         return inverseClipPathTransform && cachedPathClip(clipRenderer).contains(inverseClipPathTransform->mapPoint(nodeAtPoint), clipRenderer->style().clipRule());
     }
@@ -267,34 +264,18 @@ bool RenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectBoundin
         return false;
     auto point = inverseContentTransform->mapPoint(nodeAtPoint);
 
-    // Iterate children directly and call nodeAtPoint() on each, rather than using
-    // layer()->hitTest(). The layer hit test infrastructure does not work for children
-    // inside <clipPath> because they are inside a RenderSVGHiddenContainer, where
-    // fragment collection and ancestor offset computation produce incorrect results.
-    // For transformed children (with or without layers), inverse-map the point through
-    // the child's SVG transform before testing.
+    // Layer hit testing would never reach children without a layer: it tests them through
+    // RenderSVGHiddenContainer::nodeAtPoint(), which returns false. Test each child directly,
+    // in the user space of the child.
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::SVGClipContent, HitTestRequest::Type::DisallowUserAgentShadowContent };
     for (CheckedPtr child = lastChild(); child; child = child->previousSibling()) {
-        CheckedPtr svgChild = dynamicDowncast<RenderSVGModelObject>(*child);
-        if (!svgChild)
+        if (!is<RenderSVGModelObject>(*child) && !is<RenderSVGText>(*child))
             continue;
+        CheckedRef svgChild = downcast<RenderLayerModelObject>(*child);
 
         auto testPoint = point;
         if (svgChild->isTransformed()) {
-            // Compute the child's SVG transform and inverse-map the point.
-            // For non-layer children, localTransform() is already populated.
-            // For layer children, localTransform() is not maintained, so compute it.
-            AffineTransform childTransform;
-            if (svgChild->hasLayer()) {
-                TransformationMatrix tm;
-                CheckedRef childStyle = svgChild->style();
-                auto referenceBoxRect = svgChild->transformReferenceBoxRect(childStyle);
-                svgChild->applyTransform(tm, childStyle, referenceBoxRect, Style::TransformResolver::allTransformOperations);
-                childTransform = tm.toAffineTransform();
-            } else
-                childTransform = svgChild->localTransform();
-
-            auto inverseTransform = childTransform.inverse();
+            auto inverseTransform = svgChild->computeUserSpaceTransform().inverse();
             if (!inverseTransform)
                 continue;
             testPoint = inverseTransform->mapPoint(point);
@@ -303,7 +284,7 @@ bool RenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectBoundin
         HitTestLocation testHitTestLocation(testPoint, FloatRect { testPoint, FloatSize { 1, 1 } }, HitTestLocation::RectBased::No);
         HitTestResult result(testHitTestLocation);
         auto accumulatedOffset = toLayoutPoint(toLayoutSize(svgChild->nominalSVGLayoutLocation()) - toLayoutSize(svgChild->currentSVGLayoutLocation()));
-        if (child->nodeAtPoint(hitType, result, testHitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+        if (Paint::hitTestSVG(svgChild, hitType, result, testHitTestLocation, accumulatedOffset, HitTestAction::Foreground))
             return true;
     }
     return false;
@@ -321,7 +302,7 @@ FloatRect RenderSVGResourceClipper::resourceBoundingBox(const RenderObject& obje
     SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
 
     auto clipContentRepaintRect = protect(clipPathElement())->calculateClipContentRepaintRect(repaintRectCalculation);
-    return clipContentTransform(targetBoundingBox).mapRect(clipContentRepaintRect);
+    return computeClipContentTransform(targetBoundingBox).mapRect(clipContentRepaintRect);
 }
 
 void RenderSVGResourceClipper::updateFromStyle()
@@ -331,7 +312,7 @@ void RenderSVGResourceClipper::updateFromStyle()
 
 void RenderSVGResourceClipper::applyTransform(TransformationMatrix& transform, const Style::ComputedStyle& style, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption> options) const
 {
-    ASSERT(document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(pageSettings().layerBasedSVGEngineEnabled);
     applySVGTransform(transform, protect(clipPathElement()), style, boundingBox, std::nullopt, std::nullopt, options);
 }
 
@@ -340,16 +321,7 @@ bool RenderSVGResourceClipper::needsHasSVGTransformFlags() const
     return protect(clipPathElement())->hasTransformRelatedAttributes();
 }
 
-void RenderSVGResourceClipper::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderSVGHiddenContainer::styleDidChange(diff, oldStyle);
-
-    // Ensure that descendants with layers are rooted within our layer.
-    if (hasLayer())
-        protect(layer())->setIsOpportunisticStackingContext(true);
-}
-
-void RenderSVGResourceClipper::clearCacheBeforeLayout()
+void RenderSVGResourceClipper::invalidateCache()
 {
     m_cachedPathClip = std::nullopt;
     m_cachedPathClipRenderer = nullptr;

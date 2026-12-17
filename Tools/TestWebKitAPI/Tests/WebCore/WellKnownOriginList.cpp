@@ -64,7 +64,7 @@ static WebCore::WellKnownOriginListResult findIn(ASCIILiteral callerOrigin, cons
     WebCore::WellKnownOriginListPolicy&& policy = { })
 {
     auto origin = WebCore::SecurityOriginData::fromURL(URL { callerOrigin });
-    auto utf8 = resource.utf8();
+    auto utf8 = makeUTF8CString(resource);
     return WebCore::findOriginInWellKnownList(origin, byteCast<uint8_t>(utf8.span()), "origins"_s, WTF::move(policy));
 }
 
@@ -304,7 +304,7 @@ TEST_F(WellKnownOriginList, WellKnownURLFromHost)
 {
     auto url = WebCore::wellKnownURL("example.com"_s, "/.well-known/webauthn"_s);
     EXPECT_TRUE(url.isValid());
-    EXPECT_TRUE(url.string() == "https://example.com/.well-known/webauthn"_s);
+    EXPECT_TRUE(equal(url.string(), "https://example.com/.well-known/webauthn"_s));
 }
 
 TEST_F(WellKnownOriginList, WellKnownURLIsCaseInsensitiveInTheHost)

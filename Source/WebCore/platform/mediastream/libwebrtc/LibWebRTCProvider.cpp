@@ -28,11 +28,11 @@
 
 #if USE(LIBWEBRTC)
 
-#include "ContentType.h"
 #include "LibWebRTCAudioModule.h"
 #include "LibWebRTCLogSink.h"
 #include "LibWebRTCUtils.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "PlatformMediaCapabilitiesDecodingInfo.h"
 #include "PlatformMediaCapabilitiesEncodingInfo.h"
 #include "PlatformMediaDecodingConfiguration.h"
@@ -102,7 +102,7 @@ public:
     {
     }
 
-    void LEGACY_NODELETE setDisableNonLocalhostConnections(bool disableNonLocalhostConnections) { m_disableNonLocalhostConnections = disableNonLocalhostConnections; }
+    NODELETE void setDisableNonLocalhostConnections(bool disableNonLocalhostConnections) { m_disableNonLocalhostConnections = disableNonLocalhostConnections; }
 
     std::unique_ptr<webrtc::AsyncPacketSocket> CreateUdpSocket(const webrtc::Environment& env, const webrtc::SocketAddress& address, uint16_t minPort, uint16_t maxPort) final
     {
@@ -148,7 +148,7 @@ static void doReleaseLogging(webrtc::LoggingSeverity severity, const char* messa
 #endif
 }
 
-static webrtc::LoggingSeverity LEGACY_NODELETE computeLogLevel(WTFLogLevel level)
+NODELETE static webrtc::LoggingSeverity computeLogLevel(WTFLogLevel level)
 {
 #if !RELEASE_LOG_DISABLED
     switch (level) {
@@ -203,7 +203,7 @@ static void initializePeerConnectionFactoryAndThreads(PeerConnectionFactoryAndTh
     ASSERT(result);
 }
 
-static inline PeerConnectionFactoryAndThreads& LEGACY_NODELETE staticFactoryAndThreads()
+NODELETE static inline PeerConnectionFactoryAndThreads& staticFactoryAndThreads()
 {
     static NeverDestroyed<PeerConnectionFactoryAndThreads> factoryAndThreads;
     return factoryAndThreads.get();
@@ -316,6 +316,15 @@ void LibWebRTCProvider::setUseL4S(bool useL4S)
     clearFactory();
 }
 
+void LibWebRTCProvider::setUseWebCoreVideoDecoder(bool useWebCoreVideoDecoder)
+{
+    if (m_useWebCoreVideoDecoder == useWebCoreVideoDecoder)
+        return;
+
+    m_useWebCoreVideoDecoder = useWebCoreVideoDecoder;
+    clearFactory();
+}
+
 class LibWebRTCProviderFieldTrials final : public webrtc::FieldTrialsView {
     WTF_MAKE_TZONE_ALLOCATED(LibWebRTCProviderFieldTrials);
 public:
@@ -351,7 +360,6 @@ Ref<webrtc::PeerConnectionFactoryInterface> LibWebRTCProvider::createPeerConnect
 #endif
     );
     dependencies.network_thread = networkThread;
-    dependencies.worker_thread = networkThread;
     dependencies.signaling_thread = signalingThread;
     dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
 
@@ -571,12 +579,18 @@ void LibWebRTCProvider::initializeVideoEncodingCapabilities()
 std::optional<PlatformMediaCapabilitiesDecodingInfo> LibWebRTCProvider::videoDecodingCapabilitiesOverride(const PlatformMediaCapabilitiesVideoConfiguration& configuration)
 {
     PlatformMediaCapabilitiesDecodingInfo info;
-    ContentType contentType { configuration.contentType };
-    auto containerType = contentType.containerType();
-    if (equalLettersIgnoringASCIICase(containerType, "video/vp8"_s)) {
+    auto mimeType = MIMEType::parse(configuration.contentType);
+    auto& containerType = mimeType ? mimeType->essence() : emptyString();
+    if (containerType == "video/vp8"_s) {
         info.powerEfficient = false;
         info.smooth = isVPSoftwareDecoderSmooth(configuration);
-    } else if (equalLettersIgnoringASCIICase(containerType, "video/vp9"_s)) {
+    } else if (containerType == "video/vp9"_s) {
+        // The WebRTC decoder factory only offers VP9 profiles 0 and 2.
+        auto profileId = mimeType->parameter("profile-id"_s);
+        if (!profileId.isEmpty() && profileId != "0"_s && profileId != "2"_s) {
+            info.supported = false;
+            return { info };
+        }
         auto decodingInfo = computeVPParameters(configuration);
         if (decodingInfo && !decodingInfo->supported && isSupportingVP9HardwareDecoder()) {
             info.supported = false;
@@ -584,9 +598,9 @@ std::optional<PlatformMediaCapabilitiesDecodingInfo> LibWebRTCProvider::videoDec
         }
         info.powerEfficient = decodingInfo ? decodingInfo->powerEfficient : isSupportingVP9HardwareDecoder();
         info.smooth = decodingInfo ? decodingInfo->smooth : isVPSoftwareDecoderSmooth(configuration);
-    } else if (equalLettersIgnoringASCIICase(containerType, "video/h264"_s) || equalLettersIgnoringASCIICase(containerType, "video/h265"_s))
+    } else if (containerType == "video/h264"_s || containerType == "video/h265"_s)
         info.powerEfficient = info.smooth = true;
-    else if (equalLettersIgnoringASCIICase(containerType, "video/av1"_s))
+    else if (containerType == "video/av1"_s)
         info.powerEfficient = info.smooth = isSupportingAV1HardwareDecoder();
 
     info.supported = true;
@@ -596,15 +610,15 @@ std::optional<PlatformMediaCapabilitiesDecodingInfo> LibWebRTCProvider::videoDec
 std::optional<PlatformMediaCapabilitiesEncodingInfo> LibWebRTCProvider::videoEncodingCapabilitiesOverride(const PlatformMediaCapabilitiesVideoConfiguration& configuration)
 {
     PlatformMediaCapabilitiesEncodingInfo info;
-    ContentType contentType { configuration.contentType };
-    auto containerType = contentType.containerType();
-    if (equalLettersIgnoringASCIICase(containerType, "video/vp8"_s) || equalLettersIgnoringASCIICase(containerType, "video/vp9"_s))
+    auto mimeType = MIMEType::parse(configuration.contentType);
+    auto& containerType = mimeType ? mimeType->essence() : emptyString();
+    if (containerType == "video/vp8"_s || containerType == "video/vp9"_s)
         info.powerEfficient = info.smooth = isVPXEncoderSmooth(configuration);
-    else if (equalLettersIgnoringASCIICase(containerType, "video/h264"_s))
+    else if (containerType == "video/h264"_s)
         info.powerEfficient = info.smooth = isH264EncoderSmooth(configuration);
-    else if (equalLettersIgnoringASCIICase(containerType, "video/h265"_s))
+    else if (containerType == "video/h265"_s)
         info.powerEfficient = info.smooth = true;
-    else if (equalLettersIgnoringASCIICase(containerType, "video/av1"_s))
+    else if (containerType == "video/av1"_s)
         info.powerEfficient = info.smooth = false;
 
     info.supported = true;

@@ -42,7 +42,6 @@ WI.Script = class Script extends WI.SourceCode
         this._parentFrame = parentFrame || null;
         this._displayName = displayName || null;
         this._dynamicallyAddedScriptElement = false;
-        this._scriptSyntaxTree = null;
         this._requestId = requestId || null;
 
         this._resource = this._resolveResource();
@@ -156,7 +155,7 @@ WI.Script = class Script extends WI.SourceCode
         }
 
         if (this._url && !this._dynamicallyAddedScriptElement)
-            return WI.displayNameForURL(this._url, this.urlComponents);
+            return this.displayNameWithAffix();
 
         if (isWebInspectorConsoleEvaluationScript(this._sourceURL)) {
             console.assert(this._uniqueDisplayNameNumber);
@@ -181,6 +180,8 @@ WI.Script = class Script extends WI.SourceCode
 
     get displayURL()
     {
+        // Overridden by subclasses if needed.
+
         if (isWebInspectorBootstrapScript(this._sourceURL || this._url)) {
             console.assert(WI.NetworkManager.supportsBootstrapScript());
             return WI.UIString("Inspector Bootstrap Script");
@@ -229,11 +230,6 @@ WI.Script = class Script extends WI.SourceCode
         return true;
     }
 
-    get scriptSyntaxTree()
-    {
-        return this._scriptSyntaxTree;
-    }
-
     couldBeMainResource(target)
     {
         console.assert(target instanceof WI.Target, target);
@@ -258,7 +254,11 @@ WI.Script = class Script extends WI.SourceCode
             return Promise.reject(new Error("There is no identifier to request content with."));
         }
 
-        return this._target.DebuggerAgent.getScriptSource(this._id);
+        return this._target.DebuggerAgent.getScriptSource(this._id).catch((error) => {
+            if (!this._target.isDestroyed)
+                throw error;
+            return {error: error.message, scriptSource: ""};
+        });
     }
 
     createSourceCodeLocationForBytecodeOffset(bytecodeOffset)
@@ -296,33 +296,6 @@ WI.Script = class Script extends WI.SourceCode
         cookie[WI.Script.DisplayNameCookieKey] = this.displayName;
     }
 
-    requestScriptSyntaxTree(callback)
-    {
-        if (this._scriptSyntaxTree) {
-            setTimeout(() => { callback(this._scriptSyntaxTree); }, 0);
-            return;
-        }
-
-        var makeSyntaxTreeAndCallCallback = (content) => {
-            this._makeSyntaxTree(content);
-            callback(this._scriptSyntaxTree);
-        };
-
-        var content = this.content;
-        if (!content && this._resource && this._resource.type === WI.Resource.Type.Script && this._resource.finished)
-            content = this._resource.content;
-        if (content) {
-            setTimeout(makeSyntaxTreeAndCallCallback, 0, content);
-            return;
-        }
-
-        this.requestContent().then(function(parameters) {
-            makeSyntaxTreeAndCallCallback(parameters.sourceCode.content);
-        }).catch(function(error) {
-            makeSyntaxTreeAndCallCallback(null);
-        });
-    }
-
     async breakpointLocations(startPosition, endPosition)
     {
         console.assert(startPosition instanceof WI.SourceCodePosition, startPosition);
@@ -347,8 +320,23 @@ WI.Script = class Script extends WI.SourceCode
         return locations.map((location) => {
             console.assert(location.scriptId === this._id, location);
             let sourceCode = this._resource || this;
-            return sourceCode.createLazySourceCodeLocation(location.lineNumber, location.columnNumber);
+            return sourceCode.createSourceCodeLocation(location.lineNumber, location.columnNumber);
         });
+    }
+
+    // Protected
+
+    contentForScriptSyntaxTree()
+    {
+        let content = this.content;
+        if (!content && this._resource?.type === WI.Resource.Type.Script && this._resource.finished)
+            content = this._resource.content;
+        return content;
+    }
+
+    sourceTypeForScriptSyntaxTree()
+    {
+        return this.sourceType;
     }
 
     // Private
@@ -504,14 +492,6 @@ WI.Script = class Script extends WI.SourceCode
         }
 
         return null;
-    }
-
-    _makeSyntaxTree(sourceText)
-    {
-        if (this._scriptSyntaxTree || !sourceText)
-            return;
-
-        this._scriptSyntaxTree = new WI.ScriptSyntaxTree(sourceText, this);
     }
 };
 

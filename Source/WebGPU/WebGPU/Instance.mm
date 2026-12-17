@@ -34,13 +34,105 @@
 #import <cstring>
 #import <dlfcn.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
+#import <wtf/CheckedArithmetic.h>
 #import <wtf/MachSendRight.h>
+#import <wtf/NeverDestroyed.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
 
 namespace WebGPU::Metal {
 
+WTF_MAKE_TZONE_ALLOCATED_IMPL(BufferMemoryTracker);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Instance);
+
+static Lock s_bufferMemoryTrackersLock;
+struct BufferMemoryTrackerEntry {
+    uint64_t id { 0 };
+    ThreadSafeWeakPtr<BufferMemoryTracker> weakTracker;
+};
+static HashMap<mach_port_t, BufferMemoryTrackerEntry>& bufferMemoryTrackers() WTF_REQUIRES_LOCK(s_bufferMemoryTrackersLock)
+{
+    static NeverDestroyed<HashMap<mach_port_t, BufferMemoryTrackerEntry>> trackers;
+    return trackers.get();
+}
+
+static uint64_t nextBufferMemoryTrackerID()
+{
+    static std::atomic<uint64_t> nextID { 1 };
+    return nextID.fetch_add(1, std::memory_order_relaxed);
+}
+
+Ref<BufferMemoryTracker> BufferMemoryTracker::create()
+{
+    return adoptRef(*new BufferMemoryTracker());
+}
+
+Ref<BufferMemoryTracker> BufferMemoryTracker::forWebProcess(const std::optional<const MachSendRight>& webProcessID)
+{
+    if (!webProcessID)
+        return create();
+
+    mach_port_t port = webProcessID->sendRight();
+    if (port == MACH_PORT_NULL || port == MACH_PORT_DEAD)
+        return create();
+
+    Locker locker { s_bufferMemoryTrackersLock };
+    auto& trackers = bufferMemoryTrackers();
+    if (auto it = trackers.find(port); it != trackers.end()) {
+        if (RefPtr existing = it->value.weakTracker)
+            return existing.releaseNonNull();
+    }
+
+    uint64_t id = nextBufferMemoryTrackerID();
+    Ref tracker = adoptRef(*new BufferMemoryTracker(MachSendRight { *webProcessID }, id));
+    trackers.set(port, BufferMemoryTrackerEntry { id, ThreadSafeWeakPtr<BufferMemoryTracker> { tracker } });
+    return tracker;
+}
+
+BufferMemoryTracker::~BufferMemoryTracker()
+{
+    mach_port_t port = m_webProcessID.sendRight();
+    if (port == MACH_PORT_NULL)
+        return;
+
+    Locker locker { s_bufferMemoryTrackersLock };
+    auto& trackers = bufferMemoryTrackers();
+    auto it = trackers.find(port);
+    if (it != trackers.end() && it->value.id == m_id)
+        trackers.remove(it);
+}
+
+bool BufferMemoryTracker::tryAllocate(uint64_t size, uint64_t limit)
+{
+    uint64_t current = m_allocatedSize.load(std::memory_order_relaxed);
+    while (true) {
+        auto next = checkedSum<uint64_t>(current, size);
+        if (next.hasOverflowed() || next.value() > limit)
+            return false;
+        if (m_allocatedSize.compare_exchange_weak(current, next.value(), std::memory_order_relaxed))
+            return true;
+    }
+}
+
+void BufferMemoryTracker::didAllocate(uint64_t size)
+{
+    m_allocatedSize.fetch_add(size, std::memory_order_relaxed);
+}
+
+void BufferMemoryTracker::didFree(uint64_t size)
+{
+    if (!size)
+        return;
+
+    uint64_t current = m_allocatedSize.load(std::memory_order_relaxed);
+    while (true) {
+        ASSERT(current >= size);
+        uint64_t next = current >= size ? current - size : 0;
+        if (m_allocatedSize.compare_exchange_weak(current, next, std::memory_order_relaxed))
+            return;
+    }
+}
 
 static NSArray<id<MTLDevice>>* getDevices()
 {
@@ -61,27 +153,39 @@ Ref<Instance> Instance::create(WebGPU::InstanceDescriptor&& descriptor)
 
 Instance::Instance(Function<void(WorkItem&&)>&& scheduleWork, const MachSendRight* webProcessResourceOwner)
     : m_webProcessID(webProcessResourceOwner ? std::optional<MachSendRight>(*webProcessResourceOwner) : std::nullopt)
+    , m_bufferMemoryTracker(BufferMemoryTracker::forWebProcess(m_webProcessID))
     , m_scheduleWork(WTF::move(scheduleWork))
 {
 }
 
 Instance::Instance()
-    : m_isValid(false)
+    : m_bufferMemoryTracker(BufferMemoryTracker::create())
+    , m_isValid(false)
 {
 }
 
 Instance::~Instance() = default;
 
+void Instance::destroy()
+{
+    // The Metal completion handlers of the asynchronous compiles hold the instance until they have
+    // scheduled their work, and the Metal command buffers in flight run handlers that use it. Once
+    // these are done, nothing on Metal's threads can release the last reference to the instance.
+    for (; m_startedAsyncCompileCount; --m_startedAsyncCompileCount)
+        m_asyncCompileCompletions->wait();
+    waitForCommandBufferCompletions();
+}
+
 void Instance::waitForCommandBufferCompletions()
 {
     auto retainedCommandBuffers { std::exchange(m_retainedCommandBufferInstances, { }) };
     auto retainedDevices { std::exchange(retainedDeviceInstances, { }) };
-    for (const auto& [_, weakCommandBuffer] : retainedCommandBuffers) {
+    for (const auto& [_, weakCommandBuffer] : borrow(retainedCommandBuffers)) {
         if (id<MTLCommandBuffer> commandBuffer = weakCommandBuffer.get().get(); commandBuffer.status >= MTLCommandBufferStatusCommitted)
             [commandBuffer waitUntilCompleted];
     }
     for (const auto& container : retainedDevices.values()) {
-        for (const auto& weakCommandBuffer : container) {
+        for (const auto& weakCommandBuffer : borrow(container)) {
             if (id<MTLCommandBuffer> commandBuffer = weakCommandBuffer.get().get(); commandBuffer.status >= MTLCommandBufferStatusCommitted)
                 [commandBuffer waitUntilCompleted];
         }
@@ -96,7 +200,7 @@ RefPtr<WebGPU::PresentationContext> Instance::createPresentationContext(const We
 void Instance::scheduleWork(WorkItem&& workItem)
 {
     if (!m_scheduleWork) {
-        defaultScheduleWork(WTF::move(workItem));
+        workItem();
         return;
     }
     m_scheduleWork(WTF::move(workItem));
@@ -105,70 +209,6 @@ void Instance::scheduleWork(WorkItem&& workItem)
 const std::optional<const MachSendRight>& Instance::webProcessID() const
 {
     return m_webProcessID;
-}
-
-void Instance::defaultScheduleWork(WorkItem&& workItem)
-{
-    Locker locker(m_lock);
-    m_pendingWork.append(WTF::move(workItem));
-    m_condition.notifyAll();
-}
-
-uint64_t Instance::createFuture()
-{
-    Locker locker(m_lock);
-    return m_nextFuture++;
-}
-
-void Instance::completeFuture(uint64_t future)
-{
-    Locker locker(m_lock);
-    m_completedFutures.add(future);
-    m_condition.notifyAll();
-}
-
-bool Instance::waitForAnyFuture(std::span<const uint64_t> futures, Seconds timeout, NOESCAPE const Function<void(size_t)>& didComplete)
-{
-    auto deadline = MonotonicTime::timePointFromNow(timeout);
-    while (true) {
-        processEvents();
-        {
-            Locker locker(m_lock);
-            if (anyFutureCompleted(futures)) {
-                for (auto [index, future] : indexedRange(futures)) {
-                    if (m_completedFutures.remove(future))
-                        didComplete(index);
-                }
-                return true;
-            }
-            if (m_pendingWork.isEmpty() && !m_condition.waitUntil(m_lock, deadline, [&] WTF_REQUIRES_LOCK(m_lock) { return !m_pendingWork.isEmpty() || anyFutureCompleted(futures); }))
-                return false;
-        }
-    }
-}
-
-bool Instance::anyFutureCompleted(std::span<const uint64_t> futures) const
-{
-    for (auto future : futures) {
-        if (m_completedFutures.contains(future))
-            return true;
-    }
-    return false;
-}
-
-void Instance::processEvents()
-{
-    while (true) {
-        Deque<WorkItem> localWork;
-        {
-            Locker locker(m_lock);
-            std::swap(m_pendingWork, localWork);
-        }
-        if (localWork.isEmpty())
-            return;
-        for (auto& workItem : localWork)
-            workItem();
-    }
 }
 
 static NSArray<id<MTLDevice>> *sortedDevices(NSArray<id<MTLDevice>> *devices, std::optional<WebGPU::PowerPreference> powerPreference)
@@ -284,77 +324,3 @@ RefPtr<Instance> createInstance(InstanceDescriptor&& descriptor)
 }
 
 } // namespace WebGPU
-
-#pragma mark WGPU Stubs
-
-void LEGACY_NODELETE wgpuInstanceAddRef(WGPUInstance instance)
-{
-    WebGPU::Metal::fromAPI(instance).ref();
-}
-
-void wgpuInstanceRelease(WGPUInstance instance)
-{
-    protect(WebGPU::Metal::fromAPI(instance))->waitForCommandBufferCompletions();
-    WebGPU::Metal::fromAPI(instance).deref();
-}
-
-// The required instance features are not checked: the instance has all of them. The instance has
-// no scheduler: its callbacks run in wgpuInstanceProcessEvents() and wgpuInstanceWaitAny().
-WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor*)
-{
-    return WebGPU::Metal::releaseToAPI(WebGPU::Metal::Instance::create({ }));
-}
-
-WGPUProc LEGACY_NODELETE wgpuGetProcAddress(WGPUStringView)
-{
-    return nullptr;
-}
-
-// The surface sources of the descriptor are not supported: the surface presents nowhere.
-WGPUSurface wgpuInstanceCreateSurface(WGPUInstance instance, const WGPUSurfaceDescriptor*)
-{
-    return WebGPU::Metal::releaseToAPIAs<WebGPU::Metal::PresentationContext>(protect(WebGPU::Metal::fromAPI(instance))->createPresentationContext({ }));
-}
-
-void wgpuInstanceProcessEvents(WGPUInstance instance)
-{
-    protect(WebGPU::Metal::fromAPI(instance))->processEvents();
-}
-
-// The C API reports an adapter that is not available with WGPURequestAdapterStatus_Unavailable
-// and no adapter. Null options are the default ones.
-WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance instance, const WGPURequestAdapterOptions* options, WGPURequestAdapterCallbackInfo callbackInfo)
-{
-    Ref protectedInstance = WebGPU::Metal::fromAPI(instance);
-    WebGPU::Metal::CAPIFuture future { protectedInstance.copyRef() };
-    auto callback = [callbackInfo, future](WGPURequestAdapterStatus status, WGPUAdapter adapter, ASCIILiteral message) {
-        callbackInfo.callback(status, adapter, WebGPU::Metal::toAPI(message), callbackInfo.userdata1, callbackInfo.userdata2);
-        future.complete();
-    };
-    WGPURequestAdapterOptions defaultOptions = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    auto apiOptions = WebGPU::Metal::fromAPI(options ? *options : defaultOptions);
-    if (!apiOptions) {
-        callback(WGPURequestAdapterStatus_Error, nullptr, "Unknown power preference"_s);
-        return future.future();
-    }
-    protectedInstance->requestAdapter(*apiOptions, [callback = WTF::move(callback)](RefPtr<WebGPU::Adapter>&& adapter) {
-        if (!adapter)
-            return callback(WGPURequestAdapterStatus_Unavailable, nullptr, "No adapters present"_s);
-        callback(WGPURequestAdapterStatus_Success, WebGPU::Metal::releaseToAPIAs<WebGPU::Metal::Adapter>(WTF::move(adapter)), ""_s);
-    });
-    return future.future();
-}
-
-// A timeout of UINT64_MAX never passes.
-WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t futureCount, WGPUFutureWaitInfo* futures, uint64_t timeoutNS)
-{
-    auto waitInfos = unsafeMakeSpan(futures, futureCount);
-    auto futureIDs = WTF::map(waitInfos, [](auto& waitInfo) {
-        return waitInfo.future.id;
-    });
-    auto timeout = timeoutNS == UINT64_MAX ? Seconds::infinity() : Seconds::fromNanoseconds(timeoutNS);
-    bool completed = protect(WebGPU::Metal::fromAPI(instance))->waitForAnyFuture(futureIDs.span(), timeout, [&](size_t index) {
-        waitInfos[index].completed = true;
-    });
-    return completed ? WGPUWaitStatus_Success : WGPUWaitStatus_TimedOut;
-}

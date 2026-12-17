@@ -36,7 +36,7 @@
 #include "ModelProcessProxyMessages.h"
 #include "ProcessTerminationReason.h"
 #include "ProvisionalPageProxy.h"
-#include "SecurityFlagsController.h"
+#include "SecurityFlags.h"
 #include "WebPageGroup.h"
 #include "WebPageMessages.h"
 #include "WebPageProxy.h"
@@ -67,7 +67,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(ModelProcessProxy);
 
 Ref<ModelProcessProxy> ModelProcessProxy::getOrCreate()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (auto& existingModelProcess = singleton()) {
         ASSERT(existingModelProcess->state() != State::Terminated);
         return *existingModelProcess;
@@ -89,7 +89,7 @@ ModelProcessProxy::ModelProcessProxy()
 
     ModelProcessCreationParameters parameters;
     parameters.auxiliaryProcessParameters = auxiliaryProcessParameters();
-    parameters.securityFlags.replaceWith(SecurityFlagsController::singleton().securityFlags());
+    parameters.securityFlags.replaceWith(securityFlags());
     parameters.parentPID = getCurrentProcessID();
 
 #if PLATFORM(COCOA)
@@ -174,7 +174,7 @@ void ModelProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProxy&
     sendWithAsyncReply(Messages::ModelProcess::SharedPreferencesForWebProcessDidChange { webProcessProxy.coreProcessIdentifier(), WTF::move(sharedPreferencesForWebProcess) }, WTF::move(completionHandler));
 }
 
-void ModelProcessProxy::securityFlagsDidChange(const SecurityFlags& securityFlags)
+void ModelProcessProxy::securityFlagsDidChange(const SecurityFlags::Storage& securityFlags)
 {
     send(Messages::ModelProcess::SecurityFlagsDidChange { securityFlags }, 0);
 }
@@ -196,13 +196,14 @@ void ModelProcessProxy::modelProcessExited(ProcessTerminationReason reason)
     case ProcessTerminationReason::IdleExit:
     case ProcessTerminationReason::Unresponsive:
     case ProcessTerminationReason::Crash:
-        RELEASE_LOG_ERROR(Process, "%p - ModelProcessProxy::modelProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason).characters());
+        RELEASE_LOG_ERROR(Process, "%p - ModelProcessProxy::modelProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason));
         break;
     case ProcessTerminationReason::ExceededProcessCountLimit:
     case ProcessTerminationReason::NavigationSwap:
     case ProcessTerminationReason::RequestedByNetworkProcess:
     case ProcessTerminationReason::RequestedByGPUProcess:
     case ProcessTerminationReason::RequestedByModelProcess:
+    case ProcessTerminationReason::InvalidMessageToUIProcess:
     case ProcessTerminationReason::GPUProcessCrashedTooManyTimes:
     case ProcessTerminationReason::ModelProcessCrashedTooManyTimes:
     case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
@@ -214,7 +215,7 @@ void ModelProcessProxy::modelProcessExited(ProcessTerminationReason reason)
         singleton() = nullptr;
 
     for (auto& processPool : WebProcessPool::allProcessPools())
-        processPool->modelProcessExited(processID(), reason);
+        processPool->modelProcessExited(lastProcessID(), reason);
 }
 
 void ModelProcessProxy::processIsReadyToExit()

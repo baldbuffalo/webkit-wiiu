@@ -81,7 +81,7 @@ static const int rangeDefaultStepBase = 0;
 static const int rangeStepScaleFactor = 1;
 static const StepRange::StepDescription rangeStepDescription { rangeDefaultStep, rangeDefaultStepBase, rangeStepScaleFactor };
 
-static Decimal LEGACY_NODELETE ensureMaximum(const Decimal& proposedValue, const Decimal& minimum)
+NODELETE static Decimal ensureMaximum(const Decimal& proposedValue, const Decimal& minimum)
 {
     return proposedValue >= minimum ? proposedValue : minimum;
 }
@@ -172,7 +172,9 @@ void RangeInputType::handleTouchEvent(TouchEvent& event)
     if (element()->isDisabledFormControl())
         return;
 
-    if (event.type() == eventNames().touchendEvent) {
+    if (event.type() == eventNames().touchendEvent || event.type() == eventNames().touchcancelEvent) {
+        if (RefPtr touches = event.targetTouches(); !touches || !touches->length())
+            protect(element())->dispatchFormControlChangeEvent();
         event.setDefaultHandled();
         return;
     }
@@ -308,7 +310,7 @@ HTMLElement* RangeInputType::sliderThumbElement() const
     return &typedSliderThumbElement();
 }
 
-RenderPtr<RenderElement> RangeInputType::createInputRenderer(Style::ComputedStyle&& style)
+RenderPtr<RenderElement> RangeInputType::createInputRenderer(UniqueRef<Style::ComputedStyle>&& style)
 {
     ASSERT(element());
     return createRenderer<RenderSlider>(*protect(element()), WTF::move(style));

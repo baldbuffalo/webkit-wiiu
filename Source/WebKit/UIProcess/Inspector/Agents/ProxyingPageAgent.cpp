@@ -27,17 +27,26 @@
 #include "ProxyingPageAgent.h"
 
 #include "APIData.h"
+#include "FrameInspectorTarget.h"
+#include "GPUProcessProxy.h"
 #include "HandleMessage.h"
+#include "ImageOptions.h"
 #include "ProvisionalFrameProxy.h"
 #include "ProxyingPageAgentMessages.h"
+#include "RemoteSnapshotIdentifier.h"
 #include "ValidationProcedures.h"
 #include "WebFrameProxy.h"
 #include "WebInspectorBackendMessages.h"
+#include "WebPageInspectorController.h"
 #include "WebPageProxy.h"
 #include "WebProcessProxy.h"
 #include <JavaScriptCore/InspectorProtocolObjects.h>
+#include <WebCore/FloatSize.h>
+#include <WebCore/ImageUtilities.h>
 #include <WebCore/InspectorIdentifierRegistry.h>
+#include <WebCore/InspectorPageAgent.h>
 #include <WebCore/SecurityOriginData.h>
+#include <WebCore/ShareableBitmap.h>
 #include <wtf/Borrow.h>
 #include <wtf/Box.h>
 #include <wtf/CallbackAggregator.h>
@@ -45,9 +54,6 @@
 #include <wtf/JSONValues.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/Base64.h>
-
-#define EXTRACT_WITH_MESSAGE_CHECK(name, untrusted, ...) \
-    EXTRACT_WITH_MESSAGE_CHECK_BASE(connection, name, untrusted, (void)0, __VA_ARGS__)
 
 namespace Inspector {
 
@@ -78,14 +84,14 @@ void ProxyingPageAgent::removeAllRegisteredReceivers()
     // still alive here so removeMessageReceiver() can decrement m_messageReceiverMapCount.
     for (auto& [key, _] : std::exchange(m_instrumentedProcessPageCounts, { })) {
         auto [processID, pageID] = key;
-        auto it = m_pinnedInstrumentedProcesses.find(processID);
-        ASSERT(it != m_pinnedInstrumentedProcesses.end());
-        if (it == m_pinnedInstrumentedProcesses.end())
+        RefPtr webProcess = m_pinnedInstrumentedProcesses.get(processID);
+        ASSERT(webProcess);
+        if (!webProcess)
             continue;
-        Ref webProcess = it->value;
         webProcess->removeMessageReceiver(Messages::ProxyingPageAgent::messageReceiverName(), pageID);
     }
     m_pinnedInstrumentedProcesses.clear();
+    m_frameRecord.clear();
 }
 
 // MARK: - IPC event handlers
@@ -102,9 +108,19 @@ static String protocolFrameIdForFrameID(FrameIdentifier frameID)
     return IdentifierRegistry::protocolFrameId(frameID);
 }
 
-void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentifier frameID, const URL& url, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedSecurityOrigin, std::optional<FrameIdentifier> parentFrameID, const String& name, const String& loaderId)
+void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentifier frameID, IPC::Untrusted<URL>&& untrustedURL, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedSecurityOrigin, std::optional<FrameIdentifier> parentFrameID, const String& name, const String& loaderId)
 {
-    EXTRACT_WITH_MESSAGE_CHECK(securityOrigin, untrustedSecurityOrigin, ProcessSpeaksForDomain { connection });
+    auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    // ProcessSpeaksForDomain assumes a process only commits documents of sites it hosts, but a document loaded from data
+    // takes its origin from its base URL and commits in the frame's current process, whatever its site. Accept the origin
+    // the UI process recorded when the sender committed the frame's document, and drop the message otherwise (checked below).
+    // FIXME: Use ProcessSpeaksForDomain alone once WebFrameProxy::loadData uses a process for the base URL's site (rdar://194122957).
+    auto securityOrigin = WTF::move(untrustedSecurityOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::ValidatedElsewhere);
+    if (ProcessSpeaksForDomain { connection }.checkUntrusted(securityOrigin)) {
+        RefPtr frame = WebFrameProxy::webFrame(frameID);
+        if (!frame || !frame->process().hasConnection(connection) || frame->documentSecurityOriginData() != securityOrigin)
+            return;
+    }
 
     // Cache the committing frame's real document info so getResourceTree()/buildFrameTree()
     // can report it for cross-origin children, whose commit the inspectedPage's WebFrameProxy
@@ -136,14 +152,14 @@ void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentif
     m_frontendDispatcher->frameNavigated(WTF::move(frameObject));
 }
 
-void ProxyingPageAgent::domContentEventFired(double timestamp)
+void ProxyingPageAgent::domContentEventFired(double timestamp, FrameIdentifier frameID)
 {
-    m_frontendDispatcher->domContentEventFired(timestamp);
+    m_frontendDispatcher->domContentEventFired(timestamp, protocolFrameIdForFrameID(frameID));
 }
 
-void ProxyingPageAgent::loadEventFired(double timestamp)
+void ProxyingPageAgent::loadEventFired(double timestamp, FrameIdentifier frameID)
 {
-    m_frontendDispatcher->loadEventFired(timestamp);
+    m_frontendDispatcher->loadEventFired(timestamp, protocolFrameIdForFrameID(frameID));
 }
 
 void ProxyingPageAgent::frameDetached(FrameIdentifier)
@@ -156,16 +172,58 @@ void ProxyingPageAgent::frameDetached(FrameIdentifier)
     // frameDestroyed(). Reporting here would remove live frames on every swap. See webkit.org/b/308896.
 }
 
-void ProxyingPageAgent::frameDestroyed(FrameIdentifier frameID)
+void ProxyingPageAgent::frameCreated(WebFrameProxy& frame)
 {
-    // Called from WebFrameProxy's destruction path (via WebPageInspectorController::willDestroyFrame).
-    // A WebFrameProxy outlives process swaps and is destroyed only on genuine removal, so this is
-    // where cross-origin (and same-origin) frame removals are reported to the frontend. The protocol
-    // id is computed while the frame is still in the registry, matching the id used by frameNavigated.
     if (!m_enabled)
         return;
 
+    String parentFrameId;
+    if (RefPtr parentFrame = frame.parentFrame())
+        parentFrameId = protocolFrameIdForFrameID(parentFrame->frameID());
+
+    m_frontendDispatcher->frameAttached(protocolFrameIdForFrameID(frame.frameID()), parentFrameId);
+}
+
+void ProxyingPageAgent::provisionalFrameCreated(WebFrameProxy& frame, ProcessIdentifier processID)
+{
+    if (!m_enabled)
+        return;
+
+    RefPtr parentFrame = frame.parentFrame();
+    if (!parentFrame)
+        return;
+
+    m_frontendDispatcher->frameAttached(IdentifierRegistry::protocolFrameId(frame.frameID(), processID), protocolFrameIdForFrameID(parentFrame->frameID()));
+}
+
+void ProxyingPageAgent::navigatedWithinDocument(IPC::Connection& connection, FrameIdentifier frameID, IPC::Untrusted<URL>&& untrustedURL, IPC::Untrusted<URL>&& untrustedBaseURL)
+{
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame || !protect(frame->process())->hasConnection(connection))
+        return;
+
+    auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+    auto baseURL = WTF::move(untrustedBaseURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
+    {
+        Borrow cachedFrameDocumentInfo { m_cachedFrameDocumentInfo };
+        if (auto it = cachedFrameDocumentInfo->find(frameID); it != cachedFrameDocumentInfo->end())
+            it->value.url = url;
+    }
+
+    m_frontendDispatcher->navigatedWithinDocument(protocolFrameIdForFrameID(frameID), url.string(), baseURL.string());
+}
+
+void ProxyingPageAgent::frameDestroyed(FrameIdentifier frameID)
+{
     m_cachedFrameDocumentInfo.remove(frameID);
+
+    // The frontend does not know a frame that was not registered: it was outside the attached frame tree, or the
+    // agent was disabled.
+    if (!unregisterFrame(frameID, IsProvisionalFrame::No))
+        return;
+
+    // The protocol ID is computed while the frame is still in the registry, matching the ID used by frameNavigated.
     m_frontendDispatcher->frameDetached(protocolFrameIdForFrameID(frameID));
 }
 
@@ -175,6 +233,14 @@ void ProxyingPageAgent::frameSwappedOutOfProcess(FrameIdentifier frameID, Proces
         return;
 
     m_frontendDispatcher->frameDetached(IdentifierRegistry::protocolFrameId(frameID, oldProcessID));
+}
+
+void ProxyingPageAgent::provisionalFrameDiscarded(FrameIdentifier frameID, ProcessIdentifier processID)
+{
+    if (!unregisterFrame(frameID, IsProvisionalFrame::Yes))
+        return;
+
+    m_frontendDispatcher->frameDetached(IdentifierRegistry::protocolFrameId(frameID, processID));
 }
 
 // MARK: - Frontend lifecycle
@@ -194,8 +260,7 @@ void ProxyingPageAgent::willDestroyFrontendAndBackend(DisconnectReason)
 void ProxyingPageAgent::enableInstrumentationForProcess(WebProcessProxy& webProcess, PageIdentifier pageID)
 {
     auto key = std::make_pair(webProcess.coreProcessIdentifier(), pageID);
-    auto result = m_instrumentedProcessPageCounts.add(key, 0);
-    if (++result.iterator->value > 1)
+    if (++m_instrumentedProcessPageCounts.add(key, 0).iterator->value > 1)
         return;
 
     m_pinnedInstrumentedProcesses.ensure(webProcess.coreProcessIdentifier(), [&] {
@@ -210,13 +275,21 @@ void ProxyingPageAgent::enableInstrumentationForProcess(WebProcessProxy& webProc
     if (m_showPaintRects)
         webProcess.send(Messages::WebInspectorBackend::SetShowPaintRects { true }, pageID);
 
+    for (auto& [setting, value] : borrow(m_settingOverrides))
+        webProcess.send(Messages::WebInspectorBackend::SetSettingOverride { setting, value }, pageID);
+
     // Sent before the provisional frame's load is allowed to start (see WebFrameProxy::prepareForProvisionalLoadInProcess),
     // so the first document committed in a new process already sees the script.
     if (!m_bootstrapScript.isEmpty())
         webProcess.send(Messages::WebInspectorBackend::SetBootstrapScript { m_bootstrapScript }, pageID);
+
+    // A process created after the override was set already received it in WebPageCreationParameters.
+    // This send is the catch-up for an override set between CreateWebPage and this registration, and
+    // the path for processes that existed before enable().
+    m_syncState.sendTo(webProcess, pageID);
 }
 
-void ProxyingPageAgent::disableInstrumentationForProcess(WebProcessProxy& webProcess, PageIdentifier pageID)
+void ProxyingPageAgent::disableInstrumentationForProcess(WebProcessProxy& webProcess, PageIdentifier pageID, ShouldNotifyWebProcess shouldNotifyWebProcess)
 {
     auto processID = webProcess.coreProcessIdentifier();
     auto key = std::make_pair(processID, pageID);
@@ -228,7 +301,8 @@ void ProxyingPageAgent::disableInstrumentationForProcess(WebProcessProxy& webPro
         return;
 
     m_instrumentedProcessPageCounts.remove(it);
-    webProcess.send(Messages::WebInspectorBackend::DisablePageInstrumentation { }, pageID);
+    if (shouldNotifyWebProcess == ShouldNotifyWebProcess::Yes)
+        webProcess.send(Messages::WebInspectorBackend::DisablePageInstrumentation { }, pageID);
     webProcess.removeMessageReceiver(Messages::ProxyingPageAgent::messageReceiverName(), pageID);
 
     // Drop the pin once this process has no remaining page registrations.
@@ -243,16 +317,76 @@ void ProxyingPageAgent::disableInstrumentationForProcess(WebProcessProxy& webPro
         m_pinnedInstrumentedProcesses.remove(processID);
 }
 
+void ProxyingPageAgent::registerFrame(WebFrameProxy& frame)
+{
+    if (!m_enabled)
+        return;
+
+    // A terminated subframe process has no page for the frame.
+    if (auto pageID = frame.webPageIDInCurrentProcess()) {
+        Ref process = frame.process();
+        if (m_frameRecord.add(frame.frameID(), { process->coreProcessIdentifier(), *pageID }, IsProvisionalFrame::No))
+            enableInstrumentationForProcess(process, *pageID);
+    }
+
+    if (RefPtr provisionalFrame = frame.provisionalFrame())
+        registerProvisionalFrame(*provisionalFrame);
+}
+
+void ProxyingPageAgent::registerProvisionalFrame(const ProvisionalFrameProxy& provisionalFrame)
+{
+    if (!m_enabled)
+        return;
+
+    Ref process = provisionalFrame.process();
+    auto pageID = protect(m_inspectedPage)->webPageIDInProcess(process);
+    if (m_frameRecord.add(protect(provisionalFrame.frame())->frameID(), { process->coreProcessIdentifier(), pageID }, IsProvisionalFrame::Yes))
+        enableInstrumentationForProcess(process, pageID);
+}
+
+bool ProxyingPageAgent::unregisterFrame(FrameIdentifier frameID, IsProvisionalFrame isProvisional, std::optional<InstrumentedFrameRecord::Key> closedPage)
+{
+    auto key = m_frameRecord.take(frameID, isProvisional);
+    if (!key)
+        return false;
+
+    // processDidTerminate() already dropped the key and the pin of a terminated process.
+    if (RefPtr process = m_pinnedInstrumentedProcesses.get(key->first))
+        disableInstrumentationForProcess(*process, key->second, closedPage && *key == *closedPage ? WebKit::ShouldNotifyWebProcess::No : WebKit::ShouldNotifyWebProcess::Yes);
+    return true;
+}
+
+void ProxyingPageAgent::didCommitProvisionalFrame(FrameIdentifier frameID)
+{
+    auto provisionalKey = m_frameRecord.take(frameID, IsProvisionalFrame::Yes);
+    unregisterFrame(frameID, IsProvisionalFrame::No);
+    if (provisionalKey)
+        m_frameRecord.add(frameID, *provisionalKey, IsProvisionalFrame::No);
+}
+
+void ProxyingPageAgent::processDidTerminate(WebKit::WebProcessProxy& webProcess)
+{
+    // The frames of a terminated subframe process have no page ID to release their registrations. Keep their records,
+    // which frameDestroyed() uses to know that the frame was in the attached frame tree.
+    auto processID = webProcess.coreProcessIdentifier();
+    m_instrumentedProcessPageCounts.removeIf([&](auto& entry) {
+        if (entry.key.first != processID)
+            return false;
+        webProcess.removeMessageReceiver(Messages::ProxyingPageAgent::messageReceiverName(), entry.key.second);
+        return true;
+    });
+    m_pinnedInstrumentedProcesses.remove(processID);
+}
+
 void ProxyingPageAgent::forEachInstrumentedProcess(NOESCAPE const Function<void(WebProcessProxy&, PageIdentifier)>& function)
 {
-    for (auto& [key, _] : m_instrumentedProcessPageCounts) {
+    for (auto& [key, _] : borrow(m_instrumentedProcessPageCounts)) {
         auto [processID, pageID] = key;
-        auto it = m_pinnedInstrumentedProcesses.find(processID);
-        ASSERT(it != m_pinnedInstrumentedProcesses.end());
-        if (it == m_pinnedInstrumentedProcesses.end())
+        RefPtr webProcess = m_pinnedInstrumentedProcesses.get(processID);
+        ASSERT(webProcess);
+        if (!webProcess)
             continue;
-        Ref webProcess = it->value;
-        function(webProcess.get(), pageID);
+        function(*webProcess, pageID);
     }
 }
 
@@ -268,20 +402,8 @@ CommandResult<void> ProxyingPageAgent::enable()
 
     m_enabled = true;
 
-    // Register once per frame, not once per process: WebPageInspectorController releases one registration per
-    // frame, so a process registered once would be released while it still hosts other frames.
-    for (RefPtr frame = inspectedPage->mainFrame(); frame; frame = frame->traverseNext().frame) {
-        if (auto pageID = frame->webPageIDInCurrentProcess()) {
-            Ref process = frame->process();
-            enableInstrumentationForProcess(process, *pageID);
-        }
-
-        // Released by willDestroyProvisionalFrame, or carried to the new process by didCommitProvisionalFrame.
-        if (RefPtr provisionalFrame = frame->provisionalFrame()) {
-            Ref process = provisionalFrame->process();
-            enableInstrumentationForProcess(process, inspectedPage->webPageIDInProcess(process));
-        }
-    }
+    for (RefPtr frame = inspectedPage->mainFrame(); frame; frame = frame->traverseNext().frame)
+        registerFrame(*frame);
 
     // Processes that host this page's WebPage but no frame (e.g. the process of a popup in the same browsing context group,
     // which holds only a remote page). They were instrumented when enable() registered every process once, so keep doing that.
@@ -297,8 +419,44 @@ CommandResult<void> ProxyingPageAgent::enable()
     return { };
 }
 
+// Send the main-frame process the current overrides, so the main frame follows this replica.
+static void sendEmulationOverridesToMainFrameProcess(const InspectorBackendSyncState& syncState, WebPageProxy& inspectedPage)
+{
+    RefPtr mainFrame = inspectedPage.mainFrame();
+    if (!mainFrame)
+        return;
+
+    auto pageID = mainFrame->webPageIDInCurrentProcess();
+    if (!pageID)
+        return;
+
+    Ref process = mainFrame->process();
+    syncState.sendTo(process, *pageID);
+}
+
+static std::optional<ProcessIdentifier> mainFrameProcessIdentifier(WebPageProxy& inspectedPage)
+{
+    RefPtr mainFrame = inspectedPage.mainFrame();
+    if (!mainFrame)
+        return std::nullopt;
+
+    return protect(mainFrame->process())->coreProcessIdentifier();
+}
+
+static bool isMainFrameProcess(std::optional<ProcessIdentifier> process, WebPageProxy& inspectedPage)
+{
+    return process && process == mainFrameProcessIdentifier(inspectedPage);
+}
+
 CommandResult<void> ProxyingPageAgent::disable()
 {
+    m_settingOverrides.clear();
+
+    // Clear even while disabled: a page-target override recorded while the Page domain was disabled
+    // must not be replayed to a later frontend, matching InspectorPageAgent::disable().
+    m_syncState.clear();
+    m_mainFrameProcessWithEmulatedMedia = std::nullopt;
+
     if (!m_enabled)
         return { };
 
@@ -309,6 +467,9 @@ CommandResult<void> ProxyingPageAgent::disable()
     // enableInstrumentationForProcess. The processes are torn down below, so no "off" send is needed.
     m_showPaintRects = false;
     m_bootstrapScript = { };
+
+    Ref inspectedPage = m_inspectedPage;
+    inspectedPage->inspectorController().setShowRulers(false);
 
     // Force-teardown: disable all processes unconditionally, bypassing the
     // refcount discipline in disableInstrumentationForProcess(). This is
@@ -344,12 +505,12 @@ Ref<Protocol::Page::FrameResourceTree> ProxyingPageAgent::buildFrameTree(const W
     SecurityOriginData securityOrigin = frame.documentSecurityOriginData();
     String mimeType = frame.mimeType();
     String loaderId;
-    if (auto it = m_cachedFrameDocumentInfo.find(frame.frameID()); it != m_cachedFrameDocumentInfo.end()) {
-        url = it->value.url;
-        securityOrigin = it->value.securityOrigin;
-        if (!it->value.mimeType.isEmpty())
-            mimeType = it->value.mimeType;
-        loaderId = it->value.loaderId;
+    if (auto info = m_cachedFrameDocumentInfo.getOptional(frame.frameID())) {
+        url = WTF::move(info->url);
+        securityOrigin = WTF::move(info->securityOrigin);
+        if (!info->mimeType.isEmpty())
+            mimeType = WTF::move(info->mimeType);
+        loaderId = WTF::move(info->loaderId);
     }
     String name = frame.frameName();
 
@@ -358,11 +519,14 @@ Ref<Protocol::Page::FrameResourceTree> ProxyingPageAgent::buildFrameTree(const W
     // shipped across the wire). The gathered loaderId is a fallback for frames that committed
     // before the inspector connected (e.g. the main frame), whose live frameNavigated wasn't cached.
     auto resources = JSON::ArrayOf<Protocol::Page::FrameResource>::create();
-    if (auto it = resourcesByFrame.find(frame.frameID()); it != resourcesByFrame.end()) {
-        if (loaderId.isEmpty())
-            loaderId = it->value.loaderId;
-        for (auto& resource : borrow(it->value.resources))
-            resources->addItem(ResourceUtilities::buildResourceObject(resource));
+    {
+        Borrow borrowedResourcesByFrame { resourcesByFrame };
+        if (auto it = borrowedResourcesByFrame->find(frame.frameID()); it != borrowedResourcesByFrame->end()) {
+            if (loaderId.isEmpty())
+                loaderId = it->value.loaderId;
+            for (auto& resource : borrow(it->value.resources))
+                resources->addItem(ResourceUtilities::buildResourceObject(resource));
+        }
     }
 
     auto frameObject = Protocol::Page::Frame::create()
@@ -393,8 +557,9 @@ Ref<Protocol::Page::FrameResourceTree> ProxyingPageAgent::buildFrameTree(const W
     return result;
 }
 
-void ProxyingPageAgent::getResourceTree(Ref<GetResourceTreeCallback>&& callback)
+void ProxyingPageAgent::getResourceTree(Ref<GetResourceTreeCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     if (!m_enabled) {
         callback->sendFailure("Not supported without Site Isolation"_s);
         return;
@@ -451,7 +616,7 @@ void ProxyingPageAgent::getResourceTree(Ref<GetResourceTreeCallback>&& callback)
         callback->sendSuccess(protectedThis->buildFrameTree(*mainFrame, nullptr, *resourcesByFrame));
     });
 
-    for (auto& entry : framesByProcess.values()) {
+    for (auto& entry : borrow(framesByProcess).values()) {
         Ref process = *entry.process;
         process->sendWithAsyncReply(Messages::WebInspectorBackend::GetFrameResourceData { WTF::move(entry.frameIDs) }, [resourcesByFrame, aggregator](Vector<std::pair<FrameIdentifier, FrameResourceData>>&& items) {
             for (auto& item : borrow(items))
@@ -471,8 +636,22 @@ CommandResult<void> ProxyingPageAgent::overrideUserAgent(const String&)
     return { };
 }
 
-CommandResult<void> ProxyingPageAgent::overrideSetting(Protocol::Page::Setting, std::optional<bool>&&)
+// Only the frontend may set this: relaying settings from a WebContent process would let one site change another site's process.
+CommandResult<void> ProxyingPageAgent::overrideSetting(Protocol::Page::Setting setting, std::optional<bool>&& value)
 {
+    auto settingName = Protocol::Helpers::getEnumConstantValue(setting);
+    if (value)
+        m_settingOverrides.set(settingName, *value);
+    else
+        m_settingOverrides.remove(settingName);
+
+    if (!m_enabled)
+        return { };
+
+    forEachInstrumentedProcess([&](auto& webProcess, auto pageID) {
+        webProcess.send(Messages::WebInspectorBackend::SetSettingOverride { settingName, value }, pageID);
+    });
+
     return { };
 }
 
@@ -481,24 +660,26 @@ CommandResult<void> ProxyingPageAgent::overrideUserPreference(Protocol::Page::Us
     return { };
 }
 
-// FIXME: <https://webkit.org/b/308900> Forward cookie commands to correct WebContent process.
+// Required by PageBackendDispatcherHandler. These commands are targetTypes ["page"], so the frontend
+// sends them to the WebContent page target; under Site Isolation it uses the Storage domain instead.
 CommandResult<Ref<JSON::ArrayOf<Protocol::Page::Cookie>>> ProxyingPageAgent::getCookies()
 {
-    return makeUnexpected("Not yet implemented under Site Isolation"_s);
+    return makeUnexpected("Page.getCookies is not supported for this target; use Storage.getCookies"_s);
 }
 
 CommandResult<void> ProxyingPageAgent::setCookie(Ref<JSON::Object>&&, std::optional<bool>&&)
 {
-    return { };
+    return makeUnexpected("Page.setCookie is not supported for this target; use Storage.setCookie"_s);
 }
 
 CommandResult<void> ProxyingPageAgent::deleteCookie(const String&, const String&)
 {
-    return { };
+    return makeUnexpected("Page.deleteCookie is not supported for this target; use Storage.deleteCookies"_s);
 }
 
-void ProxyingPageAgent::getResourceContent(const Protocol::Network::FrameId& frameId, const String& url, Ref<GetResourceContentCallback>&& callback)
+void ProxyingPageAgent::getResourceContent(const Protocol::Network::FrameId& frameId, const String& url, Ref<GetResourceContentCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     if (!m_enabled) {
         callback->sendFailure("Not supported without Site Isolation"_s);
         return;
@@ -533,7 +714,7 @@ void ProxyingPageAgent::getResourceContent(const Protocol::Network::FrameId& fra
 
     targetProcess->sendWithAsyncReply(
         Messages::WebInspectorBackend::GetFrameResourceContent { frameID, url },
-        [callback = WTF::move(callback)](String content, bool base64Encoded, String errorString) mutable {
+        [callback = WTF::move(callback)](const String& content, bool base64Encoded, const String& errorString) mutable {
             if (!errorString.isEmpty())
                 callback->sendFailure(errorString);
             else
@@ -563,8 +744,9 @@ CommandResult<void> ProxyingPageAgent::setBootstrapScript(const String& source)
 // BackendResourceDataStore, so both commands fan out to the hosting processes over IPC and
 // aggregate here. searchInResources gathers from every process; searchInResource routes to the
 // single process that owns the target requestId or frame.
-void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frameId, const String& url, const String& query, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, const Protocol::Network::RequestId& requestId, Ref<SearchInResourceCallback>&& callback)
+void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frameId, const String& url, const String& query, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, const Protocol::Network::RequestId& requestId, Ref<SearchInResourceCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     if (!m_enabled) {
         callback->sendFailure("Not supported without Site Isolation"_s);
         return;
@@ -575,13 +757,14 @@ void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frame
 
     // The frontend may send an empty string when there is no requestId; treat that as the
     // frame+URL branch, matching the legacy InspectorPageAgent::searchInResource shape.
-    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matches, String errorString) mutable {
+    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matchesMoveIn, const String& errorString) mutable {
+        const auto matches = WTF::move(matchesMoveIn);
         if (!errorString.isEmpty()) {
             callback->sendFailure(errorString);
             return;
         }
         auto array = JSON::ArrayOf<Protocol::GenericTypes::SearchMatch>::create();
-        for (auto& match : borrow(matches)) {
+        for (auto& match : matches) {
             array->addItem(Protocol::GenericTypes::SearchMatch::create()
                 .setLineNumber(match.lineNumber)
                 .setLineContent(match.lineContent)
@@ -655,8 +838,9 @@ void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frame
         *targetPageID);
 }
 
-void ProxyingPageAgent::searchInResources(const String& text, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<SearchInResourcesCallback>&& callback)
+void ProxyingPageAgent::searchInResources(const String& text, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<SearchInResourcesCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     if (!m_enabled) {
         callback->sendFailure("Not supported without Site Isolation"_s);
         return;
@@ -719,7 +903,7 @@ void ProxyingPageAgent::searchInResources(const String& text, std::optional<bool
         callback->sendSuccess(WTF::move(array));
     });
 
-    for (auto& entry : framesByProcess.values()) {
+    for (auto& entry : borrow(framesByProcess).values()) {
         Ref process = *entry.process;
         auto processID = process->coreProcessIdentifier();
         process->sendWithAsyncReply(
@@ -731,15 +915,16 @@ void ProxyingPageAgent::searchInResources(const String& text, std::optional<bool
     }
 }
 
-// FIXME: <https://webkit.org/b/308899> Draw rulers in every WebContent process. Rulers render via
-// InspectorOverlay, which subframe processes don't have wired up, and need page-wide (cross-process)
-// geometry rather than the per-frame local drawing used for paint rects.
-#if !PLATFORM(IOS_FAMILY)
-CommandResult<void> ProxyingPageAgent::setShowRulers(bool)
+// FIXME: <https://webkit.org/b/333384> Frame highlights on other ports are drawn in the frame's process, without page-wide rulers.
+CommandResult<void> ProxyingPageAgent::setShowRulers(bool showRulers)
 {
+    if (!m_enabled)
+        return { };
+
+    Ref inspectedPage = m_inspectedPage;
+    inspectedPage->inspectorController().setShowRulers(showRulers);
     return { };
 }
-#endif
 
 // Fan the paint-rects toggle out to every WebContent process and remember it so a process that
 // registers later (enableInstrumentationForProcess) gets it replayed. Each process draws in its own
@@ -755,19 +940,192 @@ CommandResult<void> ProxyingPageAgent::setShowPaintRects(bool show)
     return { };
 }
 
-CommandResult<void> ProxyingPageAgent::setEmulatedMedia(const String&)
+CommandResult<void> ProxyingPageAgent::setEmulatedMedia(const String& media)
 {
+    if (!m_enabled)
+        return makeUnexpected("Page domain must be enabled"_s);
+
+    applyEmulatedMedia(media, std::nullopt);
+
+    // A main-frame process that relayed a page-target override can hold a media type this replica stored as a clear,
+    // which a same-value set here would leave in place. Send it the stored overrides too; a process ignores a value it
+    // already holds.
+    Ref inspectedPage = m_inspectedPage;
+    if (isMainFrameProcess(m_mainFrameProcessWithEmulatedMedia, inspectedPage))
+        sendEmulationOverridesToMainFrameProcess(m_syncState, inspectedPage);
     return { };
 }
 
-CommandResult<String> ProxyingPageAgent::snapshotNode(Protocol::DOM::NodeId)
+void ProxyingPageAgent::pageTargetEmulatedMediaChanged(const String& media, ProcessIdentifier relayingProcess)
 {
-    return makeUnexpected("Not yet implemented under Site Isolation"_s);
+    // Only a connected frontend sets this. Without one, a value relayed from the main-frame process would be
+    // stored here and sent to every process when the next frontend enables the Page domain.
+    Ref inspectedPage = m_inspectedPage;
+    if (!inspectedPage->inspectorController().hasFrontends())
+        return;
+
+    // The relaying process holds the value it applied, which may differ from the one relayed here.
+    m_mainFrameProcessWithEmulatedMedia = relayingProcess;
+
+    // The relaying process already applied the value. Sent back, it could arrive after that process moved on to a
+    // newer value, and apply the old one again. The cost: a web-page target write that reaches that process while this
+    // relay is in flight leaves it on the newer value and every other process on this one, until the next write. A
+    // per-write generation number that each WebContent process compares before applying would close both windows.
+    applyEmulatedMedia(media, relayingProcess);
 }
 
-CommandResult<String> ProxyingPageAgent::snapshotRect(int, int, int, int, Protocol::Page::CoordinateSystem)
+void ProxyingPageAgent::applyEmulatedMedia(const String& media, std::optional<ProcessIdentifier> skippedProcess)
 {
-    return makeUnexpected("Not yet implemented under Site Isolation"_s);
+    // A same-value set changes nothing, so it is neither stored nor sent.
+    const auto& current = m_syncState.overrides().emulatedMedia;
+    if (media.isEmpty() ? !current : current == media)
+        return;
+
+    // Store the override so a late-joining process inherits it at the shared join seam, then
+    // broadcast it to every process already hosting a frame of the inspected page via the same
+    // SetEmulationOverrides message the join path sends. The WebContent WebInspectorBackend applies
+    // it to its local frames' media queries.
+    m_syncState.setEmulatedMedia(media);
+
+    // While the Page domain is disabled nothing is instrumented; enable() replays the stored value.
+    forEachInstrumentedProcess([&](WebProcessProxy& process, PageIdentifier pageID) {
+        if (process.coreProcessIdentifier() == skippedProcess)
+            return;
+        m_syncState.sendTo(process, pageID);
+    });
+}
+
+#if PLATFORM(COCOA)
+// The committed frame of this page that a frame target's identifier names.
+static RefPtr<WebFrameProxy> frameForFrameTarget(WebFrameProxy& mainFrame, const String& targetId)
+{
+    for (RefPtr frame = &mainFrame; frame; frame = frame->traverseNext(&mainFrame)) {
+        if (FrameInspectorTarget::toTargetID(frame->frameID(), frame->process().coreProcessIdentifier()) == targetId)
+            return frame;
+    }
+    return nullptr;
+}
+#endif
+
+// The process that hosts the DOM agent of the node's target paints the node. If frames of other processes are below
+// that target's frame, it records into a remote snapshot, which the GPU process completes and only the UI process
+// receives. See WebPageProxy::takeSnapshotForTargetedElement().
+void ProxyingPageAgent::snapshotNode(Protocol::DOM::NodeId nodeId, const String& targetId, Ref<SnapshotNodeCallback>&& callbackMoveIn)
+{
+    Ref callback = WTF::move(callbackMoveIn);
+#if PLATFORM(COCOA)
+    Ref inspectedPage = m_inspectedPage;
+    RefPtr mainFrame = inspectedPage->mainFrame();
+    if (!mainFrame) {
+        callback->sendFailure("Missing main frame"_s);
+        return;
+    }
+
+    // The page target's nodes come from the main frame's process, and a frame target's from its frame's.
+    std::optional<FrameIdentifier> targetFrameID;
+    RefPtr rootFrame = mainFrame;
+    if (!targetId.isEmpty()) {
+        rootFrame = frameForFrameTarget(*mainFrame, targetId);
+        if (!rootFrame) {
+            callback->sendFailure("Missing frame target for given targetId"_s);
+            return;
+        }
+        targetFrameID = rootFrame->frameID();
+    }
+
+    Ref process = rootFrame->process();
+    auto pageID = inspectedPage->webPageIDInProcess(process);
+
+#if ENABLE(GPU_PROCESS)
+    if (inspectedPage->shouldUseRemoteSnapshotting(rootFrame.get())) {
+        // Answer once both the GPU process and the root have replied, so that a failure can say why the root did not paint.
+        struct RemoteSnapshotResult {
+            String dataURL;
+            String errorString;
+        };
+        auto result = Box<RemoteSnapshotResult>::create();
+        Ref aggregator = CallbackAggregator::create([callback = WTF::move(callback), result] {
+            if (!result->dataURL.isEmpty()) {
+                callback->sendSuccess(result->dataURL);
+                return;
+            }
+            callback->sendFailure(result->errorString.isEmpty() ? "Could not capture snapshot"_s : result->errorString);
+        });
+
+        auto snapshotIdentifier = generateRemoteSnapshotIdentifier();
+        Ref gpuProcess = GPUProcessProxy::getOrCreate();
+        gpuProcess->sinkCompletedSnapshotToBitmap(snapshotIdentifier, rootFrame->frameID(), [result, aggregator](std::optional<ShareableBitmap::Handle>&& handle) {
+            if (!handle)
+                return;
+            if (RefPtr bitmap = ShareableBitmap::create(WTF::move(*handle), SharedMemory::Protection::ReadOnly)) {
+                if (RetainPtr image = bitmap->createPlatformImage(DontCopyBackingStore))
+                    result->dataURL = encodeDataURL(image.get(), "image/png"_s);
+            }
+        });
+        process->sendWithAsyncReply(Messages::WebInspectorBackend::SnapshotNodeToRemoteSnapshot { targetFrameID, nodeId, snapshotIdentifier }, [result, aggregator, releaseSnapshotIfRootFails = gpuProcess->releaseSnapshotIfRootFails(snapshotIdentifier)](std::expected<void, String>&& rootResult) mutable {
+            if (!rootResult)
+                result->errorString = rootResult.error();
+            releaseSnapshotIfRootFails(rootResult.has_value());
+        }, pageID);
+        return;
+    }
+#endif
+
+    process->sendWithAsyncReply(Messages::WebInspectorBackend::SnapshotNode { targetFrameID, nodeId }, [callback = WTF::move(callback)](std::expected<String, String>&& result) {
+        if (!result) {
+            callback->sendFailure(result.error().isEmpty() ? "Could not capture snapshot"_s : result.error());
+            return;
+        }
+        callback->sendSuccess(WTF::move(*result));
+    }, pageID);
+#else
+    UNUSED_PARAM(nodeId);
+    UNUSED_PARAM(targetId);
+    callback->sendFailure("Not yet implemented under Site Isolation"_s);
+#endif
+}
+
+// WebPageProxy::takeSnapshot() draws the frames of every process (remote snapshotting), so cross-origin
+// iframes are included. Only the UI process receives the image, not a WebContent process.
+void ProxyingPageAgent::snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem coordinateSystem, std::optional<double>&& scale, std::optional<Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality, Ref<SnapshotRectCallback>&& callback)
+{
+#if PLATFORM(COCOA)
+    auto parameters = WebCore::InspectorPageAgent::snapshotParameters(WTF::move(scale), WTF::move(format), WTF::move(quality));
+    if (!parameters) {
+        callback->sendFailure(parameters.error());
+        return;
+    }
+
+    SnapshotOptions options;
+    if (coordinateSystem == Protocol::Page::CoordinateSystem::Viewport)
+        options.add(SnapshotOption::InViewCoordinates);
+
+    // With an empty bitmap size the snapshot has the device scale factor. Otherwise the bitmap size gives the scale.
+    IntSize bitmapSize;
+    if (parameters->scale) {
+        FloatSize scaledSize { static_cast<float>(width), static_cast<float>(height) };
+        scaledSize.scale(*parameters->scale);
+        bitmapSize = expandedIntSize(scaledSize);
+    }
+
+    protect(m_inspectedPage.get())->takeSnapshot({ x, y, width, height }, bitmapSize, options, [callback = WTF::move(callback), parameters = WTF::move(*parameters)](CGImageRef image) {
+        if (!image) {
+            callback->sendFailure("Could not capture snapshot"_s);
+            return;
+        }
+        callback->sendSuccess(encodeDataURL(image, parameters.mimeType, parameters.quality));
+    });
+#else
+    UNUSED_PARAM(x);
+    UNUSED_PARAM(y);
+    UNUSED_PARAM(width);
+    UNUSED_PARAM(height);
+    UNUSED_PARAM(coordinateSystem);
+    UNUSED_PARAM(scale);
+    UNUSED_PARAM(format);
+    UNUSED_PARAM(quality);
+    callback->sendFailure("Not yet implemented under Site Isolation"_s);
+#endif
 }
 
 #if ENABLE(WEB_ARCHIVE) && USE(CF)
@@ -791,5 +1149,3 @@ CommandResult<void> ProxyingPageAgent::setScreenSizeOverride(std::optional<int>&
 #endif
 
 } // namespace Inspector
-
-#undef EXTRACT_WITH_MESSAGE_CHECK

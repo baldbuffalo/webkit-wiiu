@@ -33,6 +33,7 @@
 #include "ICStatusUtils.h"
 #include "InlineCacheCompiler.h"
 #include "PropertyInlineCache.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -199,7 +200,8 @@ InByStatus InByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(cons
                 return InByStatus(TakesSlowPath);
             }
 
-            ComplexGetStatus complexGetStatus = ComplexGetStatus::computeFor(structure, access.conditionSet(), access.uid());
+            bool isPrivate = propertyCache->accessType == AccessType::HasPrivateName;
+            ComplexGetStatus complexGetStatus = ComplexGetStatus::computeFor(structure, access.conditionSet(), access.uid(), isPrivate);
             switch (complexGetStatus.kind()) {
             case ComplexGetStatus::ShouldSkip:
                 continue;
@@ -216,6 +218,7 @@ InByStatus InByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(cons
                     return InByStatus(TakesSlowPath);
                 }
 
+                ASSERT(!isPrivate || isValidOffset(complexGetStatus.offset()) == (access.type() == AccessCase::InHit));
                 InByVariant variant(
                     access.identifier(), StructureSet(structure), complexGetStatus.offset(),
                     complexGetStatus.conditionSet());
@@ -345,7 +348,7 @@ void InByStatus::dump(PrintStream& out) const
         out.print("TakesSlowPath");
         break;
     }
-    out.print(", ", listDump(m_variants), ")");
+    out.print(", ", listDump(borrow(m_variants)), ")");
 }
 
 } // namespace JSC

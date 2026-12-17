@@ -285,8 +285,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
         RunLoop::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler), shareDataArray = WTF::move(shareDataArray), fileURLs = WTF::move(fileURLs), usePlaceholderFiles] mutable {
             if (usePlaceholderFiles) {
                 RetainPtr placeholderShareDataArray = adoptNS([[NSMutableArray alloc] initWithCapacity:[fileURLs count]]);
-                // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-                for (SUPPRESS_UNRETAINED_LOCAL NSURL *fileURL in fileURLs.get()) {
+                for (NSURL *fileURL in fileURLs.get()) {
 #if PLATFORM(IOS_FAMILY)
                     RetainPtr item = adoptNS([[WKShareSheetFileItemProvider alloc] initWithURL:fileURL]);
 #else
@@ -522,7 +521,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
 {
     RetainPtr quarantineProperties = @{
         bridge_cast(kLSQuarantineTypeKey): bridge_cast(kLSQuarantineTypeWebDownload),
-        bridge_cast(kLSQuarantineAgentBundleIdentifierKey): applicationBundleIdentifier().createNSString().get()
+        bridge_cast(kLSQuarantineAgentBundleIdentifierKey): createNSString(applicationBundleIdentifier()).get()
     };
 
     if (![fileURL setResourceValue:quarantineProperties.get() forKey:NSURLQuarantinePropertiesKey error:nil])
@@ -566,7 +565,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
 
 + (NSURL *)createRandomSharingDirectoryForFile:(NSURL *)temporaryDirectory
 {
-    RetainPtr randomDirectory = createVersion4UUIDString().createNSString();
+    RetainPtr randomDirectory = createNSString(createVersion4UUIDString());
     if (![randomDirectory length] || !temporaryDirectory)
         return nil;
     RetainPtr dataPath = [temporaryDirectory URLByAppendingPathComponent:randomDirectory.get() isDirectory:YES];

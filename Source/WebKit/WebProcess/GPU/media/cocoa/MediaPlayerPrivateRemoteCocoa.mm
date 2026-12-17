@@ -49,9 +49,10 @@ PlatformLayerContainer MediaPlayerPrivateRemote::createVideoFullscreenLayer()
 }
 #endif
 
-void MediaPlayerPrivateRemote::pushVideoFrameMetadata(WebCore::VideoFrameMetadata&& videoFrameMetadata, RemoteVideoFrameProxy::Properties&& properties)
+void MediaPlayerPrivateRemote::pushVideoFrameMetadata(IPC::Connection& connection, WebCore::VideoFrameMetadata&& videoFrameMetadata, RemoteVideoFrameReference reference, RemoteVideoFrameProxy::Properties&& properties)
 {
-    auto videoFrame = RemoteVideoFrameProxy::create(protect(connection()), protect(videoFrameObjectHeapProxy()), WTF::move(properties));
+    // Adopt the reference to RemoteVideoFrameProxy before the early outs, so that the frame gets released.
+    auto videoFrame = RemoteVideoFrameProxy::create(connection, videoFrameObjectHeapProxy(), reference, WTF::move(properties));
     if (!m_isGatheringVideoFrameMetadata)
         return;
     m_videoFrameMetadata = WTF::move(videoFrameMetadata);
@@ -75,7 +76,7 @@ WebCore::ColorSpace MediaPlayerPrivateRemote::colorSpace()
     if (readyState() < MediaPlayer::ReadyState::HaveCurrentData)
         return ColorSpace::SRGB();
 
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::ColorSpace(), m_id);
+    auto sendResult = ensureConnection()->sendSync(Messages::RemoteMediaPlayerProxy::ColorSpace(), m_id);
     auto [colorSpace] = sendResult.takeReplyOr(ColorSpace::SRGB());
     return colorSpace;
 }
@@ -106,7 +107,7 @@ WebCore::FloatSize MediaPlayerPrivateRemote::videoLayerSize() const
 
 void MediaPlayerPrivateRemote::setVideoLayerSizeFenced(const FloatSize& size, WTF::MachSendRightAnnotated&& sendRightAnnotated)
 {
-    protect(connection())->send(Messages::RemoteMediaPlayerProxy::SetVideoLayerSizeFenced(size, WTF::move(sendRightAnnotated)), m_id);
+    ensureConnection()->send(Messages::RemoteMediaPlayerProxy::SetVideoLayerSizeFenced(size, WTF::move(sendRightAnnotated)), m_id);
 }
 
 } // namespace WebKit

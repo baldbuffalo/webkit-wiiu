@@ -10,6 +10,7 @@
 #ifndef LIBANGLE_RENDERER_METAL_TEXTUREMTL_H_
 #define LIBANGLE_RENDERER_METAL_TEXTUREMTL_H_
 
+#include <array>
 #include <map>
 
 #include "common/PackedEnums.h"
@@ -22,6 +23,7 @@
 #include "libANGLE/renderer/renderer_utils.h"
 namespace rx
 {
+class TextureImageSiblingMtl;
 
 // structure represents one image definition of a texture created by glTexImage* call.
 struct ImageDefinitionMtl
@@ -147,6 +149,8 @@ class TextureMtl : public TextureImpl
 
     angle::Result bindTexImage(const gl::Context *context, egl::Surface *surface) override;
     angle::Result releaseTexImage(const gl::Context *context) override;
+    // Called when an image of the texture is invalidated as a framebuffer color attachment.
+    void onColorAttachmentInvalidated(const gl::ImageIndex &index);
 
     angle::Result getAttachmentRenderTarget(const gl::Context *context,
                                             GLenum binding,
@@ -308,6 +312,28 @@ class TextureMtl : public TextureImpl
                                     bool unpackUnmultiplyAlpha,
                                     const mtl::TextureRef &sourceTexture);
 
+    // Copies from a multiplanar NV12 source, converting it to RGB using the conversion and
+    // orientation captured at bind time.  Used when the copy source is a YUV IOSurface.
+    angle::Result copySubTextureYUV(const gl::Context *context,
+                                    const gl::ImageIndex &index,
+                                    const gl::Offset &destOffset,
+                                    const gl::InternalFormat &internalFormat,
+                                    const gl::Box &sourceBox,
+                                    bool unpackFlipY,
+                                    const mtl::TextureRef &sourceImage,
+                                    const TextureMtl &source);
+
+    // Draws the YUV source converted to RGB to the renderable `dstImage`.
+    static angle::Result copySubTextureWithDrawYUV(const gl::Context *context,
+                                                   const mtl::TextureRef &dstImage,
+                                                   const angle::Format &dstAngleFormat,
+                                                   bool dstLuminance,
+                                                   const gl::Offset &destOffset,
+                                                   const gl::Box &sourceBox,
+                                                   bool unpackFlipY,
+                                                   const mtl::TextureRef &sourceImage,
+                                                   const TextureMtl &source);
+
     // Copy data to texture's per array's slice/cube's face. NOTE: This function doesn't upload
     // data to 3D texture's z layer. Metal treats 3D texture's z layer & array texture's slice
     // differently. For array/cube texture, it is only possible to upload to one slice at a time.
@@ -343,6 +369,19 @@ class TextureMtl : public TextureImpl
     bool isImmutableOrPBuffer() const;
 
     egl::Surface *mBoundSurface = nullptr;
+    // The source of the EGLImage of a Metal texture that the texture is a target of, if the
+    // texture initializes the image's emulated alpha channel at its first use
+    // (ImageMtl::onBindAsTarget()). mEmulatedAlphaInitFaces has the faces whose init state is
+    // still the one the texture got at the bind: their initialization only initializes the alpha.
+    TextureImageSiblingMtl *mEmulatedAlphaImageSource = nullptr;
+    angle::BitSet8<gl::kCubeFaceCount> mEmulatedAlphaInitFaces;
+    // Set when bound to a multiplanar YUV IOSurface: chroma plane, YCbCr->RGB matrix and
+    // EGL_IOSURFACE_ORIENTATION_ANGLE bits captured from the surface, consumed by
+    // copySubTextureWithDrawYUV.
+    bool mBoundToYUVSurface = false;
+    mtl::TextureRef mYUVChromaTexture;
+    std::array<float, 12> mYUVColorMatrix{};
+    EGLint mYUVOrientation = 0;
     class NativeTextureWrapper;
     class NativeTextureWrapperWithViewSupport;
     // The real texture used by Metal.

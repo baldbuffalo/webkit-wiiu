@@ -28,11 +28,13 @@
 
 #include "DrawingArea.h"
 #include "FindIndicator.h"
+#include "FindOverlayPainter.h"
 #include "MessageSenderInlines.h"
 #include "PluginView.h"
 #include "WKPage.h"
 #include "WebFrame.h"
 #include "WebImage.h"
+#include "WebInspectorBackend.h"
 #include "WebPage.h"
 #include "WebPageProxyMessages.h"
 #include <WebCore/BoundaryPointInlines.h>
@@ -46,7 +48,6 @@
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameSelection.h>
 #include <WebCore/GeometryUtilities.h>
-#include <WebCore/GraphicsContext.h>
 #include <WebCore/HTMLMediaElement.h>
 #include <WebCore/ImageAnalysisQueue.h>
 #include <WebCore/ImageBuffer.h>
@@ -55,7 +56,6 @@
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/Page.h>
 #include <WebCore/PageOverlayController.h>
-#include <WebCore/PathUtilities.h>
 #include <WebCore/PlatformMouseEvent.h>
 #include <WebCore/PluginDocument.h>
 #include <WebCore/Range.h>
@@ -66,6 +66,10 @@
 #include <wtf/Forward.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if PLATFORM(COCOA)
+#include "FindMatchRectsCollector.h"
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -74,8 +78,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(FindController);
 #if ENABLE(VIDEO)
 static Vector<FindMatch> mergeByDocumentOrder(Page& page, Vector<SimpleRange>&& domRanges, Vector<CueMatch>&& cueMatches)
 {
-    Vector<FindMatch> merged;
-    merged.reserveInitialCapacity(domRanges.size() + cueMatches.size());
+    Vector<FindMatch> merged(ReserveCapacityTag { }, domRanges.size() + cueMatches.size());
 
     Borrow borrowedDomRanges = domRanges;
     Borrow borrowedCueMatches = cueMatches;
@@ -212,6 +215,8 @@ PluginView* FindController::mainFramePlugIn()
 
 void FindController::countStringMatches(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(uint32_t)>&& completionHandler)
 {
+    setLastFindDidRequestOverlay(options.contains(FindOptions::ShowOverlay));
+
     if (maxMatchCount == std::numeric_limits<unsigned>::max())
         --maxMatchCount;
 
@@ -257,10 +262,9 @@ uint32_t FindController::replaceMatches(const Vector<uint32_t>& matchIndices, co
     // periodically update an NSProgress in the UI process when a batch of find-in-page matches are replaced.
     constexpr uint32_t maximumNumberOfMatchesToReplace = 1000;
 
-    Vector<SimpleRange> rangesToReplace;
-    rangesToReplace.reserveInitialCapacity(std::min<uint32_t>(maximumNumberOfMatchesToReplace, matchIndices.size()));
+    Vector<SimpleRange> rangesToReplace(ReserveCapacityTag { }, std::min<uint32_t>(maximumNumberOfMatchesToReplace, matchIndices.size()));
     Borrow borrowedFindMatches = m_findMatches;
-    for (auto index : matchIndices) {
+    for (auto index : borrow(matchIndices)) {
         if (index < m_findMatches.size())
             rangesToReplace.append(borrowedFindMatches[index]);
         if (rangesToReplace.size() >= maximumNumberOfMatchesToReplace)
@@ -338,7 +342,7 @@ void FindController::updateFindUIAfterIncrementalFind(bool found, const String& 
         if (selectedFrame && !options.contains(FindOptions::DoNotSetSelection))
             protect(selectedFrame->selection())->clear();
 
-        hideFindUI();
+        hideFindUI(HideFindUIReason::FindFailed);
 
         completionHandler(idOfFrameContainingString, WTF::move(matchRects), matchCount, m_foundStringMatchIndex.value_or(-1), didWrap == WebCore::DidWrap::Yes);
         return;
@@ -450,9 +454,33 @@ void FindController::updateFindUIAfterFindingAllMatches(bool found, const String
         updateFindIndicatorIfNeeded(found, options, shouldShowOverlay);
 }
 
+bool FindController::usesUIProcessFindOverlay() const
+{
+    RefPtr webPage { m_webPage };
+    RefPtr drawingArea { webPage ? webPage->drawingArea() : nullptr };
+    return drawingArea && drawingArea->usesUIProcessFindOverlay();
+}
+
+bool FindController::findOverlayIsActive() const
+{
+    return m_findPageOverlay || (m_lastFindDidRequestOverlay && usesUIProcessFindOverlay());
+}
+
+void FindController::setLastFindDidRequestOverlay(bool lastFindDidRequestOverlay)
+{
+    m_lastFindDidRequestOverlay = lastFindDidRequestOverlay;
+#if PLATFORM(COCOA)
+    m_webPage->findMatchRectsCollector().setMatchRectsAreRequested(FindOverlayOwnerType::FindController, lastFindDidRequestOverlay);
+#endif
+}
+
 void FindController::updateFindPageOverlay(bool shouldShowOverlay)
 {
-    if (!shouldShowOverlay) {
+#if PLATFORM(COCOA)
+    m_webPage->findMatchRectsCollector().setMatchRectsNeedUpdate();
+#endif
+
+    if (!shouldShowOverlay || usesUIProcessFindOverlay()) {
         if (RefPtr findPageOverlay = m_findPageOverlay.get())
             m_webPage->corePage()->pageOverlayController().uninstallPageOverlay(*findPageOverlay, PageOverlay::FadeMode::Fade);
         return;
@@ -498,6 +526,7 @@ void FindController::findStringIncludingImages(const String& string, OptionSet<F
 
 void FindController::findString(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(std::optional<FrameIdentifier>, Vector<IntRect>&&, uint32_t, int32_t, bool)>&& completionHandler)
 {
+    setLastFindDidRequestOverlay(options.contains(FindOptions::ShowOverlay));
     findString(string, options, maxMatchCount, ShouldReuseLastFoundRange::No, WTF::move(completionHandler));
 }
 
@@ -540,6 +569,12 @@ std::optional<int32_t> FindController::indexOfSelectedMatchInFrame(const String&
 
 void FindController::selectLastFoundRange(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(std::optional<FrameIdentifier>, Vector<IntRect>&&, int32_t, bool)>&& completionHandler)
 {
+    // A press or HideFindUI after the find clears the find string.
+    if (string != m_previousFindString) {
+        completionHandler({ }, { }, { }, { });
+        return;
+    }
+
     findString(string, options, maxMatchCount, ShouldReuseLastFoundRange::Yes, [weakPage = m_webPage, string, options, completionHandler = WTF::move(completionHandler)](std::optional<FrameIdentifier> frameID, Vector<IntRect>&& matchRects, uint32_t, int32_t matchIndex, bool didWrap) mutable {
         if (frameID && options.contains(FindOptions::DetermineMatchIndex)) {
             if (RefPtr webPage = weakPage) {
@@ -553,6 +588,9 @@ void FindController::selectLastFoundRange(const String& string, OptionSet<FindOp
 
 void FindController::findString(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, ShouldReuseLastFoundRange shouldReuseLastFoundRange, CompletionHandler<void(std::optional<FrameIdentifier>, Vector<IntRect>&&, uint32_t, int32_t, bool)>&& completionHandler)
 {
+    // Don't hide: another process may already show this find's indicator.
+    m_findIndicator->cancelDeferredUpdate();
+
     if (m_previousFindString != string) {
         m_foundStringMatchIndex = std::nullopt;
         m_lastFoundRange = std::nullopt;
@@ -708,6 +746,8 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
 
 void FindController::findStringMatches(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, Vector<Vector<WebCore::IntRect>>>>&&, std::optional<WebCore::FindSelectionInFrame>)>&& completionHandler)
 {
+    m_findIndicator->cancelDeferredUpdate();
+
     RefPtr webPage { m_webPage.get() };
     auto result = protect(webPage->corePage())->findTextMatches(string, core(options), maxMatchCount);
     m_findMatches = WTF::move(result.ranges);
@@ -730,6 +770,7 @@ void FindController::findStringMatches(const String& string, OptionSet<FindOptio
 
 void FindController::scheduleFindUIUpdateAfterFindingAllMatches(bool found, const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, bool shouldUpdateFindIndicator)
 {
+    setLastFindDidRequestOverlay(options.contains(FindOptions::ShowOverlay));
     RefPtr webPage { m_webPage.get() };
     protect(webPage->drawingArea())->dispatchAfterEnsuringUpdatedScrollPosition([webPage, found, string, options, maxMatchCount, shouldUpdateFindIndicator] {
         webPage->findController().updateFindUIAfterFindingAllMatches(found, string, options, maxMatchCount, shouldUpdateFindIndicator);
@@ -788,14 +829,25 @@ void FindController::indicateFindMatch(uint32_t matchIndex)
     if (std::optional<SimpleRange> range = selectedFrame->selection().selection().range())
         addMarker(*range, DocumentMarkerType::ActiveTextMatch);
 
-    m_findIndicator->update(selectedFrame, !!m_findPageOverlay);
+    m_findIndicator->update(selectedFrame, findOverlayIsActive());
 }
 
-void FindController::hideFindUI()
+void FindController::hideFindUI(HideFindUIReason reason)
 {
     m_findMatches.clear();
     m_lastFoundRange = std::nullopt;
-    m_previousFindString = { };
+    // SelectLastFoundRange can still follow a failed find or a frame load.
+    if (reason == HideFindUIReason::FindDismissed)
+        m_previousFindString = { };
+#if PLATFORM(COCOA)
+    // With site isolation, other processes can still have matches after a find fails in this process.
+    if (reason == HideFindUIReason::FindFailed)
+        m_webPage->findMatchRectsCollector().clearMatchRects();
+    else
+        setLastFindDidRequestOverlay(false);
+#else
+    setLastFindDidRequestOverlay(false);
+#endif
 #if ENABLE(VIDEO)
     protect(protect(m_webPage.get())->corePage())->clearFindCaptionTracks();
 #endif
@@ -810,6 +862,10 @@ void FindController::hideFindUI()
         protect(protect(m_webPage.get())->corePage())->unmarkAllTextMatches();
 
     protect(protect(m_webPage.get())->corePage())->removeAllActiveTextMatches();
+#if PLATFORM(COCOA)
+    // Removing markers does not invalidate marker rects.
+    m_webPage->findMatchRectsCollector().setMatchRectsNeedUpdate();
+#endif
     m_findIndicator->hide();
     resetMatchIndex();
 
@@ -893,62 +949,36 @@ void FindController::didMoveToPage(PageOverlay&, Page*)
 {
 }
 
-constexpr float shadowOffsetX = 0;
-constexpr float shadowOffsetY = 0;
-constexpr float shadowBlurRadius = 1;
-constexpr unsigned findIndicatorRadius = 3;
 void FindController::drawRect(PageOverlay&, GraphicsContext& graphicsContext, const IntRect& dirtyRect)
 {
-    constexpr int borderWidth = 1;
-
-    constexpr auto overlayBackgroundColor = SRGBA<uint8_t> { 26, 26, 26, 64 };
-    constexpr auto shadowColor = Color::black.colorWithAlphaByte(128);
-
-    IntRect borderInflatedDirtyRect = dirtyRect;
-    borderInflatedDirtyRect.inflate(borderWidth);
-    Vector<FloatRect> rects = rectsForTextMatchesInRect(borderInflatedDirtyRect);
-
-    // Draw the background.
-    graphicsContext.fillRect(dirtyRect, overlayBackgroundColor);
-
-    const Vector whiteFramePaths = PathUtilities::pathsWithShrinkWrappedRects(rects, findIndicatorRadius);
-
-    GraphicsContextStateSaver stateSaver(graphicsContext);
-
-    // Draw white frames around the holes.
-    // We double the thickness because half of the stroke will be erased when we clear the holes.
-    graphicsContext.setDropShadow({ { shadowOffsetX, shadowOffsetY }, shadowBlurRadius, shadowColor, ShadowRadiusMode::Default });
-    graphicsContext.setStrokeColor(Color::white);
-    graphicsContext.setStrokeThickness(borderWidth * 2);
-    for (auto& path : whiteFramePaths)
-        graphicsContext.strokePath(path);
-
-    graphicsContext.clearDropShadow();
-
-    // Clear out the holes.
-    graphicsContext.setCompositeOperation(CompositeOperator::Clear);
-    for (auto& path : whiteFramePaths)
-        graphicsContext.fillPath(path);
+    paintFindOverlay(graphicsContext, dirtyRect, rectsForTextMatchesInRect(findOverlayMatchSearchRect(dirtyRect)));
 
     if (!m_findIndicator->isShowing())
         return;
 
-    if (RefPtr selectedFrame = frameWithSelection(protect(protect(m_webPage)->corePage()))) {
-        auto findIndicatorRect = protect(selectedFrame->view())->contentsToMainFrameView(enclosingIntRect(protect(selectedFrame->selection())->selectionBounds(FrameSelection::ClipToVisibleContent::No)));
+    RefPtr selectedFrame { frameWithSelection(protect(protect(m_webPage)->corePage())) };
+    if (!selectedFrame || !findIndicatorIsStale(*selectedFrame))
+        return;
 
-        if (findIndicatorRect != m_findIndicator->rect()) {
-            // We are underneath painting, so it's not safe to mutate the layer tree synchronously.
-            callOnMainRunLoop([weakWebPage = WeakPtr { m_webPage }] {
-                if (!weakWebPage)
-                    return;
-                weakWebPage->findController().didScrollAffectingFindIndicatorPosition();
-            });
-        }
-    }
+    // We are underneath painting, so it's not safe to mutate the layer tree synchronously.
+    callOnMainRunLoop([weakWebPage = WeakPtr { m_webPage }] {
+        if (!weakWebPage)
+            return;
+        weakWebPage->findController().didScrollAffectingFindIndicatorPosition();
+    });
+}
+
+bool FindController::findIndicatorIsStale(LocalFrame& selectedFrame)
+{
+    IntRect findIndicatorRect { protect(selectedFrame.view())->contentsToMainFrameView(enclosingIntRect(protect(selectedFrame.selection())->selectionBounds(FrameSelection::ClipToVisibleContent::No))) };
+    return findIndicatorRect != m_findIndicator->rect();
 }
 
 void FindController::didScrollAffectingFindIndicatorPosition()
 {
+    if (!m_findIndicator->isShowing())
+        return;
+
     if (m_findIndicator->shouldHideOnScroll())
         m_findIndicator->hide();
     else
@@ -957,16 +987,84 @@ void FindController::didScrollAffectingFindIndicatorPosition()
 
 bool FindController::mouseEvent(PageOverlay&, const PlatformMouseEvent& mouseEvent)
 {
-    if (mouseEvent.type() == PlatformEvent::Type::MousePressed)
+    if (mouseEvent.type() == PlatformEvent::Type::MousePressed) {
         hideFindUI();
+        m_webPage->send(Messages::WebPageProxy::DidDismissFindOverlayForMouseDown());
+    }
 
     return false;
 }
 
 void FindController::didInvalidateFindRects()
 {
+#if PLATFORM(COCOA)
+    m_webPage->findMatchRectsCollector().setMatchRectsNeedUpdate();
+#endif
     if (RefPtr findPageOverlay = m_findPageOverlay.get())
         findPageOverlay->setNeedsDisplay();
 }
+
+#if PLATFORM(COCOA)
+
+bool FindController::findOverlayIsActiveInUIProcess() const
+{
+    return !m_findPageOverlay && findOverlayIsActive();
+}
+
+// The UI process overlay gets no mouse events, so dismiss find here.
+void FindController::mousePressWasNotHandledByPageOverlays(LocalFrame& frame, const PlatformMouseEvent& mouseEvent)
+{
+    if (!findOverlayIsActiveInUIProcess() || !frame.isMainFrame())
+        return;
+
+    if (RefPtr inspector { protect(m_webPage)->inspector(WebPage::LazyCreationPolicy::UseExistingOnly) }; inspector && inspector->isElementSelectionActive())
+        return;
+
+    RefPtr frameView { frame.view() };
+    if (!frameView || !IntRect { { }, frameView->contentsSize() }.contains(frameView->windowToContents(flooredIntPoint(mouseEvent.position()))))
+        return;
+
+    hideFindUI();
+    m_webPage->send(Messages::WebPageProxy::DidDismissFindOverlayForMouseDown());
+}
+
+#if PLATFORM(IOS_FAMILY)
+RefPtr<TextIndicator> FindController::textIndicatorForFindOverlay(LocalFrame& rootFrame) const
+{
+    return m_findIndicator->textIndicatorForFindOverlay(rootFrame);
+}
+#endif
+
+#endif // PLATFORM(COCOA)
+
+#if PLATFORM(MAC)
+
+// A frame in another process can move the find indicator's match without a rendering update in this process.
+void FindController::frameGeometryChangedInAnotherProcess()
+{
+    if (findOverlayIsActiveInUIProcess() && m_findIndicator->isShowing())
+        protect(m_webPage->corePage())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+}
+
+void FindController::hideFindIndicatorIfStale()
+{
+    if (!findOverlayIsActiveInUIProcess() || !m_findIndicator->isShowing())
+        return;
+
+    RefPtr selectedFrame { frameWithSelection(protect(m_webPage->corePage())) };
+    if (!selectedFrame)
+        return;
+
+    // FrameSelection::selectionBounds() would lay out the selected frame and its ancestors before their stylesheets load.
+    for (RefPtr frame { selectedFrame }; frame; frame = dynamicDowncast<LocalFrame>(frame->tree().parent())) {
+        if (RefPtr document { frame->document() }; document && !document->haveStylesheetsLoaded())
+            return;
+    }
+
+    if (findIndicatorIsStale(*selectedFrame))
+        didScrollAffectingFindIndicatorPosition();
+}
+
+#endif // PLATFORM(MAC)
 
 } // namespace WebKit

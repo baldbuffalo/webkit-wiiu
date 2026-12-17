@@ -44,7 +44,6 @@
 #import "TestURLSchemeHandler.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "UIKitSPIForTesting.h"
-#import "Helpers/cocoa/UISideCompositingScope.h"
 #import "WKPrinting.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import "Helpers/mac/WKWebViewForTestingImmediateActions.h"
@@ -60,6 +59,7 @@
 #import <WebKit/WKWebpagePreferencesPrivate.h>
 #import <WebKit/_WKFeature.h>
 #import <WebKit/_WKFrameTreeNode.h>
+#import <pal/cocoa/TranslationUIServicesSoftLink.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/Scope.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -222,25 +222,27 @@ UNIFIED_PDF_TEST(CopyEditingCommandOnEmptySelectionShouldNotCrash)
     [webView objectByEvaluatingJavaScript:@"internals.sendEditingCommandToPDFForTesting(document.querySelector('embed'), 'copy')"];
 }
 
-TEST_P(PrintWithJSExecutionOptionTests, PDFWithWindowPrintEmbeddedJS)
+class UnifiedPDFPrintWithJSExecutionOptionTests : public PrintWithJSExecutionOptionTests { };
+
+TEST_P(UnifiedPDFPrintWithJSExecutionOptionTests, PDFWithWindowPrintEmbeddedJS)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
     runTest(webView, pdfRequest());
 }
 
-TEST_P(PrintWithJSExecutionOptionTests, PDFWithOpenActionPrintEmbeddedJS)
+TEST_P(UnifiedPDFPrintWithJSExecutionOptionTests, PDFWithOpenActionPrintEmbeddedJS)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
     runTest(webView, openActionPDFRequest());
 }
 
-TEST_P(PrintWithJSExecutionOptionTests, PDFWithNonPrintingOpenActionDoesNotPrint)
+TEST_P(UnifiedPDFPrintWithJSExecutionOptionTests, PDFWithNonPrintingOpenActionDoesNotPrint)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
     runNonPrintingOpenActionTest(webView);
 }
 
-INSTANTIATE_TEST_SUITE_P(UnifiedPDF, PrintWithJSExecutionOptionTests, testing::Bool(), &PrintWithJSExecutionOptionTests::testNameGenerator);
+INSTANTIATE_TEST_SUITE_P(UnifiedPDF, UnifiedPDFPrintWithJSExecutionOptionTests, testing::Bool(), &PrintWithJSExecutionOptionTests::testNameGenerator);
 
 UNIFIED_PDF_TEST(DictionaryLookupDoesNotAssertOnEmptyRange)
 {
@@ -829,6 +831,75 @@ TEST_P(EmbeddedPDFLookUp, TextIndicatorRectAccountsForMainFrameScroll)
     EXPECT_TRUE(NSContainsRect(NSOffsetRect(iframeFrame, 0, -scrollOffset), textBoundingRect));
 }
 
+TEST_P(EmbeddedPDFLookUp, BoundsOnScreenMatchTheIFrame)
+{
+    loadAndFindPointOverPDFText();
+
+    // Accessibility reports these as the PDF's frame.
+    RetainPtr<NSArray> bounds = dynamic_objc_cast<NSArray>([webView objectByEvaluatingJavaScript:@"(() => {"
+        "  const bounds = internals.pdfBoundsOnScreenForTesting(document.querySelector('embed'));"
+        "  return [bounds.x, bounds.y, bounds.width, bounds.height];"
+        "})()" inFrame:[webView firstChildFrame]]);
+    ASSERT_EQ([bounds count], 4u);
+
+    auto expectedBounds = [[webView window] convertRectToScreen:[webView convertRect:iframeFrame toView:nil]];
+    EXPECT_NEAR([[bounds objectAtIndex:0] doubleValue], NSMinX(expectedBounds), 1);
+    EXPECT_NEAR([[bounds objectAtIndex:1] doubleValue], NSMinY(expectedBounds), 1);
+    EXPECT_NEAR([[bounds objectAtIndex:2] doubleValue], NSWidth(expectedBounds), 1);
+    EXPECT_NEAR([[bounds objectAtIndex:3] doubleValue], NSHeight(expectedBounds), 1);
+}
+
+// ContextMenuItemTag::Translate.
+static constexpr NSInteger translateContextMenuItemTag = 3;
+
+TEST_P(EmbeddedPDFLookUp, TranslatePopoverIsAnchoredToTheSelectedWord)
+{
+    auto pointInWebView = loadAndFindPointOverPDFText();
+
+    InstanceMethodSwizzler translationAvailabilitySwizzler {
+        object_getClass(PAL::getLTUITranslationViewControllerClassSingleton()),
+        @selector(isAvailable),
+        imp_implementationWithBlock(^BOOL {
+            return YES;
+        })
+    };
+
+    __block bool selectedTranslate = false;
+    InstanceMethodSwizzler popUpSwizzler {
+        object_getClass([NSMenu class]),
+        @selector(popUpContextMenu:withEvent:forView:),
+        imp_implementationWithBlock(^(id, NSMenu *menu, NSEvent *, NSView *) {
+            NSInteger index = [menu indexOfItemWithTag:translateContextMenuItemTag];
+            if (index == -1)
+                return;
+            [menu performActionForItemAtIndex:index];
+            selectedTranslate = true;
+        })
+    };
+
+    __block bool showedPopover = false;
+    __block NSRect popoverRect = NSZeroRect;
+    __block RetainPtr<NSView> popoverView;
+    InstanceMethodSwizzler popoverSwizzler {
+        NSPopover.class,
+        @selector(showRelativeToRect:ofView:preferredEdge:),
+        imp_implementationWithBlock(^(NSPopover *, NSRect rect, NSView *view, NSRectEdge) {
+            popoverRect = rect;
+            popoverView = view;
+            showedPopover = true;
+        })
+    };
+
+    // Right-clicking selects the word under the cursor, putting Translate in the menu.
+    [webView rightClickAtPoint:[webView convertPoint:pointInWebView toView:nil]];
+    EXPECT_TRUE(TestWebKitAPI::Util::runFor(&showedPopover, 5_s));
+    EXPECT_TRUE(selectedTranslate);
+
+    EXPECT_EQ(popoverView, webView);
+    EXPECT_TRUE(NSPointInRect(pointInWebView, popoverRect));
+    EXPECT_TRUE(NSContainsRect(iframeFrame, popoverRect));
+}
+
 INSTANTIATE_TEST_SUITE_P(UnifiedPDF, EmbeddedPDFLookUp, testing::ValuesIn(siteIsolationParams), &EmbeddedPDFLookUp::testNameGenerator);
 
 #if ENABLE(UNIFIED_PDF_DATA_DETECTION) && ENABLE(REVEAL)
@@ -1146,6 +1217,47 @@ TEST_P(EmbeddedPDFLookUpAfterPinch, LookUpTargetsTheSameWordAfterPinchZoom)
 }
 
 INSTANTIATE_TEST_SUITE_P(UnifiedPDF, EmbeddedPDFLookUpAfterPinch, testing::ValuesIn(pinchZoomParams), &EmbeddedPDFLookUpAfterPinch::testNameGenerator);
+
+using ZoomSetter = void (^)(WKWebView *);
+
+static void testZoomBeyondPluginMaximum(ZoomSetter setZoom)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configurationForWebViewTestingUnifiedPDF().get()]);
+    [webView loadData:testPDFData().get() MIMEType:@"application/pdf" characterEncodingName:@"" baseURL:[NSURL URLWithString:@"https://www.apple.com/testPath"]];
+    [webView _test_waitForDidFinishNavigation];
+
+    __block bool done = false;
+    __block bool webProcessTerminated = false;
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    navigationDelegate.get().webContentProcessDidTerminate = ^(WKWebView *, _WKProcessTerminationReason) {
+        webProcessTerminated = true;
+        done = true;
+    };
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    setZoom(webView.get());
+    [webView _doAfterNextPresentationUpdate:^{
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+
+    EXPECT_FALSE(webProcessTerminated);
+    EXPECT_DOUBLE_EQ([webView pageZoom], 6);
+}
+
+UNIFIED_PDF_TEST(PageZoomBeyondPluginMaximumDoesNotTerminateWebProcess)
+{
+    testZoomBeyondPluginMaximum(^(WKWebView *webView) {
+        webView.pageZoom = 101;
+    });
+}
+
+UNIFIED_PDF_TEST(TextZoomBeyondPluginMaximumDoesNotTerminateWebProcess)
+{
+    testZoomBeyondPluginMaximum(^(WKWebView *webView) {
+        webView._textZoomFactor = 101;
+    });
+}
 
 #endif // PLATFORM(MAC)
 
@@ -1832,23 +1944,6 @@ UNIFIED_PDF_TEST(PasswordFormShouldDismissAfterNavigation)
     auto colorsAfter = [webView sampleColorsWithInterval:2];
 
     EXPECT_EQ(colorsBefore, colorsAfter);
-}
-
-UNIFIED_PDF_TEST(WebProcessShouldNotCrashWithUISideCompositingDisabled)
-{
-    UISideCompositingScope scope { UISideCompositingState::Disabled };
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
-    RetainPtr delegate = adoptNS([[ObserveWebContentCrashNavigationDelegate alloc] init]);
-    [webView setNavigationDelegate:delegate.get()];
-
-    RetainPtr request = [NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"test" withExtension:@"pdf"]];
-    [webView loadRequest:request.get()];
-
-    Util::waitFor([delegate] {
-        return [delegate webProcessCrashed] || [delegate navigationFinished];
-    });
-    EXPECT_FALSE([delegate webProcessCrashed]);
 }
 
 static void runSelectAllAndVerifySelectedTextMatches(NSString *expected, void (^loadContent)(TestWKWebView *webView))

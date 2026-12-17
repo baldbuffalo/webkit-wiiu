@@ -89,7 +89,12 @@ public:
         return tryCreateUninitializedRestricted(scope, nullptr, structure, initialLength);
     }
 
-    static void LEGACY_NODELETE eagerlyInitializeButterfly(ObjectInitializationScope&, JSArray*, unsigned initialLength);
+    // The butterfly half of tryCreateUninitializedRestricted, for clients that must fill the
+    // out-of-line property storage before the array cell exists. Pass the result to
+    // createWithButterfly() and then notify the ObjectInitializationScope.
+    static Butterfly* tryCreateUninitializedRestrictedButterfly(VM&, GCDeferralContext*, Structure*, unsigned initialLength);
+
+    NODELETE static void eagerlyInitializeButterfly(ObjectInitializationScope&, JSArray*, unsigned initialLength);
 
     JS_EXPORT_PRIVATE static bool defineOwnProperty(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool throwException);
 
@@ -107,6 +112,7 @@ public:
     JS_EXPORT_PRIVATE void push(JSGlobalObject*, JSValue);
     JS_EXPORT_PRIVATE JSValue pop(JSGlobalObject*);
     JSValue fastShift(VM&);
+    JSValue fastUnshift(VM&, JSValue);
 
     static constexpr unsigned shiftThreshold = 128;
 
@@ -136,6 +142,8 @@ public:
     bool fastSplice(JSGlobalObject*, uint64_t length, uint64_t start, uint64_t deleteCount, std::span<const EncodedJSValue> items);
 
     JSString* fastToString(JSGlobalObject*);
+
+    JSArray* fastFlatForNoHoles(JSGlobalObject*, uint64_t length);
 
     JSArray* fastFlat(JSGlobalObject*, uint64_t depth, uint64_t length);
 
@@ -172,9 +180,14 @@ public:
     JS_EXPORT_PRIVATE void copyToArguments(JSGlobalObject*, JSValue* firstElementDest, unsigned offset, unsigned length);
 
     JS_EXPORT_PRIVATE bool isIteratorProtocolFastAndNonObservable();
-    bool LEGACY_NODELETE isToPrimitiveFastAndNonObservable();
+    NODELETE bool isToPrimitiveFastAndNonObservable();
 
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue, IndexingType);
+
+    // Stores at index == length past the end of an Int32, Double, or Contiguous vector without
+    // changing the structure. Returns false, having changed nothing, when that is not possible.
+    template<typename StoreFunctor>
+    bool tryAppendBeyondVectorLengthWithoutStructureChange(VM&, int32_t index, const StoreFunctor&);
 
 protected:
 #if ASSERT_ENABLED
@@ -194,6 +207,8 @@ protected:
 private:
     bool isLengthWritable()
     {
+        if (hasFrozenCopyOnWriteButterfly())
+            return false;
         ArrayStorage* storage = arrayStorageOrNull();
         if (!storage)
             return true;
@@ -283,7 +298,7 @@ bool moveArrayElements(JSGlobalObject* globalObject, VM& vm, JSArray* target, un
 }
 
 template<typename T>
-void LEGACY_NODELETE clearElement(T& element)
+NODELETE void clearElement(T& element)
 {
     element.clear();
 }

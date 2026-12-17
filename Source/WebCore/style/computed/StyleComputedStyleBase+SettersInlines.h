@@ -34,13 +34,12 @@
 #define SET_NESTED(group, parent, variable, value) SET_STYLE_PROPERTY(group->parent->variable, group.access().parent.access().variable, value)
 #define SET_DOUBLY_NESTED(group, grandparent, parent, variable, value) SET_STYLE_PROPERTY(group->grandparent->parent->variable, group.access().grandparent.access().parent.access().variable, value)
 #define SET_NESTED_STRUCT(group, parent, variable, value) SET_STYLE_PROPERTY(group->parent.variable, group.access().parent.variable, value)
-#define SET_STYLE_PROPERTY_PAIR(read, write, variable1, value1, variable2, value2) do { Ref readable { *read }; if (!compareEqual(readable->variable1, value1) || !compareEqual(readable->variable2, value2)) { auto& writable = write; writable.variable1 = value1; writable.variable2 = value2; } } while (0)
+#define SET_STYLE_PROPERTY_PAIR(read, write, variable1, value1, variable2, value2) do { Ref readable { *read }; if (!compareEqual(readable->variable1, value1) || !compareEqual(readable->variable2, value2)) { [&](auto& writable) { writable.variable1 = value1; writable.variable2 = value2; }(write); } } while (0)
 #define SET_PAIR(group, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group, group.access(), variable1, value1, variable2, value2)
 #define SET_NESTED_PAIR(group, parent, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group->parent, group.access().parent.access(), variable1, value1, variable2, value2)
 #define SET_DOUBLY_NESTED_PAIR(group, grandparent, parent, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group->grandparent->parent, group.access().grandparent.access().parent.access(), variable1, value1, variable2, value2)
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 template<typename T, typename U> inline bool compareEqual(const T& a, const U& b)
 {
@@ -59,21 +58,6 @@ inline void ComputedStyleBase::NonInheritedFlags::setHasPseudoStyles(EnumSet<Pse
 
 // MARK: - Non-property setters
 
-inline void ComputedStyleBase::setUsesViewportUnits()
-{
-    m_nonInheritedFlags.usesViewportUnits = true;
-}
-
-inline void ComputedStyleBase::setIsContainerDependent()
-{
-    m_nonInheritedFlags.isContainerDependent = true;
-}
-
-inline void ComputedStyleBase::setUsesTreeCountingFunctions()
-{
-    m_nonInheritedFlags.useTreeCountingFunctions = true;
-}
-
 inline void ComputedStyleBase::setColorForHighlight(Color&& colorForHighlight)
 {
     if (m_inheritedRareData->colorForHighlight != colorForHighlight)
@@ -90,24 +74,9 @@ inline void ComputedStyleBase::setIsLink(bool isLink)
     m_nonInheritedFlags.isLink = isLink;
 }
 
-inline void ComputedStyleBase::setFirstChildState()
+inline void ComputedStyleBase::setHasAuthorHighlightColors()
 {
-    m_nonInheritedFlags.firstChildState = true;
-}
-
-inline void ComputedStyleBase::setLastChildState()
-{
-    m_nonInheritedFlags.lastChildState = true;
-}
-
-inline void ComputedStyleBase::setHasExplicitlyInheritedProperties()
-{
-    m_nonInheritedFlags.hasExplicitlyInheritedProperties = true;
-}
-
-inline void ComputedStyleBase::setDisallowsFastPathInheritance()
-{
-    m_nonInheritedFlags.disallowsFastPathInheritance = true;
+    m_nonInheritedFlags.hasAuthorHighlightColors = true;
 }
 
 inline void ComputedStyleBase::setEffectiveInert(bool effectiveInert)
@@ -115,10 +84,15 @@ inline void ComputedStyleBase::setEffectiveInert(bool effectiveInert)
     SET(m_inheritedRareData, effectiveInert, effectiveInert);
 }
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 inline void ComputedStyleBase::setIsAffectedBySmartImageResizer(bool isAffectedBySmartImageResizer)
 {
     SET(m_inheritedRareData, isAffectedBySmartImageResizer, isAffectedBySmartImageResizer);
+}
+
+inline void ComputedStyleBase::setAppleColorFilterOverride(AppleColorFilterOverride colorFilterOverride)
+{
+    SET(m_inheritedRareData, appleColorFilterOverride, static_cast<unsigned>(colorFilterOverride));
 }
 #endif
 
@@ -132,19 +106,21 @@ inline void ComputedStyleBase::setEffectiveWrapInsideAvoid(bool effectiveWrapIns
     SET(m_inheritedRareData, effectiveWrapInsideAvoid, effectiveWrapInsideAvoid);
 }
 
+#if ENABLE(SPATIAL_PORTAL)
+inline void ComputedStyleBase::setIsInSpatialPortalScope(bool isInSpatialPortalScope)
+{
+    SET(m_inheritedRareData, isInSpatialPortalScope, isInSpatialPortalScope);
+}
+
+inline void ComputedStyleBase::setHasSpatialPortalAncestor(bool hasSpatialPortalAncestor)
+{
+    SET(m_inheritedRareData, hasSpatialPortalAncestor, hasSpatialPortalAncestor);
+}
+#endif
+
 inline void ComputedStyleBase::setEventListenerRegionTypes(OptionSet<EventListenerRegionType> eventListenerTypes)
 {
     SET(m_inheritedRareData, eventListenerRegionTypes, eventListenerTypes);
-}
-
-inline void ComputedStyleBase::setHasAttrContent()
-{
-    SET_NESTED(m_nonInheritedData, miscData, hasAttrContent, true);
-}
-
-inline void ComputedStyleBase::setHasDisplayAffectedByAnimations()
-{
-    SET_NESTED(m_nonInheritedData, miscData, hasDisplayAffectedByAnimations, true);
 }
 
 inline void ComputedStyleBase::setTransformStyleForcedToFlat(bool b)
@@ -172,9 +148,14 @@ inline void ComputedStyleBase::setNativeAppearanceDisabled(bool value)
     SET_NESTED(m_nonInheritedData, rareData, nativeAppearanceDisabled, value);
 }
 
-inline void ComputedStyleBase::setIsForceHidden()
+inline void ComputedStyleBase::setIsForceHiddenByPositionVisibility()
 {
-    SET(m_inheritedRareData, isForceHidden, true);
+    SET(m_inheritedRareData, isForceHiddenByPositionVisibility, true);
+}
+
+inline void ComputedStyleBase::setIsHiddenByVisibilityAdjustment()
+{
+    SET(m_inheritedRareData, isHiddenByVisibilityAdjustment, true);
 }
 
 inline void ComputedStyleBase::setAutoRevealsWhenFound()
@@ -237,7 +218,8 @@ inline void ComputedStyleBase::setUsedAppearance(StyleAppearance a)
 
 inline void ComputedStyleBase::setOverrideBackgroundColor(std::optional<Color>&& color)
 {
-    SET_NESTED(m_nonInheritedData, rareData, overrideBackgroundColor, WTF::move(color));
+    if (color != m_nonInheritedData->backgroundData->overrideBackgroundColor)
+        m_nonInheritedData.access().backgroundData.access().overrideBackgroundColor = WTF::move(color);
 }
 
 inline void ComputedStyleBase::setUsedUserSelect(UserSelect userSelect)
@@ -303,11 +285,6 @@ inline bool ComputedStyleBase::setUsedZoom(float zoomLevel)
     return true;
 }
 
-inline void ComputedStyleBase::setDeviceScaleFactor(float scaleFactor)
-{
-    SET(m_inheritedRareData, deviceScaleFactor, scaleFactor);
-}
-
 // MARK: - Aggregates
 
 inline Animations& ComputedStyleBase::ensureAnimations()
@@ -363,6 +340,7 @@ inline void ComputedStyleBase::setMaskBorder(MaskBorder&& image)
 inline void ComputedStyleBase::setBorderImage(BorderImage&& image)
 {
     SET_DOUBLY_NESTED(m_nonInheritedData, surroundData, border.borderImage, borderImage, WTF::move(image));
+    updateHasZeroEffectiveBorderWidths();
 }
 
 inline void ComputedStyleBase::setPerspectiveOrigin(PerspectiveOrigin&& origin)
@@ -388,6 +366,7 @@ inline void ComputedStyleBase::setMarginBox(MarginBox&& box)
 inline void ComputedStyleBase::setPaddingBox(PaddingBox&& box)
 {
     SET_NESTED(m_nonInheritedData, surroundData, padding, WTF::move(box));
+    updateHasZeroPadding();
 }
 
 inline void ComputedStyleBase::setBorderRadius(BorderRadiusValue&& size)
@@ -401,21 +380,25 @@ inline void ComputedStyleBase::setBorderRadius(BorderRadiusValue&& size)
 void ComputedStyleBase::setBorderTop(BorderValue&& value)
 {
     SET_NESTED(m_nonInheritedData, surroundData, border.edges.top(), WTF::move(value));
+    updateHasZeroEffectiveBorderWidths();
 }
 
 void ComputedStyleBase::setBorderRight(BorderValue&& value)
 {
     SET_NESTED(m_nonInheritedData, surroundData, border.edges.right(), WTF::move(value));
+    updateHasZeroEffectiveBorderWidths();
 }
 
 void ComputedStyleBase::setBorderBottom(BorderValue&& value)
 {
     SET_NESTED(m_nonInheritedData, surroundData, border.edges.bottom(), WTF::move(value));
+    updateHasZeroEffectiveBorderWidths();
 }
 
 void ComputedStyleBase::setBorderLeft(BorderValue&& value)
 {
     SET_NESTED(m_nonInheritedData, surroundData, border.edges.left(), WTF::move(value));
+    updateHasZeroEffectiveBorderWidths();
 }
 
 // MARK: - Properties/descriptors that are not yet generated
@@ -427,8 +410,7 @@ inline void ComputedStyleBase::setPageSize(PageSize&& pageSize)
     SET_NESTED(m_nonInheritedData, rareData, pageSize, WTF::move(pageSize));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 #undef SET
 #undef SET_DOUBLY_NESTED

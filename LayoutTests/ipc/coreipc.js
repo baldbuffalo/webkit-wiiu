@@ -210,9 +210,12 @@ const aliases = {
     'unsigned': 'uint32_t',
     'char': 'uint8_t',
     'char8_t': 'uint8_t',
+    // ArgumentCoder<RefPtr<StringImpl>> encodes exactly like String, not as an optional.
+    'RefPtr<WTF::StringImpl>': 'String',
     'pid_t': 'uint32_t',
     'unsigned short': 'uint16_t',
     'unsigned char': 'uint8_t',
+    'long': 'int64_t',
     'long long': 'int64_t',
     'unsigned long long': 'uint64_t',
     'short': 'int16_t',
@@ -246,12 +249,19 @@ const aliases = {
     'CGColorSpaceRef': 'WebKit::CoreIPCCGColorSpace'
 }
 
+export function enumValue(type, name) {
+    const entry = CoreIPC.enumInfo[type]?.valueMap.find(entry => entry.name === name);
+    if (!entry)
+        throw new SerializationError(`${ type } has no value named '${ name }'`);
+    return entry.value;
+}
+
 // A ColorSpace holding sRGB. Under USE(CG) it is a structured variant; under
 // USE(SKIA) sk_sp<SkColorSpace> crosses IPC as the bytes SkColorSpace::serialize() produces,
 // which IPC.serializedSRGBColorSpace() obtains from the real serializer.
 export function sRGBColorSpace() {
     if ('WebKit::CoreIPCCGColorSpace' in CoreIPC.typeInfo)
-        return { serializableColorSpace: { alias: { optionalValue: { m_cgColorSpace: { alias: { variantType: 'WebCore::ColorSpaceName', variant: 19 } } } } } }; // WebCore::ColorSpaceName::SRGB
+        return { serializableColorSpace: { alias: { optionalValue: { m_cgColorSpace: { alias: { variantType: 'WebCore::ColorSpaceName', variant: enumValue('WebCore::ColorSpaceName', 'SRGB') } } } } } };
 
     if ('sk_sp<SkColorSpace>' in CoreIPC.typeInfo)
         return { serializableColorSpace: { alias: { dataReference: IPC.serializedSRGBColorSpace() } } };
@@ -614,7 +624,7 @@ export class ArgumentSerializer {
             if (typeof argument != 'number' && typeof argument != 'bigint') {
                 throw new SerializationError(`Identifier of type ${ argumentDefinition.type } is not a number`);
             }
-            if (argument < MIN_INT64 || argument > MAX_INT64) {
+            if (argument < MIN_UINT || argument > MAX_UINT64) {
                 throw new SerializationError(`Identifier value (${ argumentDefinition.name }) of type ${ argumentDefinition.type } is out-of-bounds.`);
             }
             // magic object identifier for WebGL hotpatches
@@ -952,7 +962,7 @@ export class ArgumentParser {
         position += 4;
         const values = [];
         let element;
-        const argumentDefinition = {type: innerType};
+        const argumentDefinition = {type: innerTypes[0]};
         for(let index = 0; index < elementCount; index++) {
             argumentDefinition.name = `element#${ index }`;
             try {
@@ -1283,7 +1293,14 @@ export class ArgumentParser {
     }
 
     static untypeResult(typedResult) {
-        if (typeof(typedResult)=='object') {
+        if (Array.isArray(typedResult)) {
+            const newArray = [];
+            for(const element of typedResult) {
+                newArray.push(ArgumentParser.untypeResult(element));
+            }
+            return newArray;
+        }
+        if (typedResult !== null && typeof(typedResult)=='object') {
             if ('parsedType' in typedResult) {
                 if (isEnum(typedResult.parsedType) || isPrimitiveType(typedResult.parsedType) || isIdentifier(typedResult.parsedType)) {
                     return typedResult.parsedValue;
@@ -1296,13 +1313,6 @@ export class ArgumentParser {
                 }
                 return result;
             }
-        }
-        if (Array.isArray(typedResult)) {
-            const newArray = [];
-            for(const element of typedResult) {
-                newArray.push(ArgumentParser.untypeResult(element));
-            }
-            return newArray;
         }
         return typedResult;
     }

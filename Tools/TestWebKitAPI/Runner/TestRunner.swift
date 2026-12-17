@@ -27,6 +27,7 @@ import struct Swift.String
 protocol TestRunner {
     typealias Configuration = TestRunnerConfiguration
 
+    @concurrent
     func run(with configuration: Configuration) async throws -> (status: Bool, didRunAnyTest: Bool)
 }
 
@@ -40,9 +41,14 @@ struct TestRunnerConfiguration {
     let repetitions: Int?
     let force: Bool
     let parallel: Bool
+    let googleTestPassthroughArguments: [String]
 }
 
 extension TestRunner.Configuration {
+    // GoogleTest-native flags used by the "threadsafe" death-test protocol, which re-executes this binary with extra
+    // flags.
+    private static let googleTestPassthroughPrefixes = ["--gtest_internal_run_death_test=", "--gtest_filter="]
+
     private static func option(_ arguments: [String], for name: String) -> [String] {
         var result: [String] = []
 
@@ -74,6 +80,35 @@ extension TestRunner.Configuration {
         self.listTests = Self.flag(arguments, for: "--list-tests")
         self.pretty = Self.flag(arguments, for: "--pretty")
         self.parallel = Self.flag(arguments, for: "--parallel")
+
+        self.googleTestPassthroughArguments = arguments.filter { argument in
+            Self.googleTestPassthroughPrefixes.contains(where: argument.hasPrefix)
+        }
+    }
+}
+
+extension TestRunner.Configuration {
+    /// Whether `filter` can only select Swift Testing tests, so that there are no GoogleTest tests to run.
+    ///
+    /// GoogleTest joins the filters with `:` and uses the patterns before the first `-` to select tests, or every
+    /// test if there are none. A GoogleTest test's full name is `Suite.Test` and never contains parentheses, so only
+    /// a pattern without parentheses and with a `.` or a wildcard can select one. A Swift Testing test function's name
+    /// always contains parentheses (for example `WKWebViewSwiftOverlayTests/evaluateJavaScriptWithNilResponse()`),
+    /// and the `:`s in its argument labels (as in `Suite/test(_:_:)`) only leave pieces that can't select one either.
+    var selectsOnlySwiftTests: Bool {
+        guard !listTests, !filter.isEmpty, googleTestPassthroughArguments.isEmpty else {
+            return false
+        }
+
+        let selectingPart = filter.joined(separator: ":").prefix { $0 != "-" }
+        guard !selectingPart.isEmpty else {
+            return false
+        }
+
+        return selectingPart.split(separator: ":", omittingEmptySubsequences: false)
+            .allSatisfy { pattern in
+                pattern.contains { "()".contains($0) } || !pattern.contains { ".*?".contains($0) }
+            }
     }
 }
 
@@ -86,7 +121,7 @@ extension TestRunner.Configuration {
     var usage: String {
         let invocation = programName.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "TestWebKitAPI"
 
-        let base = """
+        return """
             OVERVIEW: Runs the TestWebKitAPI test suites (GoogleTest and Swift Testing).
 
             USAGE: \(invocation) [options]
@@ -109,25 +144,11 @@ extension TestRunner.Configuration {
               --pretty               Produce verbose, human-readable output.
               --site-isolation-enabled-by-default
                                      Force site isolation on for every test.
+              --site-isolation-disabled-by-default
+                                     Force site isolation off for every test.
 
             GENERAL:
               --help, -h             Print this help and exit.
             """
-
-        #if WTF_PLATFORM_MAC
-        // These are consulted only in the UI process and are not parsed into this
-        // configuration; they are handled separately while setting up defaults.
-        let sectionSeparator = "\n\n"
-        let macOptions = """
-            macOS OPTIONS:
-              --remote-layer-tree    Use the remote layer tree drawing model.
-              --no-remote-layer-tree Disable the remote layer tree drawing model.
-              --use-gpu-process      Enable GPU process DOM rendering.
-              --no-use-gpu-process   Disable GPU process DOM rendering.
-            """
-        return base + sectionSeparator + macOptions
-        #else
-        return base
-        #endif
     }
 }

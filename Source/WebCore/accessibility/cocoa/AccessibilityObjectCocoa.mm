@@ -38,6 +38,7 @@
 #import "StyleTextShadow.h"
 #import "StyleVerticalAlign.h"
 #import "TextIterator.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(MAC)
@@ -138,7 +139,7 @@ static void attributedStringAppendWrapper(NSMutableAttributedString *attrString,
 #if PLATFORM(MAC)
         attributes:@{ NSAccessibilityAttachmentTextAttribute : (__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() }
 #else
-        attributes:@{ AccessibilityTokenAttachment : wrapper }
+        attributes:@{ PAL::UIAccessibilityTokenAttachment : wrapper }
 #endif
     ]).get()];
 }
@@ -185,8 +186,7 @@ RetainPtr<NSAttributedString> AccessibilityObject::attributedStringForRange(cons
     auto result = adoptNS([[NSMutableAttributedString alloc] init]);
 
     auto contents = contentForRange(range, spellCheck);
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL id content in contents.get()) {
+    for (id content in contents.get()) {
         if (RetainPtr wrapper = dynamic_objc_cast<WebAccessibilityObjectWrapper>(content)) {
             attributedStringAppendWrapper(result.get(), wrapper);
             continue;
@@ -223,9 +223,8 @@ RetainPtr<CTFontRef> AccessibilityObject::font() const
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 FontOrientation AccessibilityObject::fontOrientation() const
 {
-    if (CheckedPtr style = this->style()) {
-        return const_cast<Style::ComputedStyle*>(style.get())->fontAndGlyphOrientation().first;
-    }
+    if (CheckedPtr style = this->style())
+        return style->fontAndGlyphOrientation().first;
     return FontOrientation::Horizontal;
 }
 #endif

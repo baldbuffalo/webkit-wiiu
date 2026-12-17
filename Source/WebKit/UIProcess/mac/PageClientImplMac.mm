@@ -50,6 +50,9 @@
 #import "ViewSnapshotStore.h"
 #import "WKAPICast.h"
 #import "WKAppKitGestureController.h"
+#if ENABLE(DOCUMENT_PIP)
+#import "WKDocumentPictureInPictureWindowController.h"
+#endif
 #import "WKFullScreenWindowController.h"
 #import "WKStringCF.h"
 #import "WKViewInternal.h"
@@ -70,7 +73,6 @@
 #import "_WKHitTestResultInternal.h"
 #import "_WKThumbnailView.h"
 #import <WebCore/AlternativeTextUIController.h>
-#import <WebCore/BitmapImage.h>
 #import <WebCore/ColorMac.h>
 #import <WebCore/Cursor.h>
 #import <WebCore/DictionaryLookup.h>
@@ -91,6 +93,7 @@
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/CString.h>
@@ -169,8 +172,8 @@ NSWindow *PageClientImpl::activeWindow() const
     if (CheckedPtr impl = m_impl.get()) {
         if (RetainPtr thumbnailView = impl->thumbnailView())
             return [thumbnailView window];
-        if (impl->targetWindowForMovePreparation())
-            return impl->targetWindowForMovePreparation();
+        if (RetainPtr window = impl->targetWindowForMovePreparation())
+            return window.autorelease();
     }
     return [m_view.get() window];
 }
@@ -258,7 +261,10 @@ bool PageClientImpl::isViewInWindow()
 
 bool PageClientImpl::isVisuallyIdle()
 {
-    return WindowServerConnection::singleton().applicationWindowModificationsHaveStopped() || !isActiveViewVisible();
+    // The window server's window modification notifications are a form of occlusion detection, so they
+    // should be ignored when the client has disabled it.
+    bool applicationWindowModificationsHaveStopped = m_impl && m_impl->windowOcclusionDetectionEnabled() && WindowServerConnection::singleton().applicationWindowModificationsHaveStopped();
+    return applicationWindowModificationsHaveStopped || !isActiveViewVisible();
 }
 
 void PageClientImpl::viewWillMoveToAnotherWindow()
@@ -293,6 +299,33 @@ void PageClientImpl::pageClosed()
     PageClientImplCocoa::pageClosed();
 }
 
+#if ENABLE(DOCUMENT_PIP)
+void PageClientImpl::createDocumentPictureInPicturePage(Ref<API::PageConfiguration>&& configuration, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& completionHandler)
+{
+    protect(m_impl)->createDocumentPictureInPicturePage(WTF::move(configuration), WTF::move(completionHandler));
+}
+
+void PageClientImpl::showDocumentPictureInPictureWindow()
+{
+    [protect(protect(m_impl)->hostingDocumentPictureInPictureWindowController()) show];
+}
+
+void PageClientImpl::closeDocumentPictureInPictureWindow()
+{
+    [protect(protect(m_impl)->hostingDocumentPictureInPictureWindowController()) close];
+}
+
+void PageClientImpl::focusDocumentPictureInPictureWindow()
+{
+    [protect(protect(m_impl)->hostingDocumentPictureInPictureWindowController()) focus];
+}
+
+void PageClientImpl::setDocumentPictureInPictureWindowFrame(const WebCore::FloatRect& windowFrame)
+{
+    [protect(protect(m_impl)->hostingDocumentPictureInPictureWindowController()) setWindowFrame:windowFrame];
+}
+#endif
+
 void PageClientImpl::scrollingCoordinatorWasCreated()
 {
     m_impl->scrollingCoordinatorWasCreated();
@@ -323,6 +356,7 @@ void PageClientImpl::didCommitLoadForMainFrame(const String&, bool)
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     impl->invalidateCachedPositionInformation();
 #endif
+    impl->mainFrameDidCommitLoad();
 #if ENABLE(WRITING_TOOLS)
     impl->hideTextAnimationView();
 #endif
@@ -473,11 +507,9 @@ void PageClientImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::H
     protect(m_impl)->startDrag(item, WTF::move(image), frameID);
 }
 
-void PageClientImpl::setPromisedDataForImage(const String& pasteboardName, Ref<FragmentedSharedBuffer>&& imageBuffer, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier)
+void PageClientImpl::setPromisedDataForImage(const String& pasteboardName, Ref<FragmentedSharedBuffer>&& imageBuffer, const String& imageUTI, RefPtr<SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier)
 {
-    Ref image = BitmapImage::create();
-    image->setData(WTF::move(imageBuffer), true);
-    protect(m_impl)->setPromisedDataForImage(WTF::move(image), filename, extension, title, url, visibleURL, WTF::move(archiveBuffer), pasteboardName, originIdentifier);
+    protect(m_impl)->setPromisedDataForImage(WTF::move(imageBuffer), imageUTI, WTF::move(tiffData), filename, extension, title, url, visibleURL, WTF::move(archiveBuffer), pasteboardName, originIdentifier);
 }
 
 void PageClientImpl::updateSecureInputState()
@@ -664,35 +696,6 @@ void PageClientImpl::accessibilityWebProcessTokenReceived(std::span<const uint8_
     protect(m_impl)->setAccessibilityWebProcessToken(toNSData(data).get(), pid);
 }
     
-void PageClientImpl::enterAcceleratedCompositingMode(const LayerTreeContext& layerTreeContext)
-{
-    ASSERT(!layerTreeContext.isEmpty());
-
-    RetainPtr renderLayer = [CALayer _web_renderLayerWithContextID:layerTreeContext.contextID shouldPreserveFlip:NO];
-    protect(m_impl)->enterAcceleratedCompositingWithRootLayer(renderLayer.get());
-}
-
-void PageClientImpl::didFirstLayerFlush(const LayerTreeContext& layerTreeContext)
-{
-    ASSERT(!layerTreeContext.isEmpty());
-
-    RetainPtr renderLayer = [CALayer _web_renderLayerWithContextID:layerTreeContext.contextID shouldPreserveFlip:NO];
-    protect(m_impl)->setAcceleratedCompositingRootLayer(renderLayer.get());
-}
-
-void PageClientImpl::exitAcceleratedCompositingMode()
-{
-    protect(m_impl)->setAcceleratedCompositingRootLayer(nil);
-}
-
-void PageClientImpl::updateAcceleratedCompositingMode(const LayerTreeContext& layerTreeContext)
-{
-    ASSERT(!layerTreeContext.isEmpty());
-
-    RetainPtr renderLayer = [CALayer _web_renderLayerWithContextID:layerTreeContext.contextID shouldPreserveFlip:NO];
-    protect(m_impl)->setAcceleratedCompositingRootLayer(renderLayer.get());
-}
-
 void PageClientImpl::setRemoteLayerTreeRootNode(RemoteLayerTreeNode* rootNode)
 {
     protect(m_impl)->setAcceleratedCompositingRootLayer(rootNode ? protect(rootNode->layer()).get() : nil);
@@ -789,7 +792,7 @@ String PageClientImpl::dismissCorrectionPanelSoon(WebCore::ReasonForDismissingAl
 #endif
 }
 
-static inline NSCorrectionResponse LEGACY_NODELETE toCorrectionResponse(AutocorrectionResponse response)
+NODELETE static inline NSCorrectionResponse toCorrectionResponse(AutocorrectionResponse response)
 {
     switch (response) {
     case WebCore::AutocorrectionResponse::Reverted:
@@ -860,7 +863,7 @@ WebCore::FloatRect PageClientImpl::documentRect() const
     if (!m_impl)
         return { };
 
-    CheckedPtr scrollingCoordinatorProxy = m_impl->page().scrollingCoordinatorProxy();
+    RefPtr scrollingCoordinatorProxy = m_impl->page().scrollingCoordinatorProxy();
     if (!scrollingCoordinatorProxy)
         return { };
 
@@ -913,6 +916,18 @@ bool PageClientImpl::everMagnifiedDuringCurrentGesture() const
 #else
     return false;
 #endif
+}
+
+void PageClientImpl::frameInspectorHighlightsDidChange()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightsDidChange();
+}
+
+void PageClientImpl::frameInspectorHighlightPageGeometryMayHaveChanged()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightPageGeometryMayHaveChanged();
 }
 
 #if ENABLE(FULLSCREEN_API)
@@ -1113,14 +1128,12 @@ WebCore::WebMediaSessionManager& PageClientImpl::mediaSessionManager()
 
 void PageClientImpl::refView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRetain((__bridge CFTypeRef)view.get());
+    safeCFRetain(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::derefView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRelease((__bridge CFTypeRef)view.get());
+    safeCFRelease(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::startWindowDrag()
@@ -1145,11 +1158,6 @@ RetainPtr<NSView> PageClientImpl::inspectorAttachmentView()
 void PageClientImpl::pageDidScroll(const WebCore::IntPoint& scrollOffset)
 {
     protect(m_impl)->pageDidScroll(scrollOffset);
-}
-
-void PageClientImpl::didEndSyntheticMomentumScrolling()
-{
-    protect(m_impl)->didEndSyntheticMomentumScrolling();
 }
 
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
@@ -1254,7 +1262,7 @@ bool PageClientImpl::appUsesCustomAccentColor()
         if ([accentColorName length])
             usesCustomAppAccentColor = !![NSColor colorNamed:accentColorName.get() bundle:bundleForAccentColor.get()];
 
-        if (!usesCustomAppAccentColor && [(accentColorName = info.get()[@"NSAppAccentColorName"]) length])
+        if (!usesCustomAppAccentColor && [(accentColorName = dynamic_objc_cast<NSString>(info.get()[@"NSAppAccentColorName"])) length])
             usesCustomAppAccentColor = !![NSColor colorNamed:accentColorName.get() bundle:bundleForAccentColor.get()];
         return usesCustomAppAccentColor;
     }();

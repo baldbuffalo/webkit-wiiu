@@ -210,7 +210,7 @@ public:
     virtual RefPtr<OpaqueJSString> scrollingTreeIncludingNodeIDsAsText() const { notImplemented(); return nullptr; }
     virtual RefPtr<OpaqueJSString> uiViewTreeAsText() const { notImplemented(); return nullptr; }
     virtual RefPtr<OpaqueJSString> caLayerTreeAsText() const { notImplemented(); return nullptr; }
-    virtual RefPtr<OpaqueJSString> caLayerTreeAsTextForLayerWithID(unsigned long long) const { notImplemented(); return nullptr; }
+    virtual RefPtr<OpaqueJSString> caLayerTreeAsTextForLayerWithID(unsigned long long, unsigned) const { notImplemented(); return nullptr; }
     virtual RefPtr<OpaqueJSString> uiViewTreeAsTextForViewWithLayerID(unsigned long long) const { notImplemented(); return nullptr; }
 
     virtual RefPtr<OpaqueJSString> scrollbarStateForScrollingNodeID(unsigned long long, unsigned long long, bool) const { notImplemented(); return nullptr; }
@@ -496,6 +496,7 @@ public:
     // Animations
     virtual RefPtr<OpaqueJSString> animationStackForLayerWithID(uint64_t) const { notImplemented(); return nullptr; }
     virtual RefPtr<OpaqueJSString> progressBasedTimelinesForScrollingNodeID(unsigned long long, unsigned long long) const { notImplemented(); return nullptr; }
+    virtual bool schedulesUpdatesForMonotonicAnimations() const { notImplemented(); return false; }
 #endif
     virtual bool displayLinkWantsHighFrameRate() const { notImplemented(); return false; };
 

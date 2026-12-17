@@ -26,21 +26,26 @@
 #import "config.h"
 
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/Test.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
-#import "Helpers/cocoa/UISideCompositingScope.h"
 #import "Helpers/cocoa/UserMediaCaptureUIDelegate.h"
+#import "TestURLSchemeHandler.h"
+#import <WebKit/WKContextPrivate.h>
 #import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/WKPreferencesRefPrivate.h>
 #import <WebKit/WKProcessPoolPrivate.h>
+#import <WebKit/WKRetainPtr.h>
 #import <WebKit/WKString.h>
 #import <WebKit/WKWebViewConfiguration.h>
 #import <WebKit/WKWebViewConfigurationPrivate.h>
 #import <WebKit/WKWebViewPrivate.h>
-#import <notify.h>
+#import <WebKit/_WKFeature.h>
+#import <WebKit/_WKProcessPoolConfiguration.h>
 #import <objc/runtime.h>
 #import <wtf/Function.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/StdLibExtras.h>
 
 namespace TestWebKitAPI {
 
@@ -203,122 +208,10 @@ TEST(GPUProcess, WebProcessTerminationAfterTooManyGPUProcessCrashes)
     EXPECT_TRUE([webView _isPlayingAudio]);
 }
 
-TEST(GPUProcess, OnlyLaunchesGPUProcessWhenNecessary)
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-    [webView synchronouslyLoadTestPageNamed:@"simple"];
-
-    TestWebKitAPI::Util::spinRunLoop(10);
-
-    EXPECT_EQ([configuration.get().processPool _gpuProcessIdentifier], 0);
-}
-
-TEST(GPUProcess, GPUProcessForDOMRenderingCarriesOverFromRelatedPage)
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    UISideCompositingScope scope { UISideCompositingState::Enabled };
-
-    RetainPtr<WKWebViewConfiguration> configuration;
-    RetainPtr<TestWKWebView> originalWebView;
-    {
-        configuration = adoptNS([WKWebViewConfiguration new]);
-        WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-        originalWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-        [originalWebView synchronouslyLoadTestPageNamed:@"simple"];
-    }
-
-    RetainPtr<TestWKWebView> newWebView;
-    {
-        RetainPtr newPreferences = adoptNS([[configuration preferences] copy]);
-        WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)newPreferences.get(), false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-        [configuration setPreferences:newPreferences.get()];
-        ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-        [configuration _setRelatedWebView:originalWebView.get()];
-        ALLOW_DEPRECATED_DECLARATIONS_END
-
-        newWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-        [newWebView synchronouslyLoadTestPageNamed:@"simple"];
-    }
-
-    [originalWebView stringByEvaluatingJavaScript:@"document.body.style.backgroundColor = 'red';"];
-    [originalWebView waitForNextPresentationUpdate];
-
-    [newWebView stringByEvaluatingJavaScript:@"document.body.style.backgroundColor = 'green';"];
-    [newWebView waitForNextPresentationUpdate];
-}
-
-TEST(GPUProcess, OnlyLaunchesGPUProcessWhenNecessarySVG)
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-    [webView synchronouslyLoadHTMLString:@"<img src='enormous.svg'></img>"];
-
-    TestWebKitAPI::Util::spinRunLoop(10);
-
-    EXPECT_EQ([configuration.get().processPool _gpuProcessIdentifier], 0);
-}
-
-TEST(GPUProcess, OnlyLaunchesGPUProcessWhenNecessaryMediaFeatureDetection)
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-    [webView synchronouslyLoadTestPageNamed:@"simple"];
-
-    __block bool done = false;
-    [webView evaluateJavaScript:@"!!document.createElement('audio').canPlayType" completionHandler:^(id result, NSError *error) {
-        EXPECT_TRUE(!error);
-        EXPECT_TRUE([result boolValue]);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-
-    done = false;
-    [webView evaluateJavaScript:@"!!document.createElement('video').canPlayType" completionHandler:^(id result, NSError *error) {
-        EXPECT_TRUE(!error);
-        EXPECT_TRUE([result boolValue]);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-
-    TestWebKitAPI::Util::spinRunLoop(10);
-
-    // This should not have launched a GPUProcess.
-    EXPECT_EQ([configuration.get().processPool _gpuProcessIdentifier], 0);
-}
-
 TEST(GPUProcess, DoNotLeakConnectionAfterClosingWebPage)
 {
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
     [webView synchronouslyLoadTestPageNamed:@"canvas-image-data"];
@@ -336,7 +229,6 @@ TEST(GPUProcess, LegacyCDM)
     WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
     WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
     WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
     [webView synchronouslyLoadTestPageNamed:@"simple"];
@@ -483,6 +375,162 @@ static NSString *testCanvasPage = @"<body> \n"
     "</script> \n"
     "</body>";
 
+// The paint callback keeps the web process inside its first layer paint of #target for a while, so
+// that the GPU process can exit under that paint.
+static NSString *slowPaintWorkletPage = @""
+    "<script id='code' type='text/worklet'>"
+    "let didPaintSlowly = false;"
+    "registerPaint('slow', class {"
+    "    paint(context, size) {"
+    "        if (!didPaintSlowly) {"
+    "            didPaintSlowly = true;"
+    "            const end = Date.now() + 2000;"
+    "            while (Date.now() < end) { }"
+    "        }"
+    "        context.fillStyle = 'green';"
+    "        context.fillRect(0, 0, size.width, size.height);"
+    "    }"
+    "});"
+    "</script>"
+    "<div id='target' style='width: 100px; height: 100px'><p>Some text.</p></div>"
+    "<script>CSS.paintWorklet.addModule(document.getElementById('code').textContent);</script>";
+
+TEST(GPUProcess, ExitWhilePaintingLayer)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"CSSPaintingAPIEnabled"]) {
+            [[configuration preferences] _setEnabled:YES forFeature:feature];
+            break;
+        }
+    }
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:slowPaintWorkletPage];
+    [webView waitForNextPresentationUpdate];
+    EXPECT_WK_STREQ("function", [webView stringByEvaluatingJavaScript:@"typeof CSS.paintWorklet.addModule"]);
+
+    auto webViewPID = [webView _webProcessIdentifier];
+
+    auto* processPool = configuration.get().processPool;
+    unsigned timeout = 0;
+    while (![processPool _gpuProcessIdentifier] && timeout++ < 100)
+        TestWebKitAPI::Util::runFor(0.1_s);
+    auto gpuProcessPID = [processPool _gpuProcessIdentifier];
+    EXPECT_NE(gpuProcessPID, 0);
+    if (!gpuProcessPID)
+        return;
+
+    __block bool done = false;
+    [webView evaluateJavaScript:@"target.style.backgroundImage = 'paint(slow)'" completionHandler:^(id, NSError *error) {
+        EXPECT_NULL(error);
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+
+    // Let the web process get into the slow paint, then make the GPU process exit while it paints.
+    TestWebKitAPI::Util::runFor(0.5_s);
+    kill(gpuProcessPID, 9);
+
+    // The paint reconnects to a new GPU process when it is done.
+    timeout = 0;
+    while ((![processPool _gpuProcessIdentifier] || [processPool _gpuProcessIdentifier] == gpuProcessPID) && timeout++ < 100)
+        TestWebKitAPI::Util::runFor(0.1_s);
+    EXPECT_NE([processPool _gpuProcessIdentifier], 0);
+    EXPECT_NE([processPool _gpuProcessIdentifier], gpuProcessPID);
+
+    // The web process should not have crashed, and should go on rendering.
+    done = false;
+    [webView callAsyncJavaScript:@"return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+        EXPECT_NULL(error);
+        EXPECT_TRUE([result boolValue]);
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    [webView waitForNextPresentationUpdate];
+
+    EXPECT_EQ(webViewPID, [webView _webProcessIdentifier]);
+}
+
+#if ENABLE(MEDIA_STREAM)
+static NSString *mediaStreamVideosPage = @R"HTML(
+<canvas id='canvas' width='320' height='240'></canvas>
+<video id='video1' muted autoplay playsinline width='320' height='240'></video>
+<video id='video2' muted autoplay playsinline width='320' height='240'></video>
+<script>
+const context = canvas.getContext('2d');
+let hue = 0;
+function draw()
+{
+    context.fillStyle = `hsl(${hue++ % 360}, 100%, 50%)`;
+    context.fillRect(0, 0, 320, 240);
+    requestAnimationFrame(draw);
+}
+draw();
+
+function playStream(video)
+{
+    return new Promise(resolve => {
+        video.addEventListener('loadeddata', () => resolve(true), { once: true });
+        video.srcObject = canvas.captureStream();
+    });
+}
+</script>
+)HTML";
+
+TEST(GPUProcess, ExitWhileCreatingMediaStreamLayer)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    auto preferences = (__bridge WKPreferencesRef)[configuration preferences];
+    WKPreferencesSetBoolValueForKeyForTesting(preferences, true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
+    WKPreferencesSetBoolValueForKeyForTesting(preferences, false, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
+    WKPreferencesSetBoolValueForKeyForTesting(preferences, false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
+    [configuration setMediaTypesRequiringUserActionForPlayback:WKAudiovisualMediaTypeNone];
+#if PLATFORM(IOS_FAMILY)
+    [configuration setAllowsInlineMediaPlayback:YES];
+#endif
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:mediaStreamVideosPage];
+
+    auto playStream = [&](NSString *script) {
+        __block bool done = false;
+        [webView callAsyncJavaScript:script arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+            EXPECT_NULL(error);
+            EXPECT_TRUE([result boolValue]);
+            done = true;
+        }];
+        Util::run(&done);
+    };
+
+    playStream(@"return playStream(video1)");
+
+    auto webViewPID = [webView _webProcessIdentifier];
+    auto* processPool = configuration.get().processPool;
+    unsigned timeout = 0;
+    while (![processPool _gpuProcessIdentifier] && timeout++ < 100)
+        Util::runFor(0.1_s);
+    auto gpuProcessPID = [processPool _gpuProcessIdentifier];
+    EXPECT_NE(gpuProcessPID, 0);
+    if (!gpuProcessPID)
+        return;
+
+    // The stopped GPU process never replies to the second video's layer creation, so the reply is still pending when the process exits.
+    kill(gpuProcessPID, SIGSTOP);
+    playStream(@"video1.srcObject = null; return playStream(video2)");
+    kill(gpuProcessPID, SIGKILL);
+
+    timeout = 0;
+    while ((![processPool _gpuProcessIdentifier] || [processPool _gpuProcessIdentifier] == gpuProcessPID) && timeout++ < 100)
+        Util::runFor(0.1_s);
+    EXPECT_NE([processPool _gpuProcessIdentifier], 0);
+    EXPECT_NE([processPool _gpuProcessIdentifier], gpuProcessPID);
+
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"video2.videoWidth"] intValue], 320);
+    EXPECT_EQ(webViewPID, [webView _webProcessIdentifier]);
+}
+#endif // ENABLE(MEDIA_STREAM)
+
 TEST(GPUProcess, CanvasBasicCrashHandling)
 {
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
@@ -619,249 +667,6 @@ TEST(GPUProcess, CanvasBasicCrashHandling)
     TestWebKitAPI::Util::run(&done);
 }
 
-static void runMemoryPressureExitTest(Function<void(WKWebView *)>&& loadTestPageSynchronously, Function<void(WKWebViewConfiguration *)>&& updateConfiguration = [](WKWebViewConfiguration *) { })
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureAudioInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("WebRTCPlatformCodecsInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-    updateConfiguration(configuration.get());
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-    loadTestPageSynchronously(webView.get());
-
-    // A GPUProcess should get launched.
-    while (![configuration.get().processPool _gpuProcessIdentifier])
-        TestWebKitAPI::Util::runFor(0.1_s);
-    auto gpuProcessPID = [configuration.get().processPool _gpuProcessIdentifier];
-
-    // Simulate memory pressure (notifyutil -p org.WebKit.lowMemory).
-    notify_post("org.WebKit.lowMemory");
-
-    // Make sure the GPUProcess does not exit since it is still needed.
-    TestWebKitAPI::Util::runFor(0.5_s);
-    EXPECT_EQ(gpuProcessPID, [configuration.get().processPool _gpuProcessIdentifier]);
-
-    // Navigate to another page that no longer requires the GPUProcess.
-    [webView synchronouslyLoadTestPageNamed:@"simple"];
-    TestWebKitAPI::Util::runFor(0.5_s);
-
-    // The GPUProcess should exit on memory pressure.
-    do {
-        // Simulate memory pressure (notifyutil -p org.WebKit.lowMemory).
-        notify_post("org.WebKit.lowMemory");
-        TestWebKitAPI::Util::runFor(0.1_s);
-    } while ([configuration.get().processPool _gpuProcessIdentifier]);
-
-    // The GPUProcess should not relaunch.
-    TestWebKitAPI::Util::runFor(0.5_s);
-    EXPECT_EQ(0, [configuration.get().processPool _gpuProcessIdentifier]);
-}
-
-TEST(GPUProcess, ExitsUnderMemoryPressureCanvasCase)
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        [webView synchronouslyLoadHTMLString:testCanvasPage];
-
-        __block bool done = false;
-        [webView evaluateJavaScript:@"context.fillStyle = '#00FF00'; context.fillRect(0, 0, 400, 400);" completionHandler:^(id result, NSError *error) {
-            EXPECT_TRUE(!error);
-            done = true;
-        }];
-        TestWebKitAPI::Util::run(&done);
-        done = false;
-        [webView evaluateJavaScript:@"context.getImageData(0, 0, 400, 400).width" completionHandler:^(id result, NSError *error) {
-            EXPECT_TRUE(!error);
-            done = true;
-        }];
-        TestWebKitAPI::Util::run(&done);
-    });
-}
-
-// FIXME when rdar://154212960 is resolved.
-#if PLATFORM(IOS)
-TEST(GPUProcess, DISABLED_ExitsUnderMemoryPressureVideoCase)
-#else
-TEST(GPUProcess, ExitsUnderMemoryPressureVideoCase)
-#endif
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        [webView synchronouslyLoadTestPageNamed:@"large-videos-with-audio"];
-
-        __block bool done = false;
-        [webView evaluateJavaScript:@"document.getElementsByTagName('video')[0].play() && true" completionHandler:^(id result, NSError *error) {
-            EXPECT_TRUE(!error);
-            done = true;
-        }];
-        TestWebKitAPI::Util::run(&done);
-    });
-}
-
-#if ENABLE(MEDIA_STREAM)
-static bool waitUntilCaptureState(WKWebView *webView, _WKMediaCaptureStateDeprecated expectedState)
-{
-    NSTimeInterval end = [[NSDate date] timeIntervalSinceReferenceDate] + 10;
-    do {
-        if ([webView _mediaCaptureState] == expectedState)
-            return true;
-
-        TestWebKitAPI::Util::spinRunLoop(1);
-
-        if ([[NSDate date] timeIntervalSinceReferenceDate] > end)
-            break;
-    } while (true);
-
-    return false;
-}
-
-#if PLATFORM(MAC)
-// FIXME: https://bugs.webkit.org/show_bug.cgi?id=237854 is disabled for IOS
-TEST(GPUProcess, ExitsUnderMemoryPressureGetUserMediaAudioCase)
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        RetainPtr delegate = adoptNS([[UserMediaCaptureUIDelegate alloc] init]);
-        webView.UIDelegate = delegate.get();
-
-        [webView loadTestPageNamed:@"getUserMedia"];
-        EXPECT_TRUE(waitUntilCaptureState(webView, _WKMediaCaptureStateDeprecatedActiveCamera));
-        [webView stringByEvaluatingJavaScript:@"captureAudio(true)"];
-    }, [](WKWebViewConfiguration* configuration) {
-        auto preferences = configuration.preferences;
-        preferences._mediaCaptureRequiresSecureConnection = NO;
-        configuration._mediaCaptureEnabled = YES;
-        preferences._mockCaptureDevicesEnabled = YES;
-        preferences._getUserMediaRequiresFocus = NO;
-    });
-}
-#endif
-
-// FIXME when rdar://142288846 is resolved.
-#if PLATFORM(IOS)
-TEST(GPUProcess, DISABLED_ExitsUnderMemoryPressureGetUserMediaVideoCase)
-#else
-TEST(GPUProcess, ExitsUnderMemoryPressureGetUserMediaVideoCase)
-#endif
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        RetainPtr delegate = adoptNS([[UserMediaCaptureUIDelegate alloc] init]);
-        webView.UIDelegate = delegate.get();
-
-        [webView loadTestPageNamed:@"getUserMedia"];
-        EXPECT_TRUE(waitUntilCaptureState(webView, _WKMediaCaptureStateDeprecatedActiveCamera));
-        [webView stringByEvaluatingJavaScript:@"captureVideo(true)"];
-    }, [](WKWebViewConfiguration* configuration) {
-        auto preferences = configuration.preferences;
-        preferences._mediaCaptureRequiresSecureConnection = NO;
-        configuration._mediaCaptureEnabled = YES;
-        preferences._mockCaptureDevicesEnabled = YES;
-        preferences._getUserMediaRequiresFocus = NO;
-    });
-}
-
-// FIXME when rdar://141566093 is resolved.
-#if PLATFORM(IOS)
-TEST(GPUProcess, DISABLED_ExitsUnderMemoryPressureWebRTCCase)
-#else
-TEST(GPUProcess, ExitsUnderMemoryPressureWebRTCCase)
-#endif
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        RetainPtr delegate = adoptNS([[UserMediaCaptureUIDelegate alloc] init]);
-        webView.UIDelegate = delegate.get();
-
-        [webView loadTestPageNamed:@"getUserMedia"];
-        EXPECT_TRUE(waitUntilCaptureState(webView, _WKMediaCaptureStateDeprecatedActiveCamera));
-        [webView stringByEvaluatingJavaScript:@"captureVideo(true)"];
-        [webView stringByEvaluatingJavaScript:@"createConnection()"];
-    }, [](WKWebViewConfiguration* configuration) {
-        auto preferences = configuration.preferences;
-        preferences._mediaCaptureRequiresSecureConnection = NO;
-        configuration._mediaCaptureEnabled = YES;
-        preferences._mockCaptureDevicesEnabled = YES;
-        preferences._getUserMediaRequiresFocus = NO;
-    });
-}
-#endif // ENABLE(MEDIA_STREAM)
-
-// FIXME when rdar://155548126 is resolved.
-#if PLATFORM(IOS)
-TEST(GPUProcess, DISABLED_ExitsUnderMemoryPressureWebAudioCase)
-#else
-TEST(GPUProcess, ExitsUnderMemoryPressureWebAudioCase)
-#endif
-{
-    runMemoryPressureExitTest([](WKWebView *webView) {
-        [webView synchronouslyLoadTestPageNamed:@"audio-context-playing"];
-
-        // evaluateJavaScript gives us the user gesture we need to reliably start audio playback on all platforms.
-        __block bool done = false;
-        [webView callAsyncJavaScript:@"return startPlaying()" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
-            EXPECT_TRUE(!error);
-            done = true;
-        }];
-        TestWebKitAPI::Util::run(&done);
-    });
-}
-
-TEST(GPUProcess, ExitsUnderMemoryPressureWebAudioNonRenderingAudioContext)
-{
-    if ([[[NSUserDefaults standardUserDefaults] objectForKey:@"WebKit2GPUProcessForDOMRendering"] boolValue])
-        return;
-
-    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForMediaEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("CaptureVideoInGPUProcessEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled"));
-    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], false, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
-    [webView synchronouslyLoadTestPageNamed:@"audio-context-playing"];
-
-    // evaluateJavaScript gives us the user gesture we need to reliably start audio playback on all platforms.
-    __block bool done = false;
-    [webView callAsyncJavaScript:@"return startPlaying()" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
-        EXPECT_TRUE(!error);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-
-    // A GPUProcess should get launched.
-    while (![configuration.get().processPool _gpuProcessIdentifier])
-        TestWebKitAPI::Util::runFor(0.1_s);
-    auto gpuProcessPID = [configuration.get().processPool _gpuProcessIdentifier];
-
-    // Simulate memory pressure (notifyutil -p org.WebKit.lowMemory).
-    notify_post("org.WebKit.lowMemory");
-
-    // Make sure the GPUProcess does not exit since it is still needed.
-    TestWebKitAPI::Util::runFor(0.5_s);
-    EXPECT_EQ(gpuProcessPID, [configuration.get().processPool _gpuProcessIdentifier]);
-
-    // Suspend audio rendering.
-    [webView evaluateJavaScript:@"context.suspend() && true" completionHandler:^(id result, NSError *error) {
-        EXPECT_TRUE(!error);
-        done = true;
-    }];
-
-    // The GPUProcess should exit on memory pressure.
-    do {
-        // Simulate memory pressure (notifyutil -p org.WebKit.lowMemory).
-        notify_post("org.WebKit.lowMemory");
-        TestWebKitAPI::Util::runFor(0.1_s);
-    } while ([configuration.get().processPool _gpuProcessIdentifier]);
-
-    // The GPUProcess should not relaunch.
-    TestWebKitAPI::Util::runFor(0.5_s);
-    EXPECT_EQ(0, [configuration.get().processPool _gpuProcessIdentifier]);
-}
-
 TEST(GPUProcess, ValidateWebAudioMediaProcessingAssertion)
 {
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
@@ -900,12 +705,10 @@ TEST(GPUProcess, ValidateWebAudioMediaProcessingAssertion)
     EXPECT_TRUE([configuration.get().processPool _hasAudibleMediaActivity]);
 }
 
-#if ENABLE(GPU_PROCESS_DOM_RENDERING_BY_DEFAULT)
 TEST(GPUProcess, ReuseBetweenProcessPools)
 {
     auto loadBlankViewAndWaitForGPUProcess = []() -> pid_t {
         RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-        WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, WKStringCreateWithUTF8CString("UseGPUProcessForDOMRenderingEnabled"));
 
         RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
         [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
@@ -928,6 +731,315 @@ TEST(GPUProcess, ReuseBetweenProcessPools)
 
     EXPECT_EQ(firstGPUProcessPID, secondGPUProcessPID);
 }
-#endif // ENABLE(GPU_PROCESS_DOM_RENDERING_BY_DEFAULT)
+
+} // namespace TestWebKitAPI
+
+@interface GPUProcessLaunchObserver : NSObject
+@property (nonatomic, copy) void (^gpuProcessDidLaunch)(void);
+@end
+
+@implementation GPUProcessLaunchObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context
+{
+    if (_gpuProcessDidLaunch)
+        _gpuProcessDidLaunch();
+}
+@end
+
+namespace TestWebKitAPI {
+
+TEST(GPUProcess, NotTerminatedWhenSlowToInitialize)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400)]);
+    auto* processPool = [webView configuration].processPool;
+    ASSERT_EQ([processPool _gpuProcessIdentifier], 0);
+
+    // The notification is sent as soon as the GPU process has launched, before it had a chance to
+    // handle the initialization message. Stopping the process here makes its initialization slow.
+    __block pid_t gpuProcessPID = 0;
+    __block bool didStopGPUProcess = false;
+    RetainPtr observer = adoptNS([[GPUProcessLaunchObserver alloc] init]);
+    [observer setGpuProcessDidLaunch:^{
+        if (gpuProcessPID)
+            return;
+        gpuProcessPID = [webView _gpuProcessIdentifier];
+        if (!gpuProcessPID)
+            return;
+        kill(gpuProcessPID, SIGSTOP);
+        didStopGPUProcess = true;
+    }];
+    [webView addObserver:observer.get() forKeyPath:@"_gpuProcessIdentifier" options:0 context:nullptr];
+
+    [webView loadHTMLString:@"<canvas id='canvas' width='100' height='100'></canvas><script>canvas.getContext('2d').fillRect(0, 0, 50, 50);</script>" baseURL:nil];
+    Util::run(&didStopGPUProcess);
+
+    // Longer than the responsiveness timeout.
+    Util::runFor(4_s);
+    kill(gpuProcessPID, SIGCONT);
+
+    __block bool done = false;
+    [webView callAsyncJavaScript:@"return new Promise(resolve => requestAnimationFrame(() => resolve(canvas.getContext('2d').getImageData(10, 10, 1, 1).data[3])))" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+        EXPECT_NULL(error);
+        EXPECT_EQ([result intValue], 255);
+        done = true;
+    }];
+    Util::run(&done);
+
+    // A GPU process which is slow to start is not unresponsive and must not have been terminated.
+    EXPECT_EQ([processPool _gpuProcessIdentifier], gpuProcessPID);
+
+    [webView removeObserver:observer.get() forKeyPath:@"_gpuProcessIdentifier"];
+}
+
+TEST(GPUProcess, TerminatedWhenHungBeforeInitialization)
+{
+    constexpr Seconds gpuProcessTimeout = 1_s;
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    WKPreferencesSetDoubleValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], gpuProcessTimeout.seconds(), WKStringCreateWithUTF8CString("WebProcessGPUProcessTimeoutForTesting"));
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
+    auto* processPool = [webView configuration].processPool;
+    ASSERT_EQ([processPool _gpuProcessIdentifier], 0);
+
+    // Stop the GPU process as soon as it has launched and never resume it.
+    __block pid_t gpuProcessPID = 0;
+    __block bool didStopGPUProcess = false;
+    RetainPtr observer = adoptNS([[GPUProcessLaunchObserver alloc] init]);
+    [observer setGpuProcessDidLaunch:^{
+        if (gpuProcessPID)
+            return;
+        gpuProcessPID = [webView _gpuProcessIdentifier];
+        if (!gpuProcessPID)
+            return;
+        kill(gpuProcessPID, SIGSTOP);
+        didStopGPUProcess = true;
+    }];
+    [webView addObserver:observer.get() forKeyPath:@"_gpuProcessIdentifier" options:0 context:nullptr];
+
+    [webView loadHTMLString:@"<canvas id='canvas' width='100' height='100'></canvas><script>canvas.getContext('2d').fillRect(0, 0, 50, 50);</script>" baseURL:nil];
+    Util::run(&didStopGPUProcess);
+    [webView _test_waitForDidFinishNavigation];
+
+    // The responsiveness checks have not begun, but the web process times out waiting for the GPU
+    // process and reports it, which terminates the process.
+    __block bool done = false;
+    [webView callAsyncJavaScript:@"return new Promise(resolve => requestAnimationFrame(() => resolve(canvas.getContext('2d').getImageData(10, 10, 1, 1).data[3])))" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+        EXPECT_NULL(error);
+        done = true;
+    }];
+    Util::run(&done);
+
+    auto newGPUProcessPID = [processPool _gpuProcessIdentifier];
+    EXPECT_NE(newGPUProcessPID, 0);
+    EXPECT_NE(newGPUProcessPID, gpuProcessPID);
+
+    [webView removeObserver:observer.get() forKeyPath:@"_gpuProcessIdentifier"];
+}
+
+TEST(GPUProcess, ReportsProcessIdentifierWhenTerminatedAsUnresponsive)
+{
+    constexpr Seconds gpuProcessTimeout = 1_s;
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    WKPreferencesSetDoubleValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], gpuProcessTimeout.seconds(), adoptWK(WKStringCreateWithUTF8CString("WebProcessGPUProcessTimeoutForTesting")).get());
+    WKPreferencesSetBoolValueForKeyForTesting((__bridge WKPreferencesRef)[configuration preferences], true, adoptWK(WKStringCreateWithUTF8CString("UseGPUProcessForCanvasRenderingEnabled")).get());
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
+    RetainPtr processPool = retainPtr([webView configuration].processPool);
+
+    [webView synchronouslyLoadHTMLString:@"<canvas id='canvas' width='100' height='100'></canvas><script>canvas.getContext('2d').fillRect(0, 0, 50, 50);</script>"];
+
+    // Wait until the GPU process has launched, initialized, and drawn the canvas.
+    __block bool done = false;
+    [webView callAsyncJavaScript:@"return canvas.getContext('2d').getImageData(10, 10, 1, 1).data[3]" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+        EXPECT_NULL(error);
+        EXPECT_EQ([result intValue], 255);
+        done = true;
+    }];
+    Util::run(&done);
+    EXPECT_TRUE(Util::waitFor([&] {
+        return !![processPool _gpuProcessIdentifier];
+    }));
+
+    pid_t gpuProcessPID = [processPool _gpuProcessIdentifier];
+    ASSERT_NE(gpuProcessPID, 0);
+
+    struct GPUProcessTermination {
+        bool wasReported { false };
+        WKProcessID processID { 0 };
+        WKProcessTerminationReason reason { kWKProcessTerminationReasonCrash };
+    } termination;
+    WKContextClientV4 client;
+    zeroBytes(client);
+    client.base.version = 4;
+    client.base.clientInfo = &termination;
+    client.gpuProcessDidCrashWithDetails = [](WKContextRef, WKProcessID processID, WKProcessTerminationReason reason, const void* clientInfo) {
+        auto& termination = *static_cast<GPUProcessTermination*>(const_cast<void*>(clientInfo));
+        termination.processID = processID;
+        termination.reason = reason;
+        termination.wasReported = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+
+    // Stop the GPU process so the web process times out waiting for it and the UI process terminates it as unresponsive.
+    kill(gpuProcessPID, SIGSTOP);
+    done = false;
+    [webView callAsyncJavaScript:@"return canvas.getContext('2d').getImageData(10, 10, 1, 1).data[3]" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id, NSError *) {
+        done = true;
+    }];
+    Util::run(&termination.wasReported);
+    kill(gpuProcessPID, SIGCONT);
+
+    EXPECT_EQ(termination.processID, gpuProcessPID);
+    EXPECT_EQ(termination.reason, kWKProcessTerminationReasonCrash);
+
+    Util::run(&done);
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), nullptr);
+}
+
+struct DeferredGPUProcessIdleExitFixture {
+    RetainPtr<id<WKURLSchemeTask>> blockedScriptTask;
+    RetainPtr<TestURLSchemeHandler> handler;
+    RetainPtr<WKProcessPool> processPool;
+    RetainPtr<WKWebViewConfiguration> configuration;
+    RetainPtr<TestNavigationDelegate> navigationDelegate;
+    RetainPtr<TestWKWebView> webView;
+    pid_t initialGPUProcessPID { 0 };
+    pid_t initialWebProcessPID { 0 };
+
+    void loadInitialPage()
+    {
+        auto* blockedScriptTaskPtr = &blockedScriptTask;
+        handler = adoptNS([TestURLSchemeHandler new]);
+        [handler setStartURLSchemeTaskHandler:^(WKWebView *, id<WKURLSchemeTask> task) {
+            NSString *path = task.request.URL.path;
+            if ([path isEqualToString:@"/page2"])
+                respond(task, "<head><script src='test://b.com/block.js'></script></head><body><canvas id='c' width='50' height='50'></canvas><script>c.getContext('2d').fillRect(0, 0, 50, 50);</script></body>");
+            else if ([path isEqualToString:@"/block.js"])
+                *blockedScriptTaskPtr = task;
+            else
+                respond(task, "<canvas id='c' width='50' height='50'></canvas><script>c.getContext('2d').fillRect(0, 0, 50, 50);</script>");
+        }];
+
+        RetainPtr processPoolConfiguration = adoptNS([[_WKProcessPoolConfiguration alloc] init]);
+        processPoolConfiguration.get().pageCacheEnabled = NO;
+        processPoolConfiguration.get().usesWebProcessCache = NO;
+        processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+        configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+        [configuration setProcessPool:processPool.get()];
+        [configuration setURLSchemeHandler:handler.get() forURLScheme:@"test"];
+
+        navigationDelegate = adoptNS([TestNavigationDelegate new]);
+        webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:configuration.get()]);
+        [webView setNavigationDelegate:navigationDelegate.get()];
+
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"test://a.com/page1"]]];
+        [navigationDelegate waitForDidFinishNavigation];
+        [webView waitForNextPresentationUpdate];
+
+        initialGPUProcessPID = [processPool _gpuProcessIdentifier];
+        ASSERT_NE(initialGPUProcessPID, 0);
+        initialWebProcessPID = [webView _webProcessIdentifier];
+        ASSERT_NE(initialWebProcessPID, 0);
+        EXPECT_EQ(1U, [webView gpuToWebProcessConnectionCount]);
+    }
+
+    void swapToBlockedPage2AndTriggerMemoryPressure()
+    {
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"test://b.com/page2"]]];
+        EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+            return !!blockedScriptTask && [webView _webProcessIdentifier] != initialWebProcessPID && ![webView gpuToWebProcessConnectionCount];
+        }));
+
+        [processPool _setGPUProcessSimulatedMemoryPressureForTesting:YES];
+        EXPECT_EQ(0U, [webView gpuToWebProcessConnectionCount]);
+        EXPECT_EQ([processPool _gpuProcessIdentifier], initialGPUProcessPID);
+    }
+};
+
+TEST(GPUProcess, DoesNotIdleExitDuringCrossSiteNavigationUnderMemoryPressure)
+{
+    DeferredGPUProcessIdleExitFixture fixture;
+    fixture.loadInitialPage();
+    fixture.swapToBlockedPage2AndTriggerMemoryPressure();
+
+    respond(std::exchange(fixture.blockedScriptTask, nil).get(), "");
+    [fixture.navigationDelegate waitForDidFinishNavigation];
+    [fixture.webView waitForNextPresentationUpdate];
+    EXPECT_EQ(1U, [fixture.webView gpuToWebProcessConnectionCount]);
+    EXPECT_EQ([fixture.processPool _gpuProcessIdentifier], fixture.initialGPUProcessPID);
+
+    [fixture.webView _close];
+    fixture.webView = nil;
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return ![fixture.processPool _gpuProcessIdentifier];
+    }));
+}
+
+TEST(GPUProcess, DoesNotIdleExitWhenClosingTabWhileAnotherTabOpensUnderMemoryPressure)
+{
+    DeferredGPUProcessIdleExitFixture fixture;
+    fixture.loadInitialPage();
+
+    RetainPtr secondNavigationDelegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr secondWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 400, 400) configuration:fixture.configuration.get() addToWindow:NO]);
+    [secondWebView setNavigationDelegate:secondNavigationDelegate.get()];
+    [secondWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"test://b.com/page2"]]];
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return !!fixture.blockedScriptTask && [secondWebView _webProcessIdentifier] != fixture.initialWebProcessPID;
+    }));
+
+    [fixture.webView _close];
+    fixture.webView = nil;
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return ![secondWebView gpuToWebProcessConnectionCount];
+    }));
+
+    [fixture.processPool _setGPUProcessSimulatedMemoryPressureForTesting:YES];
+    EXPECT_EQ(0U, [secondWebView gpuToWebProcessConnectionCount]);
+    EXPECT_EQ([fixture.processPool _gpuProcessIdentifier], fixture.initialGPUProcessPID);
+
+    [secondWebView addToTestWindow];
+    respond(std::exchange(fixture.blockedScriptTask, nil).get(), "");
+    [secondNavigationDelegate waitForDidFinishNavigation];
+    [secondWebView waitForNextPresentationUpdate];
+    EXPECT_EQ(1U, [secondWebView gpuToWebProcessConnectionCount]);
+    EXPECT_EQ([fixture.processPool _gpuProcessIdentifier], fixture.initialGPUProcessPID);
+
+    [secondWebView _close];
+    secondWebView = nil;
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return ![fixture.processPool _gpuProcessIdentifier];
+    }));
+}
+
+TEST(GPUProcess, DeferredIdleExitExpiresWhenWebProcessNeverConnects)
+{
+    DeferredGPUProcessIdleExitFixture fixture;
+    fixture.loadInitialPage();
+    fixture.swapToBlockedPage2AndTriggerMemoryPressure();
+
+    [WKProcessPool _setGPUProcessShutdownPreventingScopeTimeoutForTesting:0.05];
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return ![fixture.processPool _gpuProcessIdentifier];
+    }));
+}
+
+TEST(GPUProcess, DeferredIdleExitCompletesWhenWebProcessTerminates)
+{
+    DeferredGPUProcessIdleExitFixture fixture;
+    fixture.loadInitialPage();
+
+    __block bool webContentProcessTerminated = false;
+    [fixture.navigationDelegate setWebContentProcessDidTerminate:^(WKWebView *, _WKProcessTerminationReason) {
+        webContentProcessTerminated = true;
+    }];
+    fixture.swapToBlockedPage2AndTriggerMemoryPressure();
+
+    auto newWebProcessPID = [fixture.webView _webProcessIdentifier];
+    kill(newWebProcessPID, SIGKILL);
+    Util::run(&webContentProcessTerminated);
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return ![fixture.processPool _gpuProcessIdentifier];
+    }));
+}
 
 } // namespace TestWebKitAPI

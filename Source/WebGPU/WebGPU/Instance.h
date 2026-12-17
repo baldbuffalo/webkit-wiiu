@@ -25,8 +25,14 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import <WebGPU/WebGPU.h>
 #import <WebGPU/WebGPUCpp.h>
+#import <atomic>
+#import <wtf/Box.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/Condition.h>
 #import <wtf/Deque.h>
@@ -39,6 +45,7 @@
 #import <wtf/TZoneMalloc.h>
 #import <wtf/ThreadSafeWeakPtr.h>
 #import <wtf/ThreadSafetyAnalysis.h>
+#import <wtf/WTFSemaphore.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/WeakPtr.h>
 
@@ -55,6 +62,32 @@ class Device;
 class PresentationContext;
 class Texture;
 
+// Tracks live Metal buffer bytes allocated on behalf of a single WebContent process (keyed by
+// webProcessID()), or a single Instance when there is no web process owner (e.g. C API callers).
+class BufferMemoryTracker final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<BufferMemoryTracker> {
+    WTF_MAKE_TZONE_ALLOCATED(BufferMemoryTracker);
+public:
+    static Ref<BufferMemoryTracker> forWebProcess(const std::optional<const MachSendRight>&);
+    static Ref<BufferMemoryTracker> create();
+    ~BufferMemoryTracker();
+
+    bool tryAllocate(uint64_t size, uint64_t limit);
+    void didAllocate(uint64_t size);
+    void didFree(uint64_t size);
+
+private:
+    BufferMemoryTracker() = default;
+    BufferMemoryTracker(MachSendRight&& webProcessID, uint64_t id)
+        : m_webProcessID(WTF::move(webProcessID))
+        , m_id(id)
+    {
+    }
+
+    const MachSendRight m_webProcessID;
+    const uint64_t m_id { 0 };
+    std::atomic<uint64_t> m_allocatedSize { 0 };
+};
+
 // https://gpuweb.github.io/gpuweb/#gpu
 class Instance final : public WebGPU::Instance {
     WTF_MAKE_TZONE_ALLOCATED(Instance);
@@ -67,12 +100,14 @@ public:
 
     virtual ~Instance();
 
-    void processEvents();
+    // The completion handlers run on Metal threads, or through the scheduleWork of the instance.
+    WebGPU::DispatchEventsResult dispatchEvents(Seconds) final { return WebGPU::DispatchEventsResult::NotNeeded; }
     void requestAdapter(const WebGPU::RequestAdapterOptions&, CompletionHandler<void(RefPtr<WebGPU::Adapter>&&)>&&) final;
     RefPtr<WebGPU::PresentationContext> createPresentationContext(const WebGPU::PresentationContextDescriptor&) final;
 
     void setLabel(String&&) final { }
     bool isValid() const final { return m_isValid; }
+    void destroy() final;
     void retainDevice(Device&, id<MTLCommandBuffer>);
     void retainCommandBuffer(CommandBuffer&, id<MTLCommandBuffer>);
     void releaseCompletedCommandBuffers();
@@ -81,39 +116,64 @@ public:
     // This can be called on a background thread.
     using WorkItem = Function<void()>;
     void scheduleWork(WorkItem&&);
-    const std::optional<const MachSendRight>& LEGACY_NODELETE webProcessID() const;
+    bool hasExternalWorkScheduler() const { return !!m_scheduleWork; }
+    NODELETE const std::optional<const MachSendRight>& webProcessID() const;
     id<MTLDevice> device() const;
+    Ref<BufferMemoryTracker> bufferMemoryTracker() const { return m_bufferMemoryTracker; }
 
-    // The futures of the C API. A future completes when the callback it stands for has run.
-    uint64_t createFuture();
-    void completeFuture(uint64_t);
-    // Runs the pending work until one of the futures has completed, and calls didComplete with
-    // the index of each completed one, which is then forgotten. False when the timeout passes
-    // first. This can be called on a background thread.
-    bool waitForAnyFuture(std::span<const uint64_t> futures, Seconds timeout, NOESCAPE const Function<void(size_t)>& didComplete);
+    // Every asynchronous compile signals the semaphore once its Metal completion handler no longer
+    // holds the instance. See callOnWebGPUThread().
+    Box<Semaphore> didStartAsyncCompile()
+    {
+        ++m_startedAsyncCompileCount;
+        return m_asyncCompileCompletions;
+    }
 
 private:
     Instance(Function<void(WorkItem&&)>&& scheduleWork, const WTF::MachSendRight* webProcessResourceOwner);
     explicit Instance();
 
-    // This can be called on a background thread.
-    void defaultScheduleWork(WorkItem&&);
-    bool anyFutureCompleted(std::span<const uint64_t> futures) const WTF_REQUIRES_LOCK(m_lock);
-
-    // This can be used on a background thread.
-    Deque<WorkItem> m_pendingWork WTF_GUARDED_BY_LOCK(m_lock);
-    uint64_t m_nextFuture WTF_GUARDED_BY_LOCK(m_lock) { 1 };
-    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_completedFutures WTF_GUARDED_BY_LOCK(m_lock);
-    // Signalled when work is appended to m_pendingWork or a future completes.
-    Condition m_condition;
     using CommandBufferContainer = Vector<WeakObjCPtr<id<MTLCommandBuffer>>>;
     HashMap<Ref<Device>, CommandBufferContainer> retainedDeviceInstances;
     Vector<std::pair<Ref<CommandBuffer>, WeakObjCPtr<id<MTLCommandBuffer>>>> m_retainedCommandBufferInstances;
     const std::optional<const MachSendRight> m_webProcessID;
-    // Null when the work waits in m_pendingWork for processEvents().
+    const Ref<BufferMemoryTracker> m_bufferMemoryTracker;
+    // Null when the work runs on the thread that schedules it.
     const Function<void(WorkItem&&)> m_scheduleWork;
-    Lock m_lock;
+    const Box<Semaphore> m_asyncCompileCompletions { Box<Semaphore>::create(0) };
+    // The asynchronous compiles started since destroy() last waited for them.
+    uint64_t m_startedAsyncCompileCount { 0 };
     bool m_isValid { true };
+};
+
+// The instance that the Metal completion handler of an asynchronous compile holds. Instance::destroy()
+// waits for every compile to signal that its handler no longer holds the instance, so the handler
+// never releases the last reference to the instance on Metal's threads. It signals when it is
+// destroyed, after it has released the instance, so a handler that is never called signals too.
+class AsyncCompileInstance {
+    WTF_MAKE_NONCOPYABLE(AsyncCompileInstance);
+public:
+    explicit AsyncCompileInstance(Instance& instance)
+        : m_instance(&instance)
+        , m_completions(instance.didStartAsyncCompile())
+    {
+    }
+
+    AsyncCompileInstance(AsyncCompileInstance&&) = default;
+
+    ~AsyncCompileInstance()
+    {
+        m_instance = nullptr;
+        if (m_completions)
+            m_completions->signal();
+    }
+
+    // The returned reference must be released before this is destroyed.
+    RefPtr<Instance> take() { return std::exchange(m_instance, nullptr); }
+
+private:
+    RefPtr<Instance> m_instance;
+    Box<Semaphore> m_completions;
 };
 
 } // namespace WebGPU::Metal

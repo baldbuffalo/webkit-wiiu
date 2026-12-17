@@ -48,6 +48,7 @@
 #include "ScriptController.h"
 #include "ScriptDisallowedScope.h"
 #include "Settings.h"
+#include "ThreadGlobalData.h"
 #include "WebCoreOpaqueRoot.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <JavaScriptCore/JSCJSValueStructure.h>
@@ -57,6 +58,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/UniqueRef.h>
 
 template class mpark::variant<WebCore::AddEventListenerOptions, bool>;
 template class mpark::variant<WebCore::EventListenerOptions, bool>;
@@ -81,7 +83,7 @@ EventTarget::~EventTarget()
 {
     // Explicitly tearing down since WeakPtrImpl can be alive longer than EventTarget.
     if (auto* eventTargetData = this->eventTargetData())
-        eventTargetData->clear();
+        eventTargetData->clear(*this);
 }
 
 WebCoreOpaqueRoot EventTarget::opaqueRoot() const
@@ -94,8 +96,9 @@ bool EventTarget::isPaymentRequest() const
     return false;
 }
 
-bool EventTarget::addEventListener(const AtomString& eventType, Ref<EventListener>&& listener, const AddEventListenerOptions& options)
+bool EventTarget::addEventListener(const AtomString& eventType, Ref<EventListener>&& listenerMoveIn, const AddEventListenerOptions& options)
 {
+    const Ref listener = WTF::move(listenerMoveIn);
 #if ASSERT_ENABLED
     listener->checkValidityForEventTarget(*this);
 #endif
@@ -121,14 +124,18 @@ bool EventTarget::addEventListener(const AtomString& eventType, Ref<EventListene
             trustedOnly = true;
     }
 
-    if (!ensureEventTargetData().eventListenerMap.add(eventType, listener.copyRef(), { options.capture, passive.value_or(false), options.once, trustedOnly }))
+    RefPtr registeredListener = ensureEventTargetData().eventListenerMap.add(eventType, listener.copyRef(), { options.capture, passive.value_or(false), options.once, trustedOnly });
+    if (!registeredListener)
         return false;
 
     if (RefPtr signal = options.signal) {
-        signal->addAlgorithm([weakThis = WeakPtr { *this }, eventType, listener = WeakPtr { listener }, capture = options.capture](JSC::JSValue) {
-            if (weakThis && listener)
-                Ref { *weakThis }->removeEventListener(eventType, *protect(listener), { .capture = capture });
+        auto abortAlgorithmIdentifier = signal->addAlgorithm([weakThis = WeakPtr { *this }, eventType, registeredListener = Ref { *registeredListener }](JSC::JSValue) {
+            // The listener may have been removed while the signal runs its abort algorithms, and another one with the
+            // same callback and capture added; that one must stay.
+            if (weakThis && !registeredListener->wasRemoved())
+                Ref { *weakThis }->removeEventListener(eventType, protect(registeredListener->callback()), { .capture = registeredListener->useCapture() });
         });
+        registeredListener->setAbortSignal(*signal, abortAlgorithmIdentifier);
     }
 
     if (listenerCreatedFromScript)
@@ -159,8 +166,9 @@ void EventTarget::addEventListenerForBindings(const AtomString& eventType, RefPt
     WTF::visit(visitor, variant);
 }
 
-void EventTarget::removeEventListenerForBindings(const AtomString& eventType, RefPtr<EventListener>&& listener, EventListenerOptionsOrBoolean&& variant)
+void EventTarget::removeEventListenerForBindings(const AtomString& eventType, RefPtr<EventListener>&& listenerMoveIn, EventListenerOptionsOrBoolean&& variant)
 {
+    const RefPtr listener = WTF::move(listenerMoveIn);
     if (!listener)
         return;
 
@@ -211,8 +219,9 @@ void EventTarget::setAttributeEventListener(const AtomString& eventType, JSC::JS
 template void EventTarget::setAttributeEventListener<JSErrorHandler>(const AtomString& eventType, JSC::JSValue listener, JSC::JSObject& jsEventTarget);
 template void EventTarget::setAttributeEventListener<JSEventListener>(const AtomString& eventType, JSC::JSValue listener, JSC::JSObject& jsEventTarget);
 
-bool EventTarget::setAttributeEventListener(const AtomString& eventType, RefPtr<EventListener>&& listener, DOMWrapperWorld& isolatedWorld)
+bool EventTarget::setAttributeEventListener(const AtomString& eventType, RefPtr<EventListener>&& listenerMoveIn, DOMWrapperWorld& isolatedWorld)
 {
+    RefPtr listener = WTF::move(listenerMoveIn);
     RefPtr existingListener = attributeEventListener(eventType, isolatedWorld);
     if (!listener) {
         if (existingListener)
@@ -272,7 +281,7 @@ void EventTarget::dispatchEvent(Event& event)
     ASSERT(event.isInitialized());
     ASSERT(!event.isBeingDispatched());
 
-    EventPath eventPath { *this };
+    auto eventPath = makeUniqueRef<EventPath>(*this);
     event.setTarget(this);
     event.setCurrentTarget(this);
     event.setEventPhase(Event::AT_TARGET);

@@ -123,10 +123,18 @@ CSSUnitValue::CSSUnitValue(double value, CSSUnitType unit)
 RefPtr<CSSUnitValue> CSSUnitValue::convertTo(CSSUnitType unit) const
 {
     // https://drafts.css-houdini.org/css-typed-om/#convert-a-cssunitvalue
+    if (unitEnum() == unit)
+        return create(m_value, unit);
+
     if (unitCategory(unitEnum()) != unitCategory(unit))
         return nullptr;
 
-    return create(m_value * conversionToCanonicalUnitsScaleFactor(unitEnum()).value_or(1) / conversionToCanonicalUnitsScaleFactor(unit).value_or(1), unit);
+    auto fromScaleFactor = conversionToCanonicalUnitsScaleFactor(unitEnum());
+    auto toScaleFactor = conversionToCanonicalUnitsScaleFactor(unit);
+    if (!fromScaleFactor || !toScaleFactor)
+        return nullptr;
+
+    return create(m_value * *fromScaleFactor / *toScaleFactor, unit);
 }
 
 auto CSSUnitValue::toSumValue() const -> std::optional<SumValue>
@@ -240,7 +248,7 @@ static bool isValueOutOfRangeForProperty(CSSPropertyID propertyID, double value,
     }
 }
 
-static CSS::Range LEGACY_NODELETE rangeForProperty(CSSPropertyID propertyID, CSSUnitType)
+NODELETE static CSS::Range rangeForProperty(CSSPropertyID propertyID, CSSUnitType)
 {
     // FIXME: Merge with isValueOutOfRangeForProperty.
 
@@ -320,7 +328,7 @@ static CSS::Range LEGACY_NODELETE rangeForProperty(CSSPropertyID propertyID, CSS
     }
 }
 
-static CSS::Category LEGACY_NODELETE calculationCategoryForProperty(CSSPropertyID, CSSUnitType unit)
+NODELETE static CSS::Category calculationCategoryForProperty(CSSPropertyID, CSSUnitType unit)
 {
     // FIXME: This should be looking up the supported calculation categories for the CSSPropertyID and picking the one that best matches the unit.
 

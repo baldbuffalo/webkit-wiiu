@@ -67,10 +67,10 @@ public:
     {
     }
 
-    void LEGACY_NODELETE get(JSObject*, PropertySlot&) const;
+    NODELETE void get(JSObject*, PropertySlot&) const;
     void get(PropertyDescriptor&) const;
     bool put(JSGlobalObject*, JSValue thisValue, SparseArrayValueMap*, JSValue, bool shouldThrow);
-    JSValue LEGACY_NODELETE getNonSparseMode() const;
+    NODELETE JSValue getNonSparseMode() const;
     JSValue getConcurrently() const;
     JSValue get() const;
 
@@ -83,8 +83,8 @@ public:
     void forceSet(SparseArrayValueMap*, unsigned attributes);
     void forceSet(VM&, SparseArrayValueMap*, JSValue, unsigned attributes);
 
-    WriteBarrier<Unknown>& asValue() { return m_value; }
-    const WriteBarrier<Unknown>& asValue() const { return m_value; }
+    WriteBarrier<Unknown>& asValue() LIFETIME_BOUND { return m_value; }
+    const WriteBarrier<Unknown>& asValue() const LIFETIME_BOUND { return m_value; }
 
 private:
     unsigned m_attributes { 0 };
@@ -118,7 +118,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags | StructureIsImmortal;
 
 private:
-    using Set = UncheckedKeyHashSet<SparseArrayEntry, SparseArrayEntryHash, SparseArrayEntryHashTraits>;
+    using Set = HashSet<SparseArrayEntry, SparseArrayEntryHash, SparseArrayEntryHashTraits>;
 
     enum Flags {
         Normal                             = 0,
@@ -196,11 +196,16 @@ public:
 
     JSValue getConcurrently(unsigned index);
 
+    void seal();
+    void freeze();
+
     // These methods do not mutate the contents of the map.
     iterator notFound() { return m_set.end(); }
     bool isEmpty() const { return m_set.isEmpty(); }
     bool contains(unsigned i) const { return m_set.contains<SparseArrayEntryTranslator>(i); }
     size_t size() const { return m_set.size(); }
+    bool isSealed() const;
+    bool isFrozen() const;
     // Only allow const begin/end iteration.
     const_iterator begin() const { return m_set.begin(); }
     const_iterator end() const { return m_set.end(); }

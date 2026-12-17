@@ -239,8 +239,6 @@ WI.contentLoaded = function()
     WI.layoutMeasurementContainer = document.body.appendChild(document.createElement("div"));
     WI.layoutMeasurementContainer.id = "layout-measurement-container";
 
-    WI.settings.showJavaScriptTypeInformation.addEventListener(WI.Setting.Event.Changed, WI._showJavaScriptTypeInformationSettingChanged, WI);
-    WI.settings.enableControlFlowProfiler.addEventListener(WI.Setting.Event.Changed, WI._enableControlFlowProfilerSettingChanged, WI);
     WI.settings.clearNetworkOnNavigate.addEventListener(WI.Setting.Event.Changed, WI._clearResourceDataOnNavigateSettingChanged, WI);
     WI.settings.experimentalAllowInspectingInspector.addEventListener(WI.Setting.Event.Changed, WI._allowInspectingInspectorSettingChanged, WI);
 
@@ -631,13 +629,51 @@ WI.performOneTimeFrontendInitializationsUsingTarget = function(target)
 WI.initializeTarget = function(target)
 {
     if (target.hasDomain("Page")) {
+        // Under Site Isolation, the WebPage target owns Show Rulers across main-frame process swaps.
+        if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setShowRulers"))
+            return;
+
         // COMPATIBILITY (iOS 13.4): Page.setShowRulers was removed.
         if (target.hasCommand("Page.setShowRulers") && WI.settings.showRulers.value)
-            target.PageAgent.setShowRulers(true).catch((error) => {
-                // FIXME <rdar://105244623> iOS platforms without a matching legacy protocol definition will fall back to the local macOS protocol definition.
-                console.error(error);
-            });
+            WI._setShowRulersForTarget(target, true);
     }
+};
+
+WI.initializeBackendTargetForSiteIsolation = function(target)
+{
+    // Show Rulers enabled before the first frame target was sent to the page targets only.
+    // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setShowRulers did not support the WebPage target yet.
+    if (WI.settings.showRulers.value && target?.hasCommand("Page.setShowRulers"))
+        WI._setShowRulersForTarget(target, true);
+};
+
+WI.setShowRulers = function(showRulers)
+{
+    // With frame targets, the WebPage target owns Show Rulers for both the page and cross-site frame highlights.
+    // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setShowRulers did not support the WebPage target yet.
+    if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setShowRulers")) {
+        WI._setShowRulersForTarget(WI.backendTarget, showRulers);
+        return;
+    }
+
+    for (let target of WI.targets) {
+        if (target.hasCommand("Page.setShowRulers"))
+            WI._setShowRulersForTarget(target, showRulers);
+    }
+};
+
+WI._setShowRulersForTarget = function(target, showRulers)
+{
+    target.PageAgent.setShowRulers(showRulers).catch((error) => {
+        // FIXME <rdar://105244623> iOS platforms without a matching legacy protocol definition will fall back to the local macOS protocol definition.
+        console.assert(false, error);
+    });
+};
+
+// FIXME: <https://webkit.org/b/335218> Nothing in the frontend calls InspectorFrontendHost.requestDisableSiteIsolation(). Either add an entry point for it or remove this API.
+WI.setSiteIsolationDisablingAvailable = function(available)
+{
+    WI._siteIsolationDisablingAvailable = available;
 };
 
 WI.targetsAvailable = function()
@@ -679,7 +715,7 @@ WI._createTabContentViewForType = function(tabType)
 {
     let tabClass = WI._knownTabClassesByType.get(tabType);
     if (!tabClass) {
-        console.error("Unknown tab type", tabType);
+        console.assert(false, tabType);
         return null;
     }
 
@@ -1396,7 +1432,7 @@ WI.tabContentViewForRepresentedObject = function(representedObject, options = {}
 
     var tabContentViewClass = WI.tabContentViewClassForRepresentedObject(representedObject);
     if (!tabContentViewClass) {
-        console.error("Unknown representedObject, couldn't create TabContentView.", representedObject);
+        console.assert(false, representedObject);
         return null;
     }
 
@@ -1904,6 +1940,8 @@ WI._updateAccentColorClass = function()
         document.body.style.removeProperty("--selected-background-color-active");
         document.body.style.removeProperty("--selected-text-background-color");
     }
+
+    WI.notifications.dispatchEventToListeners(WI.Notification.SystemAppearanceDidChange);
 };
 
 WI._windowKeyDown = function(event)
@@ -2636,36 +2674,6 @@ WI._showTabAtIndexFromShortcut = function(i)
     }
 };
 
-WI._showJavaScriptTypeInformationSettingChanged = function(event)
-{
-    let shouldEnable = WI.settings.showJavaScriptTypeInformation.value;
-    for (let target of WI.targets) {
-        // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-        if (target instanceof WI.FrameTarget)
-            continue;
-
-        if (shouldEnable)
-            target.RuntimeAgent.enableTypeProfiler();
-        else
-            target.RuntimeAgent.disableTypeProfiler();
-    }
-};
-
-WI._enableControlFlowProfilerSettingChanged = function(event)
-{
-    let shouldEnable = WI.settings.enableControlFlowProfiler.value;
-    for (let target of WI.targets) {
-        // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-        if (target instanceof WI.FrameTarget)
-            continue;
-
-        if (shouldEnable)
-            target.RuntimeAgent.enableControlFlowProfiler();
-        else
-            target.RuntimeAgent.disableControlFlowProfiler();
-    }
-};
-
 WI._clearResourceDataOnNavigateSettingChanged = function(event)
 {
     for (let target of WI.targets) {
@@ -3180,15 +3188,14 @@ WI.reportInternalError = function(errorOrString, details = {})
     let error = errorOrString instanceof Error ? errorOrString : new Error(errorOrString);
     error.details = details;
 
+    // This assert allows us to stop the debugger at an internal exception. It doesn't re-throw
+    // exceptions because the original exception would be lost through window.onerror.
+    // This workaround can be removed once <https://webkit.org/b/158192> is fixed.
+    console.assert(false, error);
+
     // The error will be displayed in the Uncaught Exception Reporter sheet if DebugUI is enabled.
-    if (WI.isDebugUIEnabled()) {
-        // This assert allows us to stop the debugger at an internal exception. It doesn't re-throw
-        // exceptions because the original exception would be lost through window.onerror.
-        // This workaround can be removed once <https://webkit.org/b/158192> is fixed.
-        console.assert(false, "An internal exception was thrown.", error);
+    if (WI.isDebugUIEnabled())
         handleInternalException(error);
-    } else
-        console.error(error);
 };
 
 // Many places assume the "main" target has resources.

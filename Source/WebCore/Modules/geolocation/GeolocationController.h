@@ -52,6 +52,7 @@ public:
 
     void addObserver(Geolocation&, bool enableHighAccuracy);
     void removeObserver(Geolocation&);
+    void didProvideCachedPosition();
 
     void requestPermission(Geolocation&);
     void cancelPermissionRequest(Geolocation&);
@@ -59,9 +60,9 @@ public:
     WEBCORE_EXPORT void positionChanged(const std::optional<GeolocationPositionData>&);
     WEBCORE_EXPORT void errorOccurred(GeolocationError&);
 
-    std::optional<GeolocationPositionData> lastPosition();
+    WEBCORE_EXPORT std::optional<GeolocationPositionData> lastPosition();
 
-    GeolocationClient& LEGACY_NODELETE client();
+    NODELETE GeolocationClient& client();
 
     WEBCORE_EXPORT static ASCIILiteral supplementName();
     static GeolocationController* from(Page* page) { return downcast<GeolocationController>(Supplement<Page>::from(page, supplementName())); }

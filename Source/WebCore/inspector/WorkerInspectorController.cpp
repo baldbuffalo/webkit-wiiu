@@ -35,6 +35,7 @@
 #include "SWContextManager.h"
 #include "ServiceWorkerAgent.h"
 #include "ServiceWorkerGlobalScope.h"
+#include "Settings.h"
 #include "WebHeapAgent.h"
 #include "WebInjectedScriptHost.h"
 #include "WebInjectedScriptManager.h"
@@ -69,7 +70,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WorkerInspectorController);
 
 WorkerInspectorController::WorkerInspectorController(WorkerOrWorkletGlobalScope& globalScope)
     : m_instrumentingAgents(InstrumentingAgents::create(*this))
-    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create()))
+    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create(), m_instrumentingAgents.get()))
     , m_frontendRouter(FrontendRouter::create())
     , m_backendDispatcher(BackendDispatcher::create(m_frontendRouter.copyRef()))
     , m_executionStopwatch(Stopwatch::create())
@@ -133,8 +134,13 @@ void WorkerInspectorController::connectFrontend(bool isAutomaticInspection, bool
         InspectorInstrumentation::frontendCreated();
     });
 
-    m_executionStopwatch->reset();
-    m_executionStopwatch->start();
+    if (m_globalScope->settingsValues().siteIsolationEnabled) {
+        m_executionStopwatch->startAtMonotonicEpoch();
+        m_executionStopwatchIsShared = true;
+    } else {
+        m_executionStopwatch->reset();
+        m_executionStopwatch->start();
+    }
 
     m_forwardingChannel = makeUnique<WorkerToPageFrontendChannel>(m_globalScope);
     m_frontendRouter->connectFrontend(*m_forwardingChannel.get());
@@ -176,7 +182,7 @@ void WorkerInspectorController::updateServiceWorkerPageFrontendCount()
     if (!serviceWorkerPage)
         return;
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     // When a service worker is loaded in a Page, we need to report its inspector frontend count
     // up to the page's inspectorController so the client knows about it.

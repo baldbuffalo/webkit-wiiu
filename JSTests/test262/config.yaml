@@ -1,8 +1,8 @@
 
 ---
 flags:
-  SharedArrayBuffer: useSharedArrayBuffer
-  Atomics: useSharedArrayBuffer
+  SharedArrayBuffer: alwaysUseSharedArrayBuffer
+  Atomics: alwaysUseSharedArrayBuffer
   Temporal: useTemporal
   json-parse-with-source: useJSONSourceTextAccess
   iterator-sequencing: useIteratorSequencing
@@ -10,6 +10,7 @@ flags:
   import-defer: useImportDefer
   import-text: useImportText
   joint-iteration: useJointIteration
+  await-dictionary: useAwaitDictionary
 skip:
   features:
     - callable-boundary-realms
@@ -17,13 +18,10 @@ skip:
     - FinalizationRegistry.prototype.cleanupSome
     - decorators
     - source-phase-imports
-    - await-dictionary
     - import-bytes
     - immutable-arraybuffer
     - error-stack-accessor
   paths:
-    # Depends on the nonextensible-applies-to-private proposal which JSC has not implemented yet.
-    - test/language/import/import-defer/evaluation-triggers/ignore-private-name-access.js
     - test/staging/Intl402
     - test/staging/JSON
   files:

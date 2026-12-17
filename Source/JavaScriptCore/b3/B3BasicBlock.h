@@ -38,7 +38,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BlockInsertionSet;
 class InsertionSet;
@@ -122,7 +122,7 @@ public:
         return SuccessorCollection<const BasicBlock, const SuccessorList>(successors());
     }
 
-    bool LEGACY_NODELETE replaceSuccessor(BasicBlock* from, BasicBlock* to);
+    NODELETE bool replaceSuccessor(BasicBlock* from, BasicBlock* to);
     
     // This is only valid for Jump and Branch.
     const FrequentedBlock& taken() const;
@@ -142,7 +142,7 @@ public:
     bool containsPredecessor(BasicBlock* block) { return m_predecessors.contains(block); }
 
     bool addPredecessor(BasicBlock*);
-    bool LEGACY_NODELETE removePredecessor(BasicBlock*);
+    NODELETE bool removePredecessor(BasicBlock*);
     bool replacePredecessor(BasicBlock* from, BasicBlock* to);
 
     // Update predecessors starting with the successors of this block.
@@ -196,6 +196,6 @@ inline DeepBasicBlockDump deepDump(const Procedure& proc, const BasicBlock* bloc
     return DeepBasicBlockDump(proc, block);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

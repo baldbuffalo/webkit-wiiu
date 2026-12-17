@@ -55,8 +55,7 @@ static FilterOperations applyFilterAnimation(const FilterOperations& from, const
     size_t toSize = to.size();
     size_t size = std::max(fromSize, toSize);
 
-    Vector<Ref<FilterOperation>> operations;
-    operations.reserveInitialCapacity(size);
+    Vector<Ref<FilterOperation>> operations(ReserveCapacityTag { }, size);
 
     for (size_t i = 0; i < size; i++) {
         RefPtr<FilterOperation> fromOp = (i < fromSize) ? from[i].ptr() : nullptr;
@@ -145,7 +144,7 @@ static TransformationMatrix applyTransformAnimation(const TransformOperations& f
 }
 
 TextureMapperAnimation::TextureMapperAnimation(const String& name, const GraphicsLayerKeyframeValueList& keyframes, const GraphicsLayerAnimation& animation, MonotonicTime startTime, Seconds pauseTime, State state)
-    : m_name(name.isSafeToSendToAnotherThread() ? name : name.isolatedCopy())
+    : m_name(name)
     , m_keyframes(keyframes)
     , m_timingFunction(animation.timingFunction()->clone())
     , m_defaultTimingFunctionForKeyframes(animation.defaultTimingFunctionForKeyframes() ? animation.defaultTimingFunctionForKeyframes()->clone() : RefPtr<TimingFunction> { })
@@ -162,7 +161,7 @@ TextureMapperAnimation::TextureMapperAnimation(const String& name, const Graphic
 }
 
 TextureMapperAnimation::TextureMapperAnimation(const TextureMapperAnimation& other)
-    : m_name(other.m_name.isSafeToSendToAnotherThread() ? other.m_name : other.m_name.isolatedCopy())
+    : m_name(other.m_name)
     , m_keyframes(other.m_keyframes)
     , m_timingFunction(other.m_timingFunction->clone())
     , m_defaultTimingFunctionForKeyframes(other.m_defaultTimingFunctionForKeyframes ? other.m_defaultTimingFunctionForKeyframes->clone() : RefPtr<TimingFunction> { })
@@ -180,7 +179,7 @@ TextureMapperAnimation::TextureMapperAnimation(const TextureMapperAnimation& oth
 
 TextureMapperAnimation& TextureMapperAnimation::operator=(const TextureMapperAnimation& other)
 {
-    m_name = other.m_name.isSafeToSendToAnotherThread() ? other.m_name : other.m_name.isolatedCopy();
+    m_name = other.m_name;
     m_keyframes = other.m_keyframes;
     m_timingFunction = other.m_timingFunction->clone();
     m_defaultTimingFunctionForKeyframes = other.m_defaultTimingFunctionForKeyframes ? other.m_defaultTimingFunctionForKeyframes->clone() : RefPtr<TimingFunction> { };

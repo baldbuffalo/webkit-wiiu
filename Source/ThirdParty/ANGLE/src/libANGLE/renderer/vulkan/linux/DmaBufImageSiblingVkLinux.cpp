@@ -515,7 +515,7 @@ angle::Result DmaBufImageSiblingVkLinux::initWithFormat(DisplayVk *displayVk,
                    VK_ERROR_INCOMPATIBLE_DRIVER);
 
     // Create the image
-    mImage = new vk::ImageHelper();
+    mImage = new vk::ImageHelper(VK_IMAGE_TYPE_2D);
 
     VkExtent3D vkExtents;
     gl_vk::GetExtent(mSize, &vkExtents);
@@ -613,7 +613,7 @@ angle::Result DmaBufImageSiblingVkLinux::initImpl(DisplayVk *displayVk)
     return angle::Result::Stop;
 }
 
-void DmaBufImageSiblingVkLinux::onDestroy(const egl::Display *display)
+void DmaBufImageSiblingVkLinux::onDestroy(const egl::ThreadSafeDisplay *display)
 {
     ASSERT(mImage == nullptr);
 }

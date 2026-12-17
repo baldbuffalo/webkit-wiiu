@@ -75,8 +75,9 @@ void PhoneNumberPossessionCoordinator::deref() const
     m_page->deref();
 }
 
-void PhoneNumberPossessionCoordinator::discoverFromExternalSource(const Document& document, PhoneNumberPossessionRequest&& request, MediationRequirement mediation, RefPtr<AbortSignal>&& signal, CredentialPromise&& promise)
+void PhoneNumberPossessionCoordinator::discoverFromExternalSource(const Document& document, PhoneNumberPossessionRequest&& request, MediationRequirement mediation, RefPtr<AbortSignal>&& signalMoveIn, CredentialPromise&& promise)
 {
+    RefPtr signal = WTF::move(signalMoveIn);
     if (mediation == MediationRequirement::Conditional) {
         promise.reject(Exception { ExceptionCode::TypeError, "Conditional mediation is not supported for phone number possession credentials."_s });
         return;
@@ -120,6 +121,11 @@ void PhoneNumberPossessionCoordinator::discoverFromExternalSource(const Document
         return;
     }
 
+    if (request.relyingPartyIdentifier.isNull())
+        request.relyingPartyIdentifier = callerOrigin->domain();
+    else
+        request.relyingPartyIdentifier = request.relyingPartyIdentifier.convertToASCIILowercase();
+
     if (auto exception = validatePhoneNumberPossessionRequest(request)) {
         promise.reject(WTF::move(*exception));
         return;
@@ -130,9 +136,7 @@ void PhoneNumberPossessionCoordinator::discoverFromExternalSource(const Document
         return;
     }
 
-    if (request.relyingPartyIdentifier.isEmpty())
-        request.relyingPartyIdentifier = callerOrigin->domain();
-
+    // FIXME: Support related origins and remove this check.
     if (!callerOrigin->isMatchingRegistrableDomainSuffix(request.relyingPartyIdentifier)) {
         promise.reject(Exception { ExceptionCode::SecurityError, "The origin of the document is not authorized for the provided RP ID."_s });
         return;
@@ -180,14 +184,21 @@ void PhoneNumberPossessionCoordinator::discoverFromExternalSource(const Document
 
 void PhoneNumberPossessionCoordinator::isAvailable(const Document& document, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
-    if (!m_client || !document.isFullyActive() || document.securityOrigin().isOpaque() || !document.isSameOriginWithAncestors()) {
+    RefPtr frame = document.frame();
+    if (!m_client || !frame || !document.isFullyActive() || document.securityOrigin().isOpaque() || !document.isSameOriginWithAncestors()) {
         promise.resolve(false);
         return;
     }
 
-    m_client->isAvailable([promise = WTF::move(promise)](bool isAvailable) mutable {
+    m_client->isAvailable(*frame, [promise = WTF::move(promise)](bool isAvailable) mutable {
         promise.resolve(isAvailable);
     });
+}
+
+void PhoneNumberPossessionCoordinator::setMockConfigurationForTesting(const MockPhoneNumberPossessionConfiguration& configuration)
+{
+    if (m_client)
+        m_client->setMockConfigurationForTesting(configuration);
 }
 
 } // namespace WebCore

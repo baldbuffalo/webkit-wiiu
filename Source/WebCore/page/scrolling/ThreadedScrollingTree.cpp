@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "ThreadedScrollingTree.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
 
@@ -166,18 +167,18 @@ void ThreadedScrollingTree::didCommitTree()
 
 void ThreadedScrollingTree::didCommitTreeOnScrollingThread()
 {
-    ASSERT(ScrollingThread::isCurrentThread());
+    RELEASE_ASSERT(ScrollingThread::isCurrentThread());
 
     auto nodesWithPendingScrollAnimations = std::exchange(m_nodesWithPendingScrollAnimations, { });
-    for (const auto& it : nodesWithPendingScrollAnimations) {
+    for (const auto& it : borrow(nodesWithPendingScrollAnimations)) {
         RefPtr targetNode = dynamicDowncast<ScrollingTreeScrollingNode>(nodeForID(it.key));
         if (!targetNode)
             continue;
-        targetNode->startAnimatedScrollToPosition(it.value.destinationPosition(targetNode->currentScrollPosition()));
+        targetNode->startAnimatedScrollToPosition(it.value.destinationPosition(targetNode->currentScrollPosition()), it.value.animationCurve);
     }
 
     auto nodesWithPendingKeyboardScrollAnimations = std::exchange(m_nodesWithPendingKeyboardScrollAnimations, { });
-    for (const auto& [key, value] : nodesWithPendingKeyboardScrollAnimations) {
+    for (const auto& [key, value] : borrow(nodesWithPendingKeyboardScrollAnimations)) {
         RefPtr targetNode = dynamicDowncast<ScrollingTreeScrollingNode>(nodeForID(key));
         if (!targetNode)
             continue;
@@ -262,6 +263,7 @@ void ThreadedScrollingTree::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNod
             .updateType = ScrollUpdateType::PositionUpdate,
             .updateLayerPositionAction = scrollingLayerPositionAction,
             .layoutViewportOriginOrOverrideRect = layoutViewportOrigin,
+            .scrollRelativity = relativityForScrollUpdate(),
         },
     };
 
@@ -477,7 +479,7 @@ void ThreadedScrollingTree::hasNodeWithAnimatedScrollChanged(bool hasNodeWithAni
 void ThreadedScrollingTree::waitForRenderingUpdateCompletionOrTimeout()
 {
     ASSERT(ScrollingThread::isCurrentThread());
-    ASSERT(m_treeLock.isLocked());
+    RELEASE_ASSERT(m_treeLock.isLocked());
 
     if (m_delayedRenderingUpdateDetectionTimer)
         m_delayedRenderingUpdateDetectionTimer->stop();
@@ -491,7 +493,7 @@ void ThreadedScrollingTree::waitForRenderingUpdateCompletionOrTimeout()
         return m_state == SynchronizationState::Idle;
     });
 
-    ASSERT(m_treeLock.isLocked());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_treeLock.isLocked());
 
     if (!becameIdle) {
         m_state = SynchronizationState::Desynchronized;
@@ -528,7 +530,7 @@ void ThreadedScrollingTree::renderingUpdateComplete()
 void ThreadedScrollingTree::scheduleDelayedRenderingUpdateDetectionTimer(Seconds delay)
 {
     ASSERT(ScrollingThread::isCurrentThread());
-    ASSERT(m_treeLock.isLocked());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_treeLock.isLocked());
 
     if (!m_delayedRenderingUpdateDetectionTimer)
         m_delayedRenderingUpdateDetectionTimer = makeUnique<RunLoop::Timer>(RunLoop::currentSingleton(), "ThreadedScrollingTree::DelayedRenderingUpdateDetectionTimer"_s,  this, &ThreadedScrollingTree::delayedRenderingUpdateDetectionTimerFired);

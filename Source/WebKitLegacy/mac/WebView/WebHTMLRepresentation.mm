@@ -69,6 +69,7 @@
 #import <WebCore/TextResourceDecoder.h>
 #import <WebKitLegacy/DOMHTMLInputElement.h>
 #import <wtf/Assertions.h>
+#import <wtf/Borrow.h>
 #import <wtf/FixedVector.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/StdLibExtras.h>
@@ -292,7 +293,7 @@ static RefPtr<WebCore::HTMLFormElement> formElementFromDOMElement(DOMElement *el
 
     WebCore::ScriptDisallowedScope::InMainThread scriptDisallowedScope;
     AtomString targetName = name;
-    for (auto& weakElement : formElement->unsafeListedElements()) {
+    for (auto& weakElement : borrow(formElement->unsafeListedElements())) {
         RefPtr element { weakElement.get() };
         if (element && protect(element->asFormListedElement())->name() == targetName)
             return kit(element.get());
@@ -339,7 +340,7 @@ static RefPtr<WebCore::HTMLInputElement> inputElementFromDOMElement(DOMElement* 
         return nil;
 
     WebCore::ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-    auto result = createNSArray(formElement->unsafeListedElements(), [] (auto& weakElement) -> DOMElement * {
+    auto result = createNSArray(formElement->unsafeListedElements(), [](auto& weakElement) -> RetainPtr<DOMElement> {
         RefPtr coreElement { weakElement.get() };
         if (!coreElement || !coreElement->asFormListedElement()->isEnumeratable()) // Skip option elements, other duds
             return nil;

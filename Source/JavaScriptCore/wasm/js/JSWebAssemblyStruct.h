@@ -44,7 +44,7 @@ public:
     static_assert(StructureFlags == WebAssemblyGCObjectBase::StructureFlags, "WebAssemblyGCObjectBase must have the same StructureFlags as us");
 
     template<typename CellType, SubspaceAccess mode>
-    static CompleteSubspace* subspaceFor(VM& vm)
+    static CompleteSubspace* subspaceFor(VM& vm LIFETIME_BOUND)
     {
         return &vm.heap.cellSpace;
     }
@@ -59,7 +59,7 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     uint64_t get(uint32_t) const;
-    v128_t LEGACY_NODELETE getVector(uint32_t) const;
+    NODELETE v128_t getVector(uint32_t) const;
     void set(uint32_t, uint64_t);
     void set(uint32_t, v128_t);
     const Wasm::RTT& structType() const { return gcStructure()->rtt(); }

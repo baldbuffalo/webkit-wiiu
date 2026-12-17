@@ -43,6 +43,8 @@ from webkitexpectationspy.configuration import (
     ConfigurationCategory, CATEGORY_TOKENS, CATEGORY_NAMES,
     PLATFORM_TOKENS, get_token_category, _CATEGORY_ORDER,
 )
+from webkitexpectationspy.parser import ExpectationParser
+from webkitexpectationspy.suites.base import TestSuiteFormat
 
 
 @dataclass
@@ -73,11 +75,12 @@ _BUG_PREFIXES = ('webkit.org/b/', 'rdar://')
 _BUG_RE = re.compile(r'Bug\(\w+\)', re.IGNORECASE)
 
 
+def _line_has_tracked_bug(line: str) -> bool:
+    return any(prefix in line for prefix in _BUG_PREFIXES)
+
+
 def _line_has_bug_id(line: str) -> bool:
-    for prefix in _BUG_PREFIXES:
-        if prefix in line:
-            return True
-    return bool(_BUG_RE.search(line))
+    return _line_has_tracked_bug(line) or bool(_BUG_RE.search(line))
 
 
 def _line_has_inline_comment(line: str) -> bool:
@@ -310,6 +313,63 @@ class UniversalSkipRule(LintRule):
         return warnings, []
 
 
+class ExplicitResultsRule(LintRule):
+    """Flag lines that name no result, which webkitpy skips and this package reads as Pass."""
+
+    def check(self, entries, filepath, version_tokens):
+        warnings = []
+        fixes = []
+        for entry in entries:
+            if entry['expectations']:
+                continue
+            warnings.append(LintWarning(
+                filepath,
+                entry['line_number'],
+                'Test "{}" names no result; add [ Skip ], which is how webkitpy reads it'.format(entry['test_pattern']),
+                fixable=True,
+            ))
+            body, hash_mark, comment = entry['raw_line'].partition('#')
+            stripped = body.rstrip()
+            fixes.append(LineFix(entry['line_number'], stripped + ' [ Skip ]' + body[len(stripped):] + hash_mark + comment))
+        return warnings, fixes
+
+
+class FlakeBudgetRule(LintRule):
+    """Flag flake budgets with no webkit.org or rdar bug, a matching plain result, or Skip."""
+
+    def __init__(self, suite=None):
+        self._expectation_map = (suite or TestSuiteFormat()).expectation_map
+
+    def check(self, entries, filepath, version_tokens):
+        warnings = []
+        for entry in entries:
+            for problem in self._problems(entry):
+                warnings.append(LintWarning(filepath, entry['line_number'], 'Test "{}" {}'.format(entry['test_pattern'], problem)))
+        return warnings, []
+
+    def _problems(self, entry):
+        flaky_results = []
+        plain_results = set()
+        for token in entry['expectations']:
+            match = ExpectationParser.FLAKY_PATTERN.match(token)
+            if match:
+                flaky_results.append((match.group(1), self._expectation_map.get(match.group(1).lower())))
+            elif token.lower() in self._expectation_map:
+                plain_results.add(self._expectation_map[token.lower()])
+        if not flaky_results:
+            return []
+
+        problems = []
+        if not _line_has_tracked_bug(entry['raw_line'].partition('#')[0]):
+            problems.append('declares a flake budget without a webkit.org/b/ or rdar:// bug')
+        for name, result in flaky_results:
+            if result in plain_results:
+                problems.append('expects {} and also declares a flake budget for it'.format(name))
+        if any(token.lower() == 'skip' for token in entry['expectations']):
+            problems.append('is skipped, so its flake budget never applies')
+        return problems
+
+
 def _make_reorder_fix(entry, version_tokens):
     config_tokens = entry['config_tokens']
     if not config_tokens:
@@ -352,6 +412,35 @@ def _make_collapse_fixes(entries, category, version_tokens):
     return fixes
 
 
+def comment_groups(lines: List[str], entry_line_numbers, start: int = 1) -> List[dict]:
+    """Group lines from ``start`` on, by line number.
+
+    Each item is a dict with 'comments' (header line numbers) and 'entries' (entry line numbers).
+    A comment run plus the contiguous entries beneath it becomes one group so the header travels
+    with them; entries with no header become individual items. A blank line ends the current group.
+    """
+    groups = []
+    pending_comments = []
+    open_group = None
+    for number in range(start, len(lines) + 1):
+        if number in entry_line_numbers:
+            if pending_comments:
+                open_group = {'comments': pending_comments, 'entries': [number]}
+                groups.append(open_group)
+                pending_comments = []
+            elif open_group is not None:
+                open_group['entries'].append(number)
+            else:
+                groups.append({'comments': [], 'entries': [number]})
+        elif lines[number - 1].strip().startswith('#'):
+            pending_comments.append(number)
+            open_group = None
+        else:
+            pending_comments = []
+            open_group = None
+    return groups
+
+
 _DEFAULT_RULES = [
     CategoryOrderingRule(),
     SectionOrderingRule(),
@@ -370,7 +459,7 @@ class ExpectationsLinter:
         self._parsed_entries = []
         self._warnings = []
         self._fixes = []
-        self._rules = rules or _DEFAULT_RULES
+        self._rules = rules or _DEFAULT_RULES + [FlakeBudgetRule(suite)] + ([ExplicitResultsRule()] if suite and suite.requires_results else [])
 
     def lint(self):
         self._parse_all_lines()
@@ -467,37 +556,12 @@ class ExpectationsLinter:
         return prologue
 
     def _group_into_items(self) -> List[dict]:
-        """Partition post-prologue lines into orderable items.
-
-        Each item is a dict with 'comments' (header lines) and 'entries' (a list
-        of ``(raw_line, parsed_entry)``). A comment run plus the contiguous
-        entries beneath it becomes one group so the header travels with them;
-        entries with no header become individual items. A blank line ends the
-        current group.
-        """
+        """Partition post-prologue lines into orderable items of raw comment lines and ``(raw_line, parsed_entry)`` pairs."""
         entries_by_line = {entry['line_number']: entry for entry in self._parsed_entries}
-        items = []
-        pending_comments = []
-        open_group = None
-        for index in range(self._prologue_length(), len(self._lines)):
-            line = self._lines[index]
-            entry = entries_by_line.get(index + 1)
-            if entry is not None:
-                if pending_comments:
-                    open_group = {'comments': pending_comments, 'entries': [(line, entry)]}
-                    items.append(open_group)
-                    pending_comments = []
-                elif open_group is not None:
-                    open_group['entries'].append((line, entry))
-                else:
-                    items.append({'comments': [], 'entries': [(line, entry)]})
-            elif line.strip().startswith('#'):
-                pending_comments.append(line)
-                open_group = None
-            else:
-                pending_comments = []
-                open_group = None
-        return items
+        return [{
+            'comments': [self._lines[number - 1] for number in group['comments']],
+            'entries': [(self._lines[number - 1], entries_by_line[number]) for number in group['entries']],
+        } for group in comment_groups(self._lines, entries_by_line, start=self._prologue_length() + 1)]
 
     def _parse_all_lines(self):
         under_header_comment = False

@@ -223,7 +223,7 @@ NSSet *objectForKey<NSSet>(NSDictionary *dictionary, id key, bool nilIfEmpty, Cl
 
 // MARK: JSON Helpers
 
-static inline NSJSONReadingOptions LEGACY_NODELETE toReadingImpl(JSONOptionSet options)
+NODELETE static inline NSJSONReadingOptions toReadingImpl(JSONOptionSet options)
 {
     // Mutable containers avoid the shared singleton that NSJSONSerialization returns for empty arrays and dictionaries,
     // which JavaScriptCore would convert to the same JS object. See https://webkit.org/b/326597.
@@ -233,7 +233,7 @@ static inline NSJSONReadingOptions LEGACY_NODELETE toReadingImpl(JSONOptionSet o
     return result;
 }
 
-static inline NSJSONWritingOptions LEGACY_NODELETE toWritingImpl(JSONOptionSet options)
+NODELETE static inline NSJSONWritingOptions toWritingImpl(JSONOptionSet options)
 {
     NSJSONWritingOptions result = 0;
     if (options.contains(JSONOptions::FragmentsAllowed))
@@ -407,7 +407,7 @@ NSString *privacyPreservingDescription(NSError *error)
 NSURL *ensureDirectoryExists(NSURL *directory)
 {
     ASSERT(directory.isFileURL);
-    if (!FileSystem::makeAllDirectories(directory.path)) {
+    if (!FileSystem::makeAllDirectories(StringImpl::create(directory.path).get())) {
         RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %{private}@", directory.absoluteString);
         return nil;
     }

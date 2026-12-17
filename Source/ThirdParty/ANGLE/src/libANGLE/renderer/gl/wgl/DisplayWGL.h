@@ -9,8 +9,10 @@
 #ifndef LIBANGLE_RENDERER_GL_WGL_DISPLAYWGL_H_
 #define LIBANGLE_RENDERER_GL_WGL_DISPLAYWGL_H_
 
+#include <thread>
 #include <unordered_map>
 
+#include "common/SimpleMutex.h"
 #include "libANGLE/renderer/gl/DisplayGL.h"
 
 #include <GL/wglext.h>
@@ -61,10 +63,11 @@ class DisplayWGL : public DisplayGL, public ThreadSafeDisplayGL
     egl::Error waitClient(const gl::Context *context) override;
     egl::Error waitNative(const gl::Context *context, EGLint engine) override;
 
-    egl::Error makeCurrent(egl::Display *display,
-                           egl::Surface *drawSurface,
+    egl::Error makeCurrent(egl::Surface *drawSurface,
                            egl::Surface *readSurface,
                            gl::Context *context) override;
+    egl::Error beforeDestroyContext(const gl::Context *context) override;
+    egl::Error afterDestroyContext() override;
 
     egl::Error registerD3DDevice(IUnknown *device, HANDLE *outHandle);
     void releaseD3DDevice(HANDLE handle);
@@ -101,9 +104,11 @@ class DisplayWGL : public DisplayGL, public ThreadSafeDisplayGL
 
     struct CurrentNativeContext
     {
-        HDC dc     = nullptr;
-        HGLRC glrc = nullptr;
+        HDC dc            = nullptr;
+        HGLRC glrc        = nullptr;
+        bool needsRestore = false;
     };
+    angle::SimpleMutex mCurrentNativeContextsMutex;
     angle::HashMap<uint64_t, CurrentNativeContext> mCurrentNativeContexts;
 
     HMODULE mOpenGLModule;
@@ -116,7 +121,12 @@ class DisplayWGL : public DisplayGL, public ThreadSafeDisplayGL
     egl::AttributeMap mDisplayAttributes;
 
     ATOM mWindowClass;
-    HWND mWindow;
+    // Creates, pumps messages for, and destroys the intermediate window that owns mDeviceContext,
+    // since an HWND can only be destroyed by the thread that created it.  The HWND is deliberately
+    // kept local to this thread so other threads cannot misuse it.  Exits only when destroy()
+    // signals mWindowThreadExitEvent.
+    std::thread mWindowThread;
+    HANDLE mWindowThreadExitEvent;
     HDC mDeviceContext;
     int mPixelFormat;
 

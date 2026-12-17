@@ -53,8 +53,8 @@ public:
     ProposedDatabase(DatabaseManager&, SecurityOrigin&, const String& name, const String& displayName, unsigned long estimatedSize);
     ~ProposedDatabase();
 
-    SecurityOrigin& LEGACY_NODELETE origin() { return m_origin; }
-    DatabaseDetails& LEGACY_NODELETE details() { return m_details; }
+    NODELETE SecurityOrigin& origin() LIFETIME_BOUND { return m_origin; }
+    NODELETE DatabaseDetails& details() { return m_details; }
 
 private:
     DatabaseManager& m_manager;
@@ -114,7 +114,7 @@ Ref<DatabaseContext> DatabaseManager::databaseContext(Document& document)
 
 #if LOG_DISABLED
 
-static inline void LEGACY_NODELETE logOpenDatabaseError(Document&, const String&)
+NODELETE static inline void logOpenDatabaseError(Document&, const String&)
 {
 }
 
@@ -198,9 +198,10 @@ void DatabaseManager::removeProposedDatabase(ProposedDatabase& database)
     m_proposedDatabases.remove(&database);
 }
 
-ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, const String& name, const String& expectedVersion, const String& displayName, unsigned estimatedSize, RefPtr<DatabaseCallback>&& creationCallback)
+ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, const String& name, const String& expectedVersion, const String& displayName, unsigned estimatedSize, RefPtr<DatabaseCallback>&& creationCallbackMoveIn)
 {
-    ASSERT(isMainThread());
+    const RefPtr creationCallback = WTF::move(creationCallbackMoveIn);
+    RELEASE_ASSERT(isMainThread());
 
     // FIXME: Remove this call to ScriptController::initializeMainThread(). The
     // main thread should have been initialized by a WebKit entrypoint already.
@@ -220,7 +221,7 @@ ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, con
     if (database->isNew() && creationCallback.get()) {
         LOG(StorageAPI, "Scheduling DatabaseCreationCallbackTask for database %p\n", database.get());
         database->setHasPendingCreationEvent(true);
-        protect(protect(database->m_document)->eventLoop())->queueTask(TaskSource::Networking, [creationCallback, database] {
+        protect(database->m_document)->queueTask(TaskSource::Networking, [creationCallback, database] {
             creationCallback->invoke(*database);
             database->setHasPendingCreationEvent(false);
         });
@@ -262,7 +263,7 @@ DatabaseDetails DatabaseManager::detailsForNameAndOrigin(const String& name, Sec
         Locker locker { m_proposedDatabasesLock };
         for (auto* proposedDatabase : m_proposedDatabases) {
             if (proposedDatabase->details().name() == name && proposedDatabase->origin().equal(origin)) {
-                ASSERT(proposedDatabase->details().threadID() == currentThreadID() || isMainThread());
+                ASSERT_WITH_SECURITY_IMPLICATION(proposedDatabase->details().threadID() == currentThreadID() || isMainThread());
                 return proposedDatabase->details();
             }
         }

@@ -37,7 +37,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DocumentSharedObjectPool);
 
-static HashMap<SecurityOriginData, size_t>& LEGACY_NODELETE peakSizeInPast()
+NODELETE static HashMap<SecurityOriginData, size_t>& peakSizeInPast()
 {
     static MainThreadNeverDestroyed<HashMap<SecurityOriginData, size_t>> map;
     return map;
@@ -52,17 +52,16 @@ DocumentSharedObjectPool::DocumentSharedObjectPool(const SecurityOrigin& origin)
 DocumentSharedObjectPool::~DocumentSharedObjectPool()
 {
     size_t currentSizeRoundedUp = roundUpToPowerOfTwo(m_shareableElementDataCache.size());
-    auto result = peakSizeInPast().add(m_domain, currentSizeRoundedUp);
-    if (!result.isNewEntry && currentSizeRoundedUp > result.iterator->value)
-        result.iterator->value = currentSizeRoundedUp;
+    auto& peakSize = peakSizeInPast().add(m_domain, 0).iterator->value;
+    peakSize = std::max(peakSize, currentSizeRoundedUp);
 }
 
 struct DocumentSharedObjectPool::ShareableElementDataHash {
-    static unsigned LEGACY_NODELETE hash(const Ref<ShareableElementData>& data)
+    NODELETE static unsigned hash(const Ref<ShareableElementData>& data)
     {
         return computeHash(data->attributes());
     }
-    static bool LEGACY_NODELETE equal(const Ref<ShareableElementData>& a, const Ref<ShareableElementData>& b)
+    NODELETE static bool equal(const Ref<ShareableElementData>& a, const Ref<ShareableElementData>& b)
     {
         // We need to disable type checking because std::has_unique_object_representations_v<Attribute>
         // return false. Attribute contains pointers but memcmp() is safe because those pointers were
@@ -73,12 +72,12 @@ struct DocumentSharedObjectPool::ShareableElementDataHash {
 };
 
 struct AttributeSpanTranslator {
-    static unsigned LEGACY_NODELETE hash(std::span<const Attribute> attributes)
+    NODELETE static unsigned hash(std::span<const Attribute> attributes)
     {
         return computeHash(attributes);
     }
 
-    static bool LEGACY_NODELETE equal(const Ref<ShareableElementData>& a, std::span<const Attribute> b)
+    NODELETE static bool equal(const Ref<ShareableElementData>& a, std::span<const Attribute> b)
     {
         // We need to disable type checking because std::has_unique_object_representations_v<Attribute>
         // return false. Attribute contains pointers but memcmp() is safe because those pointers were
@@ -86,9 +85,9 @@ struct AttributeSpanTranslator {
         return equalSpans<WTF::IgnoreTypeChecks::Yes>(a->attributes(), b);
     }
 
-    static void translate(Ref<ShareableElementData>& location, std::span<const Attribute> attributes, unsigned /*hash*/)
+    static void translate(Ref<ShareableElementData>* location, std::span<const Attribute> attributes, unsigned /*hash*/)
     {
-        location = ShareableElementData::createWithAttributes(attributes);
+        new (NotNull, location) Ref<ShareableElementData>(ShareableElementData::createWithAttributes(attributes));
     }
 };
 

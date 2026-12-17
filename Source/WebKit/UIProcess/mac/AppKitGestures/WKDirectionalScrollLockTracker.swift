@@ -32,16 +32,12 @@ import WebKit_Internal
 // The axis decision stays open for the first `panHysteresis` of each gesture, and re-opens after a
 // >= `pauseInterval` pause, but only a definite axis ever replaces an established lock: a user whose scroll is
 // locked can transition to the other axis, not scroll freely around.
-@_expose(Cxx)
 struct WKDirectionalScrollLockTracker {
     private var lockedAxis: Axis?
     private var lastLockedAxis: Axis?
     private var lastEventTime: TimeInterval = 0
     private var caughtMomentum = false
     private var uncommittedTranslation = CGSize.zero // Translation accumulated since the axis decision was last opened.
-
-    init() {
-    }
 
     // Takes one incremental (per-event) gesture delta and returns it with the locked-out axis zeroed,
     // or unchanged while unlocked.

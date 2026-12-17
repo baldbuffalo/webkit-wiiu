@@ -31,7 +31,6 @@
 #include "CallbackResult.h"
 #include "CommonVM.h"
 #include "DOMFormData.h"
-#include "DocumentEventLoop.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentSecurityOrigin.h"
@@ -76,6 +75,8 @@
 #include <JavaScriptCore/StrongInlines.h>
 #include <optional>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -195,7 +196,7 @@ bool Navigation::canGoForward() const
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#getting-the-navigation-api-entry-index
-static std::optional<size_t> LEGACY_NODELETE getEntryIndexOfHistoryItem(const Vector<Ref<NavigationHistoryEntry>>& entries, const HistoryItem& item)
+NODELETE static std::optional<size_t> getEntryIndexOfHistoryItem(const Vector<Ref<NavigationHistoryEntry>>& entries, const HistoryItem& item)
 {
     // FIXME: We could have a more efficient solution than iterating through a list.
     for (size_t index = 0; index < entries.size(); index++) {
@@ -240,7 +241,7 @@ void Navigation::initializeForNewWindow(std::optional<NavigationNavigationType> 
         }();
 
         if (shouldProcessPreviousNavigationEntries) {
-            for (auto& entry : previousNavigation->m_entries)
+            for (auto& entry : borrow(previousNavigation->m_entries))
                 m_entries.append(NavigationHistoryEntry::create(*this, entry.get()));
 
             RELEASE_ASSERT(m_entries.size() > previousNavigation->m_currentEntryIndex);
@@ -260,7 +261,7 @@ void Navigation::initializeForNewWindow(std::optional<NavigationNavigationType> 
                 auto previousEntry = m_entries[*previousNavigation->m_currentEntryIndex];
 
                 if (navigationType == NavigationNavigationType::Replace)
-                    m_entries[*previousNavigation->m_currentEntryIndex] = NavigationHistoryEntry::create(*this, *currentItem);
+                    borrow(m_entries)[*previousNavigation->m_currentEntryIndex] = NavigationHistoryEntry::create(*this, *currentItem);
 
                 m_currentEntryIndex = getEntryIndexOfHistoryItem(m_entries, *currentItem);
                 if (m_currentEntryIndex) {
@@ -384,8 +385,10 @@ static Ref<DOMPromise> createDOMPromise(const DeferredPromise& deferredPromise)
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigation-api-early-error-result
-static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, Exception&& exception)
+static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committedMoveIn, Ref<DeferredPromise>&& finishedMoveIn, Exception&& exception)
 {
+    const Ref committed = WTF::move(committedMoveIn);
+    const Ref finished = WTF::move(finishedMoveIn);
     Navigation::Result result = {
         createDOMPromise(committed),
         createDOMPromise(finished)
@@ -398,9 +401,9 @@ static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committed, Re
     return result;
 }
 
-static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, ExceptionCode exceptionCode, const String& errorMessage)
+static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, ExceptionCode exceptionCode, String&& errorMessage)
 {
-    return createErrorResult(WTF::move(committed), WTF::move(finished), Exception { exceptionCode, errorMessage });
+    return createErrorResult(WTF::move(committed), WTF::move(finished), Exception { exceptionCode, WTF::move(errorMessage) });
 }
 
 ExceptionOr<RefPtr<SerializedScriptValue>> Navigation::serializeState(JSC::JSValue state)
@@ -521,8 +524,10 @@ Navigation::Result Navigation::navigate(JSC::JSGlobalObject& globalObject, const
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#performing-a-navigation-api-traversal
-Navigation::Result Navigation::performTraversal(JSC::JSGlobalObject& globalObject, const String& key, NavigationOptions options, Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished)
+Navigation::Result Navigation::performTraversal(JSC::JSGlobalObject& globalObject, const String& key, NavigationOptions options, Ref<DeferredPromise>&& committedMoveIn, Ref<DeferredPromise>&& finishedMoveIn)
 {
+    Ref committed = WTF::move(committedMoveIn);
+    Ref finished = WTF::move(finishedMoveIn);
     RefPtr window = this->window();
     if (!protect(window->document())->isFullyActive() || window->document()->unloadCounter())
         return createErrorResult(WTF::move(committed), WTF::move(finished), ExceptionCode::InvalidStateError, "Invalid state"_s);
@@ -669,7 +674,7 @@ void Navigation::resolveFinishedPromise(NavigationAPIMethodTracker* apiMethodTra
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#reject-the-finished-promise
 void Navigation::rejectFinishedPromise(NavigationAPIMethodTracker* apiMethodTracker, const Exception& exception, JSC::JSValue exceptionObject)
 {
-    RELEASE_LOG(Navigation, "rejectFinishedPromise: rejecting promises for tracker=%p with exception='%s'", apiMethodTracker, exception.message().utf8());
+    RELEASE_LOG(Navigation, "rejectFinishedPromise: rejecting promises for tracker=%p with exception='%s'", apiMethodTracker, exception.message());
 
     apiMethodTracker->rejectFinished(exception, exceptionObject);
     m_methodTrackers.unregister(*apiMethodTracker);
@@ -710,7 +715,7 @@ void Navigation::updateNavigationEntry(Ref<HistoryItem>&& item, ShouldCopyStateO
     if (!m_currentEntryIndex)
         return;
 
-    m_entries[*m_currentEntryIndex] = NavigationHistoryEntry::create(*this, item.copyRef());
+    borrow(m_entries)[*m_currentEntryIndex] = NavigationHistoryEntry::create(*this, item.copyRef());
 
     if (!frame())
         return;
@@ -764,7 +769,7 @@ void Navigation::recursivelyDisposeOfForwardEntriesInParents(BackForwardItemIden
     m_currentEntryIndex = index;
     m_entries.resize(*m_currentEntryIndex + 1);
 
-    for (auto& disposedEntry : disposedEntries)
+    for (auto& disposedEntry : borrow(disposedEntries))
         disposedEntry->dispatchDisposeEvent();
 
     if (!frame())
@@ -805,7 +810,7 @@ void Navigation::updateForNavigation(Ref<HistoryItem>&& item, NavigationNavigati
         disposeOfForwardEntriesInParents(oldCurrentEntry->associatedHistoryItem().itemID());
         m_currentEntryIndex = *m_currentEntryIndex + 1;
         for (size_t i = *m_currentEntryIndex; i < m_entries.size(); i++)
-            disposedEntries.append(m_entries[i]);
+            disposedEntries.append(borrow(m_entries)[i]);
         m_entries.resize(*m_currentEntryIndex + 1);
         break;
     case NavigationNavigationType::Replace:
@@ -832,7 +837,7 @@ void Navigation::updateForNavigation(Ref<HistoryItem>&& item, NavigationNavigati
     });
     dispatchEvent(currentEntryChangeEvent);
 
-    for (auto& disposedEntry : disposedEntries)
+    for (auto& disposedEntry : borrow(disposedEntries))
         disposedEntry->dispatchDisposeEvent();
 }
 
@@ -848,13 +853,12 @@ void Navigation::updateForReactivation(Vector<Ref<HistoryItem>>&& newHistoryItem
     for (Ref item : newHistoryItems) {
         RefPtr<NavigationHistoryEntry> newEntry;
 
-        for (size_t entryIndex = 0; entryIndex < oldEntries.size(); entryIndex++) {
-            auto& entry = oldEntries.at(entryIndex);
-            if (entry->associatedHistoryItem().itemSequenceNumber() == item->itemSequenceNumber()) {
-                newEntry = entry.ptr();
-                oldEntries.removeAt(entryIndex);
-                break;
-            }
+        auto entryIndex = oldEntries.findIf([&](auto& entry) {
+            return entry->associatedHistoryItem().itemSequenceNumber() == item->itemSequenceNumber();
+        });
+        if (entryIndex != notFound) {
+            newEntry = borrow(oldEntries)[entryIndex].ptr();
+            oldEntries.removeAt(entryIndex);
         }
 
         if (!newEntry)
@@ -866,7 +870,7 @@ void Navigation::updateForReactivation(Vector<Ref<HistoryItem>>&& newHistoryItem
     m_entries = WTF::move(newEntries);
     m_currentEntryIndex = getEntryIndexOfHistoryItem(m_entries, reactivatedItem);
 
-    for (auto& disposedEntry : oldEntries)
+    for (auto& disposedEntry : borrow(oldEntries))
         disposedEntry->dispatchDisposeEvent();
 
     // Clear any existing activation before setting a new one for BFCache restore.
@@ -886,7 +890,7 @@ bool Navigation::documentCanHaveURLRewritten(const Document& document, const URL
     if (!documentOrigin->isSameOriginAs(targetOrigin))
         return false;
 
-    if (documentURL.user() != targetURL.user() || documentURL.password() != targetURL.password())
+    if (!equal(documentURL.user(), targetURL.user()) || !equal(documentURL.password(), targetURL.password()))
         return false;
 
     if (targetURL.protocolIsInHTTPFamily())
@@ -926,7 +930,7 @@ Vector<Ref<NavigationAPIMethodTracker>> Navigation::MethodTrackerRegistry::upcom
 {
     assertIsMainThread();
     Locker locker { m_lock };
-    return WTF::map(m_upcomingTraverse.values(), [](auto& tracker) {
+    return WTF::map(borrow(m_upcomingTraverse).values(), [](const auto& tracker) {
         return Ref { tracker };
     });
 }
@@ -1032,9 +1036,11 @@ void Navigation::resumeDeferredTraversalIfNeeded()
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#abort-the-ongoing-navigation
 void Navigation::abortOngoingNavigation(NavigateEvent& event)
 {
-    m_abortHandlers.forEach([](auto& abortHandler) {
-        abortHandler.markAsAborted();
-    });
+    if (!m_isAbortingSupersededNavigation) {
+        m_abortHandlers.forEach([](auto& abortHandler) {
+            abortHandler.markAsAborted();
+        });
+    }
 
     // A traverse history step deferred by a pending precommit handler must never be applied
     // once the navigation is aborted.
@@ -1111,7 +1117,7 @@ private:
     {
     }
 
-    bool LEGACY_NODELETE isWaiting() const { return m_totalPromises > m_settledPromises; }
+    NODELETE bool isWaiting() const { return m_totalPromises > m_settledPromises; }
 
     void resolve()
     {
@@ -1162,7 +1168,7 @@ private:
         ASSERT(!m_totalPromises);
         ASSERT(!m_settled);
 
-        for (const auto& promise : promises) {
+        for (const auto& promise : borrow(promises)) {
             if (registerPromise(promise))
                 m_totalPromises++;
         }
@@ -1174,7 +1180,7 @@ private:
 
         // Step 3 / 6.1 Queue a microtask to perform successSteps given « ».
         if (!m_totalPromises) {
-            protect(document.eventLoop())->queueMicrotask(document.vm(), [protectThis = Ref { *this }]() {
+            document.queueMicrotask([protectThis = Ref { *this }] {
                 protectThis->resolve();
             });
         }
@@ -1298,7 +1304,7 @@ std::optional<NavigateEventDispatchResult> Navigation::handleSameDocumentNavigat
         // so the committed promise reactions must run before navigatesuccess.
         // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
         if (navigationType == NavigationNavigationType::Traverse)
-            protect(document->eventLoop())->queueMicrotask(document->vm(), WTF::move(dispatchSuccess));
+            document->queueMicrotask(WTF::move(dispatchSuccess));
         else
             dispatchSuccess();
     };
@@ -1421,8 +1427,9 @@ void Navigation::runNavigatePrecommitHandlers(NavigateEvent& event, NavigationAP
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
-NavigateEventDispatchResult Navigation::innerDispatchNavigateEvent(NavigationNavigationType navigationType, Ref<NavigationDestination>&& destination, const String& downloadRequestFilename, FormState* formState, SerializedScriptValue* classicHistoryAPIState, Element* sourceElement)
+NavigateEventDispatchResult Navigation::innerDispatchNavigateEvent(NavigationNavigationType navigationType, Ref<NavigationDestination>&& destinationMoveIn, const String& downloadRequestFilename, FormState* formState, SerializedScriptValue* classicHistoryAPIState, Element* sourceElement)
 {
+    const Ref destination = WTF::move(destinationMoveIn);
     if (hasEntriesAndEventsDisabled()) {
         ASSERT(m_methodTrackers.isEmpty());
         return NavigateEventDispatchResult::completed();
@@ -1430,7 +1437,10 @@ NavigateEventDispatchResult Navigation::innerDispatchNavigateEvent(NavigationNav
 
     bool wasBeingDispatched = m_ongoingNavigateEvent && m_ongoingNavigateEvent->isBeingDispatched();
 
-    abortOngoingNavigationIfNeeded();
+    {
+        SetForScope isAbortingSupersededNavigation { m_isAbortingSupersededNavigation, true };
+        abortOngoingNavigationIfNeeded();
+    }
 
     // Prevent recursion on synchronous history navigation steps issued
     // from the navigate event handler.

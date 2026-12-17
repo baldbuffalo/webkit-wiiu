@@ -47,7 +47,7 @@ class ApplicationManifestLoader final : public RefCounted<ApplicationManifestLoa
 public:
     typedef Function<void (CachedResourceHandle<CachedApplicationManifest>)> CompletionHandlerType;
 
-    static Ref<ApplicationManifestLoader> LEGACY_NODELETE create(DocumentLoader&, const URL&, bool);
+    NODELETE static Ref<ApplicationManifestLoader> create(DocumentLoader&, const URL&, bool);
     virtual ~ApplicationManifestLoader();
 
     // CachedResourceClient.
@@ -57,7 +57,7 @@ public:
     bool startLoading();
     void stopLoading();
 
-    std::optional<ApplicationManifest>& processManifest();
+    std::optional<ApplicationManifest>& processManifest() LIFETIME_BOUND;
 
 private:
     ApplicationManifestLoader(DocumentLoader&, const URL&, bool);

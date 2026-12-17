@@ -72,7 +72,6 @@ inline int RenderBox::scrollbarLogicalHeight() const { return writingMode().isHo
 inline int RenderBox::scrollbarLogicalWidth() const { return writingMode().isHorizontal() ? verticalScrollbarWidth() : horizontalScrollbarHeight(); }
 inline void RenderBox::setLogicalLocation(LayoutPoint location) { setLocation(writingMode().isHorizontal() ? location : location.transposedPoint()); }
 inline void RenderBox::setLogicalSize(LayoutSize size) { setBorderBoxSize(writingMode().isHorizontal() ? size : size.transposedSize()); }
-inline bool RenderBox::stretchesToViewport() const { return document().inQuirksMode() && style().logicalHeight().isAuto() && !style().logicalHeight().isCalcSize() && !isFloatingOrOutOfFlowPositioned() && (isDocumentElementRenderer() || isBody()) && !shouldComputeLogicalHeightFromAspectRatio() && !isInline(); }
 inline bool RenderBox::isColumnSpanner() const { return style().columnSpan() == ColumnSpan::All; }
 
 inline bool RenderBox::scrollsOverflow() const
@@ -100,12 +99,29 @@ inline bool RenderBox::isScrollContainerY() const
     return style().overflowY() == Overflow::Scroll || style().overflowY() == Overflow::Hidden || style().overflowY() == Overflow::Auto;
 }
 
+inline bool RenderBox::isCanvasDrawable() const
+{
+    RefPtr element = this->element();
+    return element && element->isCanvasDrawable();
+}
+
+inline bool RenderBox::isInsideDrawableCanvas() const
+{
+    RefPtr element = this->element();
+    return element && element->isInsideDrawableCanvas();
+}
+
+inline bool RenderBox::isCanvasDrawableIntoCanvas(const RenderHTMLCanvas& canvasRenderer) const
+{
+    return isCanvasDrawable() && drawableCanvas() == &canvasRenderer;
+}
+
 inline LayoutPoint RenderBox::topLeftLocation() const
 {
     // This is inlined for speed, since it is used by updateLayerPosition() during scrolling.
     if (!document().view() || !document().view()->hasFlippedBlockRenderers())
         return location();
-    return topLeftLocationWithFlipping();
+    return topLeftLocationFromBlockStartRelative();
 }
 
 inline LayoutRect RenderBox::firstFragmentBorderBoxRect() const
@@ -118,7 +134,7 @@ inline LayoutSize RenderBox::topLeftLocationOffset() const
     // This is inlined for speed, since it is used by updateLayerPosition() during scrolling.
     if (!document().view() || !document().view()->hasFlippedBlockRenderers())
         return locationOffset();
-    return toLayoutSize(topLeftLocationWithFlipping());
+    return toLayoutSize(topLeftLocationFromBlockStartRelative());
 }
 
 inline LayoutRect RenderBox::paddingBoxRectIncludingScrollbar() const
@@ -162,9 +178,9 @@ inline LayoutRect RenderBox::contentBoxRect() const
     return { location, size };
 }
 
-inline LayoutRect RenderBox::flippedContentBoxRect() const
+inline LayoutRect RenderBox::blockStartRelativeContentBoxRect() const
 {
-    auto rect = flippedPaddingBoxRect();
+    auto rect = blockStartRelativePaddingBoxRect();
     auto padding = this->padding();
     if (!padding.isZero()) {
         if (writingMode().isBlockFlipped())
@@ -177,10 +193,10 @@ inline LayoutRect RenderBox::flippedContentBoxRect() const
 
 inline LayoutRect RenderBox::marginBoxRect() const
 {
-    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
     return { -left, -top, borderBoxSize().width() + left + right, borderBoxSize().height() + top + bottom };
 }
 
@@ -188,7 +204,7 @@ inline LayoutRect RenderBox::marginBoxRect() const
 inline const LayoutRect RenderBox::scrollableContentAreaOverflowRect() const
 {
     if (!m_overflow)
-        return flippedContentBoxRect();
+        return blockStartRelativeContentBoxRect();
 
     return m_overflow->contentArea();
 }
@@ -196,12 +212,12 @@ inline const LayoutRect RenderBox::scrollableContentAreaOverflowRect() const
 inline const LayoutRect RenderBox::scrollablePaddingAreaOverflowRect() const
 {
     if (!m_overflow)
-        return flippedPaddingBoxRect();
+        return blockStartRelativePaddingBoxRect();
 
     auto overflowRect = m_overflow->contentArea();
-    flipForWritingMode(overflowRect);
+    blockStartRelativeToPhysical(overflowRect);
     overflowRect.expand(padding());
-    flipForWritingMode(overflowRect);
+    physicalToBlockStartRelative(overflowRect);
     return overflowRect;
 }
 
@@ -278,6 +294,15 @@ inline void RenderBox::markShapeOutsideDependentsForLayout()
         removeFloatingOrOutOfFlowChildFromBlockLists();
 }
 
+// The box-sizing conversions only use the containing block width to resolve the margins of a stretch(), so it is only
+// looked up for one. An out-of-flow box finds it through PositionedLayoutConstraints.
+template<typename SizeType> inline std::optional<LayoutUnit> RenderBox::containingBlockLogicalWidthForBoxSizing(const SizeType& size) const
+{
+    if (!size.isStretchFunction())
+        return std::nullopt;
+    return containingBlockLogicalWidthForContent();
+}
+
 inline LayoutUnit resolveHeightForRatio(LayoutUnit borderAndPaddingLogicalWidth, LayoutUnit borderAndPaddingLogicalHeight, LayoutUnit logicalWidth, double aspectRatio, BoxSizing boxSizing)
 {
     if (boxSizing == BoxSizing::BorderBox)
@@ -294,7 +319,7 @@ inline bool isSkippedContentRoot(const RenderBox& renderBox)
     return Style::ContainmentChecker { renderBox.style(), *element }.isSkippedContentRoot();
 }
 
-inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset)
+inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const
 {
     if (boxDecorationState() == BoxDecorationState::InvalidObscurationStatus) {
         auto computedBoxDecorationState = [&] {
@@ -302,7 +327,7 @@ inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOff
                 return BoxDecorationState::MayBeVisible;
             return computeBackgroundIsKnownToBeObscured(paintOffset) ? BoxDecorationState::IsKnownToBeObscured : BoxDecorationState::MayBeVisible;
         };
-        setBoxDecorationState(computedBoxDecorationState());
+        cacheBoxDecorationState(computedBoxDecorationState());
     }
     return boxDecorationState() == BoxDecorationState::IsKnownToBeObscured;
 }

@@ -30,6 +30,9 @@
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/StringPrintStream.h>
+#include <wtf/Threading.h>
+#include <wtf/URL.h>
+#include <wtf/Vector.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringCommon.h>
@@ -154,6 +157,29 @@ TEST(WTF, CStringCopyOnWrite)
     ASSERT_TRUE(string != copy);
     ASSERT_STREQ(string.data(), "WebKit");
     ASSERT_STREQ(copy.data(), "Webkit");
+}
+
+TEST(WTF, CStringSharedAcrossThreads)
+{
+    ASCIICString string { "WebKit"_s };
+    const char* sharedData = string.data();
+
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = 0; i < 4; ++i) {
+        threads.append(Thread::create("CString testing thread"_s, [string] {
+            for (unsigned j = 0; j < 10000; ++j) {
+                ASCIICString copy = string;
+                EXPECT_EQ(copy.length(), 6u);
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    // Every copy made on the other threads is gone, so the buffer has a single owner again and is written in place.
+    string.mutableSpan()[0] = 'w';
+    EXPECT_EQ(string.data(), sharedData);
+    EXPECT_STREQ(string.data(), "webKit");
 }
 
 TEST(WTF, CStringComparison)
@@ -381,10 +407,10 @@ static_assert(!IsEqualityComparable<ASCIICString, Latin1CString>);
 static_assert(!IsLessThanComparable<ASCIICString, UTF8CString>);
 static_assert(!IsLessThanComparable<ASCIICString, Latin1CString>);
 // The conversions that have been migrated report their encoding in the type.
-static_assert(std::same_as<decltype(std::declval<const String&>().ascii()), ASCIICString>);
-static_assert(std::same_as<decltype(std::declval<const String&>().latin1()), Latin1CString>);
-static_assert(std::same_as<decltype(std::declval<const String&>().tryGetUTF8()), std::expected<UTF8CString, UTF8ConversionError>>);
-static_assert(std::same_as<decltype(std::declval<const StringView&>().tryGetUTF8()), std::expected<UTF8CString, UTF8ConversionError>>);
+static_assert(std::same_as<decltype(makeASCIICString(std::declval<const String&>())), ASCIICString>);
+static_assert(std::same_as<decltype(makeLatin1CString(std::declval<const String&>())), Latin1CString>);
+static_assert(std::same_as<decltype(tryMakeUTF8CString(std::declval<const String&>())), std::expected<UTF8CString, UTF8ConversionError>>);
+static_assert(std::same_as<decltype(tryMakeUTF8CString(std::declval<const StringView&>())), std::expected<UTF8CString, UTF8ConversionError>>);
 static_assert(std::same_as<decltype(WTF::convertToASCIILowercase(u8""_span)), UTF8CString>);
 // A CStringBase could only have been sliced from a typed string, so comparing one would ignore its encoding.
 static_assert(!IsEqualityComparable<UTF8CString, CStringBase>);
@@ -499,7 +525,7 @@ TEST(WTF, CStringPrintStream)
     auto print = [](const auto& string) {
         StringPrintStream out;
         out.print(string);
-        return out.toString();
+        return String { out.toString() };
     };
 
     UTF8CString utf8String { u8"Water🍉Melon"_span };
@@ -535,4 +561,52 @@ TEST(WTF, CStringFromPrintStream)
     EXPECT_TRUE(empty.toASCIICString().isEmpty());
     EXPECT_FALSE(empty.toASCIICString().isNull());
     EXPECT_EQ(empty.toASCIICString(), ASCIICString { ""_s });
+}
+
+template<typename T, typename Result> constexpr bool printfStorageReturns = std::same_as<decltype(WTF::printfStorage(std::declval<T>())), Result>;
+static_assert(printfStorageReturns<String&, UTF8CString>);
+static_assert(printfStorageReturns<const String&, UTF8CString>);
+static_assert(printfStorageReturns<String&&, UTF8CString>);
+static_assert(printfStorageReturns<AtomString&, UTF8CString>);
+static_assert(printfStorageReturns<StringView, UTF8CString>);
+static_assert(printfStorageReturns<const URL&, UTF8CString>);
+static_assert(printfStorageReturns<StringImpl&, UTF8CString>);
+static_assert(printfStorageReturns<AtomStringImpl&, UTF8CString>);
+static_assert(printfStorageReturns<Ref<StringImpl>&, UTF8CString>);
+static_assert(printfStorageReturns<RefPtr<AtomStringImpl>, UTF8CString>);
+static_assert(printfStorageReturns<ASCIILiteral, const ASCIILiteral&>);
+static_assert(printfStorageReturns<UTF8CString, const UTF8CString&>);
+static_assert(printfStorageReturns<StringImpl*, UTF8CString>);
+static_assert(printfStorageReturns<const AtomStringImpl*, UTF8CString>);
+static_assert(printfStorageReturns<const void*, const void*>);
+static_assert(printfStorageReturns<const char (&)[3], const char*>);
+
+TEST(WTF, SafePrintfStrings)
+{
+    std::array<char, 64> buffer;
+    SAFE_SPRINTF(std::span { buffer }, "%s|%s|%s|%s", String("ab"_s), StringView("cd"_s), AtomString("ef"_s), makeString('g', 'h'));
+    EXPECT_STREQ("ab|cd|ef|gh", buffer.data());
+
+    Ref<StringImpl> stringImpl = StringImpl::create("ij"_span);
+    RefPtr<AtomStringImpl> atomStringImpl = AtomStringImpl::add("kl"_span);
+    SAFE_SPRINTF(std::span { buffer }, "%s|%s|%s|%s|%s|", stringImpl, atomStringImpl, stringImpl.get(), *atomStringImpl, atomStringImpl.get());
+    EXPECT_STREQ("ij|kl|ij|kl|kl|", buffer.data());
+    SAFE_SPRINTF(std::span { buffer }, "%s|%s|", RefPtr<StringImpl>(), static_cast<StringImpl*>(nullptr));
+    EXPECT_STREQ("||", buffer.data());
+
+    SAFE_SPRINTF(std::span { buffer }, "%s|%s|", URL { String { u8"https://example.com/café"_span }.releaseImpl() }, URL { });
+    EXPECT_STREQ("https://example.com/caf%C3%A9||", buffer.data());
+
+    // As with makeUTF8CString(), a null string is empty.
+    SAFE_SPRINTF(std::span { buffer }, "%s|%s|", String { u8"café"_span }, String());
+    EXPECT_STREQ("caf\xC3\xA9||", buffer.data());
+
+    // Everything else passes through, including a bit-field, which a reference cannot bind to.
+    struct {
+        unsigned bits : 3;
+    } bitField { 5 };
+    SAFE_SPRINTF(std::span { buffer }, "%u|%d|%s", bitField.bits, 42, "literal"_s);
+    EXPECT_STREQ("5|42|literal", buffer.data());
+
+    EXPECT_STREQ("ab", WTF::printfType(WTF::printfStorage(String("ab"_s))));
 }

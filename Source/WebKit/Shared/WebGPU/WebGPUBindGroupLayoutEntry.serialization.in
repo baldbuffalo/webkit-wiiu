@@ -20,15 +20,18 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
-[AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::BindGroupLayoutEntry {
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
+header: <WebGPU/WebGPUCpp.h>
+[AdditionalEncoder=StreamConnectionEncoder, CustomHeader] struct ::WebGPU::BindGroupLayoutEntry {
     uint32_t binding;
     OptionSet<::WebGPU::ShaderStage> visibility;
-
-    std::optional<WebKit::WebGPU::BufferBindingLayout> buffer;
-    std::optional<WebKit::WebGPU::SamplerBindingLayout> sampler;
-    std::optional<WebKit::WebGPU::TextureBindingLayout> texture;
-    std::optional<WebKit::WebGPU::StorageTextureBindingLayout> storageTexture;
-    std::optional<WebKit::WebGPU::ExternalTextureBindingLayout> externalTexture;
+    std::optional<::WebGPU::BufferBindingLayout> buffer;
+    std::optional<::WebGPU::SamplerBindingLayout> sampler;
+    std::optional<::WebGPU::TextureBindingLayout> texture;
+    std::optional<::WebGPU::StorageTextureBindingLayout> storageTexture;
+    std::optional<::WebGPU::ExternalTextureBindingLayout> externalTexture;
 };
+
+header: "WebGPUBindGroupLayoutEntry.h"
+using WebKit::WebGPU::BindGroupLayoutEntry = ::WebGPU::BindGroupLayoutEntry;
 #endif

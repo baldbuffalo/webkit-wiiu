@@ -37,7 +37,7 @@
 #define DECLARE_PREFERENCE_GETTER_AND_SETTERS(KeyUpper, KeyLower, TypeName, Type, DefaultValue, HumanReadableName, HumanReadableDescription) \
     void set##KeyUpper(const Type& value); \
     void delete##KeyUpper(); \
-    Type LEGACY_NODELETE KeyLower() const;
+    NODELETE Type KeyLower() const;
 
 #define DECLARE_INSPECTOR_OVERRIDE_SETTERS(KeyUpper, KeyLower, Type) \
     void set##KeyUpper##InspectorOverride(std::optional<Type> inspectorOverride);
@@ -45,12 +45,15 @@
 #define DECLARE_INSPECTOR_OVERRIDE_STORE(KeyUpper, KeyLower, Type) \
     std::optional<Type> m_##KeyLower##InspectorOverride;
 
+namespace WebCore {
+enum class CredentiallessSupport : bool;
+}
 
 namespace WebKit {
 
 class WebPageProxy;
 
-class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences> {
+class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences>, public CanMakeWeakPtr<WebPreferences> {
 public:
     static Ref<WebPreferences> create(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
     static Ref<WebPreferences> createWithLegacyDefaults(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
@@ -64,6 +67,7 @@ public:
 
     void addPage(WebPageProxy&);
     void removePage(WebPageProxy&);
+    bool hasPages() const { return !m_pages.isEmptyIgnoringNullReferences(); }
 
     const WebPreferencesStore& store() const LIFETIME_BOUND { return m_store; }
 
@@ -72,6 +76,7 @@ public:
     FOR_EACH_WEBKIT_PREFERENCE_WITH_INSPECTOR_OVERRIDE(DECLARE_INSPECTOR_OVERRIDE_SETTERS)
 
     bool shouldUseUIProcessForBackForwardItemLoading() const;
+    WebCore::CredentiallessSupport credentiallessSupport() const;
 
     static const Vector<RefPtr<API::Object>>& features();
     static const Vector<RefPtr<API::Object>>& experimentalFeatures();
@@ -95,14 +100,23 @@ public:
     void setStringValueForKey(const String&, const String& value, bool ephemeral);
     void forceUpdate() { update(); }
 
-    void LEGACY_NODELETE startBatchingUpdates();
+    NODELETE void startBatchingUpdates();
     void endBatchingUpdates();
 
-    static void LEGACY_NODELETE forceSiteIsolationAlwaysOnForTesting();
-    static bool LEGACY_NODELETE forcedSiteIsolationAlwaysOnForTesting();
+    NODELETE static void setDefaultSiteIsolationEnabledOverrideForTesting(bool);
+    NODELETE static std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting();
+
+    // Re-applies the global preference overrides to every live WebPreferences and updates their pages.
+    static void globalOverridesDidChange();
 
 private:
+    static WeakHashSet<WebPreferences>& allPreferences();
+
     void platformInitializeStore();
+    void resetAllInternalDebugFeaturesGenerated();
+
+    void applyGlobalOverrides();
+    void applyGlobalOverridesAndUpdate();
 
     void update();
 

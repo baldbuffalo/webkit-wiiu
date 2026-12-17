@@ -35,31 +35,41 @@
 #include "WebAutomationSessionProxyScriptSource.h"
 #include "WebFrame.h"
 #include "WebImage.h"
+#include "WebOpenPanelResultListener.h"
 #include "WebPage.h"
 #include "WebProcess.h"
 #include <JavaScriptCore/APICast.h>
+#include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/ConsoleMessage.h>
 #include <JavaScriptCore/Exception.h>
+#include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSCJSValuePropertyInlines.h>
 #include <JavaScriptCore/JSObject.h>
 #include <JavaScriptCore/JSObjectInlines.h>
 #include <JavaScriptCore/JSObjectRef.h>
 #include <JavaScriptCore/JSStringRefPrivate.h>
 #include <JavaScriptCore/OpaqueJSString.h>
+#include <JavaScriptCore/SourceCode.h>
 #include <JavaScriptCore/SourceTaintedness.h>
 #include <WebCore/AXObjectCache.h>
 #include <WebCore/AccessibilityObject.h>
+#include <WebCore/CanvasBase.h>
 #include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/Cookie.h>
 #include <WebCore/CookieJar.h>
 #include <WebCore/DOMRect.h>
 #include <WebCore/DOMRectList.h>
+#include <WebCore/Document.h>
 #include <WebCore/DocumentPage.h>
 #include <WebCore/DocumentView.h>
 #include <WebCore/ElementAncestorIteratorInlines.h>
 #include <WebCore/File.h>
+#include <WebCore/FileChooser.h>
 #include <WebCore/FileList.h>
 #include <WebCore/FocusController.h>
+#include <WebCore/FrameDestructionObserverInlines.h>
+#include <WebCore/FrameInlines.h>
+#include <WebCore/FrameLoader.h>
 #include <WebCore/FrameTree.h>
 #include <WebCore/HTMLDataListElement.h>
 #include <WebCore/HTMLFrameElement.h>
@@ -69,19 +79,50 @@
 #include <WebCore/HTMLOptionElement.h>
 #include <WebCore/HTMLSelectElement.h>
 #include <WebCore/HitTestSource.h>
+#include <WebCore/JSDOMGlobalObject.h>
+#include <WebCore/JSDOMWrapperCache.h>
 #include <WebCore/JSElement.h>
+#include <WebCore/JSHTMLCollection.h>
+#include <WebCore/JSNode.h>
+#include <WebCore/JSNodeList.h>
+#include <WebCore/JSWindowProxy.h>
 #include <WebCore/LocalDOMWindow.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/RenderElement.h>
+#include <WebCore/RenderView.h>
 #include <WebCore/ScriptController.h>
+#include <WebCore/ScriptDisallowedScope.h>
+#include <WebCore/ShadowRoot.h>
+#include <WebCore/WindowProxy.h>
+#include <wtf/Borrow.h>
+#include <wtf/MainThread.h>
+#include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UUID.h>
+#include <wtf/text/MakeString.h>
 
 #if ENABLE(WEBDRIVER_BIDI)
+#include "InjectedBundle.h"
+#include <JavaScriptCore/CallData.h>
+#include <JavaScriptCore/CallFrameInlines.h>
+#include <JavaScriptCore/Error.h>
+#include <JavaScriptCore/JSLock.h>
+#include <JavaScriptCore/JSNativeStdFunction.h>
+#include <JavaScriptCore/JSPromise.h>
+#include <JavaScriptCore/MarkedVector.h>
+#include <JavaScriptCore/ScriptArguments.h>
+#include <JavaScriptCore/ScriptCallStack.h>
+#include <JavaScriptCore/ThrowScope.h>
+#include <JavaScriptCore/TopExceptionScope.h>
+#include <JavaScriptCore/WeakInlines.h>
 #include <WebCore/AutomationInstrumentation.h>
 #include <WebCore/DOMWrapperWorld.h>
+#include <WebCore/InspectorResourceUtilities.h>
+#include <WebCore/JSDOMExceptionHandling.h>
+#include <WebCore/Page.h>
+#include <WebCore/SecurityOrigin.h>
 #endif
 
 namespace WebKit {
@@ -143,17 +184,9 @@ WebAutomationSessionProxy::WebAutomationSessionProxy(const String& sessionIdenti
 #endif
 }
 
-WebAutomationSessionProxy::~WebAutomationSessionProxy()
-{
-    m_frameObservers.clear();
+WebAutomationSessionProxy::~WebAutomationSessionProxy() = default;
 
-    WebProcess::singleton().removeMessageReceiver(Messages::WebAutomationSessionProxy::messageReceiverName());
-#if ENABLE(WEBDRIVER_BIDI)
-    AutomationInstrumentation::clearClient();
-#endif
-}
-
-static bool LEGACY_NODELETE isValidNodeHandle(const String& nodeHandle)
+NODELETE static bool isValidNodeHandle(const String& nodeHandle)
 {
     // Node identifier has the following format:
     // node-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
@@ -250,9 +283,12 @@ static constexpr unsigned maxCachedReferencesPerFrame = 1000;
 
 bool WebAutomationSessionProxy::isKnownReference(WebCore::FrameIdentifier frameID, const String& nodeHandle)
 {
-    auto findResult = m_knownReferences.find(frameID);
-    if (findResult != m_knownReferences.end() && findResult->value.contains(nodeHandle))
-        return true;
+    {
+        Borrow knownReferences { m_knownReferences };
+        auto findResult = knownReferences->find(frameID);
+        if (findResult != knownReferences->end() && findResult->value.contains(nodeHandle))
+            return true;
+    }
 
     // This process has no record of the handle, which is also what a process that
     // replaced the previous one after a browsing-context-group swap would see. Only
@@ -282,12 +318,134 @@ static JSValueRef evaluate(JSContextRef context, JSObjectRef function, JSObjectR
         return JSValueMakeUndefined(context);
 
     RefPtr script = adoptRef(JSValueToStringCopy(context, arguments[0], exception));
-    return JSEvaluateScript(context, script.get(), nullptr, nullptr, 0, exception);
+    if (!script)
+        return JSValueMakeUndefined(context);
+
+    auto* globalObject = toJS(context);
+    JSC::JSLockHolder locker(globalObject);
+    NakedPtr<JSC::Exception> evaluationException;
+    auto result = JSC::profiledEvaluate(globalObject, JSC::ProfilingReason::API, JSC::makeSource(script->string(), JSC::SourceOrigin { }, JSC::SourceTaintedOrigin::Untainted), JSC::JSValue(), evaluationException);
+    if (evaluationException) {
+        if (exception)
+            *exception = toRef(globalObject, evaluationException->value());
+        return JSValueMakeUndefined(context);
+    }
+    return toRef(globalObject, result);
 }
+
+#if ENABLE(WEBDRIVER_BIDI)
+static JSValueRef callFunctionWithUserActivation(JSContextRef context, JSObjectRef, JSObjectRef, size_t rawArgumentCount, const JSValueRef rawArguments[], JSValueRef* exception)
+{
+    auto arguments = unsafeMakeSpan(rawArguments, rawArgumentCount);
+    if (arguments.size() < 3) {
+        auto* globalObject = toJS(context);
+        JSC::JSLockHolder locker(globalObject);
+        if (exception)
+            *exception = toRef(JSC::createTypeError(globalObject, "Invalid arguments for function invocation."_s));
+        ASSERT_NOT_REACHED();
+        return JSValueMakeUndefined(context);
+    }
+
+    auto userActivation = arguments[0];
+    auto function = arguments[1];
+    auto thisValue = arguments[2];
+    auto argumentValues = arguments.subspan(3);
+
+    ASSERT(JSValueIsBoolean(context, userActivation));
+    ASSERT(JSValueIsObject(context, function));
+
+    auto* globalObject = toJS(context);
+    JSC::JSLockHolder locker(globalObject);
+    if (!JSValueIsBoolean(context, userActivation) || !JSValueIsObject(context, function)) {
+        if (exception)
+            *exception = toRef(JSC::createTypeError(globalObject, "Invalid arguments for function invocation."_s));
+        return JSValueMakeUndefined(context);
+    }
+
+    auto functionValue = toJS(globalObject, function);
+    auto callData = JSC::getCallData(functionValue);
+    if (callData.type == JSC::CallData::Type::None) {
+        if (exception)
+            *exception = toRef(JSC::createTypeError(globalObject, "Function declaration did not evaluate to a callable value."_s));
+        return JSValueMakeUndefined(context);
+    }
+
+    JSC::MarkedArgumentBuffer functionArguments;
+    functionArguments.ensureCapacity(argumentValues.size());
+    for (auto argument : argumentValues)
+        functionArguments.append(toJS(globalObject, argument));
+    if (functionArguments.hasOverflowed()) {
+        if (exception)
+            *exception = toRef(JSC::createOutOfMemoryError(globalObject));
+        return JSValueMakeUndefined(context);
+    }
+
+    auto invokeFunction = [&] {
+        NakedPtr<JSC::Exception> functionException;
+        auto result = JSC::profiledCall(globalObject, JSC::ProfilingReason::API, functionValue, callData, toJS(globalObject, thisValue), functionArguments, functionException);
+        if (functionException) {
+            if (exception)
+                *exception = toRef(globalObject, functionException->value());
+            return JSValueMakeUndefined(context);
+        }
+        return toRef(globalObject, result);
+    };
+
+    if (!JSValueToBoolean(context, userActivation))
+        return invokeFunction();
+
+    auto* domGlobalObject = dynamicDowncast<WebCore::JSDOMGlobalObject>(globalObject);
+    RefPtr document = domGlobalObject ? dynamicDowncast<WebCore::Document>(domGlobalObject->scriptExecutionContext()) : nullptr;
+    if (!document) {
+        if (exception)
+            *exception = toRef(JSC::createTypeError(globalObject, "Function target does not have a document."_s));
+        return JSValueMakeUndefined(context);
+    }
+
+    WebCore::UserGestureIndicator gestureIndicator { WebCore::IsProcessingUserGesture::Yes, document.get() };
+    return invokeFunction();
+}
+
+static JSValueRef isPromise(JSContextRef context, JSObjectRef, JSObjectRef, size_t rawArgumentCount, const JSValueRef rawArguments[], JSValueRef*)
+{
+    auto arguments = unsafeMakeSpan(rawArguments, rawArgumentCount);
+    if (arguments.size() != 1) {
+        ASSERT_NOT_REACHED();
+        return JSValueMakeBoolean(context, false);
+    }
+
+    auto* globalObject = toJS(context);
+    JSC::JSLockHolder locker(globalObject);
+    return JSValueMakeBoolean(context, dynamicDowncast<JSC::JSPromise>(toJS(globalObject, arguments[0])));
+}
+
+// Returns the text that an uncaught exception gets for an error or a DOMException, which doesn't run page script, or
+// null if there's none.
+static JSValueRef textForError(JSContextRef context, JSObjectRef, JSObjectRef, size_t argumentCount, const JSValueRef arguments[], JSValueRef*)
+{
+    if (argumentCount != 1 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    auto* globalObject = toJS(context);
+    SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = globalObject->vm();
+    JSC::JSLockHolder locker(vm);
+    auto value = toJS(globalObject, arguments[0]);
+    // retrieveErrorMessage() calls toString() on other objects.
+    if (JSC::asObject(value)->type() != JSC::ErrorInstanceType)
+        return JSValueMakeNull(context);
+
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    // The text is empty if converting the message threw, for example because it's a symbol.
+    auto text = WebCore::retrieveErrorMessage(*globalObject, vm, value, scope);
+    if (text.isEmpty())
+        return JSValueMakeNull(context);
+    return toJSValue(context, text);
+}
+#endif
 
 static JSValueRef createUUID(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t argumentCount, const JSValueRef arguments[], JSValueRef* exception)
 {
-    return toJSValue(context, createVersion4UUIDString().convertToASCIIUppercase());
+    return toJSValue(context, String { convertToASCIIUppercase(createVersion4UUIDString()) });
 }
 
 String WebAutomationSessionProxy::errorTypeFromJavaScriptExceptionName(const String& exceptionName)
@@ -297,6 +455,198 @@ String WebAutomationSessionProxy::errorTypeFromJavaScriptExceptionName(const Str
     return Inspector::Protocol::AutomationHelpers::getEnumConstantValue(errorType);
 }
 
+// Creating the first wrapper of a DOM class in a realm caches the class's structure there, so an object
+// whose class has a cached structure in its own realm is a platform object.
+// FIXME: DOM iterators also have cached structures but aren't platform objects, so they're serialized
+// without their properties.
+static bool isPlatformObject(JSC::JSObject& object)
+{
+    auto* globalObject = dynamicDowncast<WebCore::JSDOMGlobalObject>(object.realmMayBeNull());
+    return globalObject && WebCore::getCachedDOMStructure(*globalObject, object.classInfo());
+}
+
+// Returns the type that https://w3c.github.io/webdriver-bidi/#serialize-as-a-remote-value gives an object, or null for an
+// ordinary object, which is serialized as a mapping. The checks look at internal slots and wrapper classes, so the result
+// doesn't depend on the object's realm or on anything page script can override.
+static ASCIILiteral bidiRemoteValueTypeForObject(JSC::JSObject& object)
+{
+    // The spec checks IsArray() first, which looks through a proxy to its target. This reports
+    // a proxy of an array as a proxy instead.
+    if (object.type() == JSC::ProxyObjectType)
+        return "proxy"_s;
+    // This includes Array.prototype and WebIDL observable arrays.
+    if (object.inherits<JSC::JSArray>())
+        return "array"_s;
+
+    switch (object.type()) {
+    case JSC::RegExpObjectType:
+        // Unlike the spec's IsRegExp(), this ignores Symbol.match, which page script controls.
+        return "regexp"_s;
+    case JSC::JSDateType:
+        return "date"_s;
+    case JSC::JSMapType:
+        return "map"_s;
+    case JSC::JSSetType:
+        return "set"_s;
+    case JSC::JSWeakMapType:
+        return "weakmap"_s;
+    case JSC::JSWeakSetType:
+        return "weakset"_s;
+    case JSC::JSGeneratorType:
+    case JSC::JSAsyncGeneratorType:
+        return "generator"_s;
+    case JSC::ErrorInstanceType:
+        // This includes DOMException.
+        return "error"_s;
+    case JSC::JSPromiseType:
+        return "promise"_s;
+    case JSC::ArrayBufferType:
+        return "arraybuffer"_s;
+    default:
+        break;
+    }
+
+    if (JSC::isTypedArrayType(object.type()))
+        return "typedarray"_s;
+
+    SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = object.vm();
+    if (WebCore::JSNodeList::toWrapped(vm, &object))
+        return "nodelist"_s;
+    if (WebCore::JSHTMLCollection::toWrapped(vm, &object))
+        return "htmlcollection"_s;
+    if (object.inherits<WebCore::JSNode>())
+        return "node"_s;
+    if (object.inherits<WebCore::JSWindowProxy>())
+        return "window"_s;
+    if (isPlatformObject(object))
+        return "object"_s;
+    if (object.isCallable())
+        return "function"_s;
+
+    return { };
+}
+
+static JSValueRef bidiRemoteValueType(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t argumentCount, const JSValueRef arguments[], JSValueRef* exception)
+{
+    if (argumentCount != 1 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    auto type = bidiRemoteValueTypeForObject(*JSC::asObject(toJS(toJS(context), arguments[0])));
+    if (type.isNull())
+        return JSValueMakeNull(context);
+    return toJSValue(context, type);
+}
+
+static JSValueRef frameIdentifierForWindowProxy(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t argumentCount, const JSValueRef arguments[], JSValueRef* exception)
+{
+    if (argumentCount != 1 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    auto* windowProxyWrapper = dynamicDowncast<WebCore::JSWindowProxy>(JSC::asObject(toJS(toJS(context), arguments[0])));
+    RefPtr windowProxy = windowProxyWrapper ? windowProxyWrapper->windowProxy() : nullptr;
+    RefPtr frame = windowProxy ? windowProxy->frame() : nullptr;
+    if (!frame)
+        return JSValueMakeNull(context);
+
+    // A string, because a frame identifier doesn't always fit in a double.
+    return toJSValue(context, String::number(frame->frameID().toUInt64()));
+}
+
+static JSValueRef shadowRootMode(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t argumentCount, const JSValueRef arguments[], JSValueRef* exception)
+{
+    if (argumentCount != 1 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    auto* nodeWrapper = dynamicDowncast<WebCore::JSNode>(JSC::asObject(toJS(toJS(context), arguments[0])));
+    RefPtr shadowRoot = nodeWrapper ? dynamicDowncast<WebCore::ShadowRoot>(nodeWrapper->wrapped()) : nullptr;
+    if (!shadowRoot)
+        return JSValueMakeNull(context);
+
+    switch (shadowRoot->mode()) {
+    case WebCore::ShadowRootMode::Open:
+        return toJSValue(context, "open"_s);
+    case WebCore::ShadowRootMode::Closed:
+    case WebCore::ShadowRootMode::UserAgent:
+        // Page script can't reach a user agent shadow root, so it is at least as private as a closed one.
+        return toJSValue(context, "closed"_s);
+    }
+
+    ASSERT_NOT_REACHED();
+    return JSValueMakeNull(context);
+}
+
+static JSValueRef shadowRootForElement(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t argumentCount, const JSValueRef arguments[], JSValueRef* exception)
+{
+    if (argumentCount != 1 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    JSObjectRef object = JSValueToObject(context, arguments[0], exception);
+    auto elementWrapper = object ? dynamicDowncast<WebCore::JSElement>(toJS(object)) : nullptr;
+    if (!elementWrapper)
+        return JSValueMakeNull(context);
+
+    RefPtr shadowRoot = elementWrapper->wrapped().shadowRoot();
+    if (!shadowRoot || shadowRoot->mode() == WebCore::ShadowRootMode::UserAgent)
+        return JSValueMakeNull(context);
+
+    // A new wrapper for the shadow root belongs in the element's realm, which may not be the caller's.
+    auto* globalObject = toJS(context);
+    auto* elementGlobalObject = elementWrapper->realm();
+
+    // C API callbacks run with the JSC lock dropped, and toJS() may need to create the shadow root's wrapper.
+    SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = globalObject->vm();
+    JSC::JSLockHolder locker(vm);
+    return toRef(globalObject, WebCore::toJS(globalObject, elementGlobalObject, static_cast<WebCore::Node&>(*shadowRoot)));
+}
+
+// accessibilityPropertiesForElement(element, includeRole, includeName, updateCache) returns [role, name] for an element, with
+// null for a property that wasn't asked for, or null when the element has no accessibility object. An array is returned
+// rather than an object, so that page script can't change what the caller reads through accessors on Object.prototype.
+// The caller asks for a cache update once per command, since updating it lays out the page.
+static JSValueRef accessibilityPropertiesForElement(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t rawArgumentCount, const JSValueRef rawArguments[], JSValueRef* exception)
+{
+    // This is using the JSC C API so we cannot take a std::span in argument directly.
+    auto arguments = unsafeMakeSpan(rawArguments, rawArgumentCount);
+    if (arguments.size() != 4 || !JSValueIsObject(context, arguments[0]))
+        return JSValueMakeNull(context);
+
+    JSObjectRef object = JSValueToObject(context, arguments[0], exception);
+    auto elementWrapper = object ? dynamicDowncast<WebCore::JSElement>(toJS(object)) : nullptr;
+    if (!elementWrapper)
+        return JSValueMakeNull(context);
+
+    bool includeRole = JSValueToBoolean(context, arguments[1]);
+    bool includeName = JSValueToBoolean(context, arguments[2]);
+    bool updateCache = JSValueToBoolean(context, arguments[3]);
+
+    Ref element = elementWrapper->wrapped();
+    WebCore::AXObjectCache::enableAccessibility();
+    CheckedPtr axObjectCache = protect(element->document())->axObjectCache();
+    if (!axObjectCache)
+        return JSValueMakeNull(context);
+
+    // Without a layout and cache update, an element whose renderer was just created has no accessibility object.
+    if (updateCache)
+        axObjectCache->performDeferredCacheUpdate(ForceLayout::Yes);
+    RefPtr axObject = axObjectCache->exportedGetOrCreate(element.get());
+    if (!axObject)
+        return JSValueMakeNull(context);
+
+    JSValueRef properties[] = {
+        includeRole ? toJSValue(context, axObject->computedRoleString()) : JSValueMakeNull(context),
+        includeName ? toJSValue(context, axObject->computedLabel()) : JSValueMakeNull(context),
+    };
+    return JSObjectMakeArray(context, std::size(properties), properties, exception);
+}
+
+// A script can throw an object whose name or message can't be converted to a string, such as a symbol.
+static String toStringIgnoringExceptions(JSContextRef context, JSValueRef value)
+{
+    RefPtr string = adoptRef(JSValueToStringCopy(context, value, nullptr));
+    return string ? string->string() : String();
+}
+
+template<bool isBidi>
 static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t rawArgumentCount, const JSValueRef rawArguments[], JSValueRef* exception)
 {
     // This is using the JSC C API so we cannot take a std::span in argument directly.
@@ -305,7 +655,6 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
     ASSERT(arguments.size() == 3);
     ASSERT(JSValueIsNumber(context, arguments[0]));
     ASSERT(JSValueIsNumber(context, arguments[1]));
-    ASSERT(JSValueIsObject(context, arguments[2]) || JSValueIsString(context, arguments[2]));
 
     RefPtr automationSessionProxy = WebProcess::singleton().automationSessionProxy();
     if (!automationSessionProxy)
@@ -327,10 +676,12 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
     } else if (JSValueIsObject(context, arguments[2])) {
         JSObjectRef error = JSValueToObject(context, arguments[2], exception);
         JSValueRef nameValue = JSObjectGetProperty(context, error, OpaqueJSString::tryCreate("name"_s).get(), exception);
-        String exceptionName = adoptRef(JSValueToStringCopy(context, nameValue, nullptr))->string();
+        String exceptionName = toStringIgnoringExceptions(context, nameValue);
         String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::JavaScriptError);
         if (exceptionName == "JavaScriptTimeout"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::JavaScriptTimeout);
+        else if (exceptionName == "InternalError"_s)
+            errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
         else if (exceptionName == "NodeNotFound"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeNotFound);
         else if (exceptionName == "StaleNode"_s)
@@ -341,13 +692,17 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InvalidElementState);
         else if (exceptionName == "InvalidParameter"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InvalidParameter);
+        else if (isBidi && exceptionName == "NoSuchHandle"_s)
+            errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NoSuchHandle);
+        else if (isBidi && exceptionName == "FrameNotFound"_s)
+            errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound);
         else if (exceptionName == "InvalidSelector"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InvalidSelector);
         else if (exceptionName == "ElementNotInteractable"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::ElementNotInteractable);
 
         JSValueRef messageValue = JSObjectGetProperty(context, error, OpaqueJSString::tryCreate("message"_s).get(), exception);
-        auto exceptionMessage = adoptRef(JSValueToStringCopy(context, messageValue, exception))->string();
+        auto exceptionMessage = toStringIgnoringExceptions(context, messageValue);
         automationSessionProxy->didEvaluateJavaScriptFunction(frameID, callbackID, exceptionMessage, errorType);
     } else {
         String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
@@ -387,8 +742,11 @@ JSObjectRef WebAutomationSessionProxy::scriptObjectForFrame(WebFrame& frame)
 
     JSValueRef exception = nullptr;
     String script = StringImpl::createWithoutCopying(byteCast<Latin1Character>(std::span { WebAutomationSessionProxyScriptSource }));
+    // Page script can make this fail, for example by calling console.log() near the stack limit. A failure isn't
+    // cached, so the next call tries again.
     JSObjectRef scriptObjectFunction = const_cast<JSObjectRef>(JSEvaluateScript(context, OpaqueJSString::tryCreate(script).get(), nullptr, nullptr, 0, &exception));
-    ASSERT(JSValueIsObject(context, scriptObjectFunction));
+    if (exception || !scriptObjectFunction || !JSValueIsObject(context, scriptObjectFunction))
+        return nullptr;
 
     JSValueRef sessionIdentifier = toJSValue(context, m_sessionIdentifier);
     JSValueRef currentFrameIdentifier = JSValueMakeNumber(context, frame.frameID().toUInt64());
@@ -397,9 +755,25 @@ JSObjectRef WebAutomationSessionProxy::scriptObjectForFrame(WebFrame& frame)
     JSObjectRef isValidNodeIdentifierFunction = JSObjectMakeFunctionWithCallback(context, nullptr, isValidNodeIdentifier);
     JSObjectRef isKnownReferenceFunction = JSObjectMakeFunctionWithCallback(context, nullptr, isKnownReferenceCallback);
     JSObjectRef addKnownReferenceFunction = JSObjectMakeFunctionWithCallback(context, nullptr, addKnownReferenceCallback);
-    JSValueRef arguments[] = { sessionIdentifier, currentFrameIdentifier, evaluateFunction, createUUIDFunction, isValidNodeIdentifierFunction, isKnownReferenceFunction, addKnownReferenceFunction };
+    JSObjectRef shadowRootForElementFunction = JSObjectMakeFunctionWithCallback(context, nullptr, shadowRootForElement);
+    JSObjectRef bidiRemoteValueTypeFunction = JSObjectMakeFunctionWithCallback(context, nullptr, bidiRemoteValueType);
+    JSObjectRef frameIdentifierForWindowProxyFunction = JSObjectMakeFunctionWithCallback(context, nullptr, frameIdentifierForWindowProxy);
+    JSObjectRef shadowRootModeFunction = JSObjectMakeFunctionWithCallback(context, nullptr, shadowRootMode);
+    JSObjectRef accessibilityPropertiesForElementFunction = JSObjectMakeFunctionWithCallback(context, nullptr, accessibilityPropertiesForElement);
+    JSValueRef callFunctionWithUserActivationFunction = JSValueMakeUndefined(context);
+    JSValueRef isPromiseFunction = JSValueMakeUndefined(context);
+    JSValueRef textForErrorFunction = JSValueMakeUndefined(context);
+    JSValueRef createBidiChannelFunction = JSValueMakeUndefined(context);
+#if ENABLE(WEBDRIVER_BIDI)
+    callFunctionWithUserActivationFunction = JSObjectMakeFunctionWithCallback(context, nullptr, callFunctionWithUserActivation);
+    isPromiseFunction = JSObjectMakeFunctionWithCallback(context, nullptr, isPromise);
+    textForErrorFunction = JSObjectMakeFunctionWithCallback(context, nullptr, textForError);
+    createBidiChannelFunction = JSObjectMakeFunctionWithCallback(context, nullptr, createBidiChannel);
+#endif
+    JSValueRef arguments[] = { sessionIdentifier, currentFrameIdentifier, evaluateFunction, createUUIDFunction, isValidNodeIdentifierFunction, isKnownReferenceFunction, addKnownReferenceFunction, shadowRootForElementFunction, bidiRemoteValueTypeFunction, frameIdentifierForWindowProxyFunction, shadowRootModeFunction, accessibilityPropertiesForElementFunction, callFunctionWithUserActivationFunction, isPromiseFunction, textForErrorFunction, createBidiChannelFunction };
     JSObjectRef scriptObject = const_cast<JSObjectRef>(JSObjectCallAsFunction(context, scriptObjectFunction, nullptr, std::size(arguments), arguments, &exception));
-    ASSERT(JSValueIsObject(context, scriptObject));
+    if (exception || !scriptObject || !JSValueIsObject(context, scriptObject))
+        return nullptr;
 
     setScriptObject(context, scriptObject);
     return scriptObject;
@@ -436,7 +810,7 @@ std::expected<Ref<WebCore::Element>, String> WebAutomationSessionProxy::elementF
                 exceptionName = nameString->string();
             errorType = errorTypeFromJavaScriptExceptionName(exceptionName);
         }
-        return makeUnexpected(errorType);
+        return makeUnexpected(WTF::move(errorType));
     }
 
     JSObjectRef element = JSValueToObject(context, result, nullptr);
@@ -450,7 +824,70 @@ std::expected<Ref<WebCore::Element>, String> WebAutomationSessionProxy::elementF
     return Ref { elementWrapper->wrapped() };
 }
 
-WebCore::AccessibilityObject* WebAutomationSessionProxy::getAccessibilityObjectForNode(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, String& errorType)
+RefPtr<WebCore::Node> WebAutomationSessionProxy::nodeForNodeHandle(WebFrame& frame, const String& nodeHandle)
+{
+    JSGlobalContextRef context = frame.jsContext();
+    auto* scriptObject = this->scriptObject(context);
+    if (!scriptObject)
+        return nullptr;
+
+    JSValueRef functionArguments[] = {
+        toJSValue(context, nodeHandle)
+    };
+    JSValueRef exception = nullptr;
+
+    JSValueRef result = callPropertyFunction(context, scriptObject, "nodeForSharedId"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception)
+        return nullptr;
+
+    JSObjectRef object = JSValueToObject(context, result, nullptr);
+    if (!object)
+        return nullptr;
+
+    auto nodeWrapper = dynamicDowncast<WebCore::JSNode>(toJS(object));
+    if (!nodeWrapper)
+        return nullptr;
+
+    return &nodeWrapper->wrapped();
+}
+
+String WebAutomationSessionProxy::nodeHandleForNode(WebFrame& frame, WebCore::Node& node)
+{
+    JSGlobalContextRef context = frame.jsContext();
+    if (!context)
+        return { };
+
+    // No need to track the main frame, this is handled by didClearWindowObjectForFrame.
+    if (RefPtr coreLocalFrame = frame.coreLocalFrame(); coreLocalFrame && !coreLocalFrame->isMainFrame())
+        ensureObserverForFrame(frame);
+
+    // The node may not have a handle yet, so this makes a script object if the frame has none.
+    JSObjectRef scriptObject = scriptObjectForFrame(frame);
+    if (!scriptObject)
+        return { };
+
+    auto* globalObject = dynamicDowncast<WebCore::JSDOMGlobalObject>(toJS(context));
+    if (!globalObject)
+        return { };
+
+    JSValueRef nodeValue;
+    {
+        SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = globalObject->vm();
+        JSC::JSLockHolder locker(vm);
+        nodeValue = toRef(globalObject, WebCore::toJS(globalObject, globalObject, node));
+    }
+
+    JSValueRef functionArguments[] = { nodeValue };
+    JSValueRef exception = nullptr;
+    JSValueRef result = callPropertyFunction(context, scriptObject, "sharedIdForNode"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception || !result || !JSValueIsString(context, result))
+        return { };
+
+    RefPtr handle = adoptRef(JSValueToStringCopy(context, result, nullptr));
+    return handle ? handle->string() : String();
+}
+
+WebCore::AccessibilityObject* WebAutomationSessionProxy::getAccessibilityObjectForNode(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, String& errorType)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -514,8 +951,26 @@ void WebAutomationSessionProxy::didClearWindowObjectForFrame(WebFrame& frame)
     willDestroyGlobalObjectForFrame(frame.frameID());
 }
 
+#if ENABLE(WEBDRIVER_BIDI)
+static void discardBidiHandleState(JSC::JSObject* scriptObject)
+{
+    if (!scriptObject)
+        return;
+
+    // The back-forward cache can restore the same global. A direct property write
+    // drops its old handle table and is safe when WebCore disallows script.
+    SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = scriptObject->realm()->vm();
+    JSC::JSLockHolder locker(vm);
+    scriptObject->putDirect(vm, JSC::Identifiers::_bidiHandleStateAtom(), JSC::jsUndefined());
+}
+#endif
+
 void WebAutomationSessionProxy::willDestroyGlobalObjectForFrame(WebCore::FrameIdentifier frameID)
 {
+#if ENABLE(WEBDRIVER_BIDI)
+    discardBidiHandleState(m_bidiHandleOwners.take(frameID).get());
+#endif
+
     // The observer is no longer needed, let it become GC'd and unregister itself from LocalDOMWindow.
     if (m_frameObservers.contains(frameID))
         m_frameObservers.remove(frameID);
@@ -524,12 +979,23 @@ void WebAutomationSessionProxy::willDestroyGlobalObjectForFrame(WebCore::FrameId
     String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound);
 
     auto map = m_webFramePendingEvaluateJavaScriptCallbacksMap.take(frameID);
-    for (auto& callback : map.values())
+    for (auto& callback : borrow(map).values())
         callback(String(errorMessage), String(errorType));
 }
 
-void WebAutomationSessionProxy::cancelPendingEvaluateJavaScriptCallbacks()
+void WebAutomationSessionProxy::endAutomationSession()
 {
+    WebProcess::singleton().removeMessageReceiver(Messages::WebAutomationSessionProxy::messageReceiverName());
+#if ENABLE(WEBDRIVER_BIDI)
+    AutomationInstrumentation::clearClient();
+    WebProcess::singleton().clearBidiPreloadScripts(m_sessionIdentifier);
+
+    // Invalidate outstanding evaluations before completing them.
+    auto bidiHandleOwners = std::exchange(m_bidiHandleOwners, { });
+    for (auto& scriptObject : borrow(bidiHandleOwners).values())
+        discardBidiHandleState(scriptObject.get());
+#endif
+
     // A script can still be pending at session teardown (e.g. one blocked on an open user prompt). Each
     // completion handler is the evaluate message's async reply and must be called exactly once, so invoke
     // any remaining ones with an error before they are destroyed.
@@ -537,13 +1003,15 @@ void WebAutomationSessionProxy::cancelPendingEvaluateJavaScriptCallbacks()
     String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
 
     auto pendingCallbacksMap = std::exchange(m_webFramePendingEvaluateJavaScriptCallbacksMap, { });
-    for (auto& frameCallbacks : pendingCallbacksMap.values()) {
-        for (auto& callback : frameCallbacks.values())
+    for (auto& frameCallbacks : borrow(pendingCallbacksMap).values()) {
+        for (auto& callback : borrow(frameCallbacks).values())
             callback(String(errorMessage), String(errorType));
     }
+
+    m_frameObservers.clear();
 }
 
-void WebAutomationSessionProxy::evaluateJavaScriptFunction(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, const String& function, Vector<String> arguments, bool expectsImplicitCallbackArgument, bool forceUserGesture, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, String&&)>&& completionHandler)
+void WebAutomationSessionProxy::evaluateJavaScriptFunction(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, const String& function, const Vector<String>& arguments, bool expectsImplicitCallbackArgument, bool forceUserGesture, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, String&&)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page)
@@ -559,7 +1027,8 @@ void WebAutomationSessionProxy::evaluateJavaScriptFunction(WebCore::PageIdentifi
         ensureObserverForFrame(*frame);
 
     JSObjectRef scriptObject = scriptObjectForFrame(*frame);
-    ASSERT(scriptObject);
+    if (!scriptObject)
+        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
 
     auto frameID = frame->frameID();
     JSValueRef exception = nullptr;
@@ -576,7 +1045,7 @@ void WebAutomationSessionProxy::evaluateJavaScriptFunction(WebCore::PageIdentifi
         JSValueMakeBoolean(context, forceUserGesture),
         JSValueMakeNumber(context, frameID.toUInt64()),
         JSValueMakeNumber(context, callbackID.toUInt64()),
-        JSObjectMakeFunctionWithCallback(context, nullptr, evaluateJavaScriptCallback),
+        JSObjectMakeFunctionWithCallback(context, nullptr, evaluateJavaScriptCallback<false>),
         JSValueMakeNumber(context, callbackTimeout.value_or(-1))
     };
 
@@ -614,40 +1083,57 @@ void WebAutomationSessionProxy::didEvaluateJavaScriptFunction(WebCore::FrameIden
         callback(String(result), String(errorType));
 }
 
-void WebAutomationSessionProxy::evaluateBidiScript(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, const String& expression, bool awaitPromise, int maxObjectDepth, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, String&&)>&& completionHandler)
+#if ENABLE(WEBDRIVER_BIDI)
+void WebAutomationSessionProxy::evaluateBidiScript(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, const String& expression, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, BidiScriptResultOwnership resultOwnership, bool userActivation, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, std::optional<RealmIdentifier>, String&&)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page)
-        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound));
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound));
 
     RefPtr frame = optionalFrameID ? WebProcess::singleton().webFrame(*optionalFrameID) : &page->mainWebFrame();
     RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
     RefPtr window = coreLocalFrame ? coreLocalFrame->window() : nullptr;
     if (!window || !window->frame())
-        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
 
     // No need to track the main frame, this is handled by didClearWindowObjectForFrame.
     if (!coreLocalFrame->isMainFrame())
         ensureObserverForFrame(*frame);
 
     JSObjectRef scriptObject = scriptObjectForFrame(*frame);
-    ASSERT(scriptObject);
+    if (!scriptObject)
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
 
     auto frameID = frame->frameID();
+    auto executionRealmIdentifier = ensureRealmForFrame(*coreLocalFrame);
+    if (!executionRealmIdentifier)
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
     JSValueRef exception = nullptr;
     JSGlobalContextRef context = frame->jsContext();
+    bool resultOwnershipRoot = resultOwnership == BidiScriptResultOwnership::Root;
+    if (resultOwnershipRoot) {
+        JSC::JSLockHolder locker(toJS(context));
+        m_bidiHandleOwners.set(frameID, JSC::Weak<JSC::JSObject> { toJS(scriptObject) });
+    }
     auto callbackID = JSCallbackIdentifier::generate();
 
     auto result = m_webFramePendingEvaluateJavaScriptCallbacksMap.add(frameID, HashMap<JSCallbackIdentifier, CompletionHandler<void(String&&, String&&)>>());
-    result.iterator->value.set(callbackID, WTF::move(completionHandler));
+    result.iterator->value.set(callbackID, [completionHandler = WTF::move(completionHandler), executionRealmIdentifier](String&& result, String&& errorType) mutable {
+        completionHandler(WTF::move(result), executionRealmIdentifier, WTF::move(errorType));
+    });
 
     JSValueRef functionArguments[] = {
         toJSValue(context, expression),
         JSValueMakeBoolean(context, awaitPromise),
-        JSValueMakeNumber(context, maxObjectDepth),
+        maxObjectDepth ? JSValueMakeNumber(context, *maxObjectDepth) : JSValueMakeNull(context),
+        maxDomDepth ? JSValueMakeNumber(context, *maxDomDepth) : JSValueMakeNull(context),
+        toJSValue(context, includeShadowTree),
+        JSValueMakeBoolean(context, resultOwnershipRoot),
+        JSValueMakeBoolean(context, userActivation),
         JSValueMakeNumber(context, frameID.toUInt64()),
         JSValueMakeNumber(context, callbackID.toUInt64()),
-        JSObjectMakeFunctionWithCallback(context, nullptr, evaluateJavaScriptCallback),
+        JSObjectMakeFunctionWithCallback(context, nullptr, evaluateJavaScriptCallback<true>),
         JSValueMakeNumber(context, callbackTimeout.value_or(-1))
     };
 
@@ -667,6 +1153,170 @@ void WebAutomationSessionProxy::evaluateBidiScript(WebCore::PageIdentifier pageI
 
     didEvaluateJavaScriptFunction(frameID, callbackID, exceptionMessage, errorType);
 }
+
+void WebAutomationSessionProxy::releaseBidiHandles(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, std::optional<RealmIdentifier> expectedRealmIdentifier, Vector<String>&& handles, CompletionHandler<void(std::expected<void, String>&&)>&& completionHandler)
+{
+    using ErrorMessage = Inspector::Protocol::Automation::ErrorMessage;
+    using Inspector::Protocol::AutomationHelpers::getEnumConstantValue;
+
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return completionHandler(makeUnexpected(getEnumConstantValue(ErrorMessage::WindowNotFound)));
+
+    RefPtr frame = optionalFrameID ? WebProcess::singleton().webFrame(*optionalFrameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    RefPtr window = coreLocalFrame ? coreLocalFrame->window() : nullptr;
+    if (!window || !window->frame())
+        return completionHandler(makeUnexpected(getEnumConstantValue(ErrorMessage::FrameNotFound)));
+    if (expectedRealmIdentifier && realmIdentifierForFrame(*coreLocalFrame) != expectedRealmIdentifier)
+        return completionHandler(makeUnexpected(getEnumConstantValue(ErrorMessage::FrameNotFound)));
+
+    // Every path that issues handles must register its script object in m_bidiHandleOwners for disown and session teardown.
+    if (!m_bidiHandleOwners.contains(frame->frameID()))
+        return completionHandler({ });
+
+    JSGlobalContextRef context = frame->jsContext();
+    JSObjectRef scriptObject = this->scriptObject(context);
+    if (!scriptObject)
+        return completionHandler({ });
+
+    JSValueRef exception = nullptr;
+    JSValueRef functionArguments[] = { toJSArray(context, handles, toJSValue, &exception) };
+    if (!exception)
+        callPropertyFunction(context, scriptObject, "releaseBidiHandles"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception)
+        return completionHandler(makeUnexpected(getEnumConstantValue(ErrorMessage::InternalError)));
+    completionHandler({ });
+}
+#endif
+
+void WebAutomationSessionProxy::locateNodesForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, const String& locator, std::optional<Vector<String>>&& startNodeIdentifiers, std::optional<uint64_t> maxNodeCount, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, std::optional<WebCore::FrameIdentifier> containerFrameID, CompletionHandler<void(String&&, String&&)>&& completionHandler)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound));
+
+    RefPtr frame = optionalFrameID ? WebProcess::singleton().webFrame(*optionalFrameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    RefPtr window = coreLocalFrame ? coreLocalFrame->window() : nullptr;
+    if (!window || !window->frame())
+        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    // No need to track the main frame, this is handled by didClearWindowObjectForFrame.
+    if (!coreLocalFrame->isMainFrame())
+        ensureObserverForFrame(*frame);
+
+    JSObjectRef scriptObject = scriptObjectForFrame(*frame);
+    if (!scriptObject)
+        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
+
+    JSGlobalContextRef context = frame->jsContext();
+    JSValueRef exception = nullptr;
+    JSValueRef startNodes = startNodeIdentifiers ? toJSArray(context, *startNodeIdentifiers, toJSValue, &exception) : JSValueMakeNull(context);
+
+    // https://w3c.github.io/webdriver-bidi/#locate-the-container-element
+    // The context locator names a child frame, which may be in another process. Its owner element is in this frame's
+    // document, possibly in a closed shadow tree that script can't reach.
+    JSValueRef containerElement = JSValueMakeNull(context);
+    if (containerFrameID) {
+        RefPtr childFrame = WebProcess::singleton().webFrame(*containerFrameID);
+        RefPtr coreChildFrame = childFrame ? childFrame->coreFrame() : nullptr;
+        RefPtr ownerElement = coreChildFrame ? coreChildFrame->ownerElement() : nullptr;
+        if (ownerElement && ownerElement->document().frame() == coreLocalFrame.get()) {
+            if (auto* globalObject = dynamicDowncast<WebCore::JSDOMGlobalObject>(toJS(context))) {
+                SUPPRESS_UNCOUNTED_LOCAL JSC::VM& vm = globalObject->vm();
+                JSC::JSLockHolder locker(vm);
+                containerElement = toRef(globalObject, WebCore::toJS(globalObject, globalObject, static_cast<WebCore::Node&>(*ownerElement)));
+            }
+        }
+    }
+
+    JSValueRef functionArguments[] = {
+        toJSValue(context, locator),
+        startNodes,
+        maxNodeCount ? JSValueMakeNumber(context, *maxNodeCount) : JSValueMakeNull(context),
+        maxObjectDepth ? JSValueMakeNumber(context, *maxObjectDepth) : JSValueMakeNull(context),
+        maxDomDepth ? JSValueMakeNumber(context, *maxDomDepth) : JSValueMakeNull(context),
+        toJSValue(context, includeShadowTree),
+        containerElement
+    };
+
+    JSValueRef result = callPropertyFunction(context, scriptObject, "locateNodesForBidi"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception || !JSValueIsString(context, result))
+        return completionHandler({ }, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
+
+    completionHandler(String { adoptRef(JSValueToStringCopy(context, result, nullptr))->string() }, { });
+}
+
+#if ENABLE(WEBDRIVER_BIDI)
+void WebAutomationSessionProxy::evaluateBidiCallFunction(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, std::optional<RealmIdentifier> expectedRealmIdentifier, const String& functionDeclaration, const Vector<String>& arguments, std::optional<String> thisValue, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, bool userActivation, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, std::optional<RealmIdentifier>, String&&)>&& completionHandler)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound));
+
+    RefPtr frame = optionalFrameID ? WebProcess::singleton().webFrame(*optionalFrameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    RefPtr window = coreLocalFrame ? coreLocalFrame->window() : nullptr;
+    if (!window || !window->frame())
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    auto frameID = frame->frameID();
+    if (expectedRealmIdentifier && realmIdentifierForFrame(*coreLocalFrame) != expectedRealmIdentifier)
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    if (!coreLocalFrame->isMainFrame())
+        ensureObserverForFrame(*frame);
+
+    JSObjectRef scriptObject = scriptObjectForFrame(*frame);
+    if (!scriptObject)
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
+
+    auto executionRealmIdentifier = ensureRealmForFrame(*coreLocalFrame);
+    if (!executionRealmIdentifier || (expectedRealmIdentifier && *executionRealmIdentifier != *expectedRealmIdentifier))
+        return completionHandler({ }, std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    JSValueRef exception = nullptr;
+    JSGlobalContextRef context = frame->jsContext();
+    auto callbackID = JSCallbackIdentifier::generate();
+
+    auto result = m_webFramePendingEvaluateJavaScriptCallbacksMap.add(frameID, HashMap<JSCallbackIdentifier, CompletionHandler<void(String&&, String&&)>>());
+    result.iterator->value.set(callbackID, [completionHandler = WTF::move(completionHandler), executionRealmIdentifier](String&& result, String&& errorType) mutable {
+        completionHandler(WTF::move(result), executionRealmIdentifier, WTF::move(errorType));
+    });
+
+    JSValueRef functionArguments[] = {
+        toJSValue(context, functionDeclaration),
+        toJSArray(context, arguments, toJSValue, &exception),
+        thisValue ? toJSValue(context, *thisValue) : JSValueMakeNull(context),
+        JSValueMakeBoolean(context, awaitPromise),
+        maxObjectDepth ? JSValueMakeNumber(context, *maxObjectDepth) : JSValueMakeNull(context),
+        maxDomDepth ? JSValueMakeNumber(context, *maxDomDepth) : JSValueMakeNull(context),
+        toJSValue(context, includeShadowTree),
+        JSValueMakeBoolean(context, userActivation),
+        JSValueMakeNumber(context, frameID.toUInt64()),
+        JSValueMakeNumber(context, callbackID.toUInt64()),
+        JSObjectMakeFunctionWithCallback(context, nullptr, evaluateJavaScriptCallback<true>),
+        JSValueMakeNumber(context, callbackTimeout.value_or(-1))
+    };
+
+    callPropertyFunction(context, scriptObject, "evaluateBidiCallFunction"_s, std::size(functionArguments), functionArguments, &exception);
+
+    if (!exception)
+        return;
+
+    // The injected script uses page-replaceable globals, so page script can make it throw any value synchronously.
+    String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
+    String exceptionMessage;
+    if (JSValueIsObject(context, exception)) {
+        JSValueRef messageValue = JSObjectGetProperty(context, const_cast<JSObjectRef>(exception), OpaqueJSString::tryCreate("message"_s).get(), nullptr);
+        exceptionMessage = toStringIgnoringExceptions(context, messageValue);
+    } else
+        exceptionMessage = toStringIgnoringExceptions(context, exception);
+
+    didEvaluateJavaScriptFunction(frameID, callbackID, exceptionMessage, errorType);
+}
+#endif
 
 void WebAutomationSessionProxy::resolveChildFrameWithOrdinal(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, uint32_t ordinal, CompletionHandler<void(std::optional<String>, std::optional<WebCore::FrameIdentifier>)>&& completionHandler)
 {
@@ -887,7 +1537,7 @@ static WebCore::FloatPoint convertPointFromFrameClientToMainFrameView(WebCore::L
     return frameView->convertToRootViewAcrossIsolatedFrames(clientPoint);
 }
 
-void WebAutomationSessionProxy::computeElementLayout(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, bool scrollIntoViewIfNeeded, CoordinateSystem coordinateSystem, CompletionHandler<void(std::optional<String>, WebCore::FloatRect, std::optional<WebCore::IntPoint>, bool)>&& completionHandler)
+void WebAutomationSessionProxy::computeElementLayout(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, bool scrollIntoViewIfNeeded, CoordinateSystem coordinateSystem, bool isSharedReference, CompletionHandler<void(std::optional<String>, WebCore::FloatRect, std::optional<WebCore::IntPoint>, bool)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -905,18 +1555,33 @@ void WebAutomationSessionProxy::computeElementLayout(WebCore::PageIdentifier pag
         return;
     }
 
-    if (!isValidNodeHandle(nodeHandle)) {
-        String invalidNodeIdentifierErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InvalidNodeIdentifier);
-        completionHandler(invalidNodeIdentifierErrorType, { }, std::nullopt, false);
-        return;
-    }
+    RefPtr<WebCore::Element> resolvedElement;
+    if (isSharedReference) {
+        RefPtr node = nodeForNodeHandle(*frame, nodeHandle);
+        if (!node) {
+            completionHandler(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeNotFound), { }, std::nullopt, false);
+            return;
+        }
+        resolvedElement = dynamicDowncast<WebCore::Element>(*node);
+        if (!resolvedElement) {
+            completionHandler(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeIsNotAnElement), { }, std::nullopt, false);
+            return;
+        }
+    } else {
+        if (!isValidNodeHandle(nodeHandle)) {
+            String invalidNodeIdentifierErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InvalidNodeIdentifier);
+            completionHandler(invalidNodeIdentifierErrorType, { }, std::nullopt, false);
+            return;
+        }
 
-    auto coreElementOrError = elementForNodeHandle(*frame, nodeHandle);
-    if (!coreElementOrError) {
-        completionHandler(coreElementOrError.error(), { }, std::nullopt, false);
-        return;
+        auto coreElementOrError = elementForNodeHandle(*frame, nodeHandle);
+        if (!coreElementOrError) {
+            completionHandler(coreElementOrError.error(), { }, std::nullopt, false);
+            return;
+        }
+        resolvedElement = WTF::move(*coreElementOrError);
     }
-    Ref coreElement = WTF::move(*coreElementOrError);
+    Ref coreElement = resolvedElement.releaseNonNull();
 
     RefPtr containerElement = containerElementForElement(coreElement.get());
     if (scrollIntoViewIfNeeded && containerElement) {
@@ -1012,7 +1677,39 @@ void WebAutomationSessionProxy::computeElementLayout(WebCore::PageIdentifier pag
     completionHandler(std::nullopt, resultElementBounds, resultInViewCenterPoint, isObscured);
 }
 
-void WebAutomationSessionProxy::getComputedRole(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, CompletionHandler<void(std::optional<String>, std::optional<String>)>&& completionHandler)
+void WebAutomationSessionProxy::frameViewportInLayoutViewport(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, CompletionHandler<void(std::optional<String>, std::optional<WebCore::FloatRect>)>&& completionHandler)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page) {
+        String windowNotFoundErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound);
+        completionHandler(windowNotFoundErrorType, std::nullopt);
+        return;
+    }
+
+    RefPtr frame = frameID ? WebProcess::singleton().webFrame(*frameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    RefPtr frameView = coreLocalFrame ? coreLocalFrame->view() : nullptr;
+    if (!frameView) {
+        String windowNotFoundErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound);
+        completionHandler(windowNotFoundErrorType, std::nullopt);
+        return;
+    }
+
+    Ref mainFrame = coreLocalFrame->mainFrame();
+    RefPtr mainFrameView = mainFrame->virtualView();
+    if (!mainFrameView) {
+        String windowNotFoundErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::WindowNotFound);
+        completionHandler(windowNotFoundErrorType, std::nullopt);
+        return;
+    }
+
+    auto originInMainFrameView = convertPointFromFrameClientToMainFrameView(frameView.get(), { });
+    auto origin = mainFrameView->absoluteToLayoutViewportPoint(mainFrameView->rootViewToContents(originInMainFrameView));
+
+    completionHandler(std::nullopt, WebCore::FloatRect { origin, frameView->visibleContentRect().size() });
+}
+
+void WebAutomationSessionProxy::getComputedRole(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, CompletionHandler<void(std::optional<String>, std::optional<String>)>&& completionHandler)
 {
     String errorType;
     RefPtr axObject = getAccessibilityObjectForNode(pageID, frameID, nodeHandle, errorType);
@@ -1025,7 +1722,7 @@ void WebAutomationSessionProxy::getComputedRole(WebCore::PageIdentifier pageID, 
     completionHandler(std::nullopt, axObject->computedRoleString());
 }
 
-void WebAutomationSessionProxy::getComputedLabel(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, CompletionHandler<void(std::optional<String>, std::optional<String>)>&& completionHandler)
+void WebAutomationSessionProxy::getComputedLabel(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, CompletionHandler<void(std::optional<String>, std::optional<String>)>&& completionHandler)
 {
     String errorType;
     RefPtr axObject = getAccessibilityObjectForNode(pageID, frameID, nodeHandle, errorType);
@@ -1053,7 +1750,30 @@ void WebAutomationSessionProxy::consumeUserActivation(WebCore::PageIdentifier pa
     completionHandler(std::nullopt, window->consumeTransientActivation());
 }
 
-void WebAutomationSessionProxy::selectOptionElement(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, CompletionHandler<void(std::optional<String>)>&& completionHandler)
+#if ENABLE(WEBDRIVER_BIDI)
+void WebAutomationSessionProxy::nodeHandleForActiveFileChooser(WebCore::PageIdentifier pageID, WebCore::FrameIdentifier frameID, CompletionHandler<void(std::optional<String>&&)>&& completionHandler)
+{
+    // Always reply with a value, so that no value only ever means that the message was cancelled.
+    // An empty handle tells the UI process that there is no element to report.
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    RefPtr listener = page ? page->activeOpenPanelResultListener() : nullptr;
+    RefPtr element = listener ? protect(listener->fileChooser())->element() : nullptr;
+    RefPtr coreFrame = element ? element->document().frame() : nullptr;
+
+    // A document in the back/forward cache keeps its frame, so also check that the frame still shows the element's document.
+    if (!coreFrame || coreFrame->frameID() != frameID || coreFrame->document() != &element->document())
+        return completionHandler(emptyString());
+
+    RefPtr frame = WebFrame::fromCoreFrame(*coreFrame);
+    if (!frame)
+        return completionHandler(emptyString());
+
+    auto nodeHandle = nodeHandleForNode(*frame, *element);
+    completionHandler(nodeHandle.isNull() ? emptyString() : WTF::move(nodeHandle));
+}
+#endif
+
+void WebAutomationSessionProxy::selectOptionElement(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, CompletionHandler<void(std::optional<String>)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -1109,7 +1829,7 @@ void WebAutomationSessionProxy::selectOptionElement(WebCore::PageIdentifier page
     completionHandler(std::nullopt);
 }
 
-void WebAutomationSessionProxy::setFilesForInputFileUpload(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, Vector<String>&& filenames, CompletionHandler<void(std::optional<String>)>&& completionHandler)
+void WebAutomationSessionProxy::setFilesForInputFileUpload(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, Vector<String>&& filenames, CompletionHandler<void(std::optional<String>)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -1151,20 +1871,77 @@ void WebAutomationSessionProxy::setFilesForInputFileUpload(WebCore::PageIdentifi
     completionHandler(std::nullopt);
 }
 
+// https://w3c.github.io/webdriver-bidi/#command-input-setFiles
+std::expected<Ref<WebCore::HTMLInputElement>, String> WebAutomationSessionProxy::fileInputForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, uint64_t fileCount)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    RefPtr frame = frameID ? WebProcess::singleton().webFrame(*frameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    if (!coreLocalFrame || !coreLocalFrame->view())
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    RefPtr node = nodeForNodeHandle(*frame, nodeHandle);
+    if (!node)
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeNotFound));
+    if (!is<WebCore::Element>(*node))
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeIsNotAnElement));
+    RefPtr inputElement = dynamicDowncast<WebCore::HTMLInputElement>(*node);
+    if (!inputElement || !inputElement->isFileUpload() || inputElement->isDisabledFormControl() || (fileCount > 1 && !inputElement->multiple()))
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::UnableToSetFileInput));
+
+    return inputElement.releaseNonNull();
+}
+
+void WebAutomationSessionProxy::validateFileInputForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, uint64_t fileCount, CompletionHandler<void(std::expected<void, String>)>&& completionHandler)
+{
+    auto inputElementOrError = fileInputForBidi(pageID, frameID, nodeHandle, fileCount);
+    if (!inputElementOrError) {
+        completionHandler(makeUnexpected(inputElementOrError.error()));
+        return;
+    }
+
+    completionHandler({ });
+}
+
+void WebAutomationSessionProxy::setFilesForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, Vector<String>&& paths, CompletionHandler<void(std::expected<void, String>)>&& completionHandler)
+{
+    auto inputElementOrError = fileInputForBidi(pageID, frameID, nodeHandle, paths.size());
+    if (!inputElementOrError) {
+        completionHandler(makeUnexpected(inputElementOrError.error()));
+        return;
+    }
+
+    Ref inputElement = WTF::move(*inputElementOrError);
+    Vector<Ref<WebCore::File>> fileObjects = paths.map([&](auto& path) {
+        return WebCore::File::create(protect(inputElement->document()).ptr(), path);
+    });
+    inputElement->setFiles(WebCore::FileList::create(WTF::move(fileObjects)));
+
+    completionHandler({ });
+}
+
+// In the main frame's document coordinates, even for an element in a subframe, including one hosted by another process.
 static WebCore::IntRect snapshotElementRectForScreenshot(WebPage& page, WebCore::Element* element, bool clipToViewport)
 {
-    RefPtr frameView = page.localMainFrameView();
-    if (!frameView)
-        return { };
-
     if (element) {
-        if (!element->renderer())
+        CheckedPtr renderer = element->renderer();
+        RefPtr frameView = element->document().view();
+        RefPtr mainFrameView = frameView ? protect(frameView->frame().mainFrame())->virtualView() : nullptr;
+        if (!renderer || !mainFrameView)
             return { };
 
         WebCore::LayoutRect topLevelRect;
-        WebCore::IntRect elementRect = WebCore::snappedIntRect(protect(element->renderer())->subtreePaintRootRect(topLevelRect));
-        if (clipToViewport)
-            elementRect.intersect(frameView->visibleContentRect());
+        WebCore::IntRect elementRect = mainFrameView->rootViewToContents(frameView->contentsToMainFrameView(WebCore::snappedIntRect(renderer->subtreePaintRootRect(topLevelRect))));
+        if (clipToViewport) {
+            // For a main frame in another process, use the layout viewport synced from it, as computeElementLayout() does.
+            if (RefPtr localMainFrameView = dynamicDowncast<WebCore::LocalFrameView>(*mainFrameView))
+                elementRect.intersect(localMainFrameView->visibleContentRect());
+            else
+                elementRect.intersect(WebCore::snappedIntRect(mainFrameView->layoutViewportRect()));
+        }
 
         return elementRect;
     }
@@ -1175,23 +1952,14 @@ static WebCore::IntRect snapshotElementRectForScreenshot(WebPage& page, WebCore:
     return { };
 }
 
-void WebAutomationSessionProxy::takeScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, bool scrollIntoViewIfNeeded, bool clipToViewport, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&, String&&)>&& completionHandler)
+void WebAutomationSessionProxy::takeScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, bool scrollIntoViewIfNeeded, bool clipToViewport, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&, String&&)>&& completionHandler)
 {
-    snapshotRectForScreenshot(pageID, frameID, nodeHandle, scrollIntoViewIfNeeded, clipToViewport, [pageID, frameID, completionHandler = WTF::move(completionHandler)] (std::optional<String> errorString, WebCore::IntRect&& rect) mutable {
+    documentRectForScreenshot(pageID, frameID, nodeHandle, scrollIntoViewIfNeeded, clipToViewport, [pageID, completionHandler = WTF::move(completionHandler)](std::optional<String> errorString, WebCore::IntRect&& snapshotRect) mutable {
         if (errorString)
             return completionHandler(std::nullopt, WTF::move(*errorString));
 
         RefPtr page = WebProcess::singleton().webPage(pageID);
         ASSERT(page);
-        RefPtr frame = frameID ? WebProcess::singleton().webFrame(*frameID) : &page->mainWebFrame();
-        ASSERT(frame && frame->coreLocalFrame());
-        // Convert through this frame's local root rather than the page's main frame, which is a
-        // RemoteFrame with no LocalFrameView in this process under site isolation.
-        RefPtr localRootFrame = frame ? frame->coreLocalFrame() : nullptr;
-        RefPtr localRootView = localRootFrame ? localRootFrame->rootFrame().view() : nullptr;
-        if (!localRootView)
-            return completionHandler(std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError));
-        auto snapshotRect = WebCore::IntRect(localRootView->clientToDocumentRect(rect));
         RefPtr<WebImage> image = page->scaledSnapshotWithOptions(snapshotRect, 1, SnapshotOption::Shareable);
         if (!image)
             return completionHandler(std::nullopt, Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::ScreenshotError));
@@ -1200,7 +1968,23 @@ void WebAutomationSessionProxy::takeScreenshot(WebCore::PageIdentifier pageID, s
     });
 }
 
-void WebAutomationSessionProxy::snapshotRectForScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, bool scrollIntoViewIfNeeded, bool clipToViewport, CompletionHandler<void(std::optional<String>, WebCore::IntRect&&)>&& completionHandler)
+void WebAutomationSessionProxy::snapshotRectForScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, bool scrollIntoViewIfNeeded, bool clipToViewport, CompletionHandler<void(std::optional<String>, WebCore::IntRect&&)>&& completionHandler)
+{
+    documentRectForScreenshot(pageID, frameID, nodeHandle, scrollIntoViewIfNeeded, clipToViewport, [pageID, completionHandler = WTF::move(completionHandler)](std::optional<String> errorString, WebCore::IntRect&& rect) mutable {
+        if (errorString)
+            return completionHandler(WTF::move(errorString), { });
+
+        RefPtr page = WebProcess::singleton().webPage(pageID);
+        ASSERT(page);
+        RefPtr mainFrameView = page->localMainFrameView();
+        if (!mainFrameView)
+            return completionHandler(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError), { });
+
+        completionHandler(std::nullopt, WebCore::IntRect(mainFrameView->documentToClientRect(rect)));
+    });
+}
+
+void WebAutomationSessionProxy::documentRectForScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, bool scrollIntoViewIfNeeded, bool clipToViewport, CompletionHandler<void(std::optional<String>, WebCore::IntRect&&)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -1242,14 +2026,7 @@ void WebAutomationSessionProxy::snapshotRectForScreenshot(WebCore::PageIdentifie
         return;
     }
 
-    RefPtr localMainFrame = dynamicDowncast<LocalFrame>(frame->coreFrame()->mainFrame());
-    if (!localMainFrame) {
-        String internalErrorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
-        completionHandler(internalErrorType, { });
-        return;
-    }
-
-    completionHandler(std::nullopt, WebCore::IntRect(protect(localMainFrame->view())->documentToClientRect(snapshotRect)));
+    completionHandler(std::nullopt, WTF::move(snapshotRect));
 }
 
 void WebAutomationSessionProxy::getCookiesForFrame(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, CompletionHandler<void(std::optional<String>, Vector<WebCore::Cookie>)>&& completionHandler)
@@ -1278,7 +2055,7 @@ void WebAutomationSessionProxy::getCookiesForFrame(WebCore::PageIdentifier pageI
     completionHandler(std::nullopt, foundCookies);
 }
 
-void WebAutomationSessionProxy::deleteCookie(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String cookieName, CompletionHandler<void(std::optional<String>)>&& completionHandler)
+void WebAutomationSessionProxy::deleteCookie(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& cookieName, CompletionHandler<void(std::optional<String>)>&& completionHandler)
 {
     RefPtr page = WebProcess::singleton().webPage(pageID);
     if (!page) {
@@ -1302,37 +2079,348 @@ void WebAutomationSessionProxy::deleteCookie(WebCore::PageIdentifier pageID, std
 }
 
 #if ENABLE(WEBDRIVER_BIDI)
-void WebAutomationSessionProxy::addMessageToConsole(const JSC::MessageSource& source, const JSC::MessageLevel& level, const String& messageText, const JSC::MessageType& type, const WallTime& timestamp)
+JSValueRef WebAutomationSessionProxy::createBidiChannel(JSContextRef context, JSObjectRef, JSObjectRef, size_t argumentCount, const JSValueRef rawArguments[], JSValueRef* exception)
 {
-    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::LogEntryAdded(source, level, messageText, type, timestamp), 0);
+    auto arguments = unsafeMakeSpan(rawArguments, argumentCount);
+    if (arguments.size() != 5)
+        return JSValueMakeUndefined(context);
+
+    RefPtr proxy = WebProcess::singleton().automationSessionProxy();
+    auto sessionIdentifier = toStringIgnoringExceptions(context, arguments[0]);
+    if (!proxy || proxy->sessionIdentifier() != sessionIdentifier)
+        return JSValueMakeUndefined(context);
+
+    auto rawFrameID = JSValueToNumber(context, arguments[1], exception);
+    if (!WebCore::FrameIdentifier::isValidIdentifier(rawFrameID))
+        return JSValueMakeUndefined(context);
+
+    WebCore::FrameIdentifier frameID(rawFrameID);
+    RefPtr frame = WebProcess::singleton().webFrame(frameID);
+    RefPtr localFrame = frame ? frame->coreLocalFrame() : nullptr;
+    auto realm = localFrame ? proxy->realmIdentifierForFrame(*localFrame) : std::nullopt;
+    if (!realm || frame->jsContext() != context)
+        return JSValueMakeUndefined(context);
+
+    auto* globalObject = toJS(context);
+    JSC::JSLockHolder locker(globalObject);
+    bool rootOwnership = JSValueToBoolean(context, arguments[3]);
+    auto channel = toStringIgnoringExceptions(context, arguments[2]);
+    JSC::JSValue serializer = toJS(globalObject, arguments[4]);
+    auto* function = JSC::JSNativeStdFunction::create(globalObject->vm(), globalObject, 1, emptyString(), [sessionIdentifier = WTF::move(sessionIdentifier), frameID, realm = *realm, channel = WTF::move(channel), rootOwnership, serializer](JSC::JSGlobalObject*, JSC::CallFrame* callFrame) -> JSC::EncodedJSValue {
+        RefPtr proxy = WebProcess::singleton().automationSessionProxy();
+        if (proxy && proxy->sessionIdentifier() == sessionIdentifier) {
+            auto* globalObject = callFrame->jsCallee()->realm();
+            JSValueRef exception = nullptr;
+            proxy->sendBidiScriptMessage(toGlobalRef(globalObject), frameID, realm, channel, rootOwnership, const_cast<JSObjectRef>(toRef(globalObject, serializer)), toRef(globalObject, callFrame->argument(0)), &exception);
+            if (exception) {
+                auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+                JSC::throwException(globalObject, scope, toJS(globalObject, exception));
+            }
+        }
+        return JSC::JSValue::encode(JSC::jsUndefined());
+    }, serializer);
+    return toRef(globalObject, function);
 }
 
-void WebAutomationSessionProxy::scriptRealmCreated(WebCore::FrameIdentifier frameID, const WebCore::SecurityOriginData& origin)
+void WebAutomationSessionProxy::sendBidiScriptMessage(JSGlobalContextRef context, WebCore::FrameIdentifier frameID, RealmIdentifier realm, const String& channel, bool rootOwnership, JSObjectRef serializer, JSValueRef message, JSValueRef* exception)
+{
+    RefPtr frame = WebProcess::singleton().webFrame(frameID);
+    RefPtr localFrame = frame ? frame->coreLocalFrame() : nullptr;
+    RefPtr page = frame ? frame->page() : nullptr;
+    if (!page || !page->isControlledByAutomation() || !localFrame || realmIdentifierForFrame(*localFrame) != realm)
+        return;
+
+    RefPtr connection = WebProcess::singleton().parentProcessConnection();
+    if (!connection)
+        return;
+    // Serialization can invoke page code before the channel returns. Check the
+    // live subscription first, after earlier realm notifications reach the UI process.
+    auto reply = connection->sendSync(Messages::WebAutomationSession::CanSendBidiScriptMessage(m_sessionIdentifier, frameID, realm), 0, IPC::Timeout::infinity(), IPC::SendSyncOption::MaintainOrderingWithAsyncMessages);
+    auto [enabled] = reply.takeReplyOr(false);
+    if (!enabled || realmIdentifierForFrame(*localFrame) != realm || WebProcess::singleton().automationSessionProxy() != this)
+        return;
+
+    // A Window can survive navigation after the previous handle table was
+    // cleared. Register its owner before serialization can reenter page code.
+    if (rootOwnership) {
+        auto* owner = scriptObject(context);
+        if (!owner)
+            return;
+        JSC::JSLockHolder locker(toJS(context));
+        m_bidiHandleOwners.set(frameID, JSC::Weak<JSC::JSObject> { toJS(owner) });
+    }
+
+    // The serializer belongs to the channel's realm and keeps the channel's own options.
+    auto result = JSObjectCallAsFunction(context, serializer, nullptr, 1, &message, exception);
+    if (!result || *exception || !JSValueIsArray(context, result))
+        return;
+
+    auto resultArray = const_cast<JSObjectRef>(result);
+    auto serialized = toStringIgnoringExceptions(context, JSObjectGetPropertyAtIndex(context, resultArray, 0, nullptr));
+    auto handle = toStringIgnoringExceptions(context, JSObjectGetPropertyAtIndex(context, resultArray, 1, nullptr));
+    connection->sendWithAsyncReply(Messages::WebAutomationSession::BidiScriptMessageSent(m_sessionIdentifier, frameID, realm, channel, serialized, handle), [sessionIdentifier = m_sessionIdentifier, pageID = page->identifier(), frameID, realm, handle](bool forwarded) {
+        if (forwarded || handle.isEmpty())
+            return;
+        RefPtr proxy = WebProcess::singleton().automationSessionProxy();
+        if (proxy && proxy->sessionIdentifier() == sessionIdentifier)
+            proxy->releaseBidiHandles(pageID, frameID, realm, { handle }, [](auto&&) { });
+    }, 0);
+}
+
+std::optional<RealmIdentifier> WebAutomationSessionProxy::realmIdentifierForFrame(WebCore::LocalFrame& frame) const
+{
+    RefPtr window = frame.window();
+    auto realm = m_frameRealms.getOptional(frame.frameID());
+    if (!window || !realm || realm->windowIdentifier != window->identifier())
+        return std::nullopt;
+
+    return realm->realmIdentifier;
+}
+
+std::optional<RealmIdentifier> WebAutomationSessionProxy::ensureRealmForFrame(WebCore::LocalFrame& frame)
+{
+    // A document's realm is reported when it commits, but an initial empty document never commits.
+    if (RefPtr window = frame.window())
+        AutomationInstrumentation::scriptRealmCreated(frame, *window, mainThreadNormalWorldSingleton());
+
+    return realmIdentifierForFrame(frame);
+}
+
+void WebAutomationSessionProxy::getBidiRealmInfo(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> optionalFrameID, CompletionHandler<void(std::optional<RealmIdentifier>&&)>&& completionHandler)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return completionHandler(std::nullopt);
+
+    RefPtr frame = optionalFrameID ? WebProcess::singleton().webFrame(*optionalFrameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    if (!coreLocalFrame || !coreLocalFrame->document())
+        return completionHandler(std::nullopt);
+
+    completionHandler(ensureRealmForFrame(*coreLocalFrame));
+}
+
+void WebAutomationSessionProxy::runPreloadScriptsForFrame(WebFrame& frame)
+{
+    RefPtr page = frame.page();
+    RefPtr coreFrame = frame.coreLocalFrame();
+    if (!page || !page->isControlledByAutomation() || !coreFrame || !coreFrame->page() || !ScriptDisallowedScope::InMainThread::isScriptAllowed())
+        return;
+
+    auto& preloadScripts = page->bidiPreloadScripts();
+    if (preloadScripts.sessionIdentifier != m_sessionIdentifier || preloadScripts.functionDeclarations.isEmpty())
+        return;
+
+    RefPtr document = coreFrame->document();
+    RefPtr window = document ? document->window() : nullptr;
+    if (!window || m_windowsWithPreloadsRun.contains(*window))
+        return;
+
+    // A preload can change the registry or detach the frame. Take a snapshot before entering JavaScript.
+    auto functionDeclarations = preloadScripts.functionDeclarations;
+
+    // The first navigation can reuse the Window of the initial empty document.
+    // Record the Window before JavaScript can reenter this function.
+    m_windowsWithPreloadsRun.add(*window);
+
+    for (const auto& functionDeclaration : borrow(functionDeclarations)) {
+        if (frame.coreLocalFrame() != coreFrame || coreFrame->document() != document || !coreFrame->page() || !page->isControlledByAutomation())
+            return;
+        runPreloadScript(frame, functionDeclaration);
+    }
+}
+
+void WebAutomationSessionProxy::runPreloadScript(WebFrame& frame, const String& functionDeclaration)
+{
+    JSGlobalContextRef context = frame.jsContext();
+    auto* scriptObject = scriptObjectForFrame(frame);
+    if (!scriptObject)
+        return;
+
+    JSValueRef exception = nullptr;
+    JSValueRef functionArguments[] = { toJSValue(context, functionDeclaration) };
+    callPropertyFunction(context, scriptObject, "executePreloadScript"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception)
+        InjectedBundle::reportException(context, exception);
+}
+
+std::optional<String> WebAutomationSessionProxy::serializeConsoleArguments(WebFrame& frame, Inspector::ScriptArguments& arguments)
+{
+    if (RefPtr coreLocalFrame = frame.coreLocalFrame(); coreLocalFrame && !coreLocalFrame->isMainFrame())
+        ensureObserverForFrame(frame);
+
+    JSObjectRef scriptObject = scriptObjectForFrame(frame);
+    if (!scriptObject)
+        return std::nullopt;
+
+    JSGlobalContextRef context = frame.jsContext();
+    JSC::JSGlobalObject* globalObject = toJS(context);
+
+    const Vector<JSValueRef, 8> argumentValues(arguments.argumentCount(), [&](size_t i) {
+        return toRef(globalObject, arguments.argumentAt(i));
+    });
+
+    JSValueRef exception = nullptr;
+    JSValueRef argumentArray = JSObjectMakeArray(context, argumentValues.size(), argumentValues.span().data(), &exception);
+    if (exception)
+        return std::nullopt;
+
+    // Page getters run during serialization, and the console methods they call would be reported in the middle
+    // of this message, or recursively. They're side effects of automation, not page behavior, so drop them.
+    SetForScope isSerializingConsoleArguments(m_isSerializingConsoleArguments, true);
+    JSValueRef functionArguments[] = { argumentArray };
+    JSValueRef result = callPropertyFunction(context, scriptObject, "serializeConsoleArgumentsForBidi"_s, std::size(functionArguments), functionArguments, &exception);
+    if (exception || !JSValueIsString(context, result))
+        return std::nullopt;
+
+    return adoptRef(JSValueToStringCopy(context, result, nullptr))->string();
+}
+
+void WebAutomationSessionProxy::addMessageToConsole(WebCore::FrameIdentifier frameID, const Inspector::ConsoleMessage& message)
+{
+    if (!m_logEntriesEnabled || m_isSerializingConsoleArguments)
+        return;
+
+    // The console spec's Printer, and with it BiDi's console steps, doesn't run for these.
+    if (message.type() == JSC::MessageType::Clear || message.type() == JSC::MessageType::EndGroup)
+        return;
+
+    RefPtr frame = WebProcess::singleton().webFrame(frameID);
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    if (!coreLocalFrame)
+        return;
+
+    // Pages that automation doesn't control can share the process, and serializing runs their script.
+    RefPtr page = coreLocalFrame->page();
+    if (!page || !page->isControlledByAutomation())
+        return;
+
+    // An initial empty document's realm is only reported when something asks for it, and reporting it doesn't create a
+    // JS global object, so it's safe here.
+    auto realmIdentifier = ensureRealmForFrame(*coreLocalFrame);
+    if (!realmIdentifier)
+        return;
+
+    // Uncaught exceptions have no arguments, so they skip the check below. WebCore already drops the ones from a
+    // window that its frame navigated away from.
+    // FIXME: The message doesn't say which world threw, so exceptions in isolated worlds are reported with the
+    // realm of the normal world.
+    std::optional<String> serializedConsoleArguments;
+    if (RefPtr arguments = message.arguments()) {
+        auto* jsWindowProxy = protect(coreLocalFrame->windowProxy())->existingJSWindowProxy(mainThreadNormalWorldSingleton());
+        // Only the frame's current window in the normal world has a BiDi realm. Isolated worlds, such as the ones
+        // of user scripts, don't, and neither does a window that the frame has navigated away from.
+        // FIXME: Report console calls in sandboxes, once script.evaluate and script.callFunction support them.
+        if (!jsWindowProxy || jsWindowProxy->window() != arguments->globalObject())
+            return;
+
+        serializedConsoleArguments = serializeConsoleArguments(*frame, *arguments);
+        // Serializing runs page script, which can remove the frame. Its console client is in use further up the stack
+        // until the console method returns, and JSC checks that it outlives the call, so keep the frame until then.
+        callOnMainRunLoop([frame = coreLocalFrame] { });
+        if (!serializedConsoleArguments)
+            return;
+    }
+
+    Vector<Inspector::InitiatorCallFrame> stackFrames;
+    if (RefPtr callStack = message.callStack()) {
+        for (size_t i = 0; i < callStack->size(); ++i) {
+            auto& callFrame = callStack->at(i);
+            if (!callFrame.isNative())
+                stackFrames.append({ callFrame.functionName(), callFrame.sourceURL(), 0, callFrame.lineNumber(), callFrame.columnNumber() });
+        }
+    }
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::LogEntryAdded(frameID, *realmIdentifier, message.source(), message.level(), message.type(), message.message(), message.timestamp(), WTF::move(serializedConsoleArguments), WTF::move(stackFrames)), 0);
+}
+
+void WebAutomationSessionProxy::scriptRealmCreated(WebCore::FrameIdentifier frameID, const WebCore::GlobalWindowIdentifier& windowIdentifier, const WebCore::SecurityOriginData& origin)
 {
     WeakPtr frame = WebProcess::singleton().webFrame(frameID);
     if (!frame)
         return;
 
+    if (auto realm = m_frameRealms.getOptional(frameID)) {
+        // The window already has its realm, which it may have got before script created its JS global object.
+        // HTML gives a window to the next document only if their origins are the same origin-domain, and the
+        // realm stays. WebKit also does if the initial empty document's origin was never initialized, as in a
+        // window created through the API (see DocumentWriter::begin()). That would be a new window, so a new realm.
+        if (realm->windowIdentifier == windowIdentifier && realm->origin == origin)
+            return;
+
+        // The frame has a new window, and nothing reported that the previous one left it.
+        removeRealm(frameID);
+    }
+
     auto realmIdentifier = RealmIdentifier::generate();
-    m_frameToRealmIdentifier.set(frameID, realmIdentifier);
+    m_frameRealms.set(frameID, WindowRealm { realmIdentifier, windowIdentifier, origin });
 
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::ScriptRealmCreated(frameID, realmIdentifier, origin), 0);
 }
 
-void WebAutomationSessionProxy::scriptRealmDestroyed(WebCore::FrameIdentifier frameID)
+void WebAutomationSessionProxy::scriptRealmDestroyed(WebCore::FrameIdentifier frameID, const WebCore::GlobalWindowIdentifier& windowIdentifier)
 {
-    WeakPtr frame = WebProcess::singleton().webFrame(frameID);
-    if (!frame)
+    // A window that is no longer the frame's, such as one in the back/forward cache, has no realm to destroy.
+    auto realm = m_frameRealms.getOptional(frameID);
+    if (!realm || realm->windowIdentifier != windowIdentifier)
         return;
 
-    auto it = m_frameToRealmIdentifier.find(frameID);
-    if (it == m_frameToRealmIdentifier.end())
-        return;
+    removeRealm(frameID);
+}
 
-    auto realmIdentifier = it->value;
-    m_frameToRealmIdentifier.remove(it);
+void WebAutomationSessionProxy::removeRealm(WebCore::FrameIdentifier frameID)
+{
+    discardBidiHandleState(m_bidiHandleOwners.take(frameID).get());
+
+    auto realmIdentifier = m_frameRealms.take(frameID).realmIdentifier;
+
+    m_dedicatedWorkerRealmInfo.removeIf([realmIdentifier](auto& entry) {
+        return entry.value.ownerRealmIdentifier == realmIdentifier;
+    });
 
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::ScriptRealmDestroyed(frameID, realmIdentifier), 0);
+}
+
+void WebAutomationSessionProxy::scriptDedicatedWorkerRealmCreated(const String& workerIdentifier, WebCore::FrameIdentifier ownerFrameIdentifier, WebCore::ScriptExecutionContextIdentifier ownerDocumentIdentifier, const WebCore::SecurityOriginData& origin)
+{
+    WeakPtr ownerFrame = WebProcess::singleton().webFrame(ownerFrameIdentifier);
+    if (!ownerFrame || !ownerFrame->isMainFrame())
+        return;
+
+    RefPtr coreFrame = ownerFrame->coreLocalFrame();
+    RefPtr document = coreFrame ? coreFrame->document() : nullptr;
+    RefPtr page = document ? document->page() : nullptr;
+    if (!document || document->identifier() != ownerDocumentIdentifier || !page || !page->isControlledByAutomation())
+        return;
+
+    auto ownerRealmIdentifier = ensureRealmForFrame(*coreFrame);
+    if (!ownerRealmIdentifier)
+        return;
+
+    DedicatedWorkerRealmKey key { ownerFrameIdentifier, workerIdentifier };
+    auto workerRealmInfo = m_dedicatedWorkerRealmInfo.getOptional(key);
+    if (!workerRealmInfo) {
+        auto realmIdentifier = RealmIdentifier::generate();
+        workerRealmInfo = DedicatedWorkerRealmInfo { realmIdentifier, *ownerRealmIdentifier, ownerDocumentIdentifier };
+        m_dedicatedWorkerRealmInfo.add(key, *workerRealmInfo);
+    } else if (workerRealmInfo->ownerRealmIdentifier != *ownerRealmIdentifier
+        || workerRealmInfo->ownerDocumentIdentifier != ownerDocumentIdentifier)
+        return;
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::ScriptDedicatedWorkerRealmCreated(workerIdentifier, ownerFrameIdentifier, workerRealmInfo->realmIdentifier, workerRealmInfo->ownerRealmIdentifier, origin), 0);
+}
+
+void WebAutomationSessionProxy::scriptDedicatedWorkerRealmDestroyed(const String& workerIdentifier, WebCore::FrameIdentifier ownerFrameIdentifier, WebCore::ScriptExecutionContextIdentifier ownerDocumentIdentifier)
+{
+    DedicatedWorkerRealmKey key { ownerFrameIdentifier, workerIdentifier };
+    auto workerRealmIterator = m_dedicatedWorkerRealmInfo.find(key);
+    if (workerRealmIterator == m_dedicatedWorkerRealmInfo.end() || workerRealmIterator->value.ownerDocumentIdentifier != ownerDocumentIdentifier)
+        return;
+
+    auto realmInfo = workerRealmIterator->value;
+    m_dedicatedWorkerRealmInfo.remove(workerRealmIterator);
+
+    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebAutomationSession::ScriptDedicatedWorkerRealmDestroyed(workerIdentifier, ownerFrameIdentifier, realmInfo.realmIdentifier, realmInfo.ownerRealmIdentifier), 0);
 }
 
 void WebAutomationSessionProxy::ensureRealmForInitialEmptyDocument(WebCore::PageIdentifier pageID)
@@ -1346,17 +2434,137 @@ void WebAutomationSessionProxy::ensureRealmForInitialEmptyDocument(WebCore::Page
     if (!coreFrame)
         return;
 
-    // FIXME: Eager JSWindowProxy creation for BiDi compliance makes automation tooling invasive by
-    // forcing JSGlobalObject materialization earlier than WebKit's lazy architecture would naturally.
-    // The better long-term solution is a logical realm registry that binds to JSGlobalObject when it
-    // naturally materializes, preserving both spec compliance and WebKit's lazy semantics. This hybrid
-    // approach should be prioritized for worker/worklet realm implementation where eager materialization
-    // poses greater risks. See https://bugs.webkit.org/show_bug.cgi?id=310506
+    ensureRealmForFrame(*coreFrame);
+}
 
-    // Force creation of JSWindowProxy for the normal world without executing script.
-    // Accessing jsWindowProxy() will create the proxy if it doesn't exist, which triggers
-    // the scriptRealmCreated instrumentation in WindowProxy::createJSWindowProxy().
-    protect(coreFrame->windowProxy())->jsWindowProxy(mainThreadNormalWorldSingleton());
+void WebAutomationSessionProxy::reloadFrame(WebCore::FrameIdentifier frameID, OptionSet<WebCore::ReloadOption> reloadOptions)
+{
+    RefPtr frame = WebProcess::singleton().webFrame(frameID);
+    if (!frame)
+        return;
+    RefPtr coreFrame = frame->coreLocalFrame();
+    if (!coreFrame)
+        return;
+
+    bool isRequestFromClientOrUserInput = true;
+    protect(coreFrame->loader())->reload(reloadOptions, isRequestFromClientOrUserInput);
+}
+
+// https://w3c.github.io/webdriver-bidi/#render-document-to-a-canvas
+static WebCore::IntSize paintSizeForBidiScreenshot(const WebCore::FloatRect& rect, float devicePixelRatio, std::optional<double> maxWidth, std::optional<double> maxHeight)
+{
+    double framebufferWidth = rect.width() * devicePixelRatio;
+    double framebufferHeight = rect.height() * devicePixelRatio;
+
+    double scale = 1;
+    if (maxWidth && *maxWidth / framebufferWidth < scale)
+        scale = *maxWidth / framebufferWidth;
+    if (maxHeight && *maxHeight / framebufferHeight < scale)
+        scale = *maxHeight / framebufferHeight;
+
+    if (scale < 1) {
+        // "Round a number" prefers the value closer to +Infinity on a tie, which std::round
+        // matches for the positive values here.
+        return {
+            std::max(1, clampTo<int>(std::round(framebufferWidth * scale))),
+            std::max(1, clampTo<int>(std::round(framebufferHeight * scale)))
+        };
+    }
+
+    // A canvas takes its width and height as unsigned longs, which truncate.
+    return { clampTo<int>(std::floor(framebufferWidth)), clampTo<int>(std::floor(framebufferHeight)) };
+}
+
+// WebPageProxy::takeSnapshot() takes a rect in whole pixels. Rounding each edge, rather than taking the enclosing rect, keeps
+// a rect that is a hair off whole pixels after float math from growing by a pixel. A fractional clip can still come out up to
+// a pixel off at the edges, because the bitmap keeps the size computed from the exact rect. The bitmap isn't empty here, so
+// the rect must not be either.
+static WebCore::IntRect snappedRectForBidiScreenshot(const WebCore::FloatRect& rect)
+{
+    int x = clampTo<int>(std::round(rect.x()));
+    int y = clampTo<int>(std::round(rect.y()));
+    int maxX = std::max(clampTo<int>(std::round(rect.maxX())), x + 1);
+    int maxY = std::max(clampTo<int>(std::round(rect.maxY())), y + 1);
+    return { x, y, maxX - x, maxY - y };
+}
+
+void WebAutomationSessionProxy::rectForBidiScreenshot(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, bool documentOrigin, std::optional<WebCore::FloatRect>&& clip, std::optional<double>&& maxWidth, std::optional<double>&& maxHeight, CompletionHandler<void(std::optional<String>, WebCore::IntRect&&, WebCore::IntSize&&)>&& completionHandler)
+{
+    // https://w3c.github.io/webdriver-bidi/#command-browsingContext-captureScreenshot
+    auto errorType = [](Inspector::Protocol::Automation::ErrorMessage error) {
+        return Inspector::Protocol::AutomationHelpers::getEnumConstantValue(error);
+    };
+
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound), { }, { });
+
+    RefPtr frame = frameID ? WebProcess::singleton().webFrame(*frameID) : &page->mainWebFrame();
+    RefPtr coreFrame = frame && frame->page() == page ? frame->coreLocalFrame() : nullptr;
+    RefPtr frameView = coreFrame ? coreFrame->view() : nullptr;
+    RefPtr document = coreFrame ? coreFrame->document() : nullptr;
+    if (!frameView || !document)
+        return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound), { }, { });
+
+    // FIXME: The spec captures immediately after the next run of the animation frame callbacks, so that what they change
+    // is in the capture. This captures right away, as classic screenshots do.
+    // https://w3c.github.io/webdriver-bidi/#command-browsingContext-captureScreenshot
+
+    // This lays out the parent documents in this process too, which give a child navigable its viewport size.
+    // A parent in another process sends that size asynchronously.
+    document->updateLayout();
+
+    // The rectangles below are in the frame view's document coordinates: CSS pixels times the frame's zoom, which is
+    // the page zoom and, for an iframe, its owner's CSS zoom.
+    float zoomFactor = coreFrame->effectiveZoomFactor();
+
+    // https://w3c.github.io/webdriver-bidi/#get-the-origin-rectangle
+    WebCore::FloatRect originRect;
+    if (documentOrigin) {
+        CheckedPtr renderView = document->renderView();
+        if (!document->documentElement() || !renderView)
+            return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::ScreenshotError), { }, { });
+        // The document element's scroll size. That's the size of the document that the render view lays out, which
+        // is already in document coordinates; Element::scrollWidth() leaves an iframe owner's CSS zoom out of it.
+        // FIXME: a document that overflows to the left or top (for example right-to-left content)
+        // has a negative scroll origin, and that part is outside this rectangle. https://webkit.org/b/330898
+        originRect = { { }, renderView->unscaledDocumentRect().size() };
+    } else {
+        // The visual viewport, which excludes scrollbars. Whether it should include them is
+        // https://github.com/w3c/webdriver-bidi/issues/592.
+        originRect = frameView->visualViewportRect();
+    }
+
+    // https://w3c.github.io/webdriver-bidi/#rectangle-intersection
+    auto rect = originRect;
+    if (clip) {
+        // The clip is normalized, in CSS pixels, and relative to the origin rectangle.
+        auto clipRect = *clip;
+        clipRect.scale(zoomFactor);
+        clipRect.moveBy(originRect.location());
+        rect.intersect(clipRect);
+    }
+    if (rect.isEmpty())
+        return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::ScreenshotError), { }, { });
+
+    // https://w3c.github.io/webdriver-bidi/#determine-the-device-pixel-ratio
+    // This is window.devicePixelRatio without the frame's zoom, which the rect already has.
+    float devicePixelRatio = page->corePage()->deviceScaleFactor() * coreFrame->frameScaleFactor();
+
+    auto paintSize = paintSizeForBidiScreenshot(rect, devicePixelRatio, maxWidth, maxHeight);
+    if (paintSize.isEmpty())
+        return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::ScreenshotError), { }, { });
+
+    // Refuse bitmaps larger than the platform's largest canvas, so a very long document captured with
+    // the "document" origin fails the command with "unsupported operation" instead of exhausting the
+    // memory of the process that paints it.
+    if (paintSize.unclampedArea() > WebCore::CanvasBase::maxCanvasArea())
+        return completionHandler(errorType(Inspector::Protocol::Automation::ErrorMessage::NotImplemented), { }, { });
+
+    // WebPageProxy::takeSnapshot() takes the rect in the frame view's contents coordinates, which also have the
+    // frame's scale: the document is transformed by it.
+    rect.scale(coreFrame->frameScaleFactor());
+    completionHandler(std::nullopt, snappedRectForBidiScreenshot(rect), WTF::move(paintSize));
 }
 #endif
 

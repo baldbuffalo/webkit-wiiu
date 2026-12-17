@@ -45,7 +45,7 @@ class StaticCSSValuePool {
     friend class LazyNeverDestroyed<StaticCSSValuePool>;
 
 public:
-    static void init();
+    WEBCORE_EXPORT static void init();
 
 private:
     StaticCSSValuePool();
@@ -72,7 +72,7 @@ class CSSValuePool {
     WTF_MAKE_NONCOPYABLE(CSSValuePool);
 public:
     CSSValuePool();
-    static CSSValuePool& LEGACY_NODELETE singleton();
+    NODELETE static CSSValuePool& singleton();
     void drain();
 
     Ref<CSSColorValue> createColorValue(const WebCore::Color&);

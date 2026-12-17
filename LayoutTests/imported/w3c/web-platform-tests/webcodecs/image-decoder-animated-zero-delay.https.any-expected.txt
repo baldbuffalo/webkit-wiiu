@@ -1,0 +1,4 @@
+
+PASS Test animated GIF with zero first-frame delay decodes all frames
+PASS Test animated GIF with zero first-frame delay reports correct metadata
+

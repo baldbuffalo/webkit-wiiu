@@ -36,6 +36,7 @@
 #include "ExceptionOr.h"
 #include "FrameDestructionObserverInlines.h"
 #include "InspectorResourceUtilities.h"
+#include <wtf/Borrow.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
@@ -61,7 +62,7 @@ InspectorAuditResourcesObject::InspectorAuditResourcesObject(InspectorAuditAgent
 
 InspectorAuditResourcesObject::~InspectorAuditResourcesObject()
 {
-    for (auto& weakResource : m_resources.values()) {
+    for (auto& weakResource : borrow(m_resources).values()) {
         if (RefPtr cachedResource = weakResource.get())
             cachedResource->removeClient(clientForResource(*cachedResource));
     }
@@ -114,7 +115,7 @@ ExceptionOr<InspectorAuditResourcesObject::ResourceContent> InspectorAuditResour
     ResourceContent resourceContent;
     ResourceUtilities::resourceContent(errorString, frame, cachedResource->url(), &resourceContent.data, &resourceContent.base64Encoded);
     if (!errorString.isEmpty())
-        return Exception { ExceptionCode::NotFoundError, errorString };
+        return Exception { ExceptionCode::NotFoundError, WTF::move(errorString) };
 
     return resourceContent;
 }

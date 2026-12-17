@@ -59,7 +59,10 @@ my %auxImplIncludes = ();
 # Used while emitting the split-out getter definitions so their header
 # dependencies travel with the moved code rather than polluting the main file.
 my $auxImplActive = 0;
-my @depsContent = ();
+# Names of the IDL files, without .idl, whose definitions the generated code depends on.
+my %dependencies = ();
+# Names of the child interfaces the generated code depends on, or undef if it doesn't depend on its child interfaces.
+my $childInterfaceNames;
 my $hasNonTrivialFinishCreation = 0;
 my $hasNonDefaultFinishCreation = 0;
 
@@ -620,6 +623,7 @@ sub AddToIncludesForIDLType
     }
 
     if ($codeGenerator->IsCallbackFunction($type) || $codeGenerator->IsCallbackInterface($type)) {
+        $dependencies{$type->name} = 1;
         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
         AddToIncludes("JSDOMConvertCallbacks.h", $includesRef, $conditional);
         return;
@@ -631,12 +635,14 @@ sub AddToIncludesForIDLType
     }
 
     if ($codeGenerator->IsExternalDictionaryType($type)) {
+        $dependencies{$type->name} = 1;
         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
         AddToIncludes("JSDOMConvertDictionary.h", $includesRef, $conditional);
         return;
     }
 
     if ($codeGenerator->IsExternalEnumType($type)) {
+        $dependencies{$type->name} = 1;
         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
         AddToIncludes("JSDOMConvertEnumeration.h", $includesRef, $conditional);
         return;
@@ -655,6 +661,7 @@ sub AddToIncludesForIDLType
     }
 
     if ($codeGenerator->IsInterfaceType($type)) {
+        $dependencies{$type->name} = 1;
         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
         AddToIncludes("JSDOMConvertInterface.h", $includesRef, $conditional);
         return;
@@ -3433,7 +3440,7 @@ sub GenerateHeader
     }
     
     if ($interface->extendedAttributes->{CustomPreventExtensions}) {
-        push(@headerContent, "    static bool LEGACY_NODELETE preventExtensions(JSC::JSObject*, JSC::JSGlobalObject*);\n");
+        push(@headerContent, "    NODELETE static bool preventExtensions(JSC::JSObject*, JSC::JSGlobalObject*);\n");
     }
 
     if (InstanceNeedsEstimatedSize($interface)) {
@@ -3630,7 +3637,7 @@ sub GenerateHeader
     if (NeedsImplementationClass($interface)) {
         # JSLegacyParent base classes already return the right type from wrapped().
         if ($hasParent && !$interface->extendedAttributes->{JSLegacyParent}) {
-            push(@headerContent, "    $interfaceName& wrapped() const\n");
+            push(@headerContent, "    $interfaceName& wrapped() const LIFETIME_BOUND\n");
             push(@headerContent, "    {\n");
             push(@headerContent, "        // JS${interfaceName} wrappers always wrap ${interfaceName} objects.\n");
             push(@headerContent, "        SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<$interfaceName&>(Base::wrapped());\n");
@@ -3692,7 +3699,7 @@ sub GenerateHeader
         push(@headerContent, "public:\n");
         push(@headerContent, "    JS${interfaceName}Owner() = default;\n");
         push(@headerContent, "    bool isReachableFromOpaqueRoots(JSC::Handle<JSC::Unknown>, void* context, JSC::AbstractSlotVisitor&, ASCIILiteral*) ${overrideDecl};\n");
-        push(@headerContent, "    void finalize(JSC::Handle<JSC::Unknown>, void* context) ${overrideDecl};\n");
+        push(@headerContent, "    FinalizeResult finalize(JSC::Handle<JSC::Unknown>, void* context) ${overrideDecl};\n");
         push(@headerContent, "\n");
         push(@headerContent, "private:\n");
         # When -fpch-debuginfo is enabled, clang sometimes fails to emit the
@@ -3788,22 +3795,19 @@ sub GenerateHeader
 
     # - Generate dependencies.
     if ($writeDependencies) {
-        my @ancestors;
         $codeGenerator->ForAllParents($interface, sub {
             my $currentInterface = shift;
-            push(@ancestors, $currentInterface->type->name);
+            $dependencies{$currentInterface->type->name} = 1;
         }, 0);
         for my $dictionary (@$dictionaries) {
             my $parentType = $dictionary->parentType;
             while (defined($parentType)) {
-                push(@ancestors, $parentType->name) if $codeGenerator->IsExternalDictionaryType($parentType);
+                $dependencies{$parentType->name} = 1 if $codeGenerator->IsExternalDictionaryType($parentType);
                 my $parentDictionary = $codeGenerator->GetDictionaryByType($parentType);
                 assert("Unable to find definition for dictionary named '" . $parentType->name . "'!") unless defined($parentDictionary);
                 $parentType = $parentDictionary->parentType;
             }
         }
-        push(@depsContent, "$className.h : ", join(" ", map { "$_.idl" } @ancestors), "\n");
-        push(@depsContent, map { "$_.idl :\n" } @ancestors);
     }
 }
 
@@ -4308,7 +4312,7 @@ sub GetGnuVTableRefForInterface
     }
     my $typename = $interface->type->name;
     my $offset = GetGnuVTableOffsetForType($typename);
-    return "&" . $vtableName . "[" . $offset . "]";
+    return "itaniumVTableAddressPoint<" . $offset . ">(" . $vtableName . ")";
 }
 
 sub GetGnuVTableNameForInterface
@@ -4683,7 +4687,7 @@ sub addUnscopableProperties
     foreach my $unscopable (@unscopables) {
         push(@implContent, "    unscopables.putDirect(vm, Identifier::fromString(vm, \"$unscopable\"_s), jsBoolean(true));\n");
     }
-    push(@implContent, "    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->unscopablesSymbol, &unscopables, JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
+    push(@implContent, "    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::unscopablesSymbol(), &unscopables, JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
 }
 
 sub GetArgumentTypeForFunctionWithoutTypeCheck
@@ -5154,12 +5158,12 @@ sub GenerateImplementation
         if (InterfaceNeedsIterator($interface)) {
             AddToImplIncludes("<JavaScriptCore/BuiltinNames.h>");
             if (IsKeyValueIterableInterface($interface) or $interface->mapLike) {
-                push(@implContent, "    putDirect(vm, vm.propertyNames->iteratorSymbol, WebCore::getDirect(this, vm, vm.propertyNames->builtinNames().entriesPublicName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
+                push(@implContent, "    putDirect(vm, JSC::Identifiers::iteratorSymbol(), WebCore::getDirect(this, vm, JSC::Identifiers::entriesAtom()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
             } elsif ($interface->setLike) {
-                push(@implContent, "    putDirect(vm, vm.propertyNames->iteratorSymbol, WebCore::getDirect(this, vm, vm.propertyNames->builtinNames().valuesPublicName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
+                push(@implContent, "    putDirect(vm, JSC::Identifiers::iteratorSymbol(), WebCore::getDirect(this, vm, JSC::Identifiers::valuesAtom()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
             } else {
                 AddToImplIncludes("<JavaScriptCore/ArrayPrototype.h>");
-                push(@implContent, "    putDirect(vm, vm.propertyNames->iteratorSymbol, WebCore::getDirect(realm()->arrayPrototype(), vm, vm.propertyNames->builtinNames().valuesPrivateName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
+                push(@implContent, "    putDirect(vm, JSC::Identifiers::iteratorSymbol(), WebCore::getDirect(realm()->arrayPrototype(), vm, JSC::Identifiers::valuesPrivateName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
             }
         }
         if (InterfaceNeedsAsyncIterator($interface)) {
@@ -5170,9 +5174,9 @@ sub GenerateImplementation
                 push(@implContent, "    if (uncheckedDowncast<JSDOMGlobalObject>(realm())->scriptExecutionContext()->settingsValues()." . ToMethodName($enabledBySettings) . ")\n    ");
             }
             if ($interface->asyncIterable->isKeyValue) {
-                push(@implContent, "    putDirect(vm, vm.propertyNames->asyncIteratorSymbol, WebCore::getDirect(this, vm, vm.propertyNames->builtinNames().entriesPublicName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
+                push(@implContent, "    putDirect(vm, JSC::Identifiers::asyncIteratorSymbol(), WebCore::getDirect(this, vm, JSC::Identifiers::entriesAtom()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
             } else {
-                push(@implContent, "    putDirect(vm, vm.propertyNames->asyncIteratorSymbol, WebCore::getDirect(this, vm, vm.propertyNames->builtinNames().valuesPublicName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
+                push(@implContent, "    putDirect(vm, JSC::Identifiers::asyncIteratorSymbol(), WebCore::getDirect(this, vm, JSC::Identifiers::valuesAtom()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));\n");
             }
         }
         push(@implContent, "    addValueIterableMethods(*realm(), *this);\n") if ($interface->iterable or $interface->asyncIterable) and !IsKeyValueIterableInterface($interface);
@@ -5183,7 +5187,7 @@ sub GenerateImplementation
     assert("JSC_TO_STRING_TAG_WITHOUT_TRANSITION() requires strings two or more characters long") if length($visibleInterfaceName) < 2;
 
     if (!ShouldUseOrdinaryObjectPrototype($interface)) {
-        push(@implContent, "    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
+        push(@implContent, "    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
         push(@implContent, "}\n\n");
     }
 
@@ -5298,8 +5302,8 @@ sub GenerateImplementation
     }
 
     if ($interfaceName eq "Location") {
-        push(@finishCreation, "    putDirect(vm, vm.propertyNames->valueOf, realm()->objectProtoValueOfFunction(), JSC::PropertyAttribute::DontDelete | JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
-        push(@finishCreation, "    putDirect(vm, vm.propertyNames->toPrimitiveSymbol, jsUndefined(), JSC::PropertyAttribute::DontDelete | JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
+        push(@finishCreation, "    putDirect(vm, JSC::Identifiers::valueOfAtom(), realm()->objectProtoValueOfFunction(), JSC::PropertyAttribute::DontDelete | JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
+        push(@finishCreation, "    putDirect(vm, JSC::Identifiers::toPrimitiveSymbol(), jsUndefined(), JSC::PropertyAttribute::DontDelete | JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
         $hasNonTrivialFinishCreation = 1;
     }
 
@@ -5796,11 +5800,12 @@ sub GenerateImplementation
     }
 
     if (ShouldGenerateWrapperOwnerCode($hasParent, $interface) && !$interface->extendedAttributes->{JSCustomFinalize}) {
-        push(@implContent, "void JS${interfaceName}Owner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)\n");
+        push(@implContent, "JSC::WeakHandleOwner::FinalizeResult JS${interfaceName}Owner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)\n");
         push(@implContent, "{\n");
         push(@implContent, "    SUPPRESS_MEMORY_UNSAFE_CAST auto* js${interfaceName} = static_cast<JS${interfaceName}*>(handle.slot()->asCell());\n");
         push(@implContent, "    auto& world = *static_cast<DOMWrapperWorld*>(context);\n");
         push(@implContent, "    SUPPRESS_UNCOUNTED_ARG uncacheWrapper(world, &js${interfaceName}->wrapped(), js${interfaceName});\n");
+        push(@implContent, "    return FinalizeResult::KeepImpl;\n");
         push(@implContent, "}\n\n");
     }
 
@@ -5811,7 +5816,11 @@ sub GenerateImplementation
 
         my $hasChildInterfaces = 0;
         unless ($interface->extendedAttributes->{IgnoreSubclassesWhenGeneratingToJSObject}) {
-            $codeGenerator->ForEachChildInterface($interface, sub { $hasChildInterfaces = 1; });
+            $childInterfaceNames = [];
+            $codeGenerator->ForEachChildInterface($interface, sub {
+                $hasChildInterfaces = 1;
+                push(@$childInterfaceNames, shift->type->name);
+            });
         }
 
         # We use a templated verifyVTable function here to force the type
@@ -5819,7 +5828,6 @@ sub GenerateImplementation
         # not causing errors when evaluated. It is only called when there are
         # no child interfaces, so only emit it in that case.
         push(@implContent, <<END) if $vtableNameGnu and not $hasChildInterfaces;
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -5835,24 +5843,24 @@ static inline void verifyVTable(${implType}* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = ${vtableRefWin};
 #else
-        void* expectedVTablePointer = ${vtableRefGnu};
+        const void* expectedVTablePointer = ${vtableRefGnu};
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
         // ${implType} has subclasses. If ${implType} has subclasses that get passed
         // to toJS() we currently require $interfaceName you to opt out of binding hardening
         // by adding the SkipVTableValidation attribute to the interface IDL definition
-        RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(actualVTablePointer == expectedVTablePointer);
+        RELEASE_ASSERT(actualVTablePointer == expectedVTablePointer);
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 END
 
         AddToImplIncludes("JSDOMWrapperCache.h");
-        push(@implContent, "JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<$implType>&& impl)\n");
+        push(@implContent, "JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<$implType>&& implMoveIn)\n");
         push(@implContent, "{\n");
+        push(@implContent, "    auto impl = WTF::move(implMoveIn);\n");
         if ($implType =~ /Document$/) {
             AddToImplIncludes("JSDocumentCustom.h");
             push(@implContent, "    reportMemoryForDocumentIfFrameless(*lexicalGlobalObject, impl.get());\n");
@@ -7223,16 +7231,13 @@ sub GenerateDictionaryHeader
     
     # - Generate dependencies.
     if ($writeDependencies) {
-        my @ancestors;
         my $parentType = $dictionary->parentType;
         while (defined($parentType)) {
-            push(@ancestors, $parentType->name) if $codeGenerator->IsExternalDictionaryType($parentType);
+            $dependencies{$parentType->name} = 1 if $codeGenerator->IsExternalDictionaryType($parentType);
             my $parentDictionary = $codeGenerator->GetDictionaryByType($parentType);
             assert("Unable to find definition for dictionary named '" . $parentType->name . "'!") unless $parentDictionary;
             $parentType = $parentDictionary->parentType;
         }
-        push(@depsContent, "$className.h : ", join(" ", map { "$_.idl" } @ancestors), "\n");
-        push(@depsContent, map { "$_.idl :\n" } @ancestors);
     }
 }
 
@@ -8872,13 +8877,15 @@ sub WriteData
     %headerIncludes = ();
     %headerTrailingIncludes = ();
 
-    if (@depsContent) {
-        # Update a .dep file if the contents are changed.
-        $contents = join "", @depsContent;
+    if ($writeDependencies) {
+        delete $dependencies{$name};
+        my @dependencies = map { "$_.idl" } sort keys %dependencies;
+        my $contents = "JS$name.h : @dependencies\n" . join("", map { "$_ :\n" } @dependencies);
+        $contents .= join(" ", "# Child interfaces:", @$childInterfaceNames) . "\n" if $childInterfaceNames;
         $codeGenerator->UpdateFile($depsFileName, $contents);
-
-        @depsContent = ();
     }
+    %dependencies = ();
+    $childInterfaceNames = undef;
 }
 
 sub GeneratePrototypeDeclaration
@@ -9177,7 +9184,7 @@ sub GenerateConstructorHelperMethods
 
     assert("jsNontrivialString() requires strings two or more characters long") if length($visibleInterfaceName) < 2;
     if ($interface->isNamespaceObject) {
-        push(@$outputArray, "    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
+        push(@$outputArray, "    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);\n");
     } else {
         # FIXME: Remove TextTrackCue constructor along with [LegacyFactoryFunctionEnabledBySetting] extended attribute.
         # https://bugs.webkit.org/show_bug.cgi?id=129615
@@ -9185,14 +9192,14 @@ sub GenerateConstructorHelperMethods
             my $runtimeEnableConditionalString = GenerateRuntimeEnableConditionalString($interface, $interface, "(&globalObject)", 1);            push(@$outputArray, "    int constructorLength = ${leastConstructorLength};\n");
             push(@$outputArray, "    if (!${runtimeEnableConditionalString})\n");
             push(@$outputArray, "        constructorLength = 0;\n");
-            push(@$outputArray, "    putDirect(vm, vm.propertyNames->length, jsNumber(constructorLength), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
+            push(@$outputArray, "    putDirect(vm, JSC::Identifiers::lengthAtom(), jsNumber(constructorLength), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
         } else {
-            push(@$outputArray, "    putDirect(vm, vm.propertyNames->length, jsNumber(${leastConstructorLength}), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
+            push(@$outputArray, "    putDirect(vm, JSC::Identifiers::lengthAtom(), jsNumber(${leastConstructorLength}), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
         }
 
         push(@$outputArray, "    JSString* nameString = jsNontrivialString(vm, \"$visibleInterfaceName\"_s);\n");
         push(@$outputArray, "    m_originalName.set(vm, this, nameString);\n");
-        push(@$outputArray, "    putDirect(vm, vm.propertyNames->name, nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
+        push(@$outputArray, "    putDirect(vm, JSC::Identifiers::nameAtom(), nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);\n");
 
         # There must exist an interface prototype object for every non-callback interface defined, regardless
         # of whether the interface was declared with the [LegacyNoInterfaceObject] extended attribute.
@@ -9201,7 +9208,7 @@ sub GenerateConstructorHelperMethods
             push(@$outputArray, "    UNUSED_PARAM(globalObject);\n");
         } else {
             my $prototype = ShouldUseGlobalObjectPrototype($interface) ? "WebCore::storedPrototype(globalObject.structure(), &globalObject)" : "${className}::prototype(vm, globalObject)";
-            push(@$outputArray, "    putDirect(vm, vm.propertyNames->prototype, ${prototype}, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);\n");
+            push(@$outputArray, "    putDirect(vm, JSC::Identifiers::prototypeAtom(), ${prototype}, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);\n");
         }
     }
 
@@ -9418,7 +9425,7 @@ sub GenerateCallTracer()
     if (scalar(@$arguments)) {
         push(@$outputArray, ", { " . join(", ", map {
             my ($idlType, @processArguments) = @$_;
-            $callTracer . "::processArgument<$idlType>(impl, " . join(", ", @processArguments) . ")";
+            $callTracer . "::processArgument<$idlType>(impl, " . join(", ", map { "auto { $_ }" } @processArguments) . ")";
         } @$arguments) . " }");
     }
     push(@$outputArray, ");\n");

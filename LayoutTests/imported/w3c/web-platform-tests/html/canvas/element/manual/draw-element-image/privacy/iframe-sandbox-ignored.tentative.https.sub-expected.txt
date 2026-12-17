@@ -1,0 +1,4 @@
+
+
+PASS drawElementImage should ignore sandboxed same-origin iframes
+

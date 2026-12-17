@@ -33,9 +33,10 @@ namespace JSC {
 
 class CCallHelpers;
 
-namespace B3 { namespace Air {
+namespace B3::Air {
 
 class Code;
+struct GenerationContext;
 
 // This takes an Air::Code that hasn't had any stack allocation and optionally hasn't had any
 // register allocation and does both of those things.
@@ -45,6 +46,11 @@ JS_EXPORT_PRIVATE void prepareForGeneration(Code&);
 // in the supplied code as it is generating.
 JS_EXPORT_PRIVATE void generate(Code&, CCallHelpers&);
 
-} } } // namespace JSC::B3::Air
+#if HAVE(MUST_TAIL_CALL)
+void generateCode(Code&, CCallHelpers&, GenerationContext&);
+#endif
+
+} // namespace B3::Air
+} // namespace JSC
 
 #endif // ENABLE(B3_JIT)

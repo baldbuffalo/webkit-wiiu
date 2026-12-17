@@ -93,7 +93,7 @@ static String systemErrorMessage(DWORD errorCode)
 void WebInspectorUIProxy::showSavePanelForSingleFile(HWND parentWindow, Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas)
 {
     // Remove custom URI schemes such as "web-inspector://" and also remove the leading "/".
-    URL url { saveDatas[0].url };
+    URL url { saveDatas[0].url.impl() };
     auto filePath = url.path().substring(1).toString().wideCharacters();
     filePath.grow(MAX_PATH);
 
@@ -105,11 +105,11 @@ void WebInspectorUIProxy::showSavePanelForSingleFile(HWND parentWindow, Vector<W
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
 
     if (GetSaveFileName(&ofn)) {
-        auto fileHandle = FileSystem::openFile(filePath.span().data(), FileSystem::FileOpenMode::ReadWrite);
+        auto fileHandle = FileSystem::openFile(StringImpl::create(filePath.span().data()).get(), FileSystem::FileOpenMode::ReadWrite);
         if (!fileHandle)
             return;
 
-        auto content = saveDatas[0].content.utf8();
+        auto content = makeUTF8CString(saveDatas[0].content);
         auto contentSize = content.length();
         auto bytesWritten = fileHandle.write(byteCast<uint8_t>(content.span()));
         if (bytesWritten != contentSize) {
@@ -491,7 +491,7 @@ void WebInspectorUIProxy::platformShowCertificate(const WebCore::CertificateInfo
     notImplemented();
 }
 
-void WebInspectorUIProxy::platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool /* forceSaveAs */)
+void WebInspectorUIProxy::platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool /* forceSaveAs */)
 {
     // Currently, file saving is only possible with SaveMode::SingleFile.
     // This is determined in WebInspectorUI::canSave().

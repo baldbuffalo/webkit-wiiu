@@ -122,11 +122,11 @@ void RemotePlayback::watchAvailability(Ref<RemotePlaybackAvailabilityCallback>&&
             queueTaskKeepingObjectAlive(protectedThis.get(), TaskSource::MediaElement, [callbackId, available = protectedThis->m_available](auto& playback) {
                 if (playback.isContextStopped())
                     return;
-                auto foundCallback = playback.m_callbackMap.find(callbackId);
-                if (foundCallback == playback.m_callbackMap.end())
+                RefPtr callback = playback.m_callbackMap.get(callbackId);
+                if (!callback)
                     return;
 
-                protect(foundCallback->value)->invoke(available);
+                callback->invoke(available);
             });
 
             // 8.2 Run the algorithm to monitor the list of available remote playback devices.
@@ -165,11 +165,7 @@ void RemotePlayback::cancelWatchAvailability(std::optional<int32_t> id, Ref<Defe
         // 4. If the parameter id is undefined, clear the set of availability callbacks.
         if (!id)
             playback.m_callbackMap.clear();
-        else if (!playback.m_callbackMap.isValidKey(*id)) {
-            ERROR_LOG_WITH_THIS(&playback, identifier, "promise rejected, invalid identifier");
-            promise->reject(ExceptionCode::NotFoundError);
-            return;
-        } else {
+        else {
             // 5. Otherwise, if id matches the callbackId for any entry in the set of availability callbacks,
             //    remove the entry from the set.
             if (!playback.m_callbackMap.remove(id.value())) {
@@ -273,7 +269,7 @@ void RemotePlayback::shouldPlayToRemoteTargetChanged(bool shouldPlayToRemoteTarg
 
     // 10. If the user picked a remote playback device device to initiate remote playback with, the user agent
     //     must run the following steps:
-    if (shouldPlayToRemoteTarget) {
+    if (shouldPlayToRemoteTarget && m_state == State::Disconnected) {
         // 10.1 Set the state of the remote object to connecting.
         // 10.3 Queue a task to fire a simple event with the name connecting at the remote property of the media element.
         //      The event must not bubble, must not be cancelable, and has no default action.

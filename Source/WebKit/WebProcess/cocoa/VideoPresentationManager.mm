@@ -227,12 +227,11 @@ VideoPresentationManager::ModelInterfaceTuple VideoPresentationManager::createMo
     return std::make_tuple(WTF::move(model), WTF::move(interface));
 }
 
-const VideoPresentationManager::ModelInterfaceTuple& VideoPresentationManager::ensureModelAndInterface(WebCore::MediaPlayerClientIdentifier contextId, bool createlayerHostingContext)
+const VideoPresentationManager::ModelInterfaceTuple& VideoPresentationManager::ensureModelAndInterface(WebCore::MediaPlayerClientIdentifier contextId, bool createlayerHostingContext) LIFETIME_BOUND
 {
-    auto addResult = m_contextMap.ensure(contextId, [&] {
+    return m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId, createlayerHostingContext);
-    });
-    return addResult.iterator->value;
+    }).iterator->value;
 }
 
 Ref<WebCore::VideoPresentationModelVideoElement> VideoPresentationManager::ensureModel(WebCore::MediaPlayerClientIdentifier contextId)
@@ -278,9 +277,7 @@ RefPtr<WebCore::HTMLVideoElement> VideoPresentationManager::videoElementForConte
 
 void VideoPresentationManager::addClientForContext(WebCore::MediaPlayerClientIdentifier contextId)
 {
-    auto addResult = m_clientCounts.add(contextId, 1);
-    if (!addResult.isNewEntry)
-        addResult.iterator->value++;
+    m_clientCounts.add(contextId, 0).iterator->value++;
 }
 
 void VideoPresentationManager::removeClientForContext(WebCore::MediaPlayerClientIdentifier contextId)
@@ -387,6 +384,30 @@ void VideoPresentationManager::setPlayerIdentifierForVideoElement(HTMLVideoEleme
 
     auto contextId = m_playbackSessionManager->contextIdForMediaElement(videoElement);
     setPlayerIdentifier(contextId, identifier);
+}
+
+void VideoPresentationManager::videoProjectionLayerChanged(WebCore::HTMLVideoElement& videoElement, std::optional<WebCore::PlatformLayerIdentifier> layerID, bool rendererStopped)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    if (videoElement.fullscreenMode() == WebCore::HTMLMediaElementEnums::VideoFullscreenModeNone)
+        return;
+
+    page->send(Messages::VideoPresentationManagerProxy::SetProjectionLayerID(videoElement.identifier(), layerID, rendererStopped));
+}
+
+void VideoPresentationManager::videoSpatialCameraChanged(WebCore::HTMLVideoElement& videoElement, double yaw, double pitch, double fieldOfView)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    if (videoElement.fullscreenMode() == WebCore::HTMLMediaElementEnums::VideoFullscreenModeNone)
+        return;
+
+    page->send(Messages::VideoPresentationManagerProxy::SpatialCameraChanged(videoElement.identifier(), yaw, pitch, fieldOfView));
 }
 
 void VideoPresentationManager::swapFullscreenModes(WebCore::HTMLVideoElement& firstElement, WebCore::HTMLVideoElement& secondElement)
@@ -497,7 +518,14 @@ void VideoPresentationManager::enterVideoFullscreenForVideoElement(HTMLVideoElem
         // (and hence its renderer's hasObjectViewBoxSet()) can change.
         CheckedPtr videoRenderer = videoElement->renderer();
         bool hasObjectViewBox = videoRenderer && videoRenderer->hasObjectViewBoxSet();
-        page->send(Messages::VideoPresentationManagerProxy::SetupFullscreenWithID(contextId, hostingContext, videoRect, initialSize, size, page->deviceScaleFactor(), fullscreenMode, allowsPictureInPicture, standby, protect(videoElement->document())->quirks().blocksReturnToFullscreenFromPictureInPictureQuirk(), hasObjectViewBox));
+        page->send(Messages::VideoPresentationManagerProxy::SetupFullscreenWithID(contextId, hostingContext, videoRect, initialSize, size, page->deviceScaleFactor(), fullscreenMode, allowsPictureInPicture, standby, protect(videoElement->document())->quirks().blocksReturnToFullscreenFromPictureInPictureQuirk(), hasObjectViewBox, videoElement->projectionLayerID()));
+
+        // Seeds the camera a gesture in the UI process pans from, since the element only reports a
+        // change and the declared view may never produce one.
+        if (videoElement->projectionLayerID()) {
+            Ref seedElement = *videoElement;
+            page->send(Messages::VideoPresentationManagerProxy::SpatialCameraChanged(seedElement->identifier(), seedElement->yaw(), seedElement->pitch(), seedElement->fieldOfView()));
+        }
 
         if (RefPtr player = videoElement->player()) {
             if (auto identifier = player->identifier())
@@ -919,7 +947,7 @@ void VideoPresentationManager::fullscreenMayReturnToInline(WebCore::MediaPlayerC
     RefPtr { m_page.get() }->send(Messages::VideoPresentationManagerProxy::PreparedToReturnToInline(contextId, true, inlineVideoFrame(*videoElement)));
 }
 
-void VideoPresentationManager::requestRouteSharingPolicyAndContextUID(WebCore::MediaPlayerClientIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& reply)
+void VideoPresentationManager::requestRouteSharingPolicyAndContextUID(WebCore::MediaPlayerClientIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& reply)
 {
     ensureModel(contextId)->requestRouteSharingPolicyAndContextUID(WTF::move(reply));
 }
@@ -930,10 +958,10 @@ void VideoPresentationManager::ensureUpdatedVideoDimensions(WebCore::MediaPlayer
     if (!page)
         return;
 
-    auto it = m_contextMap.find(contextId);
-    if (it == m_contextMap.end())
+    auto modelAndInterface = m_contextMap.getOptional(contextId);
+    if (!modelAndInterface)
         return;
-    Ref model = std::get<0>(it->value);
+    Ref model = std::get<0>(*modelAndInterface);
 
     auto videoDimensions = model->videoDimensions();
     if (videoDimensions == existingVideoDimensions)
@@ -949,7 +977,7 @@ void VideoPresentationManager::setCurrentVideoFullscreenMode(VideoPresentationIn
     m_currentVideoFullscreenMode = mode;
 }
 
-void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect bounds, WTF::MachSendRightAnnotated&& sendRightAnnotated)
+void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect bounds, bool captionsLayerIsLaidOutExternally, WTF::MachSendRightAnnotated&& sendRightAnnotated)
 {
     RELEASE_LOG_FORWARDABLE(Media, VideoPresentationManagerSetVideoLayerFrameFenced, contextId.toUInt64(), sendRightAnnotated.sendRight.sendRight(), static_cast<uint64_t>(sendRightAnnotated.data.size()));
 
@@ -967,13 +995,34 @@ void VideoPresentationManager::setVideoLayerFrameFenced(WebCore::MediaPlayerClie
     } else
         model->setVideoSizeFenced(bounds.size(), WTF::move(sendRightAnnotated));
 
-    model->setTextTrackRepresentationBounds(enclosingIntRect(bounds));
+    if (!captionsLayerIsLaidOutExternally)
+        model->setTextTrackRepresentationBounds(enclosingIntRect(bounds));
 }
 
 void VideoPresentationManager::setVideoFullscreenFrame(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatRect frame)
 {
     INFO_LOG(LOGIDENTIFIER, contextId.toUInt64());
     ensureModel(contextId)->setVideoFullscreenFrame(frame);
+}
+
+void VideoPresentationManager::setProjectionViewportSize(WebCore::MediaPlayerClientIdentifier contextId, WebCore::FloatSize size)
+{
+    RefPtr videoElement = ensureModel(contextId)->videoElement();
+    if (!videoElement)
+        return;
+
+    videoElement->setProjectionViewportSize(size);
+}
+
+void VideoPresentationManager::setSpatialCamera(WebCore::MediaPlayerClientIdentifier contextId, double yaw, double pitch, double fieldOfView)
+{
+    RefPtr videoElement = ensureModel(contextId)->videoElement();
+    if (!videoElement)
+        return;
+
+    videoElement->setYaw(yaw);
+    videoElement->setPitch(pitch);
+    videoElement->setFieldOfView(fieldOfView);
 }
 
 void VideoPresentationManager::updateTextTrackRepresentationForVideoElement(WebCore::HTMLVideoElement& videoElement, ShareableBitmap::Handle&& textTrack)

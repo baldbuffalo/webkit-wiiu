@@ -14,7 +14,9 @@ target_compile_options(WebCore PRIVATE
 
 target_compile_options(WebCore PRIVATE ${WEBKIT_PRIVATE_FRAMEWORKS_COMPILE_FLAG})
 
-target_link_options(WebCore PRIVATE "LINKER:-weak_framework,BrowserEngineKit")
+if (NOT WEBKIT_SDK_IS_MACCATALYST)
+    target_link_options(WebCore PRIVATE "LINKER:-weak_framework,BrowserEngineKit")
+endif ()
 
 target_link_options(WebCore PRIVATE
     "LINKER:-unexported_symbols_list,${WEBCORE_DIR}/Configurations/WebCore.unexp"
@@ -31,7 +33,9 @@ find_library(FONTPARSER_LIBRARY FontParser HINTS ${CMAKE_OSX_SYSROOT}/System/Lib
 find_library(IOKIT_LIBRARY IOKit)
 find_library(IOSURFACE_LIBRARY IOSurface)
 find_library(LIBACCESSIBILITY_LIBRARY Accessibility PATHS ${CMAKE_OSX_SYSROOT}/usr/lib NO_CMAKE_FIND_ROOT_PATH NO_DEFAULT_PATH)
-find_library(ACCESSIBILITYSUPPORT_LIBRARY AccessibilitySupport HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+if (NOT WEBKIT_SDK_IS_MACCATALYST)
+    find_library(ACCESSIBILITYSUPPORT_LIBRARY AccessibilitySupport HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+endif ()
 find_library(METAL_LIBRARY Metal)
 find_library(NETWORKEXTENSION_LIBRARY NetworkExtension)
 find_library(QUARTZCORE_LIBRARY QuartzCore)
@@ -50,7 +54,9 @@ find_library(OPENGL_LIBRARY OpenGL)
 find_library(QUARTZ_LIBRARY Quartz)
 find_library(LOOKUP_FRAMEWORK Lookup HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
 find_library(APPSUPPORT_LIBRARY AppSupport HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
-find_library(IOSURFACEACCELERATOR_LIBRARY IOSurfaceAccelerator HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+if (NOT WEBKIT_SDK_IS_MACCATALYST)
+    find_library(IOSURFACEACCELERATOR_LIBRARY IOSurfaceAccelerator HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+endif ()
 find_library(IMAGEIO_LIBRARY ImageIO)
 find_library(CORETEXT_LIBRARY CoreText)
 find_library(COREIMAGE_LIBRARY CoreImage)
@@ -74,7 +80,7 @@ list(APPEND WebCore_UNIFIED_SOURCE_LIST_FILES
     "SourcesCocoa.txt"
 )
 # FIXME: Test building on iOS and then enable on iOS.
-if (NOT WEBKIT_SDK_IS_IOS_FAMILY)
+if (WEBKIT_SDK_IS_MACOS)
     list(APPEND WebCore_UNIFIED_SOURCE_LIST_FILES
         "SourcesCMakeCocoa.txt"
     )
@@ -108,7 +114,7 @@ list(APPEND WebCore_LIBRARIES
     ${XML2_LIBRARY}
 )
 
-if (WEBKIT_SDK_IS_MACOS)
+if (WEBKIT_PLATFORM_MAC)
     list(APPEND WebCore_LIBRARIES
         ${AUDIOUNIT_LIBRARY}
         ${CARBON_LIBRARY}
@@ -136,6 +142,11 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     )
 endif ()
 
+if (WEBKIT_SDK_IS_MACCATALYST)
+    find_library(APPKIT_LIBRARY AppKit)
+    list(APPEND WebCore_LIBRARIES ${APPKIT_LIBRARY})
+endif ()
+
 if (USE_APPLE_INTERNAL_SDK AND (CMAKE_BUILD_TYPE STREQUAL "Debug"))
     # FIXME: WebCore's precompiled header, when built with -fpch-codegen,
     # compiles an inline function from CoreGraphics which references a symbol
@@ -152,7 +163,30 @@ endif ()
 
 if (NOT USE_LIBWEBRTC)
     set(_webm_parser_dir "${CMAKE_SOURCE_DIR}/Source/ThirdParty/libwebrtc/Source/third_party/libwebm/webm_parser")
-    file(GLOB _webm_parser_srcs "${_webm_parser_dir}/src/*.cc")
+    set(_webm_parser_srcs
+        "${_webm_parser_dir}/src/ancestory.cc"
+        "${_webm_parser_dir}/src/bit_utils.cc"
+        "${_webm_parser_dir}/src/block_header_parser.cc"
+        "${_webm_parser_dir}/src/block_parser.cc"
+        "${_webm_parser_dir}/src/buffer_reader.cc"
+        "${_webm_parser_dir}/src/callback.cc"
+        "${_webm_parser_dir}/src/date_parser.cc"
+        "${_webm_parser_dir}/src/file_reader.cc"
+        "${_webm_parser_dir}/src/float_parser.cc"
+        "${_webm_parser_dir}/src/id_element_parser.cc"
+        "${_webm_parser_dir}/src/id_parser.cc"
+        "${_webm_parser_dir}/src/istream_reader.cc"
+        "${_webm_parser_dir}/src/master_parser.cc"
+        "${_webm_parser_dir}/src/parser_utils.cc"
+        "${_webm_parser_dir}/src/segment_parser.cc"
+        "${_webm_parser_dir}/src/size_parser.cc"
+        "${_webm_parser_dir}/src/skip_parser.cc"
+        "${_webm_parser_dir}/src/unknown_parser.cc"
+        "${_webm_parser_dir}/src/var_int_parser.cc"
+        "${_webm_parser_dir}/src/virtual_block_parser.cc"
+        "${_webm_parser_dir}/src/void_parser.cc"
+        "${_webm_parser_dir}/src/webm_parser.cc"
+    )
     add_library(WebMParser OBJECT ${_webm_parser_srcs})
     target_include_directories(WebMParser PRIVATE "${_webm_parser_dir}/include" "${_webm_parser_dir}")
     target_compile_definitions(WebMParser PRIVATE WEBRTC_WEBKIT_BUILD)
@@ -182,6 +216,13 @@ if (DATADETECTORSCORE_FRAMEWORK)
     list(APPEND WebCore_LIBRARIES ${DATADETECTORSCORE_FRAMEWORK})
 endif ()
 
+find_library(URLFORMATTING_FRAMEWORK URLFormatting HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
+if (URLFORMATTING_FRAMEWORK)
+    # Only Objective-C category methods are used, so keep the framework despite -dead_strip_dylibs.
+    get_filename_component(_url_formatting_frameworks_dir "${URLFORMATTING_FRAMEWORK}" DIRECTORY)
+    list(APPEND WebCore_EXTRA_LINK_OPTIONS "-F${_url_formatting_frameworks_dir}" "LINKER:-needed_framework,URLFormatting")
+endif ()
+
 set(_libwebrtc_fwd "${CMAKE_BINARY_DIR}/libwebrtc-forwarding")
 file(MAKE_DIRECTORY "${_libwebrtc_fwd}/libwebrtc")
 foreach (_h opus_defines.h opus_types.h)
@@ -202,6 +243,12 @@ unset(_libwebrtc_fwd)
 unset(_h)
 
 list(APPEND WebCore_PRIVATE_DEFINITIONS WEBRTC_WEBKIT_BUILD)
+
+list(APPEND WebCore_PRIVATE_DEFINITIONS
+    WEBCORE_VERSION_MAJOR=${WEBKIT_MAC_VERSION_MAJOR}
+    WEBCORE_VERSION_MINOR=${WEBKIT_MAC_VERSION_MINOR}
+    WEBCORE_VERSION_TINY=${WEBKIT_MAC_VERSION_TINY}
+)
 
 list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${CMAKE_SOURCE_DIR}/Source/WebCore/accessibility/cocoa"
@@ -227,6 +274,7 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/loader/archive/cf"
     "${WEBCORE_DIR}/loader/cf"
     "${WEBCORE_DIR}/loader/cocoa"
+    "${WEBCORE_DIR}/loader/images/pdf"
     "${WEBCORE_DIR}/page/cocoa"
     "${WEBCORE_DIR}/page/scrolling/cocoa"
     "${WEBCORE_DIR}/page/writing-tools"
@@ -300,11 +348,6 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WebCore_PRIVATE_FRAMEWORK_HEADERS_DIR}"
 )
 
-list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
-    "${CMAKE_OSX_SYSROOT}/usr/include/libxslt"
-    "${CMAKE_OSX_SYSROOT}/usr/include/libxml2"
-)
-
 list(APPEND WebCore_SOURCES
     Modules/geolocation/cocoa/GeolocationPositionDataCocoa.mm
 
@@ -331,11 +374,14 @@ list(APPEND WebCore_SOURCES
 
     loader/cocoa/PrivateClickMeasurementCocoa.mm
 
+    loader/images/pdf/PDFDocumentImage.cpp
+
     page/ViewportConfiguration.cpp
 
     platform/CPUMonitor.cpp
     platform/DictationCaretAnimator.cpp
     platform/LocalizedStrings.cpp
+    platform/LocalizedStringsBase.cpp
     platform/OpacityCaretAnimator.cpp
     platform/ScrollableArea.cpp
 
@@ -361,6 +407,7 @@ list(APPEND WebCore_SOURCES
     platform/cocoa/LocalizedStringsCocoa.mm
     platform/cocoa/LoggingCocoa.mm
     platform/cocoa/MIMETypeRegistryCocoa.mm
+    platform/cocoa/MediaPlayerSoftLink.mm
     platform/cocoa/MediaRemoteSoftLink.mm
     platform/cocoa/NetworkExtensionContentFilter.mm
     platform/cocoa/ParentalControlsContentFilter.mm
@@ -457,7 +504,6 @@ list(APPEND WebCore_SOURCES
     platform/graphics/cg/IntRectCG.cpp
     platform/graphics/cg/IntSizeCG.cpp
     platform/graphics/cg/NativeImageCG.cpp
-    platform/graphics/cg/PDFDocumentImage.cpp
     platform/graphics/cg/PathCG.cpp
     platform/graphics/cg/PatternCG.cpp
     platform/graphics/cg/ShareableSpatialImage.h
@@ -489,16 +535,16 @@ list(APPEND WebCore_SOURCES
     platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
     platform/graphics/cocoa/WebProcessGraphicsContextGLCocoa.mm
 
-    platform/graphics/coretext/ComplexTextControllerCoreText.mm
     platform/graphics/coretext/FontCascadeCoreText.cpp
     platform/graphics/coretext/FontCoreText.cpp
     platform/graphics/coretext/FontCustomPlatformDataCoreText.cpp
     platform/graphics/coretext/FontPlatformDataCoreText.cpp
     platform/graphics/coretext/GlyphPageCoreText.cpp
     platform/graphics/coretext/SimpleFontDataCoreText.cpp
+    platform/graphics/coretext/TextMatrixCoreText.cpp
+    platform/graphics/coretext/TextShaperCoreText.mm
 
     platform/graphics/cv/CVUtilities.mm
-    platform/graphics/cv/GraphicsContextGLCVCocoa.mm
     platform/graphics/cv/ImageRotationSessionVT.mm
     platform/graphics/cv/PixelBufferConformerCV.cpp
     platform/graphics/cv/PixelBufferConformerCV.mm
@@ -569,6 +615,8 @@ list(APPEND WebCore_SOURCES
     editing/mac/EditorMac.mm
     editing/mac/TextUndoInsertionMarkupMac.mm
 
+    loader/images/pdf/mac/PDFDocumentImageMac.mm
+
     page/mac/EventHandlerMac.mm
     page/mac/ServicesOverlayController.mm
     page/mac/WheelEventDeltaFilterMac.mm
@@ -584,7 +632,6 @@ list(APPEND WebCore_SOURCES
     platform/graphics/mac/ColorMac.mm
     platform/graphics/mac/GraphicsChecksMac.cpp
     platform/graphics/mac/IconMac.mm
-    platform/graphics/mac/PDFDocumentImageMac.mm
 
     platform/mac/CursorMac.mm
     platform/mac/KeyEventMac.mm
@@ -607,7 +654,6 @@ list(APPEND WebCore_SOURCES
     platform/mac/UserActivityMac.mm
     platform/mac/ValidationBubbleMac.mm
     platform/mac/WebCoreFullScreenPlaceholderView.mm
-    platform/mac/WebCoreFullScreenWarningView.mm
     platform/mac/WebCoreFullScreenWindow.mm
     platform/mac/WidgetMac.mm
 
@@ -920,6 +966,7 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     layout/formattingContexts/grid/AxisConstraint.h
     layout/formattingContexts/grid/GridAreaLines.h
+    layout/formattingContexts/grid/GridContainerBaselines.h
     layout/formattingContexts/grid/GridFormattingContext.h
     layout/formattingContexts/grid/GridLayoutConstraints.h
     layout/formattingContexts/grid/GridTypeAliases.h
@@ -947,6 +994,7 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
     layout/integration/LayoutIntegrationBoxGeometryUpdater.h
     layout/integration/LayoutIntegrationBoxTreeUpdater.h
 
+    layout/integration/grid/LayoutIntegrationGridContent.h
     layout/integration/grid/LayoutIntegrationGridLayout.h
 
     layout/integration/inline/LayoutIntegrationInlineContentBuilder.h
@@ -1012,7 +1060,6 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/mediastream/AudioTrackPrivateMediaStream.h
     platform/mediastream/RTCIceConnectionState.h
-    platform/mediastream/RTCPeerConnectionHandlerClient.h
     platform/mediastream/VideoTrackPrivateMediaStream.h
 
     platform/mock/mediasource/MockMediaSourcePrivate.h
@@ -1024,13 +1071,14 @@ list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/xr/XRHitTestSourceIdentifier.h
 
-    rendering/EllipsisBoxPainter.h
     rendering/LineClampUpdater.h
     rendering/RenderFrame.h
     rendering/RenderLayoutState.h
     rendering/RenderListItem.h
     rendering/RenderMediaInlines.h
     rendering/RenderModel.h
+
+    rendering/paint/EllipsisBoxPainter.h
 
     rendering/shapes/PolygonLayoutShape.h
 
@@ -1059,6 +1107,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/ShapeDetection/Implementation/Cocoa/FaceDetectorImplementation.h
     Modules/ShapeDetection/Implementation/Cocoa/TextDetectorImplementation.h
 
+    Modules/WebGPU/GraphicsContextGLANGLEWebGPU.h
+
     Modules/airplay/WebMediaSessionManager.h
     Modules/airplay/WebMediaSessionManagerClient.h
 
@@ -1078,6 +1128,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/applepay/ApplePayPaymentTokenContext.h
     Modules/applepay/ApplePayRecurringPaymentDateUnit.h
     Modules/applepay/ApplePayRecurringPaymentRequest.h
+    Modules/applepay/ApplePayReferenceRequest.h
     Modules/applepay/ApplePaySetupConfiguration.h
     Modules/applepay/ApplePaySetupFeatureWebCore.h
     Modules/applepay/ApplePayShippingContactEditingMode.h
@@ -1091,11 +1142,13 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/encryptedmedia/legacy/LegacyCDM.h
     Modules/encryptedmedia/legacy/LegacyCDMPrivate.h
 
+    Modules/mediasession/CallToActionLabel.h
     Modules/mediasession/MediaPositionState.h
     Modules/mediasession/MediaSession.h
     Modules/mediasession/MediaSessionAction.h
     Modules/mediasession/MediaSessionActionDetails.h
     Modules/mediasession/MediaSessionActionHandler.h
+    Modules/mediasession/MediaSessionActionHandlerOptions.h
     Modules/mediasession/MediaSessionCoordinator.h
     Modules/mediasession/MediaSessionCoordinatorPrivate.h
     Modules/mediasession/MediaSessionCoordinatorState.h
@@ -1155,6 +1208,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     loader/cocoa/LoaderNSURLExtras.h
 
+    loader/images/pdf/PDFDocumentImage.h
+
     page/CaptionUserPreferencesMediaAF.h
 
     page/cocoa/ContentChangeObserver.h
@@ -1194,13 +1249,11 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/audio/cocoa/AudioSampleBufferList.h
     platform/audio/cocoa/AudioSampleDataConverter.h
     platform/audio/cocoa/AudioSampleDataSource.h
-    platform/audio/cocoa/AudioSessionCocoa.h
     platform/audio/cocoa/AudioUtilitiesCocoa.h
     platform/audio/cocoa/CAAudioStreamDescription.h
     platform/audio/cocoa/CARingBuffer.h
     platform/audio/cocoa/MediaSessionManagerCocoa.h
     platform/audio/cocoa/SpatialAudioExperienceHelper.h
-    platform/audio/cocoa/SpatialAudioPlaybackHelper.h
     platform/audio/cocoa/WebAudioBufferList.h
 
     platform/audio/ios/MediaSessionHelperIOS.h
@@ -1230,12 +1283,12 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/cocoa/PlaybackSessionModelMediaElement.h
     platform/cocoa/PowerSourceNotifier.h
     platform/cocoa/SearchPopupMenuCocoa.h
-    platform/cocoa/SerializedPlatformDataCueCocoa.h
     platform/cocoa/SharedVideoFrameInfo.h
     platform/cocoa/StringUtilities.h
     platform/cocoa/SystemBattery.h
     platform/cocoa/SystemVersion.h
     platform/cocoa/VideoFullscreenCaptions.h
+    platform/cocoa/VideoPresentationInterfaceCocoa.h
     platform/cocoa/VideoPresentationLayerProvider.h
     platform/cocoa/VideoPresentationModel.h
     platform/cocoa/VideoPresentationModelVideoElement.h
@@ -1265,7 +1318,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
     platform/graphics/avfoundation/ISOFairPlayStreamingPsshBox.h
     platform/graphics/avfoundation/ImageDecoderFactoryAVF.h
-    platform/graphics/avfoundation/InbandTextTrackPrivateAVF.h
     platform/graphics/avfoundation/MediaPlaybackTargetCocoa.h
     platform/graphics/avfoundation/MediaPlayerPrivateAVFoundation.h
     platform/graphics/avfoundation/SampleBufferDisplayLayer.h
@@ -1280,7 +1332,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/avfoundation/objc/MediaSampleAVFObjC.h
     platform/graphics/avfoundation/objc/VideoLayerManagerObjC.h
 
-    platform/graphics/ca/FrameProcessIndicators.h
     platform/graphics/ca/GraphicsLayerCA.h
     platform/graphics/ca/PlatformCAAnimation.h
     platform/graphics/ca/PlatformCAFilters.h
@@ -1301,11 +1352,9 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cg/GraphicsContextCG.h
     platform/graphics/cg/IOSurfacePool.h
     platform/graphics/cg/ImageBufferCGBackend.h
-    platform/graphics/cg/ImageBufferCGBitmapBackend.h
-    platform/graphics/cg/ImageBufferCGPDFDocumentBackend.h
     platform/graphics/cg/ImageBufferIOSurfaceBackend.h
     platform/graphics/cg/ImageDecoderCG.h
-    platform/graphics/cg/PDFDocumentImage.h
+    platform/graphics/cg/PDFDocumentBuffer.h
     platform/graphics/cg/PathCG.h
     platform/graphics/cg/ShareableSpatialImage.h
     platform/graphics/cg/SpatialImageTypes.h
@@ -1327,11 +1376,13 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/HEVCUtilitiesCocoa.h
     platform/graphics/cocoa/IOSurface.h
     platform/graphics/cocoa/IOSurfaceDrawingBuffer.h
-    platform/graphics/cocoa/ISOBMFFPreParser.h
     platform/graphics/cocoa/ISOBMFFTrackInfoParser.h
     platform/graphics/cocoa/MediaPlayerEnumsCocoa.h
+    platform/graphics/cocoa/MeshGradientRendererMetal.h
+    platform/graphics/cocoa/NativeImageCocoa.h
     platform/graphics/cocoa/NullPlaybackSessionInterface.h
     platform/graphics/cocoa/NullVideoPresentationInterface.h
+    platform/graphics/cocoa/PDFKitDocument.h
     platform/graphics/cocoa/PeriodicSharedTimer.h
     platform/graphics/cocoa/ShareableCVPixelBuffer.h
     platform/graphics/cocoa/ShareableCVPixelFormat.h
@@ -1340,7 +1391,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/SystemFontDatabaseCoreText.h
     platform/graphics/cocoa/TextTrackRepresentationCocoa.h
     platform/graphics/cocoa/VP9UtilitiesCocoa.h
-    platform/graphics/cocoa/VideoTargetFactory.h
+    platform/graphics/cocoa/VideoMediaSampleRenderer.h
+    platform/graphics/cocoa/VideoTargetCocoa.h
     platform/graphics/cocoa/WebActionDisablingCALayerDelegate.h
     platform/graphics/cocoa/WebCoreCALayerExtras.h
     platform/graphics/cocoa/WebCoreDecompressionSession.h
@@ -1348,9 +1400,10 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cocoa/WebMAudioUtilitiesCocoa.h
 
     platform/graphics/cv/CVUtilities.h
-    platform/graphics/cv/GraphicsContextGLCV.h
     platform/graphics/cv/ImageRotationSessionVT.h
     platform/graphics/cv/PixelBufferConformerCV.h
+    platform/graphics/cv/PixelBufferConverterCV.h
+    platform/graphics/cv/PlanarImageConverterCV.h
     platform/graphics/cv/VideoFrameCV.h
 
     platform/ios/DeviceOrientationUpdateProvider.h
@@ -1393,13 +1446,10 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/ios/wak/WebCoreThreadRun.h
     platform/ios/wak/WebCoreThreadSystemInterface.h
 
-    platform/mediarecorder/MediaRecorderPrivateOptions.h
-
     platform/mediastream/AudioMediaStreamTrackRenderer.h
     platform/mediastream/RealtimeIncomingVideoSource.h
     platform/mediastream/RealtimeMediaSourceIdentifier.h
 
-    platform/mediastream/cocoa/AVVideoCaptureSource.h
     platform/mediastream/cocoa/AudioMediaStreamTrackRendererInternalUnit.h
     platform/mediastream/cocoa/AudioMediaStreamTrackRendererUnit.h
     platform/mediastream/cocoa/BaseAudioCaptureUnit.h
@@ -1410,6 +1460,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediastream/cocoa/DisplayCaptureSourceCocoa.h
     platform/mediastream/cocoa/RealtimeIncomingVideoSourceCocoa.h
     platform/mediastream/cocoa/ScreenCaptureKitCaptureSource.h
+    platform/mediastream/cocoa/ScreenCaptureKitSelection.h
     platform/mediastream/cocoa/ScreenCaptureKitSharingSessionManager.h
     platform/mediastream/cocoa/WebAudioSourceProviderCocoa.h
 
@@ -1466,6 +1517,7 @@ list(APPEND WebCore_IDL_FILES
     Modules/applepay/ApplePayDateComponents.idl
     Modules/applepay/ApplePayDateComponentsRange.idl
     Modules/applepay/ApplePayDeferredPaymentRequest.idl
+    Modules/applepay/ApplePayDelegateSessionUpdate.idl
     Modules/applepay/ApplePayDetailsUpdateBase.idl
     Modules/applepay/ApplePayDisbursementRequest.idl
     Modules/applepay/ApplePayError.idl
@@ -1532,7 +1584,10 @@ set(WebCore_USER_AGENT_SCRIPTS
     ${WEBCORE_DIR}/Modules/modern-media-controls/media/CNNCaptionQuirk.js
 )
 
-list(APPEND WebCoreTestSupport_LIBRARIES PRIVATE WebCore ${IOKIT_LIBRARY})
+# Listed as a framework so WEBKIT_LIBRARY() skips PAL, which WebCore already
+# contains, instead of linking a second copy of it into WebCoreTestSupport.
+list(APPEND WebCoreTestSupport_FRAMEWORKS WebCore)
+list(APPEND WebCoreTestSupport_LIBRARIES PRIVATE ${IOKIT_LIBRARY})
 list(APPEND WebCoreTestSupport_PRIVATE_HEADERS
     testing/cocoa/CocoaColorSerialization.h
     testing/cocoa/WebArchiveDumpSupport.h
@@ -1583,6 +1638,38 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mac/WebCoreFullScreenWindow.h
     platform/mac/WebCoreNSFontManagerExtras.h
     platform/mac/WebCoreView.h
+
+    page/mac/CorrectionIndicator.h
+
+    page/scrolling/mac/ScrollerMac.h
+    page/scrolling/mac/ScrollerPairMac.h
+    page/scrolling/mac/ScrollingTreeFrameScrollingNodeMac.h
+    page/scrolling/mac/ScrollingTreeOverflowScrollingNodeMac.h
+    page/scrolling/mac/ScrollingTreePluginScrollingNodeMac.h
+    page/scrolling/mac/ScrollingTreeScrollingNodeDelegateMac.h
+
+    platform/audio/cocoa/PitchShiftAudioUnit.h
+
+    platform/audio/mac/SharedRoutingArbitrator.h
+
+    platform/gamepad/mac/HIDGamepad.h
+    platform/gamepad/mac/HIDGamepadElement.h
+
+    platform/graphics/avfoundation/FormatDescriptionUtilities.h
+
+    platform/graphics/mac/AppKitControlSystemImage.h
+    platform/graphics/mac/ScrollbarTrackCornerSystemImageMac.h
+
+    platform/mac/DataDetectorHighlight.h
+    platform/mac/HIDDevice.h
+    platform/mac/HIDElement.h
+    platform/mac/LocalDefaultSystemAppearance.h
+    platform/mac/PowerObserverMac.h
+    platform/mac/RevealUtilities.h
+    platform/mac/WebCoreFullScreenPlaceholderView.h
+    platform/mac/WebPlaybackControlsManager.h
+
+    rendering/mac/RenderThemeMac.h
 )
 
 # Used to substitute placeholders in Info.plist.
@@ -1590,25 +1677,17 @@ set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
 set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
 set(PRODUCT_NAME "WebCore")
 set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebCore")
-set(PLATFORM_NAME "${WEBKIT_SDK_NAME}")
+
+WEBKIT_PROCESS_INFO_PLIST(${WEBCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebCore-Info.plist TARGET WebCore)
 
 if (WEBKIT_SDK_IS_MACOS)
 
-set_target_properties(WebCore PROPERTIES
-    MACOSX_FRAMEWORK_INFO_PLIST ${WEBCORE_DIR}/Info.plist)
-
-if (WEBKIT_SDK_IS_MACOS)
-    set(WebCore_LOCALIZED_RESOURCES_DIR "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources/en.lproj")
-else ()
-    set(WebCore_LOCALIZED_RESOURCES_DIR "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/en.lproj")
-endif ()
-WEBKIT_COPY_FILES(WebCore_CopyLocalizedResources
-    DESTINATION "${WebCore_LOCALIZED_RESOURCES_DIR}"
-    FILES
-        ${WEBCORE_DIR}/en.lproj/Localizable.stringsdict
-        ${WEBCORE_DIR}/en.lproj/modern-media-controls-localized-strings.js
-    FLATTENED NO_SYMLINK)
-add_dependencies(WebCore WebCore_CopyLocalizedResources)
+set(WebCore_RESOURCES_DIR "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources")
+set(WebCore_LOCALIZED_RESOURCES_DIR "${WebCore_RESOURCES_DIR}/en.lproj")
+set(WebCore_LOCALIZED_RESOURCES
+    ${WEBCORE_DIR}/en.lproj/Localizable.stringsdict
+    ${WEBCORE_DIR}/en.lproj/modern-media-controls-localized-strings.js
+)
 
 # Localizable.strings for copyLocalizedString(), with the WebKitAdditions strings
 # appended, like Xcode's "Concatenate and Copy Localizable.strings" build phase.
@@ -1637,6 +1716,7 @@ add_custom_command(
     VERBATIM)
 add_custom_target(WebCore_CopyLocalizableStrings DEPENDS ${WebCore_LOCALIZED_RESOURCES_DIR}/Localizable.strings)
 add_dependencies(WebCore WebCore_CopyLocalizableStrings)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebCore ${WebCore_LOCALIZED_RESOURCES_DIR}/Localizable.strings)
 
 # Copy the proper resources over, mirroring Xcode's Resources build phase.
 # Listed explicitly (rather than globbed) so null builds stay clean.
@@ -1663,48 +1743,50 @@ set(WebCore_BUNDLE_RESOURCES
     ${WEBCORE_DIR}/Resources/textAreaResizeCorner@2x.png
     ${WEBCORE_DIR}/page/QuirkTable.json
 )
-WEBKIT_COPY_FILES(WebCore_CopyBundleResources
-    DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources"
-    FILES ${WebCore_BUNDLE_RESOURCES}
-    FLATTENED NO_SYMLINK)
-add_dependencies(WebCore WebCore_CopyBundleResources)
-
-WEBKIT_COPY_FILES(WebCore_CopyAudioResources
-    DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources/audio"
-    FILES ${WEBCORE_DIR}/platform/audio/resources/Composite.wav
-    FLATTENED NO_SYMLINK)
-add_dependencies(WebCore WebCore_CopyAudioResources)
-
-# Stage the in-tree WebCore module maps into the framework bundle so the Swift
-# Clang importer finds them as real modules via -F (as JavaScriptCore does, and
-# as iOS does below). -import-underlying-module needs the public one.
-if (SWIFT_REQUIRED)
-    set(_webcore_modules_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Modules")
-    add_custom_command(
-        OUTPUT "${_webcore_modules_dir}/module.modulemap"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_webcore_modules_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${WEBCORE_DIR}/WebCore.modulemap" "${_webcore_modules_dir}/module.modulemap"
-        MAIN_DEPENDENCY "${WEBCORE_DIR}/WebCore.modulemap"
-        VERBATIM)
-    add_custom_command(
-        OUTPUT "${_webcore_modules_dir}/module.private.modulemap"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_webcore_modules_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${WEBCORE_DIR}/WebCore_Private.modulemap" "${_webcore_modules_dir}/module.private.modulemap"
-        MAIN_DEPENDENCY "${WEBCORE_DIR}/WebCore_Private.modulemap"
-        VERBATIM)
-    add_custom_target(WebCore_CopyPrivateModuleMap ALL DEPENDS
-        "${_webcore_modules_dir}/module.modulemap"
-        "${_webcore_modules_dir}/module.private.modulemap")
-    add_dependencies(WebCore WebCore_CopyPrivateModuleMap)
-endif ()
 
 # Modern media controls button icons. RenderThemeCocoa::mediaControlsImageDataForIconNameAndType
 # loads these at runtime from WebCore.framework/Resources/modern-media-controls/images/<name>.<type>;
 # without them every media-control button loads an empty blob and logs "Button failed to load".
-# The macOS variants are copied flat (no platform subdirectory), matching the bundle lookup.
+# The platform's variants are copied flat (no platform subdirectory), matching the bundle lookup.
 # Listed explicitly (rather than globbed) so null builds stay clean.
+if (WEBKIT_SDK_IS_MACCATALYST)
+set(WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR ${WEBCORE_DIR}/Modules/modern-media-controls/images/iOS)
+set(WebCore_MODERN_MEDIA_CONTROLS_IMAGES
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Airplay.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Ellipsis.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/EnterFullscreen.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/ExitFullscreen.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/MediaSelector.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Overflow.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Pause.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/PipIn.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Play.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/SkipBack10.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/SkipBack15.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/SkipForward10.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/SkipForward15.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume0-RTL.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume0.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume1-RTL.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume1.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume2-RTL.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume2.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume3-RTL.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Volume3.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/VolumeMuted-RTL.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/VolumeMuted.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/X.svg
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/airplay-placard@1x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/airplay-placard@2x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/airplay-placard@3x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/invalid-placard@1x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/invalid-placard@2x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/invalid-placard@3x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/pip-placard@1x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/pip-placard@2x.png
+    ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/pip-placard@3x.png
+)
+else ()
 set(WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR ${WEBCORE_DIR}/Modules/modern-media-controls/images/macOS)
 set(WebCore_MODERN_MEDIA_CONTROLS_IMAGES
     ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/Airplay-fullscreen.svg
@@ -1743,6 +1825,7 @@ set(WebCore_MODERN_MEDIA_CONTROLS_IMAGES
     ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/pip-placard@1x.png
     ${WebCore_MODERN_MEDIA_CONTROLS_IMAGES_DIR}/pip-placard@2x.png
 )
+endif ()
 file(MAKE_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources/modern-media-controls/images")
 WEBKIT_COPY_FILES(WebCore_CopyModernMediaControlsImages
     DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/Versions/A/Resources/modern-media-controls/images"
@@ -1750,98 +1833,102 @@ WEBKIT_COPY_FILES(WebCore_CopyModernMediaControlsImages
     FLATTENED NO_SYMLINK)
 add_dependencies(WebCore WebCore_CopyModernMediaControlsImages)
 
-add_compile_options(
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${APPLICATIONSERVICES_LIBRARY}/Versions/Current/Frameworks>"
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${AVFOUNDATION_LIBRARY}/Versions/Current/Frameworks>"
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${CARBON_LIBRARY}/Versions/Current/Frameworks>"
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${CORESERVICES_LIBRARY}/Versions/Current/Frameworks>"
-    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${QUARTZ_LIBRARY}/Frameworks>"
-)
+if (WEBKIT_PLATFORM_MAC)
+    add_compile_options(
+        "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${APPLICATIONSERVICES_LIBRARY}/Versions/Current/Frameworks>"
+        "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${AVFOUNDATION_LIBRARY}/Versions/Current/Frameworks>"
+        "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${CARBON_LIBRARY}/Versions/Current/Frameworks>"
+        "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${CORESERVICES_LIBRARY}/Versions/Current/Frameworks>"
+        "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:-iframework${QUARTZ_LIBRARY}/Frameworks>"
+    )
 
-list(APPEND WebCore_USER_AGENT_STYLE_SHEETS
-    ${WEBCORE_DIR}/html/shadow/mac/imageControlsMac.css
-)
-
-list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
-    page/mac/CorrectionIndicator.h
-
-    page/scrolling/mac/ScrollerMac.h
-    page/scrolling/mac/ScrollerPairMac.h
-    page/scrolling/mac/ScrollingCoordinatorMac.h
-    page/scrolling/mac/ScrollingTreeFrameScrollingNodeMac.h
-    page/scrolling/mac/ScrollingTreeOverflowScrollingNodeMac.h
-    page/scrolling/mac/ScrollingTreePluginScrollingNodeMac.h
-    page/scrolling/mac/ScrollingTreeScrollingNodeDelegateMac.h
-
-    platform/audio/cocoa/PitchShiftAudioUnit.h
-
-    platform/audio/mac/SharedRoutingArbitrator.h
-
-    platform/gamepad/mac/HIDGamepad.h
-    platform/gamepad/mac/HIDGamepadElement.h
-
-    platform/graphics/avfoundation/FormatDescriptionUtilities.h
-
-    platform/graphics/mac/AppKitControlSystemImage.h
-    platform/graphics/mac/GraphicsChecksMac.h
-    platform/graphics/mac/ScrollbarTrackCornerSystemImageMac.h
-
-    platform/mac/DataDetectorHighlight.h
-    platform/mac/HIDDevice.h
-    platform/mac/HIDElement.h
-    platform/mac/LocalDefaultSystemAppearance.h
-    platform/mac/PowerObserverMac.h
-    platform/mac/RevealUtilities.h
-    platform/mac/WebCoreFullScreenPlaceholderView.h
-    platform/mac/WebPlaybackControlsManager.h
-
-    rendering/mac/RenderThemeMac.h
-)
-
-# CSS codegen scripts only see command-line defines, not PlatformHave.h.
-# Bare names only (no =1). FIXME: HAVE_CORE_MATERIAL should be gated for Mac
-# in PlatformHave.h. https://bugs.webkit.org/show_bug.cgi?id=312061
-set(CSS_VALUE_PLATFORM_DEFINES "WTF_PLATFORM_MAC WTF_PLATFORM_COCOA ENABLE_APPLE_PAY_NEW_BUTTON_TYPES HAVE_CORE_MATERIAL HAVE_MATERIAL_HOSTING")
+    list(APPEND WebCore_USER_AGENT_STYLE_SHEETS
+        ${WEBCORE_DIR}/html/shadow/mac/imageControlsMac.css
+    )
+endif ()
 
 else ()
 
-configure_file(${WEBCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebCore-Info.plist)
-
 set(_wc_fw "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework")
+set(WebCore_RESOURCES_DIR "${_wc_fw}")
+# Copy the resources and module maps with STAMP, since iOS revisions before Bug 333346 write them outside ninja.
+set(_wc_copy_stamp STAMP)
+if (WEBKIT_SDK_IS_WATCHOS)
+    set(_wc_media_controls_images watchOS)
+else ()
+    set(_wc_media_controls_images iOS)
+endif ()
+
+set(WebCore_LOCALIZED_RESOURCES
+    ${WEBCORE_DIR}/en.lproj/Localizable.strings
+    ${WEBCORE_DIR}/en.lproj/Localizable.stringsdict
+    ${WEBCORE_DIR}/en.lproj/modern-media-controls-localized-strings.js
+)
+
+set(WebCore_BUNDLE_RESOURCES
+    ${WEBCORE_DIR}/Resources/ContentFilterBlockedPage.html
+    ${WEBCORE_DIR}/Resources/linearSRGB.icc
+    ${WEBCORE_DIR}/Resources/ListButtonArrow.png
+    ${WEBCORE_DIR}/Resources/ListButtonArrow@2x.png
+    ${WEBCORE_DIR}/Resources/missingImage.png
+    ${WEBCORE_DIR}/Resources/missingImage@2x.png
+    ${WEBCORE_DIR}/Resources/missingImage@3x.png
+    ${WEBCORE_DIR}/Resources/modelDefaultDiffuseData
+    ${WEBCORE_DIR}/Resources/modelDefaultSpecularData
+    ${WEBCORE_DIR}/Resources/textAreaResizeCorner.png
+    ${WEBCORE_DIR}/Resources/textAreaResizeCorner@2x.png
+    ${WEBCORE_DIR}/page/QuirkTable.json
+)
+
+# The controls load their images from images/, which Xcode populates with this platform's set.
+WEBKIT_COPY_DIRECTORY(WebCore_CopyModernMediaControlsImages
+    SOURCE "${WEBCORE_DIR}/Modules/modern-media-controls/images/${_wc_media_controls_images}"
+    DESTINATION "${_wc_fw}/modern-media-controls/images")
+add_dependencies(WebCore WebCore_CopyModernMediaControlsImages)
+# Remove the scripts and styles that earlier builds copied beside the images, and copy the images again to re-sign WebCore.
+file(GLOB _wc_stale_media_controls LIST_DIRECTORIES true "${_wc_fw}/modern-media-controls/*") # NOLINT(command/glob)
+list(REMOVE_ITEM _wc_stale_media_controls "${_wc_fw}/modern-media-controls/images")
+if (_wc_stale_media_controls)
+    file(REMOVE_RECURSE ${_wc_stale_media_controls} "${CMAKE_CURRENT_BINARY_DIR}/WebCore_CopyModernMediaControlsImages.stamp")
+endif ()
+unset(_wc_stale_media_controls)
 
 add_custom_command(TARGET WebCore POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${WEBCORE_DIR}/en.lproj" "${_wc_fw}/en.lproj"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${WEBCORE_DIR}/Resources/ContentFilterBlockedPage.html"
-        "${WEBCORE_DIR}/Resources/linearSRGB.icc"
-        "${WEBCORE_DIR}/Resources/ListButtonArrow.png"
-        "${WEBCORE_DIR}/Resources/ListButtonArrow@2x.png"
-        "${WEBCORE_DIR}/Resources/missingImage.png"
-        "${WEBCORE_DIR}/Resources/missingImage@2x.png"
-        "${WEBCORE_DIR}/Resources/missingImage@3x.png"
-        "${WEBCORE_DIR}/Resources/modelDefaultDiffuseData"
-        "${WEBCORE_DIR}/Resources/modelDefaultSpecularData"
-        "${WEBCORE_DIR}/Resources/textAreaResizeCorner.png"
-        "${WEBCORE_DIR}/Resources/textAreaResizeCorner@2x.png"
-        "${WEBCORE_DIR}/page/QuirkTable.json"
-        "${_wc_fw}/"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_wc_fw}/audio"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${WEBCORE_DIR}/platform/audio/resources/Composite.wav"
-        "${_wc_fw}/audio/"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${WEBCORE_DIR}/Modules/modern-media-controls"
-        "${_wc_fw}/modern-media-controls"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${_wc_fw}/Resources"
-    COMMAND ${CMAKE_COMMAND} -E copy
-        "${CMAKE_CURRENT_BINARY_DIR}/WebCore-Info.plist"
-        "${_wc_fw}/Info.plist"
-    COMMENT "Installing WebCore.framework resources (flat iOS layout)")
+    COMMENT "Removing WebCore.framework/Resources (flat iOS layout)")
 
-configure_file("${WEBCORE_DIR}/WebCore.modulemap"
-               "${_wc_fw}/Modules/module.modulemap" COPYONLY)
-configure_file("${WEBCORE_DIR}/WebCore_Private.modulemap"
-               "${_wc_fw}/Modules/module.private.modulemap" COPYONLY)
+endif ()
+
+# The Swift Clang importer finds WebCore and WebCore_Private as modules via -F only with these in the bundle.
+if (SWIFT_REQUIRED OR NOT WEBKIT_SDK_IS_MACOS)
+    WEBKIT_COPY_MODULE_MAPS(WebCore_CopyModules
+        "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules"
+        PUBLIC "${WEBCORE_DIR}/WebCore.modulemap"
+        PRIVATE "${WEBCORE_DIR}/WebCore_Private.modulemap"
+        ${_wc_copy_stamp})
+    add_dependencies(WebCore WebCore_CopyModules)
+endif ()
+
+WEBKIT_COPY_FILES(WebCore_CopyLocalizedResources
+    DESTINATION "${WebCore_RESOURCES_DIR}/en.lproj"
+    FILES ${WebCore_LOCALIZED_RESOURCES}
+    FLATTENED NO_SYMLINK ${_wc_copy_stamp})
+add_dependencies(WebCore WebCore_CopyLocalizedResources)
+
+WEBKIT_COPY_FILES(WebCore_CopyBundleResources
+    DESTINATION "${WebCore_RESOURCES_DIR}"
+    FILES ${WebCore_BUNDLE_RESOURCES}
+    FLATTENED NO_SYMLINK ${_wc_copy_stamp})
+add_dependencies(WebCore WebCore_CopyBundleResources)
+
+WEBKIT_COPY_FILES(WebCore_CopyAudioResources
+    DESTINATION "${WebCore_RESOURCES_DIR}/audio"
+    FILES ${WEBCORE_DIR}/platform/audio/resources/Composite.wav
+    FLATTENED NO_SYMLINK ${_wc_copy_stamp})
+add_dependencies(WebCore WebCore_CopyAudioResources)
+unset(_wc_copy_stamp)
+
+if (WEBKIT_SDK_IS_IOS_FAMILY)
 
 set_source_files_properties(
     ${WEBCORE_DIR}/platform/ios/wak/WAKAppKitStubs.mm
@@ -1850,12 +1937,7 @@ set_source_files_properties(
     PROPERTIES COMPILE_FLAGS -fno-objc-arc
 )
 
-list(APPEND WebCore_USER_AGENT_STYLE_SHEETS
-)
-
 list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
-    dom/TouchEvent.h
-
     platform/audio/ios/MediaDeviceRouteController.h
     platform/audio/ios/MediaDeviceRouteLoadURLResult.h
 
@@ -1863,8 +1945,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     platform/ios/wak/WAKView.h
 )
-
-set(CSS_VALUE_PLATFORM_DEFINES "WTF_PLATFORM_IOS WTF_PLATFORM_IOS_FAMILY WTF_PLATFORM_COCOA ENABLE_APPLE_PAY_NEW_BUTTON_TYPES HAVE_CORE_MATERIAL HAVE_MATERIAL_HOSTING")
 
 list(APPEND WebCoreTestSupport_PRIVATE_INCLUDE_DIRECTORIES "${WEBCORE_DIR}/testing/cocoa")
 list(APPEND WebCoreTestSupport_SOURCES
@@ -1875,3 +1955,63 @@ list(APPEND WebCoreTestSupport_SOURCES
 )
 
 endif ()
+
+# CSS codegen scripts only see command-line defines, not PlatformHave.h.
+# Bare names only (no =1). FIXME: HAVE_CORE_MATERIAL should be gated for Mac
+# in PlatformHave.h. https://bugs.webkit.org/show_bug.cgi?id=312061
+if (WEBKIT_PLATFORM_MAC)
+    set(CSS_VALUE_PLATFORM_DEFINES "WTF_PLATFORM_MAC WTF_PLATFORM_COCOA ENABLE_APPLE_PAY_NEW_BUTTON_TYPES HAVE_CORE_MATERIAL HAVE_MATERIAL_HOSTING")
+elseif (WEBKIT_SDK_IS_MACCATALYST)
+    set(CSS_VALUE_PLATFORM_DEFINES "WTF_PLATFORM_MACCATALYST WTF_PLATFORM_IOS_FAMILY WTF_PLATFORM_COCOA HAVE_CORE_MATERIAL HAVE_MATERIAL_HOSTING")
+else ()
+    set(CSS_VALUE_PLATFORM_DEFINES "WTF_PLATFORM_IOS WTF_PLATFORM_IOS_FAMILY WTF_PLATFORM_COCOA ENABLE_APPLE_PAY_NEW_BUTTON_TYPES HAVE_CORE_MATERIAL HAVE_MATERIAL_HOSTING")
+endif ()
+
+WEBKIT_COPY_FILES(WebCore_CopyScripts
+    DESTINATION ${WebCore_PRIVATE_HEADERS_DIR}/Scripts
+    FILES
+        ${WEBCORE_DIR}/Scripts/DumpEditingHistory.js
+        ${WEBCORE_DIR}/Scripts/EditingHistoryUtil.js
+        ${WEBCORE_DIR}/Scripts/LocalizableStrings.pm
+        ${WEBCORE_DIR}/Scripts/extract-localizable-strings.pl
+    FLATTENED)
+add_dependencies(WebCore WebCore_CopyScripts)
+
+WEBKIT_CREATE_FRAMEWORKS_DIRECTORY(WebCore)
+
+
+# Headers that Xcode builds leave out of WebCore.framework, which the header map still resolves.
+set(WebCore_PRIVATE_HEADERS
+    ${WebCore_DERIVED_SOURCES_DIR}/MathMLNames.h
+
+    Modules/device-posture/DevicePosture.h
+    Modules/device-posture/NavigatorDevicePosture.h
+
+    Modules/mediasession/MediaSessionArtworkSizing.h
+
+    Modules/url-pattern/URLPatternResult.h
+
+    dom/TouchEvent.h
+
+    platform/cocoa/SerializedPlatformDataCueCocoa.h
+
+    platform/graphics/FloatPlane3D.h
+    platform/graphics/FloatPolygon3D.h
+    platform/graphics/ImageBackingStore.h
+    platform/graphics/Polygon4D.h
+
+    platform/graphics/egl/GraphicsContextGLEGL.h
+
+    platform/graphics/mac/GraphicsChecksMac.h
+
+    platform/mediastream/libwebrtc/LibWebRTCAudioModule.h
+
+    platform/xr/XRAnchorIdentifier.h
+
+    rendering/shapes/PathLayoutShape.h
+
+    style/values/color/StyleKeywordColor.h
+
+    testing/js/WebCoreTestSupport.h
+)
+list(REMOVE_ITEM WebCore_PRIVATE_FRAMEWORK_HEADERS ${WebCore_PRIVATE_HEADERS})

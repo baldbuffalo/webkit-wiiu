@@ -43,7 +43,7 @@ class WEBCORE_EXPORT FidoHidMessage {
     WTF_MAKE_NONCOPYABLE(FidoHidMessage);
 public:
     // Static functions to create CTAP/U2F HID commands.
-    static std::optional<FidoHidMessage> create(uint32_t channelId, FidoHidDeviceCommand, const Vector<uint8_t>& data);
+    static std::optional<FidoHidMessage> create(uint32_t channelId, FidoHidDeviceCommand, const Vector<uint8_t>& data, size_t maxMessageSize = kHidMaxMessageSize);
 
     // Reconstruct a message from serialized message data.
     static std::optional<FidoHidMessage> createFromSerializedData(const Vector<uint8_t>&);
@@ -51,7 +51,7 @@ public:
     FidoHidMessage(FidoHidMessage&& that) = default;
     FidoHidMessage& operator=(FidoHidMessage&& other) = default;
 
-    bool LEGACY_NODELETE messageComplete() const;
+    NODELETE bool messageComplete() const;
     Vector<uint8_t> getMessagePayload() const;
     // Pop front of queue with next packet.
     Vector<uint8_t> popNextPacket();
@@ -59,7 +59,7 @@ public:
     // response value.
     bool addContinuationPacket(const Vector<uint8_t>&);
 
-    size_t LEGACY_NODELETE numPackets() const;
+    NODELETE size_t numPackets() const;
     uint32_t channelId() const { return m_channelId; }
     FidoHidDeviceCommand cmd() const { return m_cmd; }
     const Deque<std::unique_ptr<FidoHidPacket>>& getPacketsForTesting() const LIFETIME_BOUND { return m_packets; }
@@ -72,6 +72,7 @@ private:
     FidoHidDeviceCommand m_cmd = FidoHidDeviceCommand::kMsg;
     Deque<std::unique_ptr<FidoHidPacket>> m_packets;
     size_t m_remainingSize = 0;
+    uint8_t m_nextSequence = 0;
 };
 
 } // namespace fido

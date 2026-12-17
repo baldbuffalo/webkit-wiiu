@@ -24,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Variant.h>
 #include <wtf/text/StringView.h>
@@ -102,10 +103,10 @@ private:
 
     using Backing = Variant<TextBreakIteratorICU, TextBreakIteratorPlatform>;
 
-    static Backing mapModeToBackingIterator(StringView, std::span<const char16_t> priorContext, Mode, ContentAnalysis, const AtomString& locale);
+    static Backing mapModeToBackingIterator(StringView, std::span<const char16_t> priorContext, Mode, ContentAnalysis, AtomStringImpl* locale);
 
     // Use CachedTextBreakIterator instead of constructing one of these directly.
-    WTF_EXPORT_PRIVATE TextBreakIterator(StringView, std::span<const char16_t> priorContext, Mode, ContentAnalysis, const AtomString& locale);
+    WTF_EXPORT_PRIVATE TextBreakIterator(StringView, std::span<const char16_t> priorContext, Mode, ContentAnalysis, AtomStringImpl* locale);
 
     void setText(StringView string, std::span<const char16_t> priorContext)
     {
@@ -124,15 +125,15 @@ private:
         return m_contentAnalysis;
     }
 
-    const AtomString& locale() const LIFETIME_BOUND
+    AtomStringImpl* locale() const LIFETIME_BOUND
     {
-        return m_locale;
+        return m_locale.get();
     }
 
     Backing m_backing;
     Mode m_mode;
     ContentAnalysis m_contentAnalysis { ContentAnalysis::Mechanical };
-    AtomString m_locale;
+    RefPtr<AtomStringImpl> m_locale;
 };
 
 class CachedTextBreakIterator;
@@ -144,30 +145,33 @@ private:
     friend class NeverDestroyed<TextBreakIteratorCache>;
     friend class CachedTextBreakIterator;
 
-    WTF_EXPORT_PRIVATE static TextBreakIteratorCache& LEGACY_NODELETE singleton();
+    NODELETE WTF_EXPORT_PRIVATE static TextBreakIteratorCache& singleton();
 
     TextBreakIteratorCache(const TextBreakIteratorCache&) = delete;
     TextBreakIteratorCache(TextBreakIteratorCache&&) = delete;
     TextBreakIteratorCache& operator=(const TextBreakIteratorCache&) = delete;
     TextBreakIteratorCache& operator=(TextBreakIteratorCache&&) = delete;
 
-    TextBreakIterator take(StringView string, std::span<const char16_t> priorContext, TextBreakIterator::Mode mode, TextBreakIterator::ContentAnalysis contentAnalysis, const AtomString& locale)
+    TextBreakIterator take(StringView string, std::span<const char16_t> priorContext, TextBreakIterator::Mode mode, TextBreakIterator::ContentAnalysis contentAnalysis, AtomStringImpl* locale)
     {
-        ASSERT(isMainThread());
-        auto iter = std::ranges::find_if(m_unused, [&](TextBreakIterator& candidate) {
-            return candidate.mode() == mode && candidate.contentAnalysis() == contentAnalysis && candidate.locale() == locale;
-        });
-        if (iter == m_unused.end())
+        ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+        size_t index = 0;
+        for (; index < m_unused.size(); ++index) {
+            auto& candidate = m_unused[index];
+            if (candidate.mode() == mode && candidate.contentAnalysis() == contentAnalysis && candidate.locale() == locale)
+                break;
+        }
+        if (index == m_unused.size())
             return TextBreakIterator(string, priorContext, mode, contentAnalysis, locale);
-        auto result = WTF::move(*iter);
-        m_unused.removeAt(iter - m_unused.begin());
+        auto result = WTF::move(borrow(m_unused)[index]);
+        m_unused.removeAt(index);
         result.setText(string, priorContext);
         return result;
     }
 
     void put(TextBreakIterator&& iterator)
     {
-        ASSERT(isMainThread());
+        ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
         m_unused.append(WTF::move(iterator));
         if (m_unused.size() > capacity)
             m_unused.removeAt(0);
@@ -184,7 +188,7 @@ private:
 class CachedTextBreakIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CachedTextBreakIterator);
 public:
-    CachedTextBreakIterator(StringView string, std::span<const char16_t> priorContext, TextBreakIterator::Mode mode, const AtomString& locale, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
+    CachedTextBreakIterator(StringView string, std::span<const char16_t> priorContext, TextBreakIterator::Mode mode, AtomStringImpl* locale, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
         : m_backing(isMainThread() ? TextBreakIteratorCache::singleton().take(string, priorContext, mode, contentAnalysis, locale) : TextBreakIterator(string, priorContext, mode, contentAnalysis, locale))
     {
     }
@@ -282,7 +286,7 @@ public:
             return result;
         }
 
-        std::span<const char16_t> characters() const
+        std::span<const char16_t> characters() const LIFETIME_BOUND
         {
             return std::span<const char16_t>(m_priorContext).last(length());
         }
@@ -295,7 +299,7 @@ public:
 
     CachedLineBreakIteratorFactory() = default;
 
-    explicit CachedLineBreakIteratorFactory(StringView stringView, const AtomString& locale = AtomString(), TextBreakIterator::LineMode::Behavior mode = TextBreakIterator::LineMode::Behavior::Default, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
+    explicit CachedLineBreakIteratorFactory(StringView stringView LIFETIME_BOUND_FOR_SWIFT, AtomStringImpl* locale = nullptr, TextBreakIterator::LineMode::Behavior mode = TextBreakIterator::LineMode::Behavior::Default, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
         : m_stringView(stringView)
         , m_locale(locale)
         , m_mode(mode)
@@ -303,7 +307,7 @@ public:
     {
     }
 
-    StringView stringView() const { return m_stringView; }
+    StringView stringView() const LIFETIME_BOUND_FOR_SWIFT { return m_stringView; }
     TextBreakIterator::LineMode::Behavior mode() const { return m_mode; }
     TextBreakIterator::ContentAnalysis contentAnalysis() const { return m_contentAnalysis; }
 
@@ -311,16 +315,16 @@ public:
     {
         auto priorContext = m_priorContext.characters();
         if (!m_iterator) {
-            m_iterator = CachedTextBreakIterator(m_stringView, priorContext, WTF::TextBreakIterator::LineMode { m_mode }, m_locale, m_contentAnalysis);
+            m_iterator = CachedTextBreakIterator(m_stringView, priorContext, WTF::TextBreakIterator::LineMode { m_mode }, RefPtr { m_locale }, m_contentAnalysis);
             m_cachedPriorContext = priorContext.data();
         } else if (priorContext.data() != m_cachedPriorContext) {
-            resetStringAndReleaseIterator(m_stringView, m_locale, m_mode, m_contentAnalysis);
+            resetStringAndReleaseIterator(m_stringView, RefPtr { m_locale }, m_mode, m_contentAnalysis);
             return get();
         }
         return *m_iterator;
     }
 
-    void resetStringAndReleaseIterator(StringView stringView, const AtomString& locale, TextBreakIterator::LineMode::Behavior mode, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
+    void resetStringAndReleaseIterator(StringView stringView, AtomStringImpl* locale, TextBreakIterator::LineMode::Behavior mode, TextBreakIterator::ContentAnalysis contentAnalysis = TextBreakIterator::ContentAnalysis::Mechanical)
     {
         m_stringView = stringView;
         m_locale = locale;
@@ -342,7 +346,7 @@ public:
 
 private:
     StringView m_stringView;
-    AtomString m_locale;
+    RefPtr<AtomStringImpl> m_locale;
     std::optional<CachedTextBreakIterator> m_iterator;
     const char16_t* m_cachedPriorContext { nullptr };
     TextBreakIterator::LineMode::Behavior m_mode { TextBreakIterator::LineMode::Behavior::Default };
@@ -366,7 +370,7 @@ public:
 
     NonSharedCharacterBreakIterator(NonSharedCharacterBreakIterator&&);
 
-    operator UBreakIterator*() const { return m_iterator.get(); }
+    operator UBreakIterator*() const LIFETIME_BOUND { return m_iterator.get(); }
 
 private:
     UBreakIteratorPtr m_iterator;
@@ -381,7 +385,7 @@ public:
 
     NonSharedSentenceBreakIterator(NonSharedSentenceBreakIterator&&);
 
-    operator UBreakIterator*() const { return m_iterator.get(); }
+    operator UBreakIterator*() const LIFETIME_BOUND { return m_iterator.get(); }
 
 private:
     UBreakIteratorPtr m_iterator;

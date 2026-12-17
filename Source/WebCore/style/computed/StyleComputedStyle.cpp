@@ -27,11 +27,13 @@
 #include "StyleComputedStyle+SettersInlines.h"
 
 #include "ColorBlending.h"
+#include "Document.h"
 #include "FontCascadeInlines.h"
 #include "Pagination.h"
 #include "PlatformRenderTheme.h"
 #include "RenderBlock.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+ConstructionInlines.h"
 #include "StyleCustomPropertyRegistry.h"
 #include "StyleLineHeight.h"
@@ -42,8 +44,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct SameSizeAsBorderValue {
     Color m_color;
@@ -81,15 +82,14 @@ IGNORE_CLANG_WARNINGS_END
 static_assert(sizeof(ComputedStyle) == sizeof(SameSizeAsComputedStyle), "ComputedStyle should stay small");
 
 ComputedStyle::ComputedStyle(ComputedStyle&&) = default;
-ComputedStyle& ComputedStyle::operator=(ComputedStyle&&) = default;
 
 SUPPRESS_NODELETE ComputedStyle& ComputedStyle::defaultStyleSingleton()
 {
-    static NeverDestroyed<ComputedStyle> style { CreateDefaultStyle };
-    return style;
+    static NeverDestroyed<UniqueRef<ComputedStyle>> style { UniqueRef { *new ComputedStyle(CreateDefaultStyle) } };
+    return style.get();
 }
 
-ComputedStyle ComputedStyle::create()
+UniqueRef<ComputedStyle> ComputedStyle::create()
 {
     return clone(defaultStyleSingleton());
 }
@@ -101,36 +101,36 @@ std::unique_ptr<ComputedStyle> ComputedStyle::createPtr()
 
 std::unique_ptr<ComputedStyle> ComputedStyle::createPtrWithRegisteredInitialValues(const Style::CustomPropertyRegistry& registry)
 {
-    return clonePtr(registry.initialValuePrototypeStyle());
+    return clonePtr(protect(registry.initialValuePrototypeStyle()));
 }
 
-SUPPRESS_NODELETE ComputedStyle ComputedStyle::clone(const ComputedStyle& style)
+SUPPRESS_NODELETE UniqueRef<ComputedStyle> ComputedStyle::clone(const ComputedStyle& style)
 {
-    return ComputedStyle(style, Clone);
+    return UniqueRef { *new ComputedStyle(style, Clone) };
 }
 
-ComputedStyle ComputedStyle::cloneIncludingPseudoElements(const ComputedStyle& style)
+UniqueRef<ComputedStyle> ComputedStyle::cloneIncludingPseudoElements(const ComputedStyle& style)
 {
-    auto newStyle = ComputedStyle(style, Clone);
-    newStyle.copyPseudoElementsFrom(style);
+    auto newStyle = clone(style);
+    newStyle->copyPseudoElementsFrom(style);
     return newStyle;
 }
 
 std::unique_ptr<ComputedStyle> ComputedStyle::clonePtr(const ComputedStyle& style)
 {
-    return makeUnique<ComputedStyle>(style, Clone);
+    return std::unique_ptr<ComputedStyle>(new ComputedStyle(style, Clone));
 }
 
-ComputedStyle ComputedStyle::createAnonymousStyleWithDisplay(const ComputedStyle& parentStyle, Style::Display display)
+UniqueRef<ComputedStyle> ComputedStyle::createAnonymousStyleWithDisplay(const ComputedStyle& parentStyle, Style::Display display)
 {
     auto newStyle = create();
-    newStyle.inheritFrom(parentStyle);
-    newStyle.inheritUnicodeBidiFrom(parentStyle);
-    newStyle.setDisplay(display);
+    newStyle->inheritFrom(parentStyle);
+    newStyle->inheritUnicodeBidiFrom(parentStyle);
+    newStyle->setDisplay(display);
     return newStyle;
 }
 
-ComputedStyle ComputedStyle::createStyleInheritingFromPseudoStyle(const ComputedStyle& pseudoStyle)
+UniqueRef<ComputedStyle> ComputedStyle::createStyleInheritingFromPseudoStyle(const ComputedStyle& pseudoStyle)
 {
     ASSERT(pseudoStyle.pseudoElementType() == PseudoElementType::Before
         || pseudoStyle.pseudoElementType() == PseudoElementType::After
@@ -139,13 +139,39 @@ ComputedStyle ComputedStyle::createStyleInheritingFromPseudoStyle(const Computed
         || pseudoStyle.pseudoElementType() == PseudoElementType::PickerIcon);
 
     auto style = create();
-    style.inheritFrom(pseudoStyle);
+    style->inheritFrom(pseudoStyle);
     return style;
 }
 
-SUPPRESS_NODELETE ComputedStyle ComputedStyle::replace(ComputedStyle&& newStyle)
+Image* ComputedStyle::contentReplacementImage(const Document& document) const
 {
-    return ComputedStyle { *this, WTF::move(newStyle) };
+    auto type = pseudoElementType();
+    if (!type)
+        return content().tryReplacementImage();
+
+    switch (*type) {
+    case PseudoElementType::Before:
+    case PseudoElementType::After:
+        return document.settings().cssContentReplacementForBeforeAfterEnabled()
+            ? content().tryReplacementImage() : nullptr;
+    case PseudoElementType::Checkmark:
+    case PseudoElementType::PickerIcon:
+        return document.settings().cssContentReplacementForPseudoElementsEnabled()
+            ? content().tryReplacementImage() : nullptr;
+    default:
+        return nullptr;
+    }
+}
+
+SUPPRESS_NODELETE UniqueRef<ComputedStyle> ComputedStyle::replace(UniqueRef<ComputedStyle>&& newStyle)
+{
+    swapData(newStyle);
+    return WTF::move(newStyle);
+}
+
+void ComputedStyle::cloneFrom(const ComputedStyle& other)
+{
+    cloneDataFrom(other);
 }
 
 void ComputedStyle::copyPseudoElementsFrom(const ComputedStyle& other)
@@ -155,7 +181,7 @@ void ComputedStyle::copyPseudoElementsFrom(const ComputedStyle& other)
             ASSERT_NOT_REACHED();
             continue;
         }
-        addPseudoElementStyle(makeUnique<ComputedStyle>(cloneIncludingPseudoElements(*pseudoElementStyle)));
+        addPseudoElementStyle(cloneIncludingPseudoElements(protect(*pseudoElementStyle)).moveToUniquePtr());
     }
 }
 
@@ -167,7 +193,7 @@ void ComputedStyle::inheritFrom(const ComputedStyle& inheritParent)
     m_inheritedFlags = inheritParent.m_inheritedFlags;
 
     if (m_svgData != inheritParent.m_svgData)
-        m_svgData.access().inheritFrom(inheritParent.m_svgData.get());
+        protect(m_svgData.access())->inheritFrom(protect(inheritParent.m_svgData.get()));
 }
 
 bool ComputedStyle::isListItemType() const
@@ -190,18 +216,16 @@ void ComputedStyle::inheritUnicodeBidiFrom(const ComputedStyle& inheritParent)
 
 void ComputedStyle::fastPathInheritFrom(const ComputedStyle& inheritParent)
 {
-    ASSERT(!disallowsFastPathInheritance());
-
     // FIXME: Use this mechanism for other properties too, like variables.
     m_inheritedFlags.visibility = inheritParent.m_inheritedFlags.visibility;
     m_inheritedFlags.hasExplicitlySetColor = inheritParent.m_inheritedFlags.hasExplicitlySetColor;
 
     if (m_inheritedData.ptr() != inheritParent.m_inheritedData.ptr()) {
-        if (m_inheritedData->nonFastPathInheritedEqual(*inheritParent.m_inheritedData)) {
+        if (protect(m_inheritedData.get())->nonFastPathInheritedEqual(protect(inheritParent.m_inheritedData.get()))) {
             m_inheritedData = inheritParent.m_inheritedData;
             return;
         }
-        m_inheritedData.access().fastPathInheritFrom(*inheritParent.m_inheritedData);
+        protect(m_inheritedData.access())->fastPathInheritFrom(protect(*inheritParent.m_inheritedData));
     }
 }
 
@@ -211,7 +235,7 @@ void ComputedStyle::copyNonInheritedFrom(const ComputedStyle& other)
     m_nonInheritedFlags.copyNonInheritedFrom(other.m_nonInheritedFlags);
 
     if (m_svgData != other.m_svgData)
-        m_svgData.access().copyNonInheritedFrom(other.m_svgData.get());
+        protect(m_svgData.access())->copyNonInheritedFrom(protect(other.m_svgData.get()));
 
     ASSERT(zoom() == initialZoom());
 }
@@ -244,7 +268,7 @@ bool ComputedStyle::inheritedEqual(const ComputedStyle& other) const
 {
     return m_inheritedFlags == other.m_inheritedFlags
         && m_inheritedData == other.m_inheritedData
-        && (m_svgData.ptr() == other.m_svgData.ptr() || m_svgData->inheritedEqual(other.m_svgData))
+        && (m_svgData.ptr() == other.m_svgData.ptr() || protect(m_svgData.get())->inheritedEqual(protect(other.m_svgData.get())))
         && m_inheritedRareData == other.m_inheritedRareData;
 }
 
@@ -252,7 +276,7 @@ bool ComputedStyle::nonInheritedEqual(const ComputedStyle& other) const
 {
     return m_nonInheritedFlags == other.m_nonInheritedFlags
         && m_nonInheritedData == other.m_nonInheritedData
-        && (m_svgData.ptr() == other.m_svgData.ptr() || m_svgData->nonInheritedEqual(other.m_svgData));
+        && (m_svgData.ptr() == other.m_svgData.ptr() || protect(m_svgData.get())->nonInheritedEqual(protect(other.m_svgData.get())));
 }
 
 bool ComputedStyle::fastPathInheritedEqual(const ComputedStyle& other) const
@@ -275,11 +299,11 @@ bool ComputedStyle::nonFastPathInheritedEqual(const ComputedStyle& other) const
     };
     if (withoutFastPathFlags(m_inheritedFlags) != withoutFastPathFlags(other.m_inheritedFlags))
         return false;
-    if (m_inheritedData.ptr() != other.m_inheritedData.ptr() && !m_inheritedData->nonFastPathInheritedEqual(*other.m_inheritedData))
+    if (m_inheritedData.ptr() != other.m_inheritedData.ptr() && !protect(m_inheritedData.get())->nonFastPathInheritedEqual(protect(other.m_inheritedData.get())))
         return false;
     if (m_inheritedRareData != other.m_inheritedRareData)
         return false;
-    if (m_svgData.ptr() != other.m_svgData.ptr() && !m_svgData->inheritedEqual(other.m_svgData))
+    if (m_svgData.ptr() != other.m_svgData.ptr() && !protect(m_svgData.get())->inheritedEqual(protect(other.m_svgData.get())))
         return false;
     return true;
 }
@@ -445,9 +469,11 @@ float ComputedStyle::usedStrokeWidth(const IntSize& viewportSize) const
     );
 }
 
-WebCore::Color ComputedStyle::usedStrokeColor() const
+WebCore::Color ComputedStyle::usedStrokeColor(StyleColorOptionsPurpose purpose) const
 {
-    return hasExplicitlySetStrokeColor() ? visitedDependentStrokeColor() : visitedDependentTextStrokeColor();
+    auto strokeColor = strokeColorResolver().visitedDependentResolveColor({ }, purpose);
+    auto textStrokeColor = textStrokeColorResolver().visitedDependentResolveColor({ }, purpose);
+    return hasExplicitlySetStrokeColor() ? strokeColor : textStrokeColor;
 }
 
 WebCore::Color ComputedStyle::usedStrokeColorApplyingColorFilter() const
@@ -533,6 +559,11 @@ Style::LineWidth effectiveColumnRuleWidth(const ComputedStyle& style)
     return style.columnRuleWidth();
 }
 
+Visibility effectiveVisibility(const ComputedStyle& style)
+{
+    return style.isForceHidden() ? Visibility::Hidden : style.visibility();
+}
+
 Style::UsedOutlineOffset effectiveOutlineOffset(const ComputedStyle& style)
 {
     auto& outline = style.outline();
@@ -568,15 +599,12 @@ BlendMode ComputedStyle::usedBlendMode() const
 
 Color ComputedStyle::usedBackgroundColor() const
 {
-    if (auto overrideColor = m_nonInheritedData->rareData->overrideBackgroundColor) [[unlikely]]
-        return *overrideColor;
-
-    return backgroundColor();
+    return m_nonInheritedData->backgroundData->usedBackgroundColor();
 }
 
-WebCore::Color ComputedStyle::usedBackgroundColorResolvingCurrentColor() const
+WebCore::Color ComputedStyle::usedBackgroundColorResolvingCurrentColor(StyleColorOptionsPurpose purpose) const
 {
-    return ColorResolver { *this }.colorResolvingCurrentColor(usedBackgroundColor());
+    return ColorResolver { *this }.resolveColor(usedBackgroundColor(), purpose);
 }
 
 WebCore::Color ComputedStyle::usedBackgroundColorResolvingCurrentColorApplyingColorFilter() const
@@ -584,15 +612,15 @@ WebCore::Color ComputedStyle::usedBackgroundColorResolvingCurrentColorApplyingCo
     return ColorResolver { *this }.colorResolvingCurrentColorApplyingColorFilter(usedBackgroundColor());
 }
 
-WebCore::Color ComputedStyle::visitedDependentUsedBackgroundColor(OptionSet<PaintBehavior> paintBehavior) const
+WebCore::Color ComputedStyle::visitedDependentUsedBackgroundColor(OptionSet<PaintBehavior> paintBehavior, StyleColorOptionsPurpose purpose) const
 {
     auto colorResolver = backgroundColorResolver();
-    auto unvisitedLinkColor = usedBackgroundColorResolvingCurrentColor();
+    auto unvisitedLinkColor = usedBackgroundColorResolvingCurrentColor(purpose);
 
     if (colorResolver.visitedDependentShouldReturnUnvisitedLinkColor(paintBehavior))
         return unvisitedLinkColor;
 
-    auto visitedLinkColor = visitedLinkBackgroundColorResolvingCurrentColor();
+    auto visitedLinkColor = colorResolver.resolveVisitedLinkColor(purpose);
     if (ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::BackgroundColor>>::excludesVisitedLinkColor(visitedLinkColor))
         return unvisitedLinkColor;
 
@@ -709,5 +737,4 @@ const BorderValue& ComputedStyle::borderEnd(const WritingMode writingMode) const
     return writingMode.isInlineTopToBottom() ? borderBottom() : borderTop();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

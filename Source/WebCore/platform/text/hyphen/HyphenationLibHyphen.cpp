@@ -70,13 +70,13 @@ static AtomString extractLocaleFromDictionaryFileName(const String& fileName)
 static void scanDirectoryForDictionaries(const char* directoryPath, HashMap<AtomString, Vector<String>>& availableLocales)
 {
     auto directoryPathString = String::fromUTF8(directoryPath);
-    for (auto& fileName : FileSystem::listDirectory(directoryPathString)) {
-        auto locale = extractLocaleFromDictionaryFileName(fileName);
+    for (auto& fileName : FileSystem::listDirectory(directoryPathString.impl())) {
+        auto locale = extractLocaleFromDictionaryFileName(fileName.get());
         if (locale.isEmpty())
             continue;
 
         auto fullPath = FileSystem::pathByAppendingComponent(directoryPathString, fileName);
-        auto filePath = FileSystem::realPath(fullPath);
+        String filePath = FileSystem::realPath(fullPath);
 
         availableLocales.add(locale, Vector<String>()).iterator->value.append(filePath);
 
@@ -176,7 +176,7 @@ public:
 
     static RefPtr<WebCore::HyphenationDictionary> createValueForKey(const AtomString& dictionaryPath)
     {
-        return WebCore::HyphenationDictionary::create(FileSystem::fileSystemRepresentation(dictionaryPath.string()));
+        return WebCore::HyphenationDictionary::create(FileSystem::fileSystemRepresentation(dictionaryPath.impl()));
     }
 
     static AtomString createKeyForStorage(const AtomString& key) { return key; }
@@ -209,7 +209,7 @@ size_t lastHyphenLocation(StringView string, size_t beforeIndex, const AtomStrin
     // which stores either UTF-16 or Latin1 data. This is unfortunate for performance
     // reasons and we should consider switching to a more flexible hyphenation library
     // if it is available.
-    auto utf8StringCopy = string.utf8();
+    auto utf8StringCopy = makeUTF8CString(string);
 
     // WebCore often passes strings like " wordtohyphenate" to the platform layer. Since
     // libhyphen isn't advanced enough to deal with leading spaces (presumably CoreFoundation

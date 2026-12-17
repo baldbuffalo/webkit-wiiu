@@ -45,7 +45,7 @@ public:
     using Base = WebAssemblyGCObjectBase;
 
     template<typename CellType, SubspaceAccess mode>
-    static CompleteSubspace* subspaceFor(VM& vm)
+    static CompleteSubspace* subspaceFor(VM& vm LIFETIME_BOUND)
     {
         return &vm.heap.cellSpace;
     }
@@ -87,7 +87,7 @@ public:
     inline void set(VM&, uint32_t index, v128_t value);
 
     void fill(VM&, uint32_t, uint64_t, uint32_t);
-    void LEGACY_NODELETE fill(VM&, uint32_t, v128_t, uint32_t);
+    NODELETE void fill(VM&, uint32_t, v128_t, uint32_t);
     void copy(VM&, JSWebAssemblyArray&, uint32_t, uint32_t, uint32_t);
 
 #if ASSERT_ENABLED

@@ -59,6 +59,7 @@
 #import <wtf/Lock.h>
 #import <wtf/MachSendRight.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -76,7 +77,7 @@ namespace WebCore {
 using LayerToPlatformCALayerMap = HashMap<void*, PlatformCALayer*>;
 
 static Lock layerToPlatformLayerMapLock;
-static LayerToPlatformCALayerMap& LEGACY_NODELETE layerToPlatformLayerMap() WTF_REQUIRES_LOCK(layerToPlatformLayerMapLock)
+NODELETE static LayerToPlatformCALayerMap& layerToPlatformLayerMap() WTF_REQUIRES_LOCK(layerToPlatformLayerMapLock)
 {
     static NeverDestroyed<LayerToPlatformCALayerMap> layerMap;
     return layerMap;
@@ -142,8 +143,7 @@ static MonotonicTime mediaTimeToCurrentTime(CFTimeInterval t)
     RetainPtr layer = owner->platformLayer();
 
     String animationKey;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *key in [layer.get() animationKeys]) {
+    for (NSString *key in [layer.get() animationKeys]) {
         if ([layer.get() animationForKey:key] == animation) {
             animationKey = key;
             break;
@@ -168,8 +168,7 @@ static MonotonicTime mediaTimeToCurrentTime(CFTimeInterval t)
     RetainPtr layer = owner->platformLayer();
 
     String animationKey;
-    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-    for (SUPPRESS_UNRETAINED_LOCAL NSString *key in [layer.get() animationKeys]) {
+    for (NSString *key in [layer.get() animationKeys]) {
         if ([layer.get() animationForKey:key] == animation) {
             animationKey = key;
             break;
@@ -198,7 +197,7 @@ void PlatformCALayerCocoa::setOwner(PlatformCALayerClient* owner)
         [static_cast<WebAnimationDelegate*>(m_delegate.get()) setOwner:this];        
 }
 
-static NSString *LEGACY_NODELETE toCAFilterType(PlatformCALayer::FilterType type)
+NODELETE static NSString *toCAFilterType(PlatformCALayer::FilterType type)
 {
     switch (type) {
     case PlatformCALayer::FilterType::Linear: return kCAFilterLinear;
@@ -206,6 +205,15 @@ static NSString *LEGACY_NODELETE toCAFilterType(PlatformCALayer::FilterType type
     case PlatformCALayer::FilterType::Trilinear: return kCAFilterTrilinear;
     default: return 0;
     }
+}
+
+void PlatformCALayerCocoa::configurePortalLayer(CAPortalLayer *portalLayer)
+{
+    // The portal draws the source at the source's position on screen, and the source is not drawn in place.
+    portalLayer.hidesSourceLayer = YES;
+    portalLayer.matchesPosition = YES;
+    portalLayer.matchesTransform = YES;
+    portalLayer.matchesOpacity = YES;
 }
 
 PlatformCALayer::LayerType PlatformCALayerCocoa::layerTypeForPlatformLayer(PlatformLayer* layer)
@@ -281,6 +289,9 @@ PlatformCALayerCocoa::PlatformCALayerCocoa(LayerType layerType, PlatformCALayerC
         layerClass = [CAShapeLayer class];
         // fillColor defaults to opaque black.
         break;
+    case LayerType::LayerTypePortalLayer:
+        layerClass = [CAPortalLayer class];
+        break;
     case LayerType::LayerTypeCustom:
         break;
     }
@@ -296,6 +307,9 @@ PlatformCALayerCocoa::PlatformCALayerCocoa(LayerType layerType, PlatformCALayerC
     if (isBackdropLayer)
         [(CABackdropLayer *)m_layer.get() setWindowServerAware:NO];
 #endif
+
+    if (layerType == LayerType::LayerTypePortalLayer)
+        configurePortalLayer((CAPortalLayer *)m_layer.get());
 
     commonInit();
 }
@@ -328,9 +342,7 @@ void PlatformCALayerCocoa::commonInit()
 
     if (usesTiledBackingLayer()) {
         RetainPtr tiledBackingLayer = static_cast<WebTiledBackingLayer*>(m_layer.get());
-        CheckedPtr tileController = [tiledBackingLayer.get() createTileController:this];
-
-        lazyInitialize(m_customSublayers, makeUnique<PlatformCALayerList>(tileController->containerLayers()));
+        [tiledBackingLayer createTileController:this];
     }
 
     if ([m_layer respondsToSelector:@selector(setUsesWebKitBehavior:)]) {
@@ -477,7 +489,12 @@ void PlatformCALayerCocoa::copyContentsFromLayer(PlatformCALayer* layer)
 
 PlatformCALayer* PlatformCALayerCocoa::superlayer() const
 {
-    return platformCALayerForLayer((__bridge void*)[m_layer superlayer]).unsafeGet();
+    void* superlayer = (__bridge void*)[m_layer superlayer];
+    if (!superlayer)
+        return nullptr;
+
+    Locker locker { layerToPlatformLayerMapLock };
+    return layerToPlatformLayerMap().get(superlayer);
 }
 
 void PlatformCALayerCocoa::removeFromSuperlayer()
@@ -588,8 +605,9 @@ RefPtr<PlatformCAAnimation> PlatformCALayerCocoa::animationForKey(const String& 
     return PlatformCAAnimationCocoa::create(propertyAnimation.get());
 }
 
-void PlatformCALayerCocoa::setMaskLayer(RefPtr<WebCore::PlatformCALayer>&& layer)
+void PlatformCALayerCocoa::setMaskLayer(RefPtr<WebCore::PlatformCALayer>&& layerMoveIn)
 {
+    RefPtr layer = WTF::move(layerMoveIn);
     RetainPtr caLayer = layer ? layer->platformLayer() : nil;
     PlatformCALayer::setMaskLayer(WTF::move(layer));
 
@@ -1020,6 +1038,22 @@ void PlatformCALayerCocoa::setShadowPath(const Path& path)
     END_BLOCK_OBJC_EXCEPTIONS
 }
 
+void PlatformCALayerCocoa::setHidesFromScreenCapture(bool hides)
+{
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
+    [m_layer _web_setHidesFromScreenCapture:hides];
+    END_BLOCK_OBJC_EXCEPTIONS
+}
+
+void PlatformCALayerCocoa::setPortalSourceLayer(PlatformCALayer* sourceLayer)
+{
+    ASSERT(m_layerType == LayerType::LayerTypePortalLayer);
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
+    RetainPtr<CALayer> sourcePlatformLayer = sourceLayer ? sourceLayer->platformLayer() : nil;
+    [(CAPortalLayer *)m_layer.get() setSourceLayer:sourcePlatformLayer.get()];
+    END_BLOCK_OBJC_EXCEPTIONS
+}
+
 void PlatformCALayerCocoa::setAntialiasesEdges(bool antialiases)
 {
     BEGIN_BLOCK_OBJC_EXCEPTIONS
@@ -1208,6 +1242,18 @@ void PlatformCALayerCocoa::updateContentsFormat()
 #endif
         END_BLOCK_OBJC_EXCEPTIONS
     }
+}
+
+// The tile controller swaps its grids, so read its container layers on every call.
+const PlatformCALayerList* PlatformCALayerCocoa::customSublayers() const
+{
+    if (!usesTiledBackingLayer())
+        return nullptr;
+
+    RetainPtr tiledBackingLayer { checked_objc_cast<WebTiledBackingLayer>(m_layer.get()) };
+    CheckedPtr tiledBacking { [tiledBackingLayer tiledBacking] };
+    m_customSublayers = tiledBacking->containerLayers();
+    return &m_customSublayers;
 }
 
 TiledBacking* PlatformCALayerCocoa::tiledBacking()

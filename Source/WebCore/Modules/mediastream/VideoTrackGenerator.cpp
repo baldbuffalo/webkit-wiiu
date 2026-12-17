@@ -130,6 +130,11 @@ VideoTrackGenerator::Source::Source(ScriptExecutionContextIdentifier identifier)
 {
 }
 
+VideoTrackGenerator::Source::~Source()
+{
+    m_workerThread = anyThreadLike;
+}
+
 void VideoTrackGenerator::Source::endProducingData()
 {
     ASSERT(isMainThread());
@@ -143,19 +148,16 @@ void VideoTrackGenerator::Source::endProducingData()
 
 void VideoTrackGenerator::Source::setWritable(WritableStream& writable)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workerThread);
     ASSERT(!m_writable);
     m_writable = writable;
 }
 
 void VideoTrackGenerator::Source::writeVideoFrame(VideoFrame& frame, VideoFrameTimeMetadata metadata)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workerThread);
 
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST auto frameSize = IntSize(frame.presentationSize());
-    if (frame.rotation() == VideoFrame::Rotation::Left || frame.rotation() == VideoFrame::Rotation::Right)
-        frameSize = frameSize.transposedSize();
+    auto frameSize = frame.rotatedSize();
 
     if (m_videoFrameSize != frameSize) {
         m_videoFrameSize = frameSize;
@@ -180,6 +182,7 @@ void VideoTrackGenerator::Source::writeVideoFrame(VideoFrame& frame, VideoFrameT
         });
     }
 
+    m_frameRateMonitor.update();
     videoFrameAvailable(frame, metadata);
 }
 

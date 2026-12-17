@@ -90,7 +90,9 @@
 #import <WebCore/ValidationBubble.h>
 #import <pal/spi/ios/MobileGestaltSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
+#import <wtf/Box.h>
 #import <wtf/RuntimeApplicationChecks.h>
+#import <wtf/cocoa/Entitlements.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -109,6 +111,7 @@
 #import <WebCore/MediaAccessibilitySoftLink.h>
 
 #define WEBPAGEPROXY_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%p - [pageProxyID=%llu, webPageID=%llu, PID=%i] WebPageProxy::" fmt, this, identifier().toUInt64(), webPageIDInMainFrameProcess().toUInt64(), m_legacyMainFrameProcess->processID(), ##__VA_ARGS__)
+#define WEBPAGEPROXY_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - [pageProxyID=%llu, webPageID=%llu, PID=%i] WebPageProxy::" fmt, this, identifier().toUInt64(), webPageIDInMainFrameProcess().toUInt64(), m_legacyMainFrameProcess->processID(), ##__VA_ARGS__)
 
 #if PLATFORM(VISION)
 static constexpr CGFloat kTargetFullscreenAspectRatio = 1.7778;
@@ -157,7 +160,7 @@ void WebPageProxy::windowAndViewFramesChanged(const FloatRect&, const FloatPoint
     notImplemented();
 }
 
-void WebPageProxy::updateMouseEventTargetAfterWindowAndViewFramesChanged(const FloatRect& viewFrameInWindowCoordinates)
+void WebPageProxy::updateMouseEventTargetAfterWindowAndViewFramesChanged()
 {
     notImplemented();
 }
@@ -224,7 +227,23 @@ void WebPageProxy::dynamicViewportSizeUpdate(const DynamicViewportSizeUpdate& ta
     internals().minimumUnobscuredSize = target.minimumUnobscuredSize;
     internals().maximumUnobscuredSize = target.maximumUnobscuredSize;
     protect(m_legacyMainFrameProcess)->send(Messages::WebPage::DynamicViewportSizeUpdate(target), webPageIDInMainFrameProcess());
+    updateUnobscuredSafeAreaInsets(target.unobscuredSafeAreaInsets);
     setDeviceOrientation(target.deviceOrientation);
+}
+
+void WebPageProxy::updateUnobscuredSafeAreaInsets(const FloatBoxExtent& insets)
+{
+    if (internals().unobscuredSafeAreaInsets == insets)
+        return;
+
+    internals().unobscuredSafeAreaInsets = insets;
+
+    if (!hasRunningProcess())
+        return;
+
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::SetUnobscuredSafeAreaInsets(insets), pageID);
+    });
 }
 
 void WebPageProxy::setViewportConfigurationViewLayoutSize(const WebCore::FloatSize& size, double layoutSizeScaleFactorFromClient, double minimumEffectiveDeviceWidth)
@@ -283,7 +302,7 @@ void WebPageProxy::setDeviceOrientation(IntDegrees deviceOrientation)
     });
 
     // Update device orientation for all web processes
-    forEachWebContentProcess([deviceOrientation](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([deviceOrientation](auto& process, auto pageID) {
         process.send(Messages::WebPage::SetDeviceOrientation(deviceOrientation), pageID);
     });
 }
@@ -295,15 +314,6 @@ void WebPageProxy::setOverrideViewportArguments(const std::optional<ViewportArgu
     internals().overrideViewportArguments = viewportArguments;
     if (hasRunningProcess())
         protect(m_legacyMainFrameProcess)->send(Messages::WebPage::SetOverrideViewportArguments(viewportArguments), webPageIDInMainFrameProcess());
-}
-
-void WebPageProxy::updateSelectionWithTouches(IntPoint point, SelectionTouch touches, bool baseIsStart, CompletionHandler<void(const WebCore::IntPoint&, SelectionTouch, OptionSet<SelectionFlags>)>&& callback)
-{
-    if (!hasRunningProcess())
-        return callback(WebCore::IntPoint(), SelectionTouch::Started, { });
-
-    RefPtr focusedFrame = focusedOrMainFrame();
-    sendWithAsyncReplyToProcessContainingFrame(focusedFrame ? std::optional(focusedFrame->frameID()) : std::nullopt, Messages::WebPage::UpdateSelectionWithTouches(point, touches, baseIsStart), Messages::WebPage::UpdateSelectionWithTouches::Reply { WTF::move(callback) });
 }
 
 void WebPageProxy::willInsertFinalDictationResult()
@@ -346,6 +356,12 @@ void WebPageProxy::applyAutocorrection(const String& correction, const String& o
 
 bool WebPageProxy::applyAutocorrection(const String& correction, const String& originalText, bool isCandidate)
 {
+    if (m_isCallingCreateNewPage) {
+        // Force async IPC here to avoid a deadlock.
+        applyAutocorrection(correction, originalText, isCandidate, [](auto&&) { });
+        return true;
+    }
+
     auto targetFrameID = focusedOrMainFrame() ? std::optional(focusedOrMainFrame()->frameID()) : std::nullopt;
     auto sendSync = sendSyncToProcessContainingFrame(targetFrameID, Messages::WebPage::SyncApplyAutocorrection(correction, originalText, isCandidate), Seconds::infinity());
     auto [autocorrectionApplied] = sendSync.takeReplyOr(false);
@@ -361,11 +377,11 @@ void WebPageProxy::selectPositionAtBoundaryWithDirection(std::optional<WebCore::
 
     Ref process = processContainingFrame(frameID);
     auto backgroundActivity = protect(process->throttler())->backgroundActivity("WebPageProxy::selectPositionAtBoundaryWithDirection"_s);
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::SelectPositionAtBoundaryWithDirection(frameID, point, granularity, direction, isInteractingWithFocusedElement), Messages::WebPage::SelectPositionAtBoundaryWithDirection::Reply { [weakThis = WeakPtr { *this }, granularity, direction, isInteractingWithFocusedElement, callbackFunction = WTF::move(callbackFunction), backgroundActivity = WTF::move(backgroundActivity)](std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) mutable {
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::SelectPositionAtBoundaryWithDirection(frameID, point, granularity, direction, isInteractingWithFocusedElement), ReplyWithConnection<Messages::WebPage::SelectPositionAtBoundaryWithDirection> { [weakThis = WeakPtr { *this }, frameID, granularity, direction, isInteractingWithFocusedElement, callbackFunction = WTF::move(callbackFunction), backgroundActivity = WTF::move(backgroundActivity)](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) mutable {
         RefPtr protectedThis = weakThis.get();
-        if (protectedThis && remoteUserInputEventData) {
+        if (RefPtr targetFrame = protectedThis && remoteUserInputEventData ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID) : nullptr) {
             // The gesture landed on a cross-origin frame; re-dispatch it into that frame's process.
-            protectedThis->selectPositionAtBoundaryWithDirection(remoteUserInputEventData->targetFrameID, roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), granularity, direction, isInteractingWithFocusedElement, WTF::move(callbackFunction));
+            protectedThis->selectPositionAtBoundaryWithDirection(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), granularity, direction, isInteractingWithFocusedElement, WTF::move(callbackFunction));
             return;
         }
         callbackFunction();
@@ -413,14 +429,15 @@ void WebPageProxy::prepareSelectionForContextMenuWithLocationInView(std::optiona
             return;
         }
 
-        protectedThis->sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::PrepareSelectionForContextMenuWithLocationInView(frameID, point), Messages::WebPage::PrepareSelectionForContextMenuWithLocationInView::Reply { [weakThis = WTF::move(weakThis), callbackFunction = WTF::move(callbackFunction)] (auto&& reply) mutable {
+        protectedThis->sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::PrepareSelectionForContextMenuWithLocationInView(frameID, point), ReplyWithConnection<Messages::WebPage::PrepareSelectionForContextMenuWithLocationInView> { [weakThis = WTF::move(weakThis), frameID, callbackFunction = WTF::move(callbackFunction)](IPC::Connection* connection, auto&& reply) mutable {
             WTF::switchOn(WTF::move(reply), [&](PrepareSelectionForContextMenuResult&& result) {
                 callbackFunction(result.shouldShowMenu, result.item);
             }, [&](WebCore::RemoteUserInputEventData&& remoteUserInputEventData) {
                 RefPtr protectedThis = weakThis.get();
-                if (!protectedThis)
+                RefPtr targetFrame = protectedThis ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData.targetFrameID) : nullptr;
+                if (!targetFrame)
                     return callbackFunction(false, RevealItem());
-                protectedThis->prepareSelectionForContextMenuWithLocationInView(remoteUserInputEventData.targetFrameID, roundedIntPoint(FloatPoint { remoteUserInputEventData.transformedPoint }), WTF::move(callbackFunction));
+                protectedThis->prepareSelectionForContextMenuWithLocationInView(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData.transformedPoint }), WTF::move(callbackFunction));
             });
         } });
     });
@@ -439,13 +456,27 @@ bool WebPageProxy::requestAutocorrectionContextAndWaitForReply(Seconds timeout)
     RefPtr frame = focusedOrMainFrame();
     auto frameID = frame ? std::optional(frame->frameID()) : std::nullopt;
     Ref process = processContainingFrame(frameID);
+    if (!process->hasConnection())
+        return false;
+
     auto pageID = webPageIDInProcessForFrame(frameID);
     process->send(Messages::WebPage::HandleAutocorrectionContextRequest(), pageID);
-    return protect(process->connection())->waitForAndDispatchImmediately<Messages::WebPageProxy::HandleAutocorrectionContext>(pageID, timeout, IPC::WaitForOption::DispatchIncomingSyncMessagesWhileWaiting) == IPC::Error::NoError;
+    auto error = protect(process->connection())->waitForAndDispatchImmediately<Messages::WebPageProxy::HandleAutocorrectionContext>(pageID, timeout, IPC::WaitForOption::DispatchIncomingSyncMessagesWhileWaiting);
+    if (error == IPC::Error::NoError)
+        return true;
+
+    WEBPAGEPROXY_RELEASE_LOG_ERROR(TextInput, "requestAutocorrectionContextAndWaitForReply: %" PUBLIC_LOG_STRING " waiting for process %d, webPageID %llu, frameID %llu, isMainFrame %d, hasFocusedFrame %d, focused element process %llu", IPC::errorAsString(error), process->processID(), pageID.toUInt64(), frameID ? frameID->toUInt64() : 0, frame && frame->isMainFrame(), !!m_focusedFrame, m_focusedElementProcessID ? m_focusedElementProcessID->toUInt64() : 0);
+    return false;
 }
 
 void WebPageProxy::handleAutocorrectionContext(const WebAutocorrectionContext& context)
 {
+    RefPtr frame = focusedOrMainFrame();
+    if (context.frameID != (frame ? std::optional(frame->frameID()) : std::nullopt)) {
+        WEBPAGEPROXY_RELEASE_LOG(TextInput, "handleAutocorrectionContext: ignoring context for frameID %llu, focused or main frameID is %llu", context.frameID ? context.frameID->toUInt64() : 0, frame ? frame->frameID().toUInt64() : 0);
+        return;
+    }
+
     if (RefPtr pageClient = this->pageClient())
         pageClient->handleAutocorrectionContext(context);
 }
@@ -453,7 +484,7 @@ void WebPageProxy::handleAutocorrectionContext(const WebAutocorrectionContext& c
 void WebPageProxy::clearSelectionAfterTappingSelectionHighlightIfNeeded(WebCore::FloatPoint location)
 {
     if (hasRunningProcess())
-        protect(legacyMainFrameProcess())->send(Messages::WebPage::ClearSelectionAfterTappingSelectionHighlightIfNeeded(location), webPageIDInMainFrameProcess());
+        sendToFocusedOrMainFrameProcess(Messages::WebPage::ClearSelectionAfterTappingSelectionHighlightIfNeeded(location));
 }
 
 void WebPageProxy::getSelectionContext(CompletionHandler<void(const String&, const String&, const String&)>&& callbackFunction)
@@ -465,7 +496,26 @@ void WebPageProxy::getSelectionContext(CompletionHandler<void(const String&, con
 
 void WebPageProxy::handleTwoFingerTapAtPoint(const WebCore::IntPoint& point, OptionSet<WebEventModifier> modifiers, WebKit::TapIdentifier requestID)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::HandleTwoFingerTapAtPoint(point, modifiers, requestID), webPageIDInMainFrameProcess());
+    handleTwoFingerTapAtPointInFrame(std::nullopt, point, modifiers, requestID);
+}
+
+void WebPageProxy::handleTwoFingerTapAtPointInFrame(std::optional<FrameIdentifier> frameID, const WebCore::IntPoint& point, OptionSet<WebEventModifier> modifiers, WebKit::TapIdentifier requestID)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    frame->notifyActivated(MonotonicTime::now());
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleTwoFingerTapAtPoint(frameID, point, modifiers, requestID), ReplyWithConnection<Messages::WebPage::HandleTwoFingerTapAtPoint> { [weakThis = WeakPtr { *this }, frameID, modifiers, requestID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->handleTwoFingerTapAtPointInFrame(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, requestID);
+    } });
 }
 
 void WebPageProxy::selectWithTwoTouches(std::optional<WebCore::FrameIdentifier> frameID, const WebCore::IntPoint from, const WebCore::IntPoint to, GestureType gestureType, GestureRecognizerState gestureState, CompletionHandler<void(const WebCore::IntPoint&, GestureType, GestureRecognizerState, OptionSet<SelectionFlags>)>&& callback)
@@ -473,12 +523,12 @@ void WebPageProxy::selectWithTwoTouches(std::optional<WebCore::FrameIdentifier> 
     if (!hasRunningProcess())
         return callback({ }, GestureType::Loupe, GestureRecognizerState::Possible, { });
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::SelectWithTwoTouches(frameID, from, to, gestureType, gestureState), Messages::WebPage::SelectWithTwoTouches::Reply { [weakThis = WeakPtr { *this }, from, to, gestureType, gestureState, callback = WTF::move(callback)](const WebCore::IntPoint& point, GestureType innerGestureType, GestureRecognizerState innerGestureState, OptionSet<SelectionFlags> flags, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) mutable {
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::SelectWithTwoTouches(frameID, from, to, gestureType, gestureState), ReplyWithConnection<Messages::WebPage::SelectWithTwoTouches> { [weakThis = WeakPtr { *this }, frameID, from, to, gestureType, gestureState, callback = WTF::move(callback)](IPC::Connection* connection, const WebCore::IntPoint& point, GestureType innerGestureType, GestureRecognizerState innerGestureState, OptionSet<SelectionFlags> flags, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) mutable {
         RefPtr protectedThis = weakThis.get();
-        if (protectedThis && remoteUserInputEventData) {
+        if (RefPtr targetFrame = protectedThis && remoteUserInputEventData ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID) : nullptr) {
             // The gesture landed on a cross-origin frame; re-dispatch it into that frame's process.
             auto transformedFrom = roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint });
-            protectedThis->selectWithTwoTouches(remoteUserInputEventData->targetFrameID, transformedFrom, to + (transformedFrom - from), gestureType, gestureState,
+            protectedThis->selectWithTwoTouches(targetFrame->frameID(), transformedFrom, to + (transformedFrom - from), gestureType, gestureState,
                 [from, callback = WTF::move(callback)](const WebCore::IntPoint&, GestureType gestureType, GestureRecognizerState gestureState, OptionSet<SelectionFlags> flags) mutable {
                 callback(from, gestureType, gestureState, flags);
             });
@@ -507,7 +557,7 @@ bool WebPageProxy::isValidPerformActionOnElementAuthorizationToken(const String&
 
 void WebPageProxy::performActionOnElement(uint32_t action)
 {
-    auto authorizationToken = createVersion4UUIDString();
+    String authorizationToken = createVersion4UUIDString();
 
     m_performActionOnElementAuthTokens.add(authorizationToken);
 
@@ -557,14 +607,18 @@ void WebPageProxy::applicationDidEnterBackground()
             navigationState->releaseNetworkActivity(NavigationState::NetworkActivityReleaseReason::ScreenLocked);
     }
 #endif
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationDidEnterBackground(isSuspendedUnderLock), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationDidEnterBackground(isSuspendedUnderLock), pageID);
+    });
 }
 
 void WebPageProxy::applicationDidFinishSnapshottingAfterEnteringBackground()
 {
     if (m_drawingArea)
         protect(m_drawingArea)->hideContentUntilPendingUpdate();
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationDidFinishSnapshottingAfterEnteringBackground(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationDidFinishSnapshottingAfterEnteringBackground(), pageID);
+    });
 }
 
 void WebPageProxy::applicationWillEnterForeground()
@@ -574,14 +628,18 @@ void WebPageProxy::applicationWillEnterForeground()
     bool isSuspendedUnderLock = UIApplication.sharedApplication.isSuspendedUnderLock;
     WEBPAGEPROXY_RELEASE_LOG(ViewState, "applicationWillEnterForeground: isSuspendedUnderLock? %d", isSuspendedUnderLock);
 
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationWillEnterForeground(isSuspendedUnderLock), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationWillEnterForeground(isSuspendedUnderLock), pageID);
+    });
 
     hardwareKeyboardAvailabilityChanged(protect(m_configuration->processPool())->cachedHardwareKeyboardState());
 }
 
 void WebPageProxy::applicationWillResignActive()
 {
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationWillResignActive(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationWillResignActive(), pageID);
+    });
 }
 
 void WebPageProxy::applicationDidEnterBackgroundForMedia()
@@ -589,7 +647,9 @@ void WebPageProxy::applicationDidEnterBackgroundForMedia()
     bool isSuspendedUnderLock = UIApplication.sharedApplication.isSuspendedUnderLock;
     WEBPAGEPROXY_RELEASE_LOG(ViewState, "applicationWillEnterForegroundForMedia: isSuspendedUnderLock? %d", isSuspendedUnderLock);
 
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationDidEnterBackgroundForMedia(isSuspendedUnderLock), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationDidEnterBackgroundForMedia(isSuspendedUnderLock), pageID);
+    });
 }
 
 void WebPageProxy::applicationWillEnterForegroundForMedia()
@@ -597,7 +657,9 @@ void WebPageProxy::applicationWillEnterForegroundForMedia()
     bool isSuspendedUnderLock = UIApplication.sharedApplication.isSuspendedUnderLock;
     WEBPAGEPROXY_RELEASE_LOG(ViewState, "applicationWillEnterForegroundForMedia: isSuspendedUnderLock? %d", isSuspendedUnderLock);
 
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationWillEnterForegroundForMedia(isSuspendedUnderLock), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationWillEnterForegroundForMedia(isSuspendedUnderLock), pageID);
+    });
 }
 
 void WebPageProxy::applicationDidBecomeActive()
@@ -606,7 +668,9 @@ void WebPageProxy::applicationDidBecomeActive()
     if (m_videoPresentationManager)
         protect(m_videoPresentationManager)->applicationDidBecomeActive();
 #endif
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::ApplicationDidBecomeActive(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::ApplicationDidBecomeActive(), pageID);
+    });
 }
 
 void WebPageProxy::extendSelection(WebCore::TextGranularity granularity, CompletionHandler<void()>&& completionHandler)
@@ -771,27 +835,105 @@ void WebPageProxy::didEndUserTriggeredZooming()
 
 void WebPageProxy::tapHighlightAtPosition(const WebCore::FloatPoint& position, WebKit::TapIdentifier requestID)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::TapHighlightAtPosition(requestID, position), webPageIDInMainFrameProcess());
+    tapHighlightAtPositionInFrame(std::nullopt, position, requestID);
+}
+
+void WebPageProxy::tapHighlightAtPositionInFrame(std::optional<FrameIdentifier> frameID, const WebCore::FloatPoint& position, WebKit::TapIdentifier requestID)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::TapHighlightAtPosition(frameID, requestID, position), ReplyWithConnection<Messages::WebPage::TapHighlightAtPosition> { [weakThis = WeakPtr { *this }, frameID, requestID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->tapHighlightAtPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint }, requestID);
+    } });
 }
 
 void WebPageProxy::attemptSyntheticClick(const FloatPoint& location, OptionSet<WebEventModifier> modifiers, TransactionID layerTreeTransactionIdAtLastTouchStart)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::AttemptSyntheticClick(roundedIntPoint(location), modifiers, layerTreeTransactionIdAtLastTouchStart), webPageIDInMainFrameProcess());
+    attemptSyntheticClickInFrame(std::nullopt, roundedIntPoint(location), modifiers, layerTreeTransactionIdAtLastTouchStart);
+}
+
+void WebPageProxy::attemptSyntheticClickInFrame(std::optional<FrameIdentifier> frameID, const IntPoint& point, OptionSet<WebEventModifier> modifiers, TransactionID layerTreeTransactionIdAtLastTouchStart)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    frame->notifyActivated(MonotonicTime::now());
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::AttemptSyntheticClick(frameID, point, modifiers, layerTreeTransactionIdAtLastTouchStart), ReplyWithConnection<Messages::WebPage::AttemptSyntheticClick> { [weakThis = WeakPtr { *this }, frameID, modifiers, layerTreeTransactionIdAtLastTouchStart](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->attemptSyntheticClickInFrame(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, layerTreeTransactionIdAtLastTouchStart);
+    } });
 }
 
 void WebPageProxy::didRecognizeLongPress()
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::DidRecognizeLongPress(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::DidRecognizeLongPress(), pageID);
+    });
 }
 
 void WebPageProxy::inspectorNodeSearchMovedToPosition(const WebCore::FloatPoint& position)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::InspectorNodeSearchMovedToPosition(position), webPageIDInMainFrameProcess());
+    inspectorNodeSearchMovedToPositionInFrame(std::nullopt, position);
+}
+
+void WebPageProxy::inspectorNodeSearchMovedToPositionInFrame(std::optional<FrameIdentifier> frameID, const WebCore::FloatPoint& position)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    auto resolvedFrameID = frame->frameID();
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::InspectorNodeSearchMovedToPosition(frameID, position), ReplyWithConnection<Messages::WebPage::InspectorNodeSearchMovedToPosition> { [weakThis = WeakPtr { *this }, frameID, resolvedFrameID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
+        if (!remoteUserInputEventData) {
+            if (connection)
+                protectedThis->mouseMoveWasHandledInFrame(resolvedFrameID);
+            return;
+        }
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->inspectorNodeSearchMovedToPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint });
+    } });
 }
 
 void WebPageProxy::inspectorNodeSearchEndedAtPosition(const WebCore::FloatPoint& position)
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::InspectorNodeSearchEndedAtPosition(position), webPageIDInMainFrameProcess());
+    inspectorNodeSearchEndedAtPositionInFrame(std::nullopt, position);
+}
+
+void WebPageProxy::inspectorNodeSearchEndedAtPositionInFrame(std::optional<FrameIdentifier> frameID, const WebCore::FloatPoint& position)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return;
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::InspectorNodeSearchEndedAtPosition(frameID, position), ReplyWithConnection<Messages::WebPage::InspectorNodeSearchEndedAtPosition> { [weakThis = WeakPtr { *this }, frameID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->inspectorNodeSearchEndedAtPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint });
+    } });
 }
 
 void WebPageProxy::blurFocusedElement(std::optional<WebCore::FrameIdentifier> frameID)
@@ -888,6 +1030,9 @@ void WebPageProxy::elementDidFocus(IPC::Connection& connection, const FocusedEle
     m_pendingInputModeChange = std::nullopt;
     m_focusedElementProcessID = process->coreProcessIdentifier();
 
+    if (RefPtr targetFrame = focusedOrMainFrame(); targetFrame && &targetFrame->process() != process.ptr())
+        WEBPAGEPROXY_RELEASE_LOG_ERROR(TextInput, "elementDidFocus: focused element is in process %d, but text input goes to frameID %llu in process %d, hasFocusedFrame %d", process->processID(), targetFrame->frameID().toUInt64(), targetFrame->process().processID(), !!m_focusedFrame);
+
     RefPtr pageClient = this->pageClient();
     if (!pageClient)
         return;
@@ -932,7 +1077,9 @@ void WebPageProxy::focusedElementDidChangeInputMode(WebCore::InputMode mode)
 
 void WebPageProxy::didReleaseAllTouchPoints()
 {
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::DidReleaseAllTouchPoints(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::DidReleaseAllTouchPoints(), pageID);
+    });
 
     if (!m_pendingInputModeChange)
         return;
@@ -945,7 +1092,7 @@ void WebPageProxy::didReleaseAllTouchPoints()
 void WebPageProxy::autofillLoginCredentials(std::optional<WebCore::FrameIdentifier> frameID, const String& username, const String& password)
 {
 #if HAVE(WEB_AUTHN_AS_MODERN)
-    protect(m_webAuthnCredentialsMessenger)->recordAutofill(username, URL { currentURL() });
+    protect(m_webAuthnCredentialsMessenger)->recordAutofill(username, URL { currentURL().impl() });
 #endif
     sendToProcessContainingFrame(frameID, Messages::WebPage::AutofillLoginCredentials(username, password));
 }
@@ -993,10 +1140,7 @@ void WebPageProxy::focusNextFocusedElement(std::optional<WebCore::FrameIdentifie
         return;
     }
 
-    auto backgroundActivity = protect(m_legacyMainFrameProcess->throttler())->backgroundActivity("WebPageProxy::focusNextFocusedElement"_s);
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::FocusNextFocusedElement(isForward), CompletionHandler<void()> { [callbackFunction = WTF::move(callbackFunction), backgroundActivity = WTF::move(backgroundActivity)] () mutable {
-        callbackFunction();
-    } });
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::FocusNextFocusedElement(isForward), WTF::move(callbackFunction));
 }
 
 void WebPageProxy::setFocusedElementValue(std::optional<WebCore::FrameIdentifier> frameID, const WebCore::ElementContext& context, const String& value)
@@ -1033,16 +1177,18 @@ void WebPageProxy::showPlaybackTargetPicker(bool hasVideo, const IntRect& elemen
         pageClient->showPlaybackTargetPicker(hasVideo, elementRect, policy, contextUID);
 }
 
-size_t WebPageProxy::computePagesForPrintingiOS(FrameIdentifier frameID, const PrintInfo& printInfo)
+PrintPageInfo WebPageProxy::computePageInfoForPrintingiOS(FrameIdentifier frameID, const PrintInfo& printInfo)
 {
     ASSERT_WITH_MESSAGE(!printInfo.snapshotFirstPage, "If we are just snapshotting the first page, we don't need a synchronous message to determine the page count, which is 1.");
 
     if (!hasRunningProcess())
-        return 0;
+        return { 0, printInfo.margin };
 
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    launchPrintProcessIfNeeded(frame.get());
     auto sendResult = sendSyncToProcessContainingFrame(frameID, Messages::WebPage::ComputePagesForPrintingiOS(frameID, printInfo), Seconds::infinity());
-    auto [pageCount] = sendResult.takeReplyOr(0);
-    return pageCount;
+    auto [pageCount, computedPageMargin] = sendResult.takeReplyOr(0, printInfo.margin);
+    return { static_cast<size_t>(pageCount), computedPageMargin };
 }
 
 std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToPDFiOS(FrameIdentifier frameID, const PrintInfo& printInfo, size_t pageCount, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&& completionHandler)
@@ -1064,11 +1210,41 @@ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToPDFiOS(FrameIde
     auto snapshotIdentifier = generateRemoteSnapshotIdentifier();
     Ref gpuProcess = GPUProcessProxy::getOrCreate();
     Ref drawing = PendingSnapshotDrawing::create(snapshotIdentifier);
-    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, drawing->completionHandler(WTF::move(completionHandler)));
+    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, printProcessIdentifier(frame.get()), drawing->completionHandler(launchPrintProcessForDrawingIfNeeded(frame.get(), WTF::move(completionHandler))));
     auto replyID = sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPrintingPagesToSnapshotiOS(snapshotIdentifier, frameID, printInfo, pageCount), gpuProcess->releaseSnapshotIfRootFails(snapshotIdentifier));
     if (replyID)
         drawing->setReply<Messages::GPUProcess::SinkCompletedSnapshotToPDF>(gpuProcess.get(), sinkReplyID, *replyID);
     return replyID;
+}
+
+void WebPageProxy::drawToPDFWhenPrintProcessIsReady(FrameIdentifier frameID, const PrintInfo& printInfo, size_t pageCount, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&& completionHandler)
+{
+    static constexpr auto printProcessReadyTimeout = 3_s;
+
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!hasRunningProcess() || !shouldLaunchPrintProcess(frame.get())) {
+        drawToPDFiOS(frameID, printInfo, pageCount, WTF::move(completionHandler));
+        return;
+    }
+
+    Ref processPool = configuration().processPool();
+    auto lockdownMode = protect(frame->process())->lockdownMode();
+    auto draw = Box<CompletionHandler<void()>>::create([weakThis = WeakPtr { *this }, frameID, printInfo, pageCount, completionHandler = WTF::move(completionHandler), printProcessUseToken = processPool->ensurePrintProcess(lockdownMode)] mutable {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis) {
+            completionHandler({ });
+            return;
+        }
+        protectedThis->drawToPDFiOS(frameID, printInfo, pageCount, WTF::move(completionHandler));
+    });
+    auto drawOnce = [draw] {
+        if (auto callback = std::exchange(*draw, { }))
+            callback();
+    };
+    processPool->whenPrintProcessReady(lockdownMode, [drawOnce](WebProcessProxy*) {
+        drawOnce();
+    });
+    RunLoop::mainSingleton().dispatchAfter(printProcessReadyTimeout, WTF::move(drawOnce));
 }
 
 std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToImage(FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
@@ -1100,9 +1276,7 @@ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawToImage(FrameIden
 void WebPageProxy::contentSizeCategoryDidChange(const String& contentSizeCategory)
 {
     m_contentSizeCategory = contentSizeCategory;
-    if (RefPtr provisionalPage = m_provisionalPage)
-        provisionalPage->send(Messages::WebPage::ContentSizeCategoryDidChange(contentSizeCategory));
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::ContentSizeCategoryDidChange(contentSizeCategory), pageID);
     });
 }
@@ -1187,7 +1361,7 @@ void WebPageProxy::hardwareKeyboardAvailabilityChanged(HardwareKeyboardState har
         pageClient->hardwareKeyboardAvailabilityChanged();
 
     updateCurrentModifierState();
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::HardwareKeyboardAvailabilityChanged(hardwareKeyboardState), pageID);
     });
 }
@@ -1199,7 +1373,38 @@ void WebPageProxy::requestEvasionRectsAboveSelection(CompletionHandler<void(cons
         return;
     }
 
-    protect(legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebPage::RequestEvasionRectsAboveSelection(), WTF::move(callback), webPageIDInMainFrameProcess());
+    // Only the main frame's view knows the page's scale and unobscured area, so pass them to every process we ask.
+    double scaleFactor = pageScaleFactor();
+    double contextMenuAreaLimit = 0.5 * scaleFactor * unobscuredContentRect().area();
+
+    auto rects = Box<Vector<FloatRect>>::create();
+    Ref aggregator = CallbackAggregator::create([rects, callback = WTF::move(callback)] mutable {
+        callback(*rects);
+    });
+
+    RefPtr focusedFrame = focusedOrMainFrame();
+    std::optional<FrameIdentifier> focusedFrameID = focusedFrame ? std::optional(focusedFrame->frameID()) : std::nullopt;
+    sendWithAsyncReplyToProcessContainingFrame(focusedFrameID, Messages::WebPage::RequestEvasionRectsAboveSelection(std::nullopt, scaleFactor, contextMenuAreaLimit), Messages::WebPage::RequestEvasionRectsAboveSelection::Reply { [rects, aggregator](Vector<FloatRect>&& focusedFrameRects) {
+        rects->appendVector(WTF::move(focusedFrameRects));
+    } });
+
+    if (!focusedFrame)
+        return;
+
+    auto selectionBounds = selectionBoundingRectInRootViewCoordinates();
+    if (selectionBounds.isEmpty())
+        return;
+
+    // The controls to evade can be in any frame near the selection, including frames in other processes. Each of those
+    // processes looks under all of its local roots, given where the selection is.
+    Ref focusedFrameProcess = focusedFrame->process();
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        if (&process == focusedFrameProcess.ptr())
+            return;
+        process.sendWithAsyncReply(Messages::WebPage::RequestEvasionRectsAboveSelection(selectionBounds, scaleFactor, contextMenuAreaLimit), [rects, aggregator](Vector<FloatRect>&& otherProcessRects) {
+            rects->appendVector(WTF::move(otherProcessRects));
+        }, pageID);
+    });
 }
 
 void WebPageProxy::updateSelectionWithDelta(int64_t locationDelta, int64_t lengthDelta, CompletionHandler<void()>&& completionHandler)
@@ -1265,14 +1470,15 @@ void WebPageProxy::requestDragStart(std::optional<WebCore::FrameIdentifier> remo
     if (!hasRunningProcess())
         return completionHandler(false);
 
-    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::RequestDragStart(remoteFrameID, clientPosition, globalPosition, allowedActionsMask), Messages::WebPage::RequestDragStart::Reply { [weakThis = WeakPtr { *this }, allowedActionsMask, completionHandler = WTF::move(completionHandler)] (auto result) mutable {
+    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::RequestDragStart(remoteFrameID, clientPosition, globalPosition, allowedActionsMask), ReplyWithConnection<Messages::WebPage::RequestDragStart> { [weakThis = WeakPtr { *this }, remoteFrameID, allowedActionsMask, completionHandler = WTF::move(completionHandler)](IPC::Connection* connection, auto result) mutable {
         WTF::switchOn(result.result, [&] (bool handled) {
             completionHandler(handled);
         }, [&] (DragInitiationResult::RemoteFrameData& data) {
             RefPtr protectedThis = weakThis.get();
-            if (!protectedThis)
+            RefPtr targetFrame = protectedThis ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, remoteFrameID, data.targetFrameID) : nullptr;
+            if (!targetFrame)
                 return completionHandler(false);
-            protectedThis->requestDragStart(data.targetFrameID, data.transformedClientPosition, data.transformedGlobalPosition, allowedActionsMask, WTF::move(completionHandler));
+            protectedThis->requestDragStart(targetFrame->frameID(), data.transformedClientPosition, data.transformedGlobalPosition, allowedActionsMask, WTF::move(completionHandler));
         });
     } });
 }
@@ -1282,22 +1488,24 @@ void WebPageProxy::requestAdditionalItemsForDragSession(std::optional<WebCore::F
     if (!hasRunningProcess())
         return completionHandler(false);
 
-    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::RequestAdditionalItemsForDragSession(remoteFrameID, clientPosition, globalPosition, allowedActionsMask), Messages::WebPage::RequestAdditionalItemsForDragSession::Reply { [weakThis = WeakPtr { *this }, allowedActionsMask, completionHandler = WTF::move(completionHandler)] (auto result) mutable {
+    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::RequestAdditionalItemsForDragSession(remoteFrameID, clientPosition, globalPosition, allowedActionsMask), ReplyWithConnection<Messages::WebPage::RequestAdditionalItemsForDragSession> { [weakThis = WeakPtr { *this }, remoteFrameID, allowedActionsMask, completionHandler = WTF::move(completionHandler)](IPC::Connection* connection, auto result) mutable {
         WTF::switchOn(result.result, [&] (bool handled) {
             completionHandler(handled);
         }, [&] (DragInitiationResult::RemoteFrameData& data) {
             RefPtr protectedThis = weakThis.get();
-            if (!protectedThis)
+            RefPtr targetFrame = protectedThis ? protectedThis->frameForRemoteUserInputEventRedispatch(connection, remoteFrameID, data.targetFrameID) : nullptr;
+            if (!targetFrame)
                 return completionHandler(false);
-            protectedThis->requestAdditionalItemsForDragSession(data.targetFrameID, data.transformedClientPosition, data.transformedGlobalPosition, allowedActionsMask, WTF::move(completionHandler));
+            protectedThis->requestAdditionalItemsForDragSession(targetFrame->frameID(), data.transformedClientPosition, data.transformedGlobalPosition, allowedActionsMask, WTF::move(completionHandler));
         });
     } });
 }
 
 void WebPageProxy::insertDroppedImagePlaceholders(const Vector<IntSize>& imageSizes, CompletionHandler<void(const Vector<IntRect>&, RefPtr<WebCore::TextIndicator>)>&& completionHandler)
 {
+    // The placeholders are inserted at the drop caret, which is in the process of the frame under the drop.
     if (hasRunningProcess())
-        protect(legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebPage::InsertDroppedImagePlaceholders(imageSizes), WTF::move(completionHandler), webPageIDInMainFrameProcess());
+        sendWithAsyncReplyToProcessContainingFrame(internals().currentDragTargetFrameID, Messages::WebPage::InsertDroppedImagePlaceholders(imageSizes), Messages::WebPage::InsertDroppedImagePlaceholders::Reply { WTF::move(completionHandler) });
     else
         completionHandler({ }, nullptr);
 }
@@ -1316,15 +1524,19 @@ void WebPageProxy::didReceiveEditDragSnapshot(RefPtr<WebCore::TextIndicator>&& t
 
 void WebPageProxy::didConcludeDrop()
 {
-    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::DidConcludeDrop(), webPageIDInMainFrameProcess());
+    // Until the drop has been performed, the frame that will perform it is the current drag target.
+    auto frameID = std::exchange(internals().concludeDropFrameID, std::nullopt);
+    if (!frameID)
+        frameID = internals().currentDragTargetFrameID;
+    sendToProcessContainingFrame(frameID, Messages::WebPage::DidConcludeDrop());
 }
-#endif
+#endif // ENABLE(DRAG_SUPPORT)
 
 #if ENABLE(MODEL_PROCESS)
-void WebPageProxy::didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier> nodeID)
+void WebPageProxy::didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID)
 {
     if (RefPtr pageClient = this->pageClient())
-        pageClient->didReceiveInteractiveModelElement(nodeID);
+        pageClient->didReceiveInteractiveModelElement(frameID, nodeID);
 }
 #endif
 
@@ -1368,6 +1580,13 @@ Ref<PaymentAuthorizationPresenter> WebPageProxy::Internals::paymentCoordinatorAu
     return PaymentAuthorizationController::create(paymentCoordinatorProxy, paymentRequest);
 }
 
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+RefPtr<PaymentAuthorizationPresenter> WebPageProxy::Internals::paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy& paymentCoordinatorProxy, const URL& originatingURL, const Vector<URL>& linkIconURLs)
+{
+    return PaymentAuthorizationController::createForDelegatedWebCheckout(paymentCoordinatorProxy, originatingURL, linkIconURLs);
+}
+#endif
+
 UIViewController *WebPageProxy::Internals::paymentCoordinatorPresentingViewController(const WebPaymentCoordinatorProxy&)
 {
     // FIXME: When in element fullscreen, UIClient::presentingViewController() may not return the
@@ -1380,6 +1599,13 @@ const String& WebPageProxy::Internals::paymentCoordinatorCTDataConnectionService
 {
     return page->websiteDataStore().configuration().dataConnectionServiceType();
 }
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+bool WebPageProxy::Internals::paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&)
+{
+    return WTF::processHasEntitlement("com.apple.developer.web-browser"_s);
+}
+#endif
 
 #endif
 
@@ -1528,9 +1754,6 @@ WebContentMode WebPageProxy::effectiveContentModeAfterAdjustingPolicies(API::Web
     };
 
     if (needsSiteSpecificQuirks) {
-        if (auto selectors = Quirks::defaultVisibilityAdjustmentSelectors(request.url()))
-            policies.setVisibilityAdjustmentSelectors({ WTF::move(*selectors) });
-
         if (Quirks::needsIPhoneUserAgent(request.url())) {
             applyIPhoneUserAgent();
             applyCapabilityPoliciesForContentMode(WebContentMode::Mobile);
@@ -1634,7 +1857,7 @@ void WebPageProxy::setScreenIsBeingCaptured(bool captured)
     if (!hasRunningProcess())
         return;
 
-    forEachWebContentProcess([&](auto& process, auto pageID) {
+    forEachWebContentProcessIncludingProvisionalPage([&](auto& process, auto pageID) {
         process.send(Messages::WebPage::SetScreenIsBeingCaptured(captured), pageID);
     });
 }
@@ -1655,22 +1878,25 @@ void WebPageProxy::willOpenAppLink()
     });
 }
 
-void WebPageProxy::processWillBecomeSuspended()
+void WebPageProxy::processWillBecomeSuspended(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    m_hasNetworkRequestsOnSuspended = pageLoadState().networkRequestsInProgress();
-    if (m_hasNetworkRequestsOnSuspended)
-        setNetworkRequestsInProgress(false);
+    // m_hasNetworkRequestsInProgress only tracks the main frame process.
+    if (&process == &siteIsolatedProcess()) {
+        m_hasNetworkRequestsOnSuspended = m_hasNetworkRequestsInProgress;
+        if (m_hasNetworkRequestsOnSuspended)
+            setNetworkRequestsInProgress(false);
+    }
 }
 
-void WebPageProxy::processWillBecomeForeground()
+void WebPageProxy::processWillBecomeForeground(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    if (m_hasNetworkRequestsOnSuspended) {
+    if (&process == &siteIsolatedProcess() && m_hasNetworkRequestsOnSuspended) {
         setNetworkRequestsInProgress(true);
         m_hasNetworkRequestsOnSuspended = false;
     }
@@ -1705,8 +1931,14 @@ void WebPageProxy::showDataDetectorsUIForPositionInformation(const InteractionIn
 
 void WebPageProxy::insertionPointColorDidChange()
 {
-    if (RefPtr pageClient = this->pageClient())
-        protect(legacyMainFrameProcess())->send(Messages::WebPage::SetInsertionPointColor(pageClient->insertionPointColor()), webPageIDInMainFrameProcess());
+    RefPtr pageClient = this->pageClient();
+    if (!pageClient)
+        return;
+
+    auto insertionPointColor = pageClient->insertionPointColor();
+    forEachWebContentProcess([&](auto& process, auto pageID) {
+        process.send(Messages::WebPage::SetInsertionPointColor(insertionPointColor), pageID);
+    });
 }
 
 void WebPageProxy::shouldDismissKeyboardAfterTapAtPoint(FloatPoint point, CompletionHandler<void(bool)>&& completion)
@@ -1714,7 +1946,32 @@ void WebPageProxy::shouldDismissKeyboardAfterTapAtPoint(FloatPoint point, Comple
     if (!hasRunningProcess())
         return completion(false);
 
-    protect(legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint(point), WTF::move(completion), webPageIDInMainFrameProcess());
+    shouldDismissKeyboardAfterTapAtPointInFrame(std::nullopt, point, WTF::move(completion));
+}
+
+void WebPageProxy::shouldDismissKeyboardAfterTapAtPointInFrame(std::optional<FrameIdentifier> frameID, FloatPoint point, CompletionHandler<void(bool)>&& completion)
+{
+    RefPtr frame = frameID ? WebFrameProxy::webFrame(*frameID) : m_mainFrame.get();
+    if (!frame || frame->page() != this)
+        return completion(false);
+
+    // Only the main frame's view has the unobscured content size, so pass it along to other frames' processes.
+    std::optional<float> unobscuredContentWidth;
+    if (frameID)
+        unobscuredContentWidth = unobscuredContentRect().width();
+
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint(frameID, point, unobscuredContentWidth), ReplyWithConnection<Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint> { [weakThis = WeakPtr { *this }, frameID, completion = WTF::move(completion)](IPC::Connection* connection, Variant<bool, RemoteUserInputEventData>&& result) mutable {
+        auto* remoteUserInputEventData = std::get_if<RemoteUserInputEventData>(&result);
+        if (!remoteUserInputEventData)
+            return completion(std::get<bool>(result));
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return completion(false);
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return completion(false);
+        protectedThis->shouldDismissKeyboardAfterTapAtPointInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint }, WTF::move(completion));
+    } });
 }
 
 Color WebPageProxy::platformUnderPageBackgroundColor() const
@@ -1723,7 +1980,7 @@ Color WebPageProxy::platformUnderPageBackgroundColor() const
     if (!pageClient)
         return WebCore::Color::white;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (auto color = axCustomColorModeUnderPageBackgroundColor(); color.isValid())
         return color;
 #endif
@@ -1832,7 +2089,7 @@ void WebPageProxy::setInitialPDFDisplayMode(PDFPluginDisplayMode mode)
 
 #if ENABLE(DRAG_SUPPORT)
 
-void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, SharedMemory::Handle&&, const String&, const String&, const String&, const String&, const String&, SharedMemory::Handle&&, const String&)
+void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, Ref<WebCore::SharedBuffer>&&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&, const String&, const String&, const String&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&)
 {
     notImplemented();
 }
@@ -1844,6 +2101,13 @@ RefPtr<PortalPresentationManagerProxy> WebPageProxy::portalPresentationManagerPr
 {
     return internals().portalPresentationManagerProxy;
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+void WebPageProxy::setPortalInteractionRegionContexts(WebCore::PlatformLayerIdentifier modelLayerIdentifier, const Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>& contexts)
+{
+    protect(m_legacyMainFrameProcess)->send(Messages::WebPage::SetPortalInteractionRegionContexts(modelLayerIdentifier, contexts), webPageIDInMainFrameProcess());
+}
+#endif
 #endif
 
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -1894,7 +2158,9 @@ void WebPageProxy::willBeginContextMenuInteraction()
     if (!hasRunningProcess())
         return;
 
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::WillBeginContextMenuInteraction(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([](auto& process, auto pageID) {
+        process.send(Messages::WebPage::WillBeginContextMenuInteraction(), pageID);
+    });
 }
 
 void WebPageProxy::didEndContextMenuInteraction()
@@ -1902,7 +2168,9 @@ void WebPageProxy::didEndContextMenuInteraction()
     if (!hasRunningProcess())
         return;
 
-    protect(legacyMainFrameProcess())->send(Messages::WebPage::DidEndContextMenuInteraction(), webPageIDInMainFrameProcess());
+    forEachWebContentProcess([](auto& process, auto pageID) {
+        process.send(Messages::WebPage::DidEndContextMenuInteraction(), pageID);
+    });
 }
 
 #endif // USE(UICONTEXTMENU)
@@ -1933,5 +2201,6 @@ bool WebPageProxy::hasMouseDevice()
 } // namespace WebKit
 
 #undef WEBPAGEPROXY_RELEASE_LOG
+#undef WEBPAGEPROXY_RELEASE_LOG_ERROR
 
 #endif // PLATFORM(IOS_FAMILY)

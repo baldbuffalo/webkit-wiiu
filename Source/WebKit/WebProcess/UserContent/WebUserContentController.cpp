@@ -67,7 +67,7 @@
 namespace WebKit {
 using namespace WebCore;
 
-static HashMap<UserContentControllerIdentifier, WeakPtr<WebUserContentController>>& LEGACY_NODELETE userContentControllers()
+NODELETE static HashMap<UserContentControllerIdentifier, WeakPtr<WebUserContentController>>& userContentControllers()
 {
     static NeverDestroyed<HashMap<UserContentControllerIdentifier, WeakPtr<WebUserContentController>>> userContentControllers;
 
@@ -86,14 +86,14 @@ static WebCore::UserScript userScriptFromData(WebCoreUserScriptData&& data)
 {
     auto maybeSource = WTF::move(data.source).release();
     RELEASE_ASSERT(maybeSource);
-    return { WTF::move(*maybeSource), WTF::move(data.url), WTF::move(data.allowlist), WTF::move(data.blocklist), data.injectionTime, data.injectedFrames, data.matchParentFrame };
+    return { WTF::move(*maybeSource), WTF::move(data.url), WTF::move(data.allowlist), WTF::move(data.blocklist), data.injectionTime, data.injectedFrames, data.matchParentFrame, data.pageID };
 }
 
 static WebCore::UserStyleSheet userStyleSheetFromData(WebCoreUserStyleSheetData&& data)
 {
     auto maybeSource = WTF::move(data.source).release();
     RELEASE_ASSERT(maybeSource);
-    return { WTF::move(*maybeSource), WTF::move(data.url), WTF::move(data.allowlist), WTF::move(data.blocklist), data.injectedFrames, data.matchParentFrame, data.level, data.pageID };
+    return { WTF::move(*maybeSource), WTF::move(data.url), WTF::move(data.allowlist), WTF::move(data.blocklist), data.injectedFrames, data.matchParentFrame, data.level, data.pageID, data.persistsAcrossDocuments };
 }
 
 Ref<WebUserContentController> WebUserContentController::getOrCreate(UserContentControllerParameters&& parameters)
@@ -142,7 +142,9 @@ void WebUserContentController::addContentWorldIfNecessary(const ContentWorldData
     if (world.identifier == pageContentWorldIdentifier())
         return;
 
-    auto addResult = worldMap().ensure(world.identifier, [&] {
+    bool isNewEntry = false;
+    Ref scriptWorld = worldMap().ensure(world.identifier, [&] {
+        isNewEntry = true;
 #if PLATFORM(GTK) || PLATFORM(WPE)
         // The GLib API doesn't allow to create script worlds from the UI process. We need to
         // use the existing world created by the web extension if any. The world name is used
@@ -156,12 +158,10 @@ void WebUserContentController::addContentWorldIfNecessary(const ContentWorldData
         auto type = InjectedBundleScriptWorld::Type::User;
 #endif
         return InjectedBundleScriptWorld::create(world.identifier, world.name, type);
-    });
+    }).iterator->value;
 
-    if (!addResult.isNewEntry)
+    if (!isNewEntry)
         return;
-
-    Ref scriptWorld = addResult.iterator->value;
 
     if (world.options.contains(ContentWorldOption::AllowAccessToClosedShadowRoots))
         scriptWorld->makeAllShadowRootsOpen();
@@ -191,20 +191,26 @@ void WebUserContentController::addContentWorldIfNecessary(const ContentWorldData
 
 void WebUserContentController::removeContentWorld(ContentWorldIdentifier worldIdentifier)
 {
-    ASSERT(worldIdentifier != pageContentWorldIdentifier());
+    if (worldIdentifier == pageContentWorldIdentifier()) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
 
     for (auto weakController : userContentControllers().values()) {
         if (RefPtr controller = weakController.get())
             controller->m_buffers.remove(worldIdentifier);
     }
 
-    auto it = worldMap().find(worldIdentifier);
-    if (it == worldMap().end()) {
+    RefPtr world = worldMap().take(worldIdentifier);
+    if (!world) {
         RELEASE_LOG(UserContentController, "Trying to remove a ContentWorld (id=%" PRIu64 ") that does not exist.", worldIdentifier.object().toUInt64());
         return;
     }
 
-    worldMap().remove(it);
+    // Only retire worlds created for this identifier; on GTK/WPE, addContentWorldIfNecessary
+    // may map a UI-process identifier to an existing web-extension-created world.
+    if (world->identifier() == worldIdentifier)
+        protect(world->coreWorld())->retire();
 }
 
 void WebUserContentController::addUserScripts(Vector<WebUserScriptData>&& userScripts, InjectUserScriptImmediately immediately)
@@ -263,6 +269,17 @@ void WebUserContentController::addUserStyleSheets(Vector<WebUserStyleSheetData>&
     invalidateInjectedStyleSheetCacheInAllFramesInAllPages();
 }
 
+void WebUserContentController::injectUserStyleSheetsScopedToPage(Page& page, PageIdentifier pageID)
+{
+    for (auto& styleSheetVector : borrow(m_userStyleSheets).values()) {
+        for (auto& identifierUserStyleSheetPair : borrow(styleSheetVector)) {
+            auto& userStyleSheet = identifierUserStyleSheetPair.second;
+            if (userStyleSheet.pageID() == pageID)
+                page.injectUserStyleSheet(userStyleSheet);
+        }
+    }
+}
+
 void WebUserContentController::removeUserStyleSheet(ContentWorldIdentifier worldIdentifier, UserStyleSheetIdentifier userStyleSheetIdentifier)
 {
     RefPtr world = worldMap().get(worldIdentifier);
@@ -302,7 +319,7 @@ public:
 
     virtual ~WebUserMessageHandlerDescriptorProxy() = default;
 
-    ScriptMessageHandlerIdentifier LEGACY_NODELETE identifier() { return m_identifier; }
+    NODELETE ScriptMessageHandlerIdentifier identifier() { return m_identifier; }
 
 private:
     WebUserMessageHandlerDescriptorProxy(WebUserContentController& controller, const AtomString& name, InjectedBundleScriptWorld& world, ScriptMessageHandlerIdentifier identifier)
@@ -388,10 +405,11 @@ private:
 };
 #endif
 
-void WebUserContentController::addUserScriptMessageHandlers(Vector<WebScriptMessageHandlerData>&& scriptMessageHandlers)
+void WebUserContentController::addUserScriptMessageHandlers(Vector<WebScriptMessageHandlerData>&& scriptMessageHandlersMoveIn)
 {
+const auto scriptMessageHandlers = WTF::move(scriptMessageHandlersMoveIn);
 #if ENABLE(USER_MESSAGE_HANDLERS)
-    for (auto& handler : borrow(scriptMessageHandlers)) {
+    for (auto& handler : scriptMessageHandlers) {
         addContentWorldIfNecessary(handler.worldData);
         RefPtr world = worldMap().get(handler.worldData.identifier);
         if (!world) {
@@ -677,7 +695,7 @@ void WebUserContentController::removeAllUserContent()
 
 void WebUserContentController::forEachUserScript(NOESCAPE const Function<void(WebCore::DOMWrapperWorld&, const WebCore::UserScript&)>& functor) const
 {
-    for (const auto& worldAndUserScriptVector : m_userScripts) {
+    for (const auto& worldAndUserScriptVector : borrow(m_userScripts)) {
         Ref key = worldAndUserScriptVector.key;
         Ref world = key->coreWorld();
         for (const auto& identifierUserScriptPair : borrow(worldAndUserScriptVector.value))
@@ -687,7 +705,7 @@ void WebUserContentController::forEachUserScript(NOESCAPE const Function<void(We
 
 void WebUserContentController::forEachUserStyleSheet(NOESCAPE const Function<void(const WebCore::UserStyleSheet&)>& functor) const
 {
-    for (auto& styleSheetVector : m_userStyleSheets.values()) {
+    for (auto& styleSheetVector : borrow(m_userStyleSheets).values()) {
         for (const auto& identifierUserStyleSheetPair : borrow(styleSheetVector))
             functor(identifierUserStyleSheetPair.second);
     }
@@ -696,7 +714,7 @@ void WebUserContentController::forEachUserStyleSheet(NOESCAPE const Function<voi
 #if ENABLE(USER_MESSAGE_HANDLERS)
 void WebUserContentController::forEachUserMessageHandler(NOESCAPE const Function<void(const WebCore::UserMessageHandlerDescriptor&)>& functor) const
 {
-    for (auto& userMessageHandlerVector : m_userMessageHandlers.values()) {
+    for (auto& userMessageHandlerVector : borrow(m_userMessageHandlers).values()) {
         for (auto& pair : borrow(userMessageHandlerVector))
             functor(protect(pair.second.get()));
     }
@@ -738,8 +756,9 @@ WebCore::WebKitBuffer* WebUserContentController::buffer(const WebCore::DOMWrappe
     RefPtr world = InjectedBundleScriptWorld::get(coreWorld);
     if (!world)
         return nullptr;
-    auto it = m_buffers.find(world->identifier());
-    if (it == m_buffers.end())
+    Borrow buffers { m_buffers };
+    auto it = buffers->find(world->identifier());
+    if (it == buffers->end())
         return nullptr;
     return it->value.get(name);
 }

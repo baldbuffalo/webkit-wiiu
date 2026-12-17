@@ -34,6 +34,7 @@
 #include <WebCore/ModalContainerTypes.h>
 #include <WebCore/PermissionState.h>
 #include <WebCore/ScreenOrientationType.h>
+#include <optional>
 #include <wtf/CompletionHandler.h>
 
 #if PLATFORM(COCOA)
@@ -59,6 +60,7 @@ namespace WebCore {
 class RegistrableDomain;
 class ResourceRequest;
 class SecurityOriginData;
+enum class AccuracyMode : bool;
 enum class AutoplayEvent : uint8_t;
 enum class AutoplayEventFlags : uint8_t;
 enum class IPAddressSpace : uint8_t;
@@ -144,6 +146,11 @@ public:
 
     virtual void pageDidScroll(WebKit::WebPageProxy*) { }
 
+#if PLATFORM(MAC)
+    virtual void willBeginMagnification(WebKit::WebPageProxy&) { }
+    virtual void didEndMagnification(WebKit::WebPageProxy&, double /* scale */, WebCore::FloatPoint /* scrollPosition */, WebCore::FloatSize /* contentSize */) { }
+#endif
+
     virtual void exceededDatabaseQuota(WebKit::WebPageProxy*, WebKit::WebFrameProxy*, SecurityOrigin*, const WTF::String&, const WTF::String&, unsigned long long currentQuota, unsigned long long, unsigned long long, unsigned long long, Function<void (unsigned long long)>&& completionHandler)
     {
         completionHandler(currentQuota);
@@ -156,7 +163,7 @@ public:
     virtual void didChangeFontAttributes(const WebCore::FontAttributes&) { }
 
     virtual bool runOpenPanel(WebKit::WebPageProxy&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, OpenPanelParameters*, WebKit::WebOpenPanelResultListenerProxy*) { return false; }
-    virtual void decidePolicyForGeolocationPermissionRequest(WebKit::WebPageProxy&, WebKit::WebFrameProxy&, const WebKit::FrameInfoData&, Function<void(bool)>&) { }
+    virtual void decidePolicyForGeolocationPermissionRequest(WebKit::WebPageProxy&, WebKit::WebFrameProxy&, const WebKit::FrameInfoData&, WebCore::AccuracyMode, Function<void(std::optional<WebCore::AccuracyMode>)>&) { }
     virtual void decidePolicyForUserMediaPermissionRequest(WebKit::WebPageProxy&, WebKit::WebFrameProxy&, SecurityOrigin&, SecurityOrigin&, WebKit::UserMediaPermissionRequestProxy&);
     virtual void decidePolicyForScreenCaptureUnmuting(WebKit::WebPageProxy&, WebKit::WebFrameProxy&, WebKit::FrameInfoData&&, SecurityOrigin&, SecurityOrigin&, CompletionHandler<void(bool isAllowed)>&& completionHandler) { completionHandler(false); }
     virtual void decidePolicyForNotificationPermissionRequest(WebKit::WebPageProxy&, SecurityOrigin&, CompletionHandler<void(bool allowed)>&& completionHandler) { completionHandler(false); }
@@ -247,6 +254,8 @@ public:
     virtual void supportedXRSessionFeatures(PlatformXR::Device::FeatureList& vrFeatures, PlatformXR::Device::FeatureList& arFeatures) { }
 
 #if PLATFORM(IOS_FAMILY)
+    virtual bool canStartXRSession() const { return false; }
+    virtual bool canRequestPermissionOnXRSessionFeatures() const { return false; }
     virtual void startXRSession(WebKit::WebPageProxy&, const PlatformXR::Device::FeatureList&, std::optional<WebCore::XRCanvasConfiguration>&&, CompletionHandler<void(RetainPtr<id>, PlatformViewController *)>&& completionHandler) { completionHandler(nil, nil); }
     virtual void endXRSession(WebKit::WebPageProxy&, WebKit::PlatformXRSessionEndReason) { }
 #elif USE(OPENXR)

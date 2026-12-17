@@ -103,6 +103,7 @@ pub mod ffi {
             name: &SymbolName,
             fields: &[ASTFieldInfo],
             is_interface_block: bool,
+            is_shader_interface: bool,
         ) -> *mut TType;
         // SAFETY: Pointers must be obtained from C++ and passed back to it.
         unsafe fn declare_struct(
@@ -1949,6 +1950,16 @@ impl<'options> Generator<'options> {
         }
     }
 
+    fn field_built_in_str(built_in: BuiltIn) -> &'static str {
+        match built_in {
+            BuiltIn::Position => "gl_Position",
+            BuiltIn::PointSize => "gl_PointSize",
+            BuiltIn::ClipDistance => "gl_ClipDistance",
+            BuiltIn::CullDistance => "gl_CullDistance",
+            _ => panic!("Internal error: Invalid built-in field"),
+        }
+    }
+
     fn declare_variable(
         &self,
         variable: *mut TIntermTyped,
@@ -2028,7 +2039,11 @@ impl ast::Target for Generator<'_> {
                 let fields = fields
                     .iter()
                     .map(|field| ffi::ASTFieldInfo {
-                        name: field.name.name,
+                        name: if let Some(built_in) = field.built_in {
+                            Self::field_built_in_str(built_in)
+                        } else {
+                            field.name.name
+                        },
                         base_type: self.types[&field.type_id],
                         ast_type: Self::get_ast_type(
                             ir_meta.get_shader_type(),
@@ -2036,7 +2051,7 @@ impl ast::Target for Generator<'_> {
                             field.precision,
                             field.precise,
                             &field.decorations,
-                            None,
+                            field.built_in,
                             // AST marks fields as EvqGlobal
                             true,
                         ),
@@ -2063,6 +2078,7 @@ impl ast::Target for Generator<'_> {
                         },
                         &fields,
                         is_interface_block,
+                        name.source == NameSource::ShaderInterface,
                     )
                 };
                 if !is_interface_block && symbol_type != ffi::ASTSymbolType::BuiltIn {
@@ -2243,7 +2259,11 @@ impl ast::Target for Generator<'_> {
             && symbol_type == ffi::ASTSymbolType::Empty
         {
             for (index, field) in fields.iter().enumerate() {
-                let field_name = field.name.name;
+                let field_name = if let Some(built_in) = field.built_in {
+                    Self::field_built_in_str(built_in)
+                } else {
+                    field.name.name
+                };
                 let field_symbol_type =
                     field_symbol_type.unwrap_or_else(|| Self::legacy_symbol_type(&field.name));
 
@@ -2766,6 +2786,7 @@ impl ast::Target for Generator<'_> {
 
     fn built_in(
         &mut self,
+        _ir_meta: &IRMeta,
         block_result: &mut *mut TIntermBlock,
         result: Option<RegisterId>,
         built_in_op: BuiltInOpCode,
@@ -2930,6 +2951,9 @@ impl ast::Target for Generator<'_> {
                 }
                 BuiltInOpCode::Saturate => {
                     (Some(ffi::built_in_saturate(self.legacy_compiler, &args)), None)
+                }
+                BuiltInOpCode::ConvertFromUniformLayout => {
+                    panic!("Internal error: Unexpected WGSL opcode for legacy AST generator")
                 }
             }
         };

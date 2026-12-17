@@ -56,11 +56,14 @@ public:
 
     void setIsPixelTest(const std::string& expectedPixelHash);
     void setForceDumpPixels(bool forceDumpPixels) { m_forceDumpPixels = forceDumpPixels; }
+    void setIsReference(bool isReference) { m_isReference = isReference; }
 
     void setCustomTimeout(Seconds duration) { m_timeout = duration; }
     void setDumpJSConsoleLogInStdErr(bool value) { m_dumpJSConsoleLogInStdErr = value; }
     bool shouldDumpJSConsoleLogInStdErr() const { return m_dumpJSConsoleLogInStdErr; }
     bool gotFinalMessage() const { return m_gotFinalMessage; }
+    bool gotInitialResponse() const { return m_gotInitialResponse; }
+    void webProcessTerminatedAsExpected();
 
     Seconds shortTimeout() const;
 
@@ -149,6 +152,7 @@ private:
     bool m_startedTesting { false };
     bool m_gotInitialResponse { false };
     bool m_gotFinalMessage { false };
+    bool m_didTerminateWebProcess { false };
     bool m_gotRepaint { false };
 #if PLATFORM(GTK) || PLATFORM(WPE)
     bool m_gotPresentationUpdate { false };
@@ -162,6 +166,7 @@ private:
     bool m_globalFlag { false };
     bool m_dumpPixels { false };
     bool m_forceDumpPixels { false };
+    bool m_isReference { false };
     bool m_pixelResultIsPending { false };
     bool m_forceRepaint { true };
     bool m_shouldDumpResourceLoadStatistics { false };

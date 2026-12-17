@@ -63,6 +63,17 @@ public:
         return m_functionExecutable == executable;
     }
 
+    // When this holds, tryCallWithArguments() calls the function and returns an empty value only if it threw.
+    bool canCallWithArgumentCount(unsigned argumentCountIncludingThis) const
+    {
+#if (CPU(ARM64) || CPU(X86_64)) && CPU(ADDRESS64) && !ENABLE(C_LOOP)
+        return m_numParameters <= argumentCountIncludingThis && m_addressForCall;
+#else
+        UNUSED_PARAM(argumentCountIncludingThis);
+        return false;
+#endif
+    }
+
     FunctionExecutable* functionExecutable() { return m_functionExecutable; }
 
     void unlinkOrUpgradeImpl(VM&, CodeBlock* oldCodeBlock, CodeBlock* newCodeBlock);
@@ -96,9 +107,14 @@ public:
         if (cell->type() != JSFunctionType) [[unlikely]]
             return nullptr;
         auto* executable = uncheckedDowncast<JSFunction>(cell)->executable();
+        // A drain usually runs many jobs of the same callback back to back, so try the last hit first.
+        if (m_lastHit->isInitializedFor(executable)) [[likely]]
+            return m_lastHit;
         for (auto& entry : m_entries) {
-            if (entry.isInitializedFor(executable))
+            if (entry.isInitializedFor(executable)) {
+                m_lastHit = &entry;
                 return &entry;
+            }
         }
         return nullptr;
     }
@@ -106,6 +122,7 @@ public:
     ALWAYS_INLINE MicrotaskCall* nextEntryToReplace()
     {
         auto* result = &m_entries[m_nextEntryIndex];
+        m_lastHit = result;
         m_nextEntryIndex = (m_nextEntryIndex + 1) & (cacheSize - 1);
         return result;
     }
@@ -125,6 +142,7 @@ public:
 private:
     std::array<MicrotaskCall, cacheSize> m_entries { };
     unsigned m_nextEntryIndex { 0 };
+    MicrotaskCall* m_lastHit { m_entries.data() };
 };
 
 } // namespace JSC

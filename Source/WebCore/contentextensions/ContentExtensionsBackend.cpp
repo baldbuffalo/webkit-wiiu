@@ -137,8 +137,7 @@ auto ContentExtensionsBackend::actionsFromContentRuleList(const ContentExtension
 
     const auto& universalActions = contentExtension.universalActions();
     if (auto totalActionCount = actionLocations.size() + universalActions.size()) {
-        Vector<uint32_t> vector;
-        vector.reserveInitialCapacity(totalActionCount);
+        Vector<uint32_t> vector(ReserveCapacityTag { }, totalActionCount);
         vector.appendContainerWithMapping(actionLocations, [](uint64_t actionLocation) {
             return static_cast<uint32_t>(actionLocation);
         });
@@ -225,10 +224,10 @@ std::optional<String> customTrackerBlockingMessageForConsole(const ContentRuleLi
 
     auto trackerBlockingMessage = "Blocked connection to known tracker"_s;
     if (!requestURL.isEmpty() && !documentURL.isEmpty())
-        return makeString(trackerBlockingMessage, ' ', requestURL.string(), " in frame displaying "_s, documentURL.string());
+        return makeString(trackerBlockingMessage, ' ', protect(requestURL.string()), " in frame displaying "_s, protect(documentURL.string()));
 
     if (!requestURL.isEmpty())
-        return makeString(trackerBlockingMessage, ' ', requestURL.string());
+        return makeString(trackerBlockingMessage, ' ', protect(requestURL.string()));
 
     return trackerBlockingMessage;
 #else
@@ -246,7 +245,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
     URL frameURL;
     bool mainFrameContext = false;
     RequestMethod requestMethod = readRequestMethod(initiatingDocumentLoader.request().httpMethod()).value_or(RequestMethod::None);
-    auto requestId = WTF::UUID::createVersion4Weak().toString();
+    String requestId = WTF::UUID::createVersion4Weak().toString();
     double frameId;
     double parentFrameId;
 
@@ -313,8 +312,14 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
                     results.summary.modifyHeadersActions.append(action);
                 }
             }, [&] (const RedirectAction& redirectAction) {
-                if (results.summary.redirected)
-                    return;
+                auto extensionBaseURL = m_contentExtensions.get(contentRuleListIdentifier)->extensionBaseURL();
+
+                // Only the highest priority redirect applies, but same-priority redirects that only remove query parameters compose.
+                if (results.summary.redirected) {
+                    auto& [winningAction, winningBaseURL] = results.summary.redirectActions.first();
+                    if (redirectAction.priority != winningAction.priority || winningBaseURL != extensionBaseURL || !redirectAction.onlyRemovesQueryParameters() || !winningAction.onlyRemovesQueryParameters())
+                        return;
+                }
 
                 if (initiatingDocumentLoader.allowsActiveContentRuleListActionsForURL(contentRuleListIdentifier, url)) {
                     if (results.summary.blockedLoad)
@@ -322,7 +327,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
 
                     result.redirected = true;
                     results.summary.redirected = true;
-                    results.summary.redirectActions.append({ redirectAction, m_contentExtensions.get(contentRuleListIdentifier)->extensionBaseURL() });
+                    results.summary.redirectActions.append({ redirectAction, WTF::move(extensionBaseURL) });
                 }
             }, [&] (const ReportIdentifierAction& reportIdentifierAction) {
                 std::optional<String> initiator;
@@ -368,7 +373,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
         if (results.summary.madeHTTPS) {
             ASSERT(url.protocolIs("http"_s) || url.protocolIs("ws"_s));
             String newProtocol = url.protocolIs("http"_s) ? "https"_s : "wss"_s;
-            currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, makeString("Promoted URL from "_s, url.string(), " to "_s, newProtocol));
+            currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, makeString("Promoted URL from "_s, protect(url.string()), " to "_s, newProtocol));
         }
 
         if (results.shouldBlock()) {
@@ -376,7 +381,7 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
             if (auto message = customTrackerBlockingMessageForConsole(results, url, mainDocumentURL))
                 consoleMessage = WTF::move(*message);
             else
-                consoleMessage = makeString("Content blocker prevented frame displaying "_s, mainDocumentURL.string(), " from loading a resource from "_s, url.string());
+                consoleMessage = makeString("Content blocker prevented frame displaying "_s, protect(mainDocumentURL.string()), " from loading a resource from "_s, protect(url.string()));
             currentDocument->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Info, WTF::move(consoleMessage));
 
             // Quirk for content-blocker interference with Google's anti-flicker optimization (rdar://problem/45968770).
@@ -393,10 +398,10 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
     return results;
 }
 
-ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForPingLoad(const URL& url, const URL& mainDocumentURL, const URL& frameURL, const String& httpMethod)
+ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForPingLoad(const URL& url, const URL& mainDocumentURL, const URL& frameURL, const String& httpMethod, MainFrameContext mainFrameContext)
 {
     RequestMethod requestMethod = readRequestMethod(httpMethod).value_or(RequestMethod::None);
-    ResourceLoadInfo resourceLoadInfo { url, mainDocumentURL, frameURL, ResourceType::Ping, false, requestMethod };
+    ResourceLoadInfo resourceLoadInfo { url, mainDocumentURL, frameURL, ResourceType::Ping, mainFrameContext == MainFrameContext::Yes, requestMethod };
     auto actions = actionsForResourceLoad(resourceLoadInfo);
 
     ContentRuleListResults results;

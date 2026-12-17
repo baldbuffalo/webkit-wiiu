@@ -242,16 +242,9 @@ void PlatformCALayerRemote::recursiveBuildTransaction(RemoteLayerTreeContext& co
         m_properties.notePropertiesChanged(LayerChange::BackingStoreChanged);
 
     if (m_properties.changedProperties) {
-        if (m_properties.changedProperties & LayerChange::ChildrenChanged) {
-            m_properties.children = WTF::map(m_children, [](auto& child) {
-                return child->layerID();
-            });
-        }
+        updateChildrenPropertyIfNeeded();
 
-        // FIXME: the below is only necessary when blockMediaLayerRehostingInWebContentProcess() is disabled.
-        // Once that setting is made unnecessary, remove this entire conditional as well.
-        if (type() == PlatformCALayer::Type::RemoteCustom
-            && !downcast<PlatformCALayerRemoteCustom>(*this).hasVideo()) {
+        if (!sendsPropertiesToUIProcess()) {
             RemoteLayerTreePropertyApplier::applyPropertiesToLayer(platformLayer(), nullptr, nullptr, m_properties);
             didCommit();
             return;
@@ -270,6 +263,22 @@ void PlatformCALayerRemote::recursiveBuildTransaction(RemoteLayerTreeContext& co
         maskLayer->recursiveBuildTransaction(context, transaction);
 }
 
+void PlatformCALayerRemote::updateChildrenPropertyIfNeeded()
+{
+    if (m_properties.changedProperties & LayerChange::ChildrenChanged) {
+        m_properties.children = WTF::map(m_children, [](auto& child) {
+            return child->layerID();
+        });
+    }
+}
+
+bool PlatformCALayerRemote::sendsPropertiesToUIProcess() const
+{
+    // FIXME: this is only necessary when blockMediaLayerRehostingInWebContentProcess() is disabled.
+    // Once that setting is made unnecessary, remove this check as well.
+    return type() != PlatformCALayer::Type::RemoteCustom || downcast<PlatformCALayerRemoteCustom>(*this).hasVideo();
+}
+
 void PlatformCALayerRemote::didCommit()
 {
     m_properties.animationChanges.addedAnimations.clear();
@@ -282,23 +291,8 @@ void PlatformCALayerRemote::ensureBackingStore()
     ASSERT(owner());
     ASSERT(m_properties.backingStoreAttached);
 
-    bool needsNewBackingStore = [&] {
-        if (!m_context)
-            return false;
-
-        CheckedPtr store = m_properties.backingStoreOrProperties.store.get();
-        if (!store)
-            return true;
-
-        // A layer pulled out of a pool may have existing backing store which we mustn't reuse if it lives in the wrong process.
-        if (store->processModel() != RemoteLayerBackingStore::processModelForLayer(*this))
-            return true;
-
-        return false;
-    }();
-
-    if (needsNewBackingStore)
-        m_properties.backingStoreOrProperties.store = RemoteLayerBackingStore::createForLayer(*this);
+    if (m_context && !m_properties.backingStoreOrProperties.store)
+        m_properties.backingStoreOrProperties.store = makeUnique<RemoteLayerBackingStore>(*this);
 
     updateBackingStore();
 }
@@ -514,9 +508,9 @@ void PlatformCALayerRemote::adoptSublayers(PlatformCALayer& source)
 
 void PlatformCALayerRemote::addAnimationForKey(const String& key, PlatformCAAnimation& animation)
 {
-    auto addResult = m_animations.set(key, animation);
+    bool isNewEntry = m_animations.set(key, animation).isNewEntry;
     bool appendToAddedAnimations = true;
-    if (!addResult.isNewEntry) {
+    if (!isNewEntry) {
         // There is already an animation for this key. If the animation has not been sent to the UI
         // process yet, we update the key properties before it happens. Otherwise, we just append it
         // to the list of animations to be added: PlatformCAAnimationRemote::updateLayerAnimations
@@ -554,7 +548,7 @@ RefPtr<PlatformCAAnimation> PlatformCALayerRemote::animationForKey(const String&
     return m_animations.get(key);
 }
 
-static inline bool LEGACY_NODELETE isEquivalentLayer(const PlatformCALayer* layer, const std::optional<PlatformLayerIdentifier>& layerID)
+NODELETE static inline bool isEquivalentLayer(const PlatformCALayer* layer, const std::optional<PlatformLayerIdentifier>& layerID)
 {
     auto newLayerID = layer ? std::optional { layer->layerID() } : std::nullopt;
     return layerID == newLayerID;
@@ -562,9 +556,8 @@ static inline bool LEGACY_NODELETE isEquivalentLayer(const PlatformCALayer* laye
 
 void PlatformCALayerRemote::animationStarted(const String& key, MonotonicTime beginTime)
 {
-    auto it = m_animations.find(key);
-    if (it != m_animations.end())
-        downcast<PlatformCAAnimationRemote>(it->value.get()).didStart(currentTimeToMediaTime(beginTime));
+    if (RefPtr animation = m_animations.get(key))
+        downcast<PlatformCAAnimationRemote>(*animation).didStart(currentTimeToMediaTime(beginTime));
 
     if (m_owner)
         m_owner->platformCALayerAnimationStarted(key, beginTime);
@@ -1021,6 +1014,26 @@ void PlatformCALayerRemote::setShadowPath(const WebCore::Path& path)
     m_properties.notePropertiesChanged(LayerChange::ShadowPathChanged);
 }
 
+void PlatformCALayerRemote::setHidesFromScreenCapture(bool hides)
+{
+    m_properties.hidesFromScreenCapture = hides;
+    m_properties.notePropertiesChanged(LayerChange::HidesFromScreenCaptureChanged);
+}
+
+void PlatformCALayerRemote::setPortalSourceLayer(PlatformCALayer* layer)
+{
+    ASSERT(m_layerType == PlatformCALayer::LayerType::LayerTypePortalLayer);
+    if (isEquivalentLayer(layer, m_properties.portalSourceLayerID))
+        return;
+
+    if (layer)
+        m_properties.portalSourceLayerID = layer->layerID();
+    else
+        m_properties.portalSourceLayerID = { };
+
+    m_properties.notePropertiesChanged(LayerChange::PortalLayerSourceChanged);
+}
+
 void PlatformCALayerRemote::setAntialiasesEdges(bool antialiases)
 {
     if (antialiases == m_properties.antialiasesEdges)
@@ -1196,6 +1209,18 @@ void PlatformCALayerRemote::setIsDescendentOfSeparatedPortal(bool value)
 #endif
 #endif
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+void PlatformCALayerRemote::setPortalInteractionLayers(const Vector<WebCore::PortalInteractionLayer>& layers, WebCore::PlatformLayerIdentifier portalContentsLayerID)
+{
+    PortalInteractionLayers portalInteractionLayers { portalContentsLayerID, layers };
+    if (m_properties.portalInteractionLayers == portalInteractionLayers)
+        return;
+
+    m_properties.portalInteractionLayers = WTF::move(portalInteractionLayers);
+    m_properties.notePropertiesChanged(LayerChange::PortalInteractionLayersChanged);
+}
+#endif
+
 #if HAVE(CORE_MATERIAL)
 
 WebCore::AppleVisualEffectData PlatformCALayerRemote::appleVisualEffectData() const
@@ -1252,6 +1277,15 @@ void PlatformCALayerRemote::setAcceleratedEffectsAndBaseValues(const Accelerated
     m_properties.animationChanges.baseValues = baseValues;
 
     m_properties.notePropertiesChanged(LayerChange::AnimationsChanged);
+}
+
+void PlatformCALayerRemote::setAnimationExtent(std::optional<FloatRect> animationExtent)
+{
+    if (m_properties.animationExtent == animationExtent)
+        return;
+
+    m_properties.animationExtent = animationExtent;
+    m_properties.notePropertiesChanged(LayerChange::AnimationExtentChanged);
 }
 #endif
 

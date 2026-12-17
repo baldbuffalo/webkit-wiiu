@@ -36,6 +36,7 @@
 #include "WebFullScreenManagerProxyMessages.h"
 #include "WebPage.h"
 #include <WebCore/AbortSignal.h>
+#include <WebCore/BitmapImage.h>
 #include <WebCore/Color.h>
 #include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/DocumentFullscreen.h>
@@ -53,6 +54,7 @@
 #include <WebCore/LocalFrameViewInlines.h>
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NodeDocument.h>
+#include <WebCore/RemoteFrame.h>
 #include <WebCore/RenderImage.h>
 #include <WebCore/RenderLayerBacking.h>
 #include <WebCore/RenderView.h>
@@ -215,6 +217,20 @@ bool WebFullScreenManager::supportsFullScreenForElement(const WebCore::Element& 
 #endif
 }
 
+void WebFullScreenManager::beginRequestFullscreen()
+{
+#if PLATFORM(IOS_FAMILY)
+    m_page->send(Messages::WebFullScreenManagerProxy::BeginRequestFullscreen());
+#endif
+}
+
+void WebFullScreenManager::endRequestFullscreen()
+{
+#if PLATFORM(IOS_FAMILY)
+    m_page->send(Messages::WebFullScreenManagerProxy::EndRequestFullscreen());
+#endif
+}
+
 static auto& eventsToObserve()
 {
     static NeverDestroyed eventsToObserve = std::array {
@@ -269,16 +285,14 @@ FullScreenMediaDetails WebFullScreenManager::getImageMediaDetails(CheckedPtr<Ren
     if (!(image->isMaybePanoramic() || image->isSpatial() || updating == IsUpdating::Yes))
         return { };
 
-    auto imageSize = image->size();
-
     FullScreenMediaDetails mediaDetails;
     mediaDetails.type = FullScreenMediaDetails::Type::Image;
-    mediaDetails.mediaDimensions = imageSize;
 
     if (image->isSpatial()) {
         RefPtr bitmapImage = dynamicDowncast<BitmapImage>(cachedImage->image());
         if (bitmapImage) {
-            if (auto spatialImage = ShareableSpatialImage::create(*bitmapImage)) {
+            if (auto spatialImage = bitmapImage->createShareableSpatialImage()) {
+                mediaDetails.mediaDimensions = bitmapImage->size();
                 mediaDetails.imageData = WTF::move(*spatialImage);
                 m_willUseQuickLookForFullscreen = true;
                 return mediaDetails;
@@ -286,11 +300,7 @@ FullScreenMediaDetails WebFullScreenManager::getImageMediaDetails(CheckedPtr<Ren
         }
     }
 
-    RefPtr nativeImage = image->nativeImage(ConcreteObjectSize::fixed(image->size()));
-    if (!nativeImage)
-        return { };
-
-    RefPtr shareableBitmap = ShareableBitmap::createFromImagePixels(*nativeImage);
+    RefPtr shareableBitmap = renderImage->createShareableBitmapForFullScreen();
     if (!shareableBitmap)
         return { };
 
@@ -298,6 +308,7 @@ FullScreenMediaDetails WebFullScreenManager::getImageMediaDetails(CheckedPtr<Ren
     if (!bitmapHandle)
         return { };
 
+    mediaDetails.mediaDimensions = shareableBitmap->size();
     mediaDetails.imageData = WTF::move(*bitmapHandle);
     m_willUseQuickLookForFullscreen = true;
 
@@ -474,6 +485,9 @@ void WebFullScreenManager::performEnterFullScreen()
     }
 #endif // ENABLE(VIDEO_USES_ELEMENT_FULLSCREEN)
 
+    if (RefPtr mainVideoElement = m_mainVideoElement)
+        mediaDetails.isProjectedVideo = mainVideoElement->isSpatialVideoRendererActive();
+
     m_page->prepareToEnterElementFullScreen();
 
     if (RefPtr page = m_page->corePage()) {
@@ -604,9 +618,15 @@ void WebFullScreenManager::willEnterFullScreen(Element& element, CompletionHandl
     m_page->sendWithAsyncReply(Messages::WebFullScreenManagerProxy::BeganEnterFullScreen(frame->frameID(), m_initialFrameInMainFrameCoordinates, m_finalFrameInMainFrameCoordinates), [
         this,
         protectedThis = Ref { *this },
+        element = Ref { element },
         mode,
         completionHandler = WTF::move(didEnterFullscreenCallback)
     ] (bool success) mutable {
+        // A later request may have replaced the element while this one was in flight.
+        if (m_element != element.ptr()) {
+            completionHandler(false);
+            return;
+        }
         if (!success && mode != WebCore::HTMLMediaElementEnums::VideoFullscreenModeInWindow) {
             completionHandler(false);
             return;
@@ -803,6 +823,12 @@ void WebFullScreenManager::requestExitFullScreen()
         return;
     }
 
+    if (!protect(m_element->document())->frame()) {
+        ALWAYS_LOG(LOGIDENTIFIER, "fullscreen element's document has no frame, closing");
+        close();
+        return;
+    }
+
     RefPtr localMainFrame = m_page->localMainFrame();
     RefPtr topDocument = localMainFrame ? localMainFrame->document() : nullptr;
     if (topDocument && !protect(topDocument->fullscreen())->fullscreenElement()) {
@@ -905,8 +931,9 @@ void WebFullScreenManager::endTextRecognitionForMainVideoIfNeeded()
 }
 #endif // ENABLE(IMAGE_ANALYSIS)
 
-void WebFullScreenManager::setMainVideoElement(RefPtr<WebCore::HTMLVideoElement>&& element)
+void WebFullScreenManager::setMainVideoElement(RefPtr<WebCore::HTMLVideoElement>&& elementMoveIn)
 {
+    const RefPtr element = WTF::move(elementMoveIn);
     if (element == m_mainVideoElement.get())
         return;
 
@@ -957,6 +984,9 @@ void WebFullScreenManager::enterFullScreenForOwnerElements(WebCore::FrameIdentif
     if (!coreFrame)
         return completionHandler();
 
+    if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(coreFrame))
+        remoteFrame->setHasFullscreenElement(true);
+
     Vector<Ref<Element>> elements;
     for (Ref frame : inclusiveAncestorFrames(*coreFrame)) {
         if (RefPtr element = frame->ownerElement())
@@ -971,6 +1001,16 @@ void WebFullScreenManager::enterFullScreenForOwnerElements(WebCore::FrameIdentif
     completionHandler();
 }
 
+void WebFullScreenManager::saveScrollPositionInMainFrame()
+{
+    m_mainFrameScrollPositionToRestore = std::nullopt;
+    RefPtr localMainFrame = m_page->localMainFrame();
+    if (!localMainFrame)
+        return;
+    if (RefPtr view = localMainFrame->view())
+        m_mainFrameScrollPositionToRestore = view->scrollPosition();
+}
+
 void WebFullScreenManager::exitFullScreenInMainFrame(CompletionHandler<void()>&& completionHandler)
 {
     RefPtr mainFrame = m_page->mainFrame();
@@ -978,6 +1018,14 @@ void WebFullScreenManager::exitFullScreenInMainFrame(CompletionHandler<void()>&&
         return completionHandler();
 
     DocumentFullscreen::finishExitFullscreen(*mainFrame, DocumentFullscreen::ExitMode::Resize);
+    if (RefPtr localMainFrame = m_page->localMainFrame()) {
+        if (RefPtr document = localMainFrame->document())
+            document->updateLayout();
+        if (auto scrollPosition = std::exchange(m_mainFrameScrollPositionToRestore, std::nullopt)) {
+            if (RefPtr view = localMainFrame->view())
+                view->setScrollPosition(*scrollPosition);
+        }
+    }
     completionHandler();
 }
 

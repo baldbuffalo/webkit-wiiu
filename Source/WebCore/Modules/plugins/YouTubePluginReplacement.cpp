@@ -31,10 +31,11 @@
 #include "HTMLNames.h"
 #include "HTMLPlugInElement.h"
 #include "NodeDocument.h"
-#include "RenderElement.h"
+#include "RenderBlockFlow.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "YouTubeEmbedShadowElement.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -66,20 +67,20 @@ YouTubePluginReplacement::YouTubePluginReplacement(HTMLPlugInElement& plugin, co
 {
     ASSERT(paramNames.size() == paramValues.size());
     for (size_t i = 0; i < paramNames.size(); ++i)
-        m_attributes.add(paramNames[i], paramValues[i]);
+        m_attributes.add(borrow(paramNames)[i], borrow(paramValues)[i]);
 }
 
 YouTubePluginReplacement::~YouTubePluginReplacement() = default;
 
-RenderPtr<RenderElement> YouTubePluginReplacement::createElementRenderer(HTMLPlugInElement& plugin, Style::ComputedStyle&& style, const RenderTreePosition& insertionPosition)
+RenderPtr<RenderElement> YouTubePluginReplacement::createElementRenderer(HTMLPlugInElement& plugin, UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
-    ASSERT_UNUSED(plugin, m_parentElement == &plugin);
+    ASSERT(m_parentElement == &plugin);
 
-    RefPtr embedShadowElement = m_embedShadowElement;
-    if (!embedShadowElement)
+    if (!m_embedShadowElement)
         return nullptr;
-    
-    return embedShadowElement->createElementRenderer(WTF::move(style), insertionPosition);
+
+    // The renderer belongs to the plugin element, so it must be created with the plugin element as its node.
+    return createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, plugin, WTF::move(style));
 }
 
 void YouTubePluginReplacement::installReplacement(ShadowRoot& root)
@@ -95,10 +96,13 @@ void YouTubePluginReplacement::installReplacement(ShadowRoot& root)
     if (m_attributes.contains<HashTranslatorASCIILiteral>("width"_s))
         iframeElement->setAttributeWithoutSynchronization(HTMLNames::widthAttr, "100%"_s);
 
-    const auto& heightValue = m_attributes.find<HashTranslatorASCIILiteral>("height"_s);
-    if (heightValue != m_attributes.end()) {
-        iframeElement->setAttribute(HTMLNames::styleAttr, "max-height: 100%"_s);
-        iframeElement->setAttributeWithoutSynchronization(HTMLNames::heightAttr, heightValue->value);
+    {
+        Borrow attributes { m_attributes };
+        const auto& heightValue = attributes->find<HashTranslatorASCIILiteral>("height"_s);
+        if (heightValue != attributes->end()) {
+            iframeElement->setAttribute(HTMLNames::styleAttr, "max-height: 100%"_s);
+            iframeElement->setAttributeWithoutSynchronization(HTMLNames::heightAttr, heightValue->value);
+        }
     }
 
     iframeElement->setAttributeWithoutSynchronization(HTMLNames::srcAttr, youTubeURL(m_attributes.get<HashTranslatorASCIILiteral>("src"_s)));
@@ -113,7 +117,7 @@ static URL createYouTubeURL(StringView videoID, StringView timeID)
 {
     ASSERT(!videoID.isEmpty());
     ASSERT(videoID != "/"_s);
-    return URL(URL(), makeString("youtube:"_s, videoID, timeID.isEmpty() ? ""_s : "t="_s, timeID));
+    return URL(URL(), makeString("youtube:"_s, videoID, timeID.isEmpty() ? ""_s : "t="_s, timeID).releaseImpl());
 }
 
 static HashMap<String, String> queryKeysAndValues(StringView queryString)
@@ -188,13 +192,9 @@ static bool isYouTubeURL(const URL& url)
         || equalLettersIgnoringASCIICase(hostName, "youtube-nocookie.com"_s);
 }
 
-static const String& valueForKey(const HashMap<String, String>& dictionary, const String& key)
+static String valueForKey(const HashMap<String, String>& dictionary, const String& key)
 {
-    const auto& value = dictionary.find(key);
-    if (value == dictionary.end())
-        return emptyString();
-
-    return value->value;
+    return dictionary.get(key);
 }
 
 static URL processAndCreateYouTubeURL(const URL& url, bool& isYouTubeShortenedURL, String& outPathAfterFirstAmpersand)
@@ -303,7 +303,7 @@ AtomString YouTubePluginReplacement::youTubeURLFromAbsoluteURL(const URL& srcURL
 
     // Transform the youtubeURL (youtube:VideoID) to iframe embed url which has the format: http://www.youtube.com/embed/VideoID
     auto srcPath = srcURL.path();
-    const String& videoID = youTubeURL.string().substring(youTubeURL.protocol().length() + 1);
+    const String& videoID = substring(youTubeURL.string(), youTubeURL.protocol().length() + 1);
     size_t locationOfVideoIDInPath = srcPath.find(videoID);
 
     size_t locationOfPathBeforeVideoID = notFound;

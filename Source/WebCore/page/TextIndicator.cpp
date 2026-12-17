@@ -26,27 +26,30 @@
 #include "config.h"
 #include "TextIndicator.h"
 
-#include "BitmapImage.h"
 #include "ColorBlending.h"
 #include "ColorHash.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
+#include "DocumentView.h"
 #include "Editing.h"
 #include "Editor.h"
 #include "Element.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "FrameDestructionObserverInlines.h"
 #include "FrameSelection.h"
 #include "FrameSnapshotting.h"
 #include "GeometryUtilities.h"
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
+#include "HTMLSelectElement.h"
+#include "HTMLTextFormControlElement.h"
 #include "ImageBuffer.h"
 #include "IntRect.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
-#include "DocumentView.h"
 #include "LocalFrameView.h"
 #include "NodeTraversal.h"
+#include "PaintTextStyle.h"
 #include "Range.h"
 #include "RenderElement.h"
 #include "RenderLayer.h"
@@ -54,8 +57,7 @@
 #include "RenderText.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextIterator.h"
-#include "TextPaintStyle.h"
-#include "FrameDestructionObserverInlines.h"
+#include <wtf/Borrow.h>
 
 #if PLATFORM(IOS_FAMILY)
 #include "SelectionGeometry.h"
@@ -225,13 +227,13 @@ static SnapshotOptions snapshotOptionsForTextIndicatorOptions(OptionSet<TextIndi
     return snapshotOptions;
 }
 
-static RefPtr<BitmapImage> takeSnapshot(LocalFrame& frame, IntRect rect, SnapshotOptions&& options, float& scaleFactor, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
+static RefPtr<NativeImage> takeSnapshot(LocalFrame& frame, IntRect rect, SnapshotOptions&& options, float& scaleFactor, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
 {
     auto buffer = snapshotFrameRectWithClip(frame, rect, clipRectsInDocumentCoordinates, WTF::move(options));
     if (!buffer)
         return nullptr;
     scaleFactor = buffer->resolutionScale();
-    return BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(buffer)));
+    return ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
 }
 
 static bool takeSnapshots(TextIndicatorData& data, LocalFrame& frame, IntRect snapshotRect, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
@@ -300,14 +302,28 @@ static bool hasAnyIllegibleColors(TextIndicatorData& data, const Color& backgrou
     bool hasOnlyLegibleTextColors = true;
     if (data.options.contains(TextIndicatorOption::RespectTextColor)) {
         for (auto& textColor : textColors) {
-            hasOnlyLegibleTextColors = textColorIsLegibleAgainstBackgroundColor(textColor, backgroundColor);
+            hasOnlyLegibleTextColors = Paint::textColorIsLegibleAgainstBackgroundColor(textColor, backgroundColor);
             if (!hasOnlyLegibleTextColors)
                 break;
         }
     } else
-        hasOnlyLegibleTextColors = textColorIsLegibleAgainstBackgroundColor(Color::black, backgroundColor);
+        hasOnlyLegibleTextColors = Paint::textColorIsLegibleAgainstBackgroundColor(Color::black, backgroundColor);
 
     return !hasOnlyLegibleTextColors || textColors.isEmpty();
+}
+
+// Images and form fields aren't covered by the Range's text rects.
+static bool appendReplacedContentRects(const SimpleRange& range, Vector<FloatRect>& rects)
+{
+    bool appended = false;
+    for (Ref node : intersectingNodes(range)) {
+        CheckedPtr renderer = node->renderer();
+        if (!renderer || !(renderer->isRenderReplaced() || is<HTMLTextFormControlElement>(node) || is<HTMLSelectElement>(node)))
+            continue;
+        rects.append(renderer->absoluteBoundingBoxRect());
+        appended = true;
+    }
+    return appended;
 }
 
 static bool containsOnlyWhiteSpaceText(const SimpleRange& range)
@@ -360,6 +376,8 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
         textRects = RenderObject::absoluteTextRects(range, behavior).map([&](auto& rect) -> FloatRect {
             return rect;
         });
+        if (data.options.contains(TextIndicatorOption::IncludeReplacedContent) && appendReplacedContentRects(range, textRects))
+            data.options.add(TextIndicatorOption::PaintAllContent);
     }
 
     if (textRects.isEmpty())
@@ -370,10 +388,10 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
     // Use the exposedContentRect/viewExposedRect instead of visibleContentRect to avoid creating a huge indicator for a large view inside a scroll view.
     IntRect contentsClipRect;
 #if PLATFORM(IOS_FAMILY)
-    contentsClipRect = enclosingIntRect(frameView->exposedContentRect());
+    contentsClipRect = enclosingIntRect(frameView->exposedContentRect().raw());
 #else
     if (auto viewExposedRect = frameView->viewExposedRect())
-        contentsClipRect = enclosingIntRect(*viewExposedRect);
+        contentsClipRect = enclosingIntRect(frameView->viewToContents(*viewExposedRect).raw());
     else
         contentsClipRect = frameView->visibleContentRect();
 #endif
@@ -387,7 +405,7 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
     FloatRect textBoundingRectInDocumentCoordinates;
     Vector<FloatRect> clippedTextRectsInDocumentCoordinates;
     Vector<FloatRect> textRectsInRootViewCoordinates;
-    for (const FloatRect& textRect : textRects) {
+    for (const FloatRect& textRect : borrow(textRects)) {
         FloatRect clippedTextRect;
         if (data.options.contains(TextIndicatorOption::DoNotClipToVisibleRect))
             clippedTextRect = textRect;

@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteCommandEncoderProxy.h"
 #include "WebGPUIdentifier.h"
@@ -34,19 +34,18 @@
 
 namespace WebKit::WebGPU {
 
-class ConvertToBackingContext;
-
 class RemoteRenderPassEncoderProxy final : public ::WebGPU::RenderPassEncoder {
     WTF_MAKE_TZONE_ALLOCATED(RemoteRenderPassEncoderProxy);
 public:
-    static Ref<RemoteRenderPassEncoderProxy> create(RemoteCommandEncoderProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    static Ref<RemoteRenderPassEncoderProxy> create(RemoteCommandEncoderProxy& parent, WebGPURenderPassEncoderIdentifier identifier)
     {
-        return adoptRef(*new RemoteRenderPassEncoderProxy(parent, convertToBackingContext, identifier));
+        return adoptRef(*new RemoteRenderPassEncoderProxy(parent, identifier));
     }
 
     virtual ~RemoteRenderPassEncoderProxy();
 
-    RemoteGPUProxy& root() const { return m_root; }
+    RemoteGPUProxy& root() const LIFETIME_BOUND { return m_root; }
+    WebGPURenderPassEncoderIdentifier backing() const { return m_backing; }
 
     void setPipeline(const ::WebGPU::RenderPipeline&) final;
     void setIndexBuffer(::WebGPU::Buffer&, ::WebGPU::IndexFormat, uint64_t offset, std::optional<uint64_t>) final;
@@ -60,6 +59,7 @@ public:
     void drawIndirect(::WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset) final;
     void drawIndexedIndirect(::WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset) final;
     void setBindGroup(uint32_t, const ::WebGPU::BindGroup*, std::optional<std::span<const uint32_t>> dynamicOffsets) final;
+    void setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data) final;
     void pushDebugGroup(String&& groupLabel) final;
     void popDebugGroup() final;
     void insertDebugMarker(String&& markerLabel) final;
@@ -75,21 +75,18 @@ public:
     void executeBundles(std::span<const Ref<::WebGPU::RenderBundle>>) final;
     void end() final;
 
+    void makeInvalid(String&& error) final;
     void setLabel(String&&) final;
     bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteRenderPassEncoderProxy(RemoteCommandEncoderProxy&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteRenderPassEncoderProxy(RemoteCommandEncoderProxy&, WebGPURenderPassEncoderIdentifier);
 
     RemoteRenderPassEncoderProxy(const RemoteRenderPassEncoderProxy&) = delete;
     RemoteRenderPassEncoderProxy(RemoteRenderPassEncoderProxy&&) = delete;
     RemoteRenderPassEncoderProxy& operator=(const RemoteRenderPassEncoderProxy&) = delete;
     RemoteRenderPassEncoderProxy& operator=(RemoteRenderPassEncoderProxy&&) = delete;
 
-    WebGPUIdentifier backing() const { return m_backing; }
-    
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
     {
@@ -97,8 +94,7 @@ private:
     }
 
 
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPURenderPassEncoderIdentifier m_backing;
     const Ref<RemoteGPUProxy> m_root;
 };
 
@@ -109,4 +105,4 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteRenderPassEncoderProxy)
     static bool isType(const ::WebGPU::RenderPassEncoder&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

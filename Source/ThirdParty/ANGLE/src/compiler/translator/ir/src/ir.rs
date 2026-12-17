@@ -42,6 +42,42 @@ pub struct TypeId {
     pub id: u32,
 }
 
+impl TypeId {
+    pub fn is_scalar(self) -> bool {
+        self.id <= TYPE_ID_YUV_CSC_STANDARD.id
+    }
+
+    pub fn is_vector(self) -> bool {
+        (TYPE_ID_VEC2.id..=TYPE_ID_BVEC4.id).contains(&self.id)
+    }
+
+    pub fn is_matrix(self) -> bool {
+        (TYPE_ID_MAT2.id..=TYPE_ID_MAT4.id).contains(&self.id)
+    }
+
+    pub fn get_vector_size(self) -> Option<u32> {
+        if self.is_vector() { Some((self.id - TYPE_ID_VEC2.id) % 3 + 2) } else { None }
+    }
+
+    // Given a matrix, vector or scalar type id, retrieves the scalar type of its components, or
+    // None for non-basic types (structs, arrays, images, pointers).
+    pub fn get_scalar_type(self) -> Option<TypeId> {
+        if self.is_scalar() {
+            Some(self)
+        } else if (TYPE_ID_VEC2.id..=TYPE_ID_VEC4.id).contains(&self.id) || self.is_matrix() {
+            Some(TYPE_ID_FLOAT)
+        } else if (TYPE_ID_IVEC2.id..=TYPE_ID_IVEC4.id).contains(&self.id) {
+            Some(TYPE_ID_INT)
+        } else if (TYPE_ID_UVEC2.id..=TYPE_ID_UVEC4.id).contains(&self.id) {
+            Some(TYPE_ID_UINT)
+        } else if (TYPE_ID_BVEC2.id..=TYPE_ID_BVEC4.id).contains(&self.id) {
+            Some(TYPE_ID_BOOL)
+        } else {
+            None
+        }
+    }
+}
+
 // Fixed enums for faster type lookup
 // Note: if more types are added here or the values are changed, adjust MAX_PREDEFINED_TYPE_ID.
 // TODO(http://anglebug.com/349994211): In the future, we can duplicate the reserved ids in an
@@ -543,6 +579,16 @@ pub enum BuiltInOpCode {
     InterpolateAtCenter,
     LoopForwardProgress,
     Saturate,
+
+    // WGSL built-ins.  These are implemented by helper functions written directly in the
+    // generated WGSL.
+    //
+    // Converts a value loaded from a uniform block field (or an element or field thereof) whose
+    // type was changed by `transform::wgsl::rewrite_uniform_layouts` (e.g. an array of bools
+    // stored as an array of u32s) back to the original type, which is the result type.  The
+    // original type is an array or struct.
+    //   %result = ConvertFromUniformLayout %value
+    ConvertFromUniformLayout,
     // TODO(http://anglebug.com/349994211): We could add one op for each internal function call
     // (EOpCallInternalRawFunction).  Won't be needed for SPIR-V, but maybe for others.  Ideally,
     // they should all be converted to something that can be represented in the IR instead, but
@@ -604,7 +650,8 @@ impl BuiltInOpCode {
             | BuiltInOpCode::SamplePosition
             | BuiltInOpCode::InterpolateAtCenter
             | BuiltInOpCode::LoopForwardProgress
-            | BuiltInOpCode::Saturate => false,
+            | BuiltInOpCode::Saturate
+            | BuiltInOpCode::ConvertFromUniformLayout => false,
         }
     }
 }
@@ -763,7 +810,7 @@ pub enum OpCode {
     // Create a register alias for another id.  Produced by transformations, makes it possible to
     // make an existing register id use a different value (such as a constant, or another
     // pre-existing register id).
-    //   Alias %new %old
+    //  %new = Alias %old
     Alias(TypedId),
 
     // Call a function, optionally returning a result.
@@ -1700,7 +1747,7 @@ impl Variable {
     }
 }
 
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub enum BuiltIn {
     // The BuiltIn enum value X corresponds to gl_X in GLSL.
@@ -2106,6 +2153,7 @@ pub struct ImageType {
 }
 
 // A field of a struct or interface block.
+#[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Field {
     pub name: Name,
@@ -2113,6 +2161,7 @@ pub struct Field {
     pub precision: Precision,
     pub precise: bool,
     pub decorations: Decorations,
+    pub built_in: Option<BuiltIn>,
     // Reflection info.  Tracking is only needed for fields of nameless interface blocks.
     pub is_static_use: bool,
 }
@@ -2124,8 +2173,9 @@ impl Field {
         precision: Precision,
         precise: bool,
         decorations: Decorations,
+        built_in: Option<BuiltIn>,
     ) -> Field {
-        Field { name, type_id, precision, precise, decorations, is_static_use: false }
+        Field { name, type_id, precision, precise, decorations, built_in, is_static_use: false }
     }
 }
 
@@ -3623,7 +3673,9 @@ impl IRMeta {
         debug_assert!(!self.get_type(type_id).is_pointer());
 
         let mut type_id = type_id;
-        while let Type::Array(element_id, _) = self.get_type(type_id) {
+        while let Type::Array(element_id, _) | Type::UnsizedArray(element_id) =
+            self.get_type(type_id)
+        {
             type_id = *element_id;
         }
 

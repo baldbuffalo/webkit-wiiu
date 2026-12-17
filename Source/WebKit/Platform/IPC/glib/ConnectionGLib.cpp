@@ -293,7 +293,7 @@ void Connection::readyReadHandler()
         if (auto decoder = createMessageDecoder())
             processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(decoder)));
         else
-            connectionDidClose();
+            close();
     }
 #endif
 
@@ -308,19 +308,19 @@ void Connection::readyReadHandler()
                 return;
 
             if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-                connectionDidClose();
+                close();
                 return;
             }
 
             if (m_isConnected) {
                 RELEASE_LOG_ERROR(IPC, "Error receiving IPC message on socket %d in process %d: %s", g_socket_get_fd(m_socket.get()), getpid(), error->message);
-                connectionDidClose();
+                close();
             }
             return;
         }
 
         if (!bytesRead) {
-            connectionDidClose();
+            close();
             return;
         }
 
@@ -339,7 +339,7 @@ void Connection::readyReadHandler()
         if (auto decoder = createMessageDecoder())
             processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(decoder)));
         else
-            connectionDidClose();
+            close();
     }
 }
 
@@ -355,7 +355,7 @@ void Connection::platformOpen()
 
     m_readSocketMonitor.start(m_socket.get(), G_IO_IN, m_connectionQueue->runLoop(), m_cancellable.get(), [protectedThis] (GIOCondition condition) -> gboolean {
         if (condition & G_IO_HUP || condition & G_IO_ERR || condition & G_IO_NVAL) {
-            protectedThis->connectionDidClose();
+            protectedThis->close();
             return G_SOURCE_REMOVE;
         }
 
@@ -374,12 +374,30 @@ void Connection::platformOpen()
     });
 }
 
+auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) -> Vector<OutgoingMessage, 1>
+{
+    Vector<OutgoingMessage, 1> messages;
+    messages.append(WTF::move(encoder));
+    return messages;
+}
+
 bool Connection::platformCanSendOutgoingMessages() const
 {
+    return m_isConnected && !platformHasMessageInFlight();
+}
+
+auto Connection::platformSendOutgoingMessage(OutgoingMessage& message) -> PlatformSendResult
+{
+    sendOutgoingMessage(WTF::move(message));
+    return PlatformSendResult::Done;
+}
+
+bool Connection::platformHasMessageInFlight() const
+{
 #if OS(ANDROID)
-    return !m_hasPendingOutputMessage && m_outgoingHardwareBuffers.isEmpty();
+    return m_hasPendingOutputMessage || !m_outgoingHardwareBuffers.isEmpty();
 #else
-    return !m_hasPendingOutputMessage;
+    return m_hasPendingOutputMessage;
 #endif
 }
 
@@ -421,8 +439,7 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
     Vector<AttachmentInfo> attachmentInfo;
     if (!attachments.isEmpty()) {
         attachmentInfo.resize(attachments.size());
-        Vector<int> fds;
-        fds.reserveInitialCapacity(attachments.size());
+        Vector<int> fds(ReserveCapacityTag { }, attachments.size());
         for (size_t i = 0; i < attachments.size(); ++i) {
 #if OS(ANDROID)
             RELEASE_ASSERT(attachmentInfo[i].type() == AttachmentInfo::Type::Unset);
@@ -501,7 +518,7 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
     }
 
     if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        connectionDidClose();
+        close();
         return false;
     }
 
@@ -532,17 +549,16 @@ void Connection::sendCredentials() const
     g_socket_set_blocking(m_socket.get(), FALSE);
 }
 
-pid_t Connection::remoteProcessID(GSocket* socket)
+pid_t Connection::remoteProcessID(GSocket* socket, GError** error)
 {
     GRefPtr<GUnixConnection> connection = adoptGRef(G_UNIX_CONNECTION(g_object_new(G_TYPE_UNIX_CONNECTION, "socket", socket, nullptr)));
-    GUniqueOutPtr<GError> error;
-    GRefPtr<GCredentials> credentials = adoptGRef(g_unix_connection_receive_credentials(connection.get(), nullptr, &error.outPtr()));
+    GRefPtr<GCredentials> credentials = adoptGRef(g_unix_connection_receive_credentials(connection.get(), nullptr, error));
     if (!credentials)
-        g_error("Connection: failed to receive credentials: %s", error->message);
+        return 0;
 
-    pid_t processID = g_credentials_get_unix_pid(credentials.get(), &error.outPtr());
-    if (error)
-        g_error("Connection: failed to get pid from credentials: %s", error->message);
+    pid_t processID = g_credentials_get_unix_pid(credentials.get(), error);
+    if (processID == -1)
+        return 0;
 
     return processID;
 }
@@ -580,13 +596,13 @@ bool Connection::sendOutgoingHardwareBuffers()
         }
 
         if (result == -EPIPE || result == -ECONNRESET || g_cancellable_is_cancelled(m_cancellable.get())) {
-            connectionDidClose();
+            close();
             return false;
         }
 
         if (m_isConnected) {
             LOG_ERROR("Error sending AHardwareBuffer on socket %d in process %d: %s", g_socket_get_fd(m_socket.get()), getpid(), safeStrerror(-result));
-            connectionDidClose();
+            close();
         }
         return false;
     }
@@ -611,13 +627,13 @@ bool Connection::receiveIncomingHardwareBuffers()
             return false;
 
         if (result == -ECONNRESET || g_cancellable_is_cancelled(m_cancellable.get())) {
-            connectionDidClose();
+            close();
             return false;
         }
 
         if (m_isConnected) {
             LOG_ERROR("Error receiving AHardwareBuffer on socket %d in process %d: %s", g_socket_get_fd(m_socket.get()), getpid(), safeStrerror(-result));
-            connectionDidClose();
+            close();
         }
         return false;
     }

@@ -34,14 +34,12 @@
 #import "CDMLogging.h"
 #import "CDMMediaCapability.h"
 #import "ContentKeyGroupFactoryAVFObjC.h"
-#import "ExceptionOr.h"
 #import "InitDataRegistry.h"
 #import "Logging.h"
 #import "MediaSampleAVFObjC.h"
 #import "MediaSessionManagerCocoa.h"
 #import "NotImplemented.h"
 #import "SharedBuffer.h"
-#import "TextDecoder.h"
 #import "WebAVContentKeyGroup.h"
 #import <AVFoundation/AVContentKeySession.h>
 #import <algorithm>
@@ -128,8 +126,7 @@ static const size_t kMaximumDeviceIdentifierSeedSize = 20;
     if (!parent)
         return;
 
-    Vector<RetainPtr<AVContentKeyRequest>> requests;
-    requests.reserveInitialCapacity(keyRequests.count);
+    Vector<RetainPtr<AVContentKeyRequest>> requests(ReserveCapacityTag { }, keyRequests.count);
     [keyRequests enumerateObjectsUsingBlock:[&](AVContentKeyRequest* request, NSUInteger, BOOL*) {
         requests.append(request);
     }];
@@ -202,7 +199,7 @@ static const size_t kMaximumDeviceIdentifierSeedSize = 20;
 namespace WebCore {
 
 #if !RELEASE_LOG_DISABLED
-static WTFLogChannel& LEGACY_NODELETE logChannel() { return LogEME; }
+NODELETE static WTFLogChannel& logChannel() { return LogEME; }
 
 // Variants of LOGIDENTIFIER / *_LOG for use inside lambdas, where the logging members have to be
 // reached through a protected pointer instead of an implicitly captured `this`. The LoggerHelper
@@ -409,22 +406,22 @@ void CDMInstanceFairPlayStreamingAVFObjC::setStorageDirectory(const String& stor
         return;
     }
 
-    auto storagePath = FileSystem::pathByAppendingComponent(storageDirectory, "SecureStop.plist"_s);
+    String storagePath = FileSystem::pathByAppendingComponent(storageDirectory, "SecureStop.plist"_s);
 
-    auto fileType = FileSystem::fileTypeFollowingSymlinks(storageDirectory);
+    auto fileType = FileSystem::fileTypeFollowingSymlinks(storageDirectory.impl());
     if (!fileType) {
-        if (!FileSystem::makeAllDirectories(storageDirectory))
+        if (!FileSystem::makeAllDirectories(storageDirectory.impl()))
             return;
     } else if (*fileType != FileSystem::FileType::Directory) {
         String tempDirectory = FileSystem::createTemporaryDirectory(@"MediaKeys");
         if (tempDirectory.isNull())
             return;
 
-        auto tempStoragePath = FileSystem::pathByAppendingComponent(tempDirectory, FileSystem::pathFileName(storagePath));
-        if (!FileSystem::moveFile(storageDirectory, tempStoragePath))
+        auto tempStoragePath = FileSystem::pathByAppendingComponent(tempDirectory, FileSystem::pathFileName(storagePath.impl()));
+        if (!FileSystem::moveFile(storageDirectory.impl(), tempStoragePath))
             return;
 
-        if (!FileSystem::moveFile(tempDirectory, storageDirectory))
+        if (!FileSystem::moveFile(tempDirectory.impl(), storageDirectory.impl()))
             return;
     }
 
@@ -674,7 +671,7 @@ CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC:
     return nullptr;
 }
 
-static bool LEGACY_NODELETE isPotentiallyUsableKeyStatus(CDMInstanceSession::KeyStatus status)
+NODELETE static bool isPotentiallyUsableKeyStatus(CDMInstanceSession::KeyStatus status)
 {
     switch (status) {
     case CDMInstanceSession::KeyStatus::Expired:
@@ -757,8 +754,9 @@ CDMKeyIDs CDMInstanceSessionFairPlayStreamingAVFObjC::keyIDs()
     return keyIDs;
 }
 
-void CDMInstanceSessionFairPlayStreamingAVFObjC::requestLicense(LicenseType licenseType, KeyGroupingStrategy keyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
+void CDMInstanceSessionFairPlayStreamingAVFObjC::requestLicense(LicenseType licenseType, KeyGroupingStrategy keyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initDataMoveIn, LicenseCallback&& callback)
 {
+    const Ref initData = WTF::move(initDataMoveIn);
     if (!isLicenseTypeSupported(licenseType)) {
         ERROR_LOG(LOGIDENTIFIER, " false, licenseType \"", licenseType, "\" not supported");
         callback(SharedBuffer::create(), emptyString(), false, Failed);
@@ -809,7 +807,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
             callback(SharedBuffer::create(), emptyString(), false, Failed);
             return;
         }
-        auto psshString = base64EncodeToString(fairPlayPssh->makeContiguous()->span());
+        String psshString = base64EncodeToString(fairPlayPssh->makeContiguous()->span());
         initializationData = [NSJSONSerialization dataWithJSONObject:@{ @"pssh": psshString.createNSString().get() } options:NSJSONWritingPrettyPrinted error:nil];
     }
 #endif
@@ -836,26 +834,19 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     [m_session processContentKeyRequestWithIdentifier:identifier.get() initializationData:initializationData.get() options:options];
 }
 
-static bool isEqual(const SharedBuffer& data, const String& value)
+static bool isEqual(const SharedBuffer& data, ASCIILiteral value)
 {
-    auto arrayBuffer = data.tryCreateArrayBuffer();
-    if (!arrayBuffer)
-        return false;
-
-    auto exceptionOrDecoder = TextDecoder::create("utf8"_s, TextDecoder::Options());
-    if (exceptionOrDecoder.hasException())
-        return false;
-
-    Ref<TextDecoder> decoder = exceptionOrDecoder.releaseReturnValue();
-    auto stringOrException = decoder->decode(BufferSource(arrayBuffer.releaseNonNull()), TextDecoder::DecodeOptions());
-    if (stringOrException.hasException())
-        return false;
-
-    return stringOrException.returnValue() == value;
+    // Decoding the response as UTF-8 text would drop a leading byte order mark.
+    static constexpr std::array<uint8_t, 3> byteOrderMark { 0xEF, 0xBB, 0xBF };
+    auto bytes = data.span();
+    if (spanHasPrefix(bytes, std::span { byteOrderMark }))
+        bytes = bytes.subspan(byteOrderMark.size());
+    return equalSpans(bytes, value.span8());
 }
 
-void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, LicenseType, Ref<SharedBuffer>&& responseData, LicenseUpdateCallback&& callback)
+void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, LicenseType, Ref<SharedBuffer>&& responseDataMoveIn, LicenseUpdateCallback&& callback)
 {
+    const Ref responseData = WTF::move(responseDataMoveIn);
     if (!m_expiredSessions.isEmpty() && isEqual(responseData, "acknowledged"_s)) {
         RefPtr certificate = m_instance->serverCertificate();
         RetainPtr storageURL = m_instance->storageURL();
@@ -942,7 +933,8 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
             return;
         }
 
-        auto parseResponse = [&](Ref<JSON::Value>&& value) -> bool {
+        auto parseResponse = [&](Ref<JSON::Value>&& valueMoveIn) -> bool {
+            const Ref value = WTF::move(valueMoveIn);
             auto object = value->asObject();
             if (!object)
                 return false;
@@ -1035,8 +1027,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::loadSession(LicenseType license
 
         RetainPtr<NSData> appIdentifier = certificate->makeContiguous()->createNSData();
         KeyStatusVector changedKeys;
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSData* expiredSessionData in [PAL::getAVContentKeySessionClassSingleton() pendingExpiredSessionReportsWithAppIdentifier:appIdentifier.get() storageDirectoryAtURL:storageURL.get()]) {
+        for (NSData* expiredSessionData in [PAL::getAVContentKeySessionClassSingleton() pendingExpiredSessionReportsWithAppIdentifier:appIdentifier.get() storageDirectoryAtURL:storageURL.get()]) {
             static const NSString *PlaybackSessionIdKey = @"PlaybackSessionID";
             NSDictionary *expiredSession = [NSPropertyListSerialization propertyListWithData:expiredSessionData options:kCFPropertyListImmutable format:nullptr error:nullptr];
             RetainPtr playbackSessionIdValue = dynamic_objc_cast<NSString>([expiredSession objectForKey:PlaybackSessionIdKey]);
@@ -1079,6 +1070,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::closeSession(const String&, Clo
     m_currentRequest = std::nullopt;
     m_pendingRequests.clear();
     m_requests.clear();
+    updateKeyStatuses();
     callback();
 }
 
@@ -1102,8 +1094,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::removeSessionData(const String&
         RetainPtr<NSData> appIdentifier = certificate->makeContiguous()->createNSData();
         RetainPtr<NSMutableArray> expiredSessionsArray = adoptNS([[NSMutableArray alloc] init]);
         KeyStatusVector changedKeys;
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSData* expiredSessionData in [PAL::getAVContentKeySessionClassSingleton() pendingExpiredSessionReportsWithAppIdentifier:appIdentifier.get() storageDirectoryAtURL:storageURL.get()]) {
+        for (NSData* expiredSessionData in [PAL::getAVContentKeySessionClassSingleton() pendingExpiredSessionReportsWithAppIdentifier:appIdentifier.get() storageDirectoryAtURL:storageURL.get()]) {
             NSDictionary *expiredSession = [NSPropertyListSerialization propertyListWithData:expiredSessionData options:kCFPropertyListImmutable format:nullptr error:nullptr];
             static const NSString *PlaybackSessionIdKey = @"PlaybackSessionID";
             RetainPtr playbackSessionIdValue = dynamic_objc_cast<NSString>([expiredSession objectForKey:PlaybackSessionIdKey]);
@@ -1358,8 +1349,7 @@ RetainPtr<NSDictionary> CDMInstanceSessionFairPlayStreamingAVFObjC::optionsForKe
         return @{ };
 
     auto options = adoptNS([[NSMutableDictionary alloc] init]);
-    Vector<uint8_t> seedData;
-    seedData.reserveInitialCapacity(mediaKeysHashSeedString.length());
+    Vector<uint8_t> seedData(ReserveCapacityTag { }, mediaKeysHashSeedString.length());
     for (auto character : mediaKeysHashSeedString.span8()) {
         if (isASCIIHexDigit(character))
             seedData.append(toASCIIHexValue(character));
@@ -1616,7 +1606,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::groupSessionIdentifierChanged(A
 #endif
 }
 
-static CDMKeyStatus LEGACY_NODELETE requestStatusToCDMStatus(AVContentKeyRequestStatus status)
+NODELETE static CDMKeyStatus requestStatusToCDMStatus(AVContentKeyRequestStatus status)
 {
     switch (status) {
         case AVContentKeyRequestStatusRequestingResponse:
@@ -1686,7 +1676,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::externalProtectionStatusDidChan
 }
 
 #if HAVE(AVCONTENTKEYREQUEST_PENDING_PROTECTION_STATUS)
-static std::optional<CDMKeyStatus> LEGACY_NODELETE keyStatusForContentProtectionStatus(AVExternalContentProtectionStatus status)
+NODELETE static std::optional<CDMKeyStatus> keyStatusForContentProtectionStatus(AVExternalContentProtectionStatus status)
 {
     switch (status) {
     case AVExternalContentProtectionStatusPending:

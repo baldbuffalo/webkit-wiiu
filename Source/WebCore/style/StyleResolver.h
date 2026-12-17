@@ -46,19 +46,11 @@ class BlendingKeyframes;
 class CSSStyleSheet;
 class Document;
 class Element;
-class RuleData;
-class RuleSet;
-class SelectorFilter;
 class Settings;
 class StyleRuleKeyframe;
-class StyleProperties;
 class StyleRule;
 class StyleRuleKeyframes;
-class StyleRulePage;
-class StyleSheet;
-class StyleSheetList;
 class TimingFunction;
-class ViewportStyleResolver;
 
 enum class RuleMatchingBehavior: uint8_t {
     MatchAllRules,
@@ -76,13 +68,13 @@ struct SelectorMatchingState;
 struct UnadjustedStyle;
 
 struct ResolutionContext {
-    const Style::ComputedStyle* parentStyle;
+    CheckedPtr<const Style::ComputedStyle> parentStyle;
     // For highlight pseudo-elements: the corresponding highlight pseudo-element style of the
     // originating element's parent. https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
-    const Style::ComputedStyle* parentHighlightStyle { nullptr };
-    const Style::ComputedStyle* parentBoxStyle { nullptr };
+    CheckedPtr<const Style::ComputedStyle> parentHighlightStyle { };
+    CheckedPtr<const Style::ComputedStyle> parentBoxStyle { };
     // This needs to be provided during style resolution when up-to-date document element style is not available via DOM.
-    const Style::ComputedStyle* documentElementStyle { nullptr };
+    CheckedPtr<const Style::ComputedStyle> documentElementStyle { };
     SelectorMatchingState* selectorMatchingState { nullptr };
     CheckedPtr<TreeResolutionState> treeResolutionState { };
 
@@ -111,9 +103,9 @@ public:
     std::unique_ptr<Style::ComputedStyle> styleForPage(int pageIndex);
     std::unique_ptr<Style::ComputedStyle> defaultStyleForElement(const Element*);
 
-    Document& LEGACY_NODELETE document();
-    const Document& LEGACY_NODELETE document() const;
-    const Settings& LEGACY_NODELETE settings() const;
+    NODELETE Document& document();
+    NODELETE const Document& document() const;
+    NODELETE const Settings& settings() const;
 
     ScopeType scopeType() const { return m_scopeType; }
 
@@ -127,7 +119,7 @@ public:
     void addCurrentSVGFontFaceRules();
 
     std::unique_ptr<Style::ComputedStyle> styleForKeyframe(Element&, const Style::ComputedStyle& elementStyle, const ResolutionContext&, const StyleRuleKeyframe&, BlendingKeyframe&) const;
-    bool LEGACY_NODELETE isAnimationNameValid(const AtomString&) const;
+    NODELETE bool isAnimationNameValid(const AtomString&) const;
 
     void setViewTransitionStyles(CSSSelector::PseudoElement, const AtomString&, Ref<MutableStyleProperties>);
 
@@ -139,22 +131,22 @@ public:
         AllButEmptyCSSRules = UAAndUserCSSRules | AuthorCSSRules,
         AllCSSRules         = AllButEmptyCSSRules | EmptyCSSRules,
     };
-    Vector<Ref<const StyleRule>> styleRulesForElement(const Element*, unsigned rulesToInclude = AllButEmptyCSSRules);
-    Vector<Ref<const StyleRule>> pseudoStyleRulesForElement(const Element*, const std::optional<Style::PseudoElementRequest>&, unsigned rulesToInclude = AllButEmptyCSSRules);
+    Vector<MatchedStyleRule> styleRulesForElement(const Element*, unsigned rulesToInclude = AllButEmptyCSSRules);
+    Vector<MatchedStyleRule> pseudoStyleRulesForElement(const Element*, const std::optional<Style::PseudoElementRequest>&, unsigned rulesToInclude = AllButEmptyCSSRules);
 
     bool hasSelectorForId(const AtomString&) const;
     bool hasSelectorForAttribute(const Element&, const AtomString&) const;
 
-    bool LEGACY_NODELETE hasViewportDependentMediaQueries() const;
+    NODELETE bool hasViewportDependentMediaQueries() const;
     std::optional<DynamicMediaQueryEvaluationChanges> evaluateDynamicMediaQueries();
 
-    static KeyframesRuleMap& LEGACY_NODELETE userAgentKeyframes();
+    NODELETE static KeyframesRuleMap& userAgentKeyframes();
     static void addUserAgentKeyframeStyle(Ref<StyleRuleKeyframes>&&);
     void addKeyframeStyle(Ref<StyleRuleKeyframes>&&);
     RefPtr<StyleRuleKeyframes> keyframesRuleForName(const AtomString&) const;
     Vector<Ref<StyleRuleKeyframe>> keyframeRulesForName(const AtomString&, const TimingFunction*) const;
 
-    const CustomFunctionRegistry* LEGACY_NODELETE customFunctionRegistry() const;
+    NODELETE const CustomFunctionRegistry* customFunctionRegistry() const;
     CustomFunctionRegistry& ensureCustomFunctionRegistry();
 
     RefPtr<StyleRuleViewTransition> viewTransitionRule() const;
@@ -178,9 +170,10 @@ private:
     class State;
 
     State initializeStateAndStyle(const Element&, const ResolutionContext&, std::unique_ptr<Style::ComputedStyle>&& initialStyle = { });
-    BuilderContext LEGACY_NODELETE builderContext(State&) const;
+    NODELETE BuilderContext builderContext(State&) const;
 
-    void applyMatchedProperties(State&, const MatchResult&, PropertyCascade::IncludedProperties&&);
+    void applyMatchedProperties(State&, const MatchResult&);
+    void applyMatchedPropertiesPartially(State&, const MatchResult&, Vector<CSSPropertyID, 4>&& properties);
     void setGlobalStateAfterApplyingProperties(const BuilderState&);
 
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;

@@ -42,13 +42,13 @@ public:
     {
     }
 
-    RenderElement& parent() const { return m_parent.get(); }
+    RenderElement& parent() const LIFETIME_BOUND { return m_parent.get(); }
     RenderObject* nextSibling() const { ASSERT(m_hasValidNextSibling); return m_nextSibling.get(); }
 
     void computeNextSibling(const Node&);
     void moveToLastChild();
     void invalidateNextSibling() { m_hasValidNextSibling = false; }
-    void LEGACY_NODELETE invalidateNextSibling(const RenderObject&);
+    NODELETE void invalidateNextSibling(const RenderObject&);
 
     RenderObject* nextSiblingRenderer(const Node&) const;
 

@@ -31,6 +31,7 @@
 #include "WebPreferences.h"
 #include <WebCore/IPAddressSpace.h>
 #include <WebCore/SecurityOrigin.h>
+#include <wtf/Borrow.h>
 #include <wtf/Condition.h>
 #include <wtf/Lock.h>
 
@@ -40,7 +41,7 @@ using namespace WebCore;
 
 using EnhancedSecuritySitesMap = HashMap<WebCore::RegistrableDomain, EnhancedSecurityReason>;
 
-static EnhancedSecuritySitesMap& LEGACY_NODELETE enabledSitesMap()
+NODELETE static EnhancedSecuritySitesMap& enabledSitesMap()
 {
     static MainRunLoopNeverDestroyed<EnhancedSecuritySitesMap> staticEnabledSites;
     return staticEnabledSites;
@@ -117,7 +118,7 @@ void EnhancedSecurityTracking::makeActive()
     m_activeState = ActivationState::Active;
 }
 
-static EnhancedSecurityReason LEGACY_NODELETE reasonForEnhancedSecurity(EnhancedSecurity state)
+NODELETE static EnhancedSecurityReason reasonForEnhancedSecurity(EnhancedSecurity state)
 {
     switch (state) {
     case EnhancedSecurity::Disabled:
@@ -151,7 +152,8 @@ void EnhancedSecurityTracking::trackChangingSiteNavigation()
     if (enhancedSecurityReason() == EnhancedSecurityReason::InsecureProvisional) {
         m_activeReason = EnhancedSecurityReason::InsecureLoad;
 
-        if (auto it = enabledSitesMap().find(m_initialProtectedDomain); it != enabledSitesMap().end()) {
+        Borrow sitesMap { enabledSitesMap() };
+        if (auto it = sitesMap->find(m_initialProtectedDomain); it != sitesMap->end()) {
             if (it->value == EnhancedSecurityReason::InsecureProvisional)
                 it->value = EnhancedSecurityReason::InsecureLoad;
         }

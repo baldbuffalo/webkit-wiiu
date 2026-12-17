@@ -31,12 +31,14 @@
 #import "CAFrameRateRangeUtilities.h"
 #import "PageClient.h"
 #import "RemoteLayerTreeCommitBundle.h"
-#import "RemoteLayerTreeScrollingPerformanceData.h"
 #import "RemoteScrollingCoordinatorProxyIOS.h"
+#import "WKWebViewIOS.h"
+#import "WebFindOptions.h"
 #import "WebPageProxy.h"
 #import "WebPreferences.h"
 #import "WebProcessProxy.h"
 #import <QuartzCore/CADisplayLink.h>
+#import <UIKit/UIAccessibility.h>
 #import <UIKit/UIScreen.h>
 #import <WebCore/DisplayUpdate.h>
 #import <WebCore/LocalFrameView.h>
@@ -154,7 +156,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)displayLinkFired:(CADisplayLink *)sender
 {
-    ASSERT(isUIThread());
+    RELEASE_ASSERT(isUIThread());
 
     _lastDisplayLinkFireTime = MonotonicTime::now();
 
@@ -184,7 +186,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_forcedRefreshTimerFired
 {
-    ASSERT(isUIThread());
+    RELEASE_ASSERT(isUIThread());
 
     if (MonotonicTime::now() >= _forcedRefreshStateWhileDisplayIsNotUpdating.deadline) {
         [self _stopForcedDisplayRefresh];
@@ -214,7 +216,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #if ENABLE(TIMER_DRIVEN_DISPLAY_REFRESH_FOR_TESTING)
 - (void)timerFired
 {
-    ASSERT(isUIThread());
+    RELEASE_ASSERT(isUIThread());
     _lastDisplayLinkFireTime = MonotonicTime::now();
     if (RefPtr drawingArea = _drawingAreaProxy)
         drawingArea->didRefreshDisplay();
@@ -391,7 +393,8 @@ Ref<RemoteLayerTreeDrawingAreaProxyIOS> RemoteLayerTreeDrawingAreaProxyIOS::crea
 }
 
 RemoteLayerTreeDrawingAreaProxyIOS::RemoteLayerTreeDrawingAreaProxyIOS(WebPageProxy& pageProxy, WebProcessProxy& webProcessProxy)
-    : RemoteLayerTreeDrawingAreaProxy(pageProxy, webProcessProxy)
+    : RemoteLayerTreeDrawingAreaProxy(pageProxy, webProcessProxy, FindOverlayOwnerType::WebFoundTextRangeController)
+    , m_findControllerFindOverlay { makeUniqueRef<RemoteLayerTreeFindOverlay>(*this, FindOverlayOwnerType::FindController) }
 {
 }
 
@@ -400,9 +403,9 @@ RemoteLayerTreeDrawingAreaProxyIOS::~RemoteLayerTreeDrawingAreaProxyIOS()
     [m_displayLinkHandler invalidate];
 }
 
-std::unique_ptr<RemoteScrollingCoordinatorProxy> RemoteLayerTreeDrawingAreaProxyIOS::createScrollingCoordinatorProxy() const
+Ref<RemoteScrollingCoordinatorProxy> RemoteLayerTreeDrawingAreaProxyIOS::createScrollingCoordinatorProxy() const
 {
-    return makeUnique<RemoteScrollingCoordinatorProxyIOS>(*protect(page()));
+    return adoptRef(*new RemoteScrollingCoordinatorProxyIOS(*protect(page())));
 }
 
 DelegatedScrollingMode RemoteLayerTreeDrawingAreaProxyIOS::delegatedScrollingMode() const
@@ -437,8 +440,10 @@ void RemoteLayerTreeDrawingAreaProxyIOS::didRefreshDisplay()
         RefPtr page = this->page();
         if (!page)
             return;
-        if (auto displayID = page->displayID())
-            protect(page->scrollingCoordinatorProxy())->displayDidRefresh(*displayID);
+        if (auto displayID = page->displayID()) {
+            if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+                scrollingCoordinatorProxy->displayDidRefresh(*displayID);
+        }
     }
 }
 
@@ -459,33 +464,36 @@ void RemoteLayerTreeDrawingAreaProxyIOS::startForcedDisplayRefreshWindow(Seconds
     [protect(displayLinkHandler()) startForcedDisplayRefreshWindowWithInterval:interval duration:duration];
 }
 
-void RemoteLayerTreeDrawingAreaProxyIOS::scheduleDisplayRefreshCallbacksForMonotonicAnimations()
+void RemoteLayerTreeDrawingAreaProxyIOS::updateDisplayRefreshCallbacksForMonotonicAnimations()
 {
-    m_needsDisplayRefreshCallbacksForMonotonicAnimations = true;
-    if (!m_hasHighImpactMonotonicAnimations) {
-        if (RefPtr page = this->page())
-            m_hasHighImpactMonotonicAnimations = protect(page->scrollingCoordinatorProxy())->hasHighImpactMonotonicAnimations();
+    bool needsDisplayRefreshCallbacks = false;
+    bool monotonicAnimationsWantHighFrameRate = false;
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
+            scrollingCoordinatorProxy->updateAnimatedContentVisibilityIfNeeded();
+            needsDisplayRefreshCallbacks = scrollingCoordinatorProxy->hasVisibleMonotonicAnimations();
+            monotonicAnimationsWantHighFrameRate = needsDisplayRefreshCallbacks && scrollingCoordinatorProxy->monotonicAnimationsWantHighFrameRate();
+        }
     }
-    scheduleDisplayLinkAndSetFrameRate();
-}
 
-void RemoteLayerTreeDrawingAreaProxyIOS::highImpactMonotonicAnimationsWereRemoved()
-{
-    if (!m_hasHighImpactMonotonicAnimations)
+    bool needsDisplayRefreshCallbacksChanged = needsDisplayRefreshCallbacks != m_needsDisplayRefreshCallbacksForMonotonicAnimations;
+    m_needsDisplayRefreshCallbacksForMonotonicAnimations = needsDisplayRefreshCallbacks;
+    m_monotonicAnimationsWantHighFrameRate = monotonicAnimationsWantHighFrameRate;
+
+    RetainPtr displayLinkHandler = this->displayLinkHandler();
+    if (needsDisplayRefreshCallbacks) {
+        if (needsDisplayRefreshCallbacksChanged || wantsHighFrameRate() != [displayLinkHandler wantsHighFrameRate])
+            scheduleDisplayLinkAndSetFrameRate();
         return;
+    }
 
-    if (RefPtr page = this->page())
-        m_hasHighImpactMonotonicAnimations = protect(page->scrollingCoordinatorProxy())->hasHighImpactMonotonicAnimations();
+    if (wantsHighFrameRate() != [displayLinkHandler wantsHighFrameRate])
+        [displayLinkHandler setWantsHighFrameRate:wantsHighFrameRate()];
+    if (needsDisplayRefreshCallbacksChanged)
+        pauseDisplayLinkIfNeeded();
 }
 
-void RemoteLayerTreeDrawingAreaProxyIOS::pauseDisplayRefreshCallbacksForMonotonicAnimations()
-{
-    m_needsDisplayRefreshCallbacksForMonotonicAnimations = false;
-    m_hasHighImpactMonotonicAnimations = false;
-    pauseDisplayLinkIfNeeded();
-}
-
-void RemoteLayerTreeDrawingAreaProxyIOS::scheduleDisplayLinkAndSetFrameRate()
+bool RemoteLayerTreeDrawingAreaProxyIOS::wantsHighFrameRate() const
 {
     auto shouldUpdateMonotonicAnimationsAtHighFrameRate = [&] {
         return page() && protect(page()->preferences())->threadedTimeBasedAnimationsAtHighFrameRateEnabled();
@@ -495,11 +503,15 @@ void RemoteLayerTreeDrawingAreaProxyIOS::scheduleDisplayLinkAndSetFrameRate()
         return page() && !protect(page()->preferences())->preferPageRenderingUpdatesNear60FPSEnabled();
     };
 
-    ASSERT_IMPLIES(m_hasHighImpactMonotonicAnimations, m_needsDisplayRefreshCallbacksForMonotonicAnimations);
-    auto wantsHighFrameRate = (m_hasHighImpactMonotonicAnimations && shouldUpdateMonotonicAnimationsAtHighFrameRate())
+    ASSERT_IMPLIES(m_monotonicAnimationsWantHighFrameRate, m_needsDisplayRefreshCallbacksForMonotonicAnimations);
+    return (m_monotonicAnimationsWantHighFrameRate && shouldUpdateMonotonicAnimationsAtHighFrameRate())
         || (m_needsDisplayRefreshCallbacksForDrawing && shouldUpdatePageRenderingAtHighFrameRate());
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::scheduleDisplayLinkAndSetFrameRate()
+{
     RetainPtr displayLinkHandler = this->displayLinkHandler();
-    [displayLinkHandler setWantsHighFrameRate:wantsHighFrameRate];
+    [displayLinkHandler setWantsHighFrameRate:wantsHighFrameRate()];
     [displayLinkHandler schedule];
 }
 
@@ -527,12 +539,216 @@ void RemoteLayerTreeDrawingAreaProxyIOS::windowScreenDidChange(WebCore::Platform
 UIView *RemoteLayerTreeDrawingAreaProxyIOS::viewWithLayerIDForTesting(WebCore::PlatformLayerIdentifier layerID) const
 {
     if (RefPtr node = m_remoteLayerTreeHost->nodeForID(layerID))
-        return node->uiView();
+        return protect(node->uiView()).autorelease();
     return nil;
 }
 
-void RemoteLayerTreeDrawingAreaProxyIOS::didCommitLayerTree(IPC::Connection&, const RemoteLayerTreeTransaction& transaction, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>& mainFrameData, const TransactionID&)
+void RemoteLayerTreeDrawingAreaProxyIOS::didAddLayerForFindOverlay(WebCore::PlatformLayerIdentifier layerID, CompletionHandler<void()>&& fadeInHandler)
 {
+    m_layerForFindOverlayID = layerID;
+    m_layerForFindOverlayIsShown = true;
+    if (!m_findOverlay->hasRootContentsLayerID()) {
+        fadeInHandler();
+        return;
+    }
+    m_findOverlay->show(WTF::move(fadeInHandler));
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::layerForFindOverlayWillShow()
+{
+    m_layerForFindOverlayIsShown = true;
+    if (m_findOverlay->hasRootContentsLayerID())
+        m_findOverlay->show();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::layerForFindOverlayWillHide()
+{
+    m_layerForFindOverlayIsShown = false;
+    m_findOverlay->hide();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::didRemoveLayerForFindOverlay()
+{
+    m_layerForFindOverlayID = std::nullopt;
+    m_layerForFindOverlayIsShown = false;
+    m_findOverlay->detach();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::visibleRectDidChange()
+{
+    forEachFindOverlay([](auto& findOverlay) {
+        findOverlay.visibleRectDidChange();
+    });
+}
+
+bool RemoteLayerTreeDrawingAreaProxyIOS::usesUIProcessFindOverlay() const
+{
+    return m_findControllerFindOverlay->hasRootContentsLayerID();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::showFindOverlay()
+{
+    m_findControllerFindOverlay->show();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::hideFindOverlay()
+{
+    m_findControllerFindOverlay->hide();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::clearFindOverlayMatchRectsInProcess(WebCore::ProcessIdentifier processIdentifier)
+{
+    m_findControllerFindOverlay->clearMatchRectsInProcess(processIdentifier);
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::clearFindControllerTextIndicator()
+{
+    m_findControllerFindOverlay->clearTextIndicators();
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::forEachFindOverlay(NOESCAPE const Function<void(RemoteLayerTreeFindOverlay&)>& function)
+{
+    RemoteLayerTreeDrawingAreaProxy::forEachFindOverlay(function);
+    function(m_findControllerFindOverlay.get());
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::didUpdateLayerTreeWithMainFrameData(const MainFrameData& mainFrameData)
+{
+    m_pageScaleFactorFromLastCommit = mainFrameData.pageScaleFactor;
+    if (!mainFrameUsesUIProcessFindOverlay(mainFrameData)) {
+        m_findControllerFindOverlay->reset();
+        m_findOverlay->reset();
+        return;
+    }
+
+    m_findControllerFindOverlay->setRootContentsLayerID(mainFrameData.findOverlayRootContentsLayerID.asOptional(), mainFrameData.documentOverlayRootLayerID.asOptional());
+    bool hadRootContentsLayerID { m_findOverlay->hasRootContentsLayerID() };
+    m_findOverlay->setRootContentsLayerID(mainFrameData.findOverlayRootContentsLayerID.asOptional(), mainFrameData.documentOverlayRootLayerID.asOptional());
+    if (!hadRootContentsLayerID && m_layerForFindOverlayIsShown)
+        m_findOverlay->show();
+}
+
+bool RemoteLayerTreeDrawingAreaProxyIOS::isChangingPageScale() const
+{
+    RefPtr page { this->page() };
+    RetainPtr webView { page ? page->cocoaView() : nil };
+    return [webView _isChangingPageScale];
+}
+
+RetainPtr<UIView> RemoteLayerTreeDrawingAreaProxyIOS::ensureFindOverlayContainerView(FindOverlayOwnerType ownerType)
+{
+    RetainPtr<UIView>& containerView { ownerType == FindOverlayOwnerType::FindController ? m_findControllerFindOverlayContainerView : m_findOverlayContainerView };
+    if (!containerView) {
+        containerView = adoptNS([[UIView alloc] init]);
+        [containerView setUserInteractionEnabled:NO];
+        [containerView setAccessibilityElementsHidden:YES];
+    }
+    return containerView;
+}
+
+bool RemoteLayerTreeDrawingAreaProxyIOS::attachFindOverlayContainerLayer(FindOverlayOwnerType ownerType, CALayer *containerLayer, CALayer *rootContentsLayer, CALayer *documentOverlayRootLayer)
+{
+    RetainPtr containerView { ensureFindOverlayContainerView(ownerType) };
+    bool isAttached { ownerType == FindOverlayOwnerType::FindController
+        ? attachFindOverlayContainerViewToRootContentsView(containerView, rootContentsLayer, documentOverlayRootLayer)
+        : attachFindOverlayContainerViewToLayerForFindOverlay(containerView) };
+    if (!isAttached)
+        return false;
+
+    RetainPtr findIndicatorView { ownerType == FindOverlayOwnerType::FindController ? m_findControllerFindIndicatorView.get() : nil };
+    // The remote layer tree sets layer bounds directly, so the container view's frame does not follow its superview by itself.
+    [UIView performWithoutAnimation:^{
+        CGRect bounds { [[containerView superview] bounds] };
+        if (!CGRectEqualToRect([containerView frame], bounds))
+            [containerView setFrame:bounds];
+        RetainPtr containerViewLayer { [containerView layer] };
+        if ([containerLayer superlayer] != containerViewLayer)
+            [containerViewLayer addSublayer:containerLayer];
+        CGRect containerFrame { [containerView bounds] };
+        if (!CGRectEqualToRect([containerLayer frame], containerFrame))
+            [containerLayer setFrame:containerFrame];
+        if (findIndicatorView && !CGRectEqualToRect([findIndicatorView frame], bounds))
+            [findIndicatorView setFrame:bounds];
+    }];
+    return true;
+}
+
+// The container view is a subview of the find overlay layer's view so that the main frame's document overlays keep their order.
+bool RemoteLayerTreeDrawingAreaProxyIOS::attachFindOverlayContainerViewToLayerForFindOverlay(UIView *containerView)
+{
+    RefPtr node { m_remoteLayerTreeHost->nodeForID(m_layerForFindOverlayID.asOptional()) };
+    RetainPtr layerForFindOverlayView { node ? node->uiView() : nil };
+    RefPtr rootNode { m_remoteLayerTreeHost->rootNode() };
+    if (!layerForFindOverlayView || !rootNode || ![layerForFindOverlayView isDescendantOfView:rootNode->uiView()])
+        return false;
+
+    if ([[layerForFindOverlayView subviews] lastObject] != containerView)
+        [layerForFindOverlayView addSubview:containerView];
+    return true;
+}
+
+// The container view is below the main frame's document overlays so that those overlays are not dimmed. -_web_setSubviews: puts
+// the views of committed layers before every other subview, so the container view moves back at each update.
+bool RemoteLayerTreeDrawingAreaProxyIOS::attachFindOverlayContainerViewToRootContentsView(UIView *containerView, CALayer *rootContentsLayer, CALayer *documentOverlayRootLayer)
+{
+    RefPtr rootContentsNode { RemoteLayerTreeNode::forCALayer(rootContentsLayer) };
+    RetainPtr rootContentsView { rootContentsNode ? rootContentsNode->uiView() : nil };
+    if (!rootContentsView)
+        return false;
+
+    // The find indicator draws above the main frame's document overlays and does not fade with the find overlay.
+    if (!m_findControllerFindIndicatorView) {
+        m_findControllerFindIndicatorView = adoptNS([[UIView alloc] init]);
+        [m_findControllerFindIndicatorView setUserInteractionEnabled:NO];
+        [m_findControllerFindIndicatorView setAccessibilityElementsHidden:YES];
+    }
+    if ([[rootContentsView subviews] lastObject] != m_findControllerFindIndicatorView)
+        [rootContentsView addSubview:m_findControllerFindIndicatorView];
+
+    RefPtr documentOverlayRootNode { RemoteLayerTreeNode::forCALayer(documentOverlayRootLayer) };
+    RetainPtr documentOverlayRootView { documentOverlayRootNode ? documentOverlayRootNode->uiView() : nil };
+    RetainPtr viewAboveContainerView { [documentOverlayRootView superview] == rootContentsView ? documentOverlayRootView : m_findControllerFindIndicatorView };
+    RetainPtr subviews { [rootContentsView subviews] };
+    NSUInteger index { [subviews indexOfObject:viewAboveContainerView] };
+    if (!index || [subviews objectAtIndex:index - 1] != containerView)
+        [rootContentsView insertSubview:containerView belowSubview:viewAboveContainerView];
+    return true;
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::detachFindOverlayContainerLayer(FindOverlayOwnerType ownerType, CALayer *containerLayer)
+{
+    RemoteLayerTreeDrawingAreaProxy::detachFindOverlayContainerLayer(ownerType, containerLayer);
+    [ownerType == FindOverlayOwnerType::FindController ? m_findControllerFindOverlayContainerView : m_findOverlayContainerView removeFromSuperview];
+    if (ownerType == FindOverlayOwnerType::FindController)
+        [m_findControllerFindIndicatorView removeFromSuperview];
+}
+
+RetainPtr<CALayer> RemoteLayerTreeDrawingAreaProxyIOS::findOverlayTextIndicatorSuperlayer(FindOverlayOwnerType ownerType, CALayer *containerLayer)
+{
+    if (ownerType == FindOverlayOwnerType::FindController && [m_findControllerFindIndicatorView superview])
+        return [m_findControllerFindIndicatorView layer];
+    return containerLayer;
+}
+
+std::optional<WebCore::FloatRect> RemoteLayerTreeDrawingAreaProxyIOS::findOverlayVisibleRect(CALayer *containerLayer) const
+{
+    RefPtr page { this->page() };
+    RetainPtr rootLayer { m_remoteLayerTreeHost->rootLayer() };
+    if (!page || !rootLayer)
+        return std::nullopt;
+    return WebCore::FloatRect { [containerLayer convertRect:page->exposedContentRect() fromLayer:rootLayer] };
+}
+
+void RemoteLayerTreeDrawingAreaProxyIOS::didCommitLayerTree(IPC::Connection&, const RemoteLayerTreeTransaction&, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>& mainFrameData, const TransactionID&)
+{
+#if ENABLE(THREADED_ANIMATIONS)
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->setAnimatedContentVisibilityNeedsUpdate();
+    }
+    updateDisplayRefreshCallbacksForMonotonicAnimations();
+#endif
+
     if (!mainFrameData)
         return;
 
@@ -540,15 +756,8 @@ void RemoteLayerTreeDrawingAreaProxyIOS::didCommitLayerTree(IPC::Connection&, co
     if (!page)
         return;
 
-    CheckedRef scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
+    Ref scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
     page->setScrollPerformanceDataCollectionEnabled(scrollingCoordinatorProxy->scrollingPerformanceTestingEnabled());
-
-    if (transaction.createdLayers().size() > 0) {
-        if (auto* scrollPerfData = page->scrollingPerformanceData()) {
-            auto visibleRect = WebCore::FloatRect(transaction.scrollPosition(), mainFrameData->baseLayoutViewportSize);
-            scrollPerfData->didCommitLayerTree(visibleRect);
-        }
-    }
 }
 
 } // namespace WebKit

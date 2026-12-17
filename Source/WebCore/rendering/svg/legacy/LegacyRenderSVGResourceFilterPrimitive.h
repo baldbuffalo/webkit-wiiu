@@ -33,19 +33,20 @@ namespace WebCore {
 class FilterEffect;
 class SVGFilterPrimitiveStandardAttributes;
 
-class LegacyRenderSVGResourceFilterPrimitive final : public LegacyRenderSVGHiddenContainer {
+class LegacyRenderSVGResourceFilterPrimitive : public LegacyRenderSVGHiddenContainer {
     WTF_MAKE_TZONE_ALLOCATED(LegacyRenderSVGResourceFilterPrimitive);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(LegacyRenderSVGResourceFilterPrimitive);
 public:
-    LegacyRenderSVGResourceFilterPrimitive(SVGFilterPrimitiveStandardAttributes&, Style::ComputedStyle&&);
-    SVGFilterPrimitiveStandardAttributes& LEGACY_NODELETE filterPrimitiveElement() const;
-
-    void styleDidChange(Style::Difference, const Style::ComputedStyle*) override;
+    LegacyRenderSVGResourceFilterPrimitive(SVGFilterPrimitiveStandardAttributes&, UniqueRef<Style::ComputedStyle>&&);
+    NODELETE SVGFilterPrimitiveStandardAttributes& filterPrimitiveElement() const;
 
     ASCIILiteral renderName() const override { return "RenderSVGResourceFilterPrimitive"_s; }
 
     void markFilterEffectForRepaint(FilterEffect*);
     void markFilterEffectForRebuild();
+
+protected:
+    LegacyRenderSVGResourceFilterPrimitive(Type, SVGFilterPrimitiveStandardAttributes&, UniqueRef<Style::ComputedStyle>&&);
 
 private:
     void element() const = delete;

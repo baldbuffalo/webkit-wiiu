@@ -41,11 +41,7 @@ namespace Inspector {
 
 RemoteInspector& RemoteInspector::singleton()
 {
-    static LazyNeverDestroyed<RemoteInspector> shared;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        shared.construct();
-    });
+    static NeverDestroyed<RemoteInspector> shared;
     return shared;
 }
 
@@ -80,7 +76,7 @@ void RemoteInspector::sendWebInspectorEvent(const String& event)
     if (!m_clientConnection)
         return;
 
-    send(m_clientConnection.value(), byteCast<uint8_t>(event.utf8().span()));
+    send(m_clientConnection.value(), utf8Bytes(event));
 }
 
 void RemoteInspector::start()
@@ -263,7 +259,7 @@ String RemoteInspector::backendCommands() const
     if (m_backendCommandsPath.isEmpty())
         return { };
 
-    auto contents = FileSystem::readEntireFile(m_backendCommandsPath);
+    auto contents = FileSystem::readEntireFile(m_backendCommandsPath.impl());
 
     return contents ? String { byteCast<Latin1Character>(contents->span()) } : emptyString();
 }
@@ -363,6 +359,9 @@ void RemoteInspector::startAutomationSession(const Event& event)
         return;
 
     auto parsedMessageObject = parsedMessageValue->asObject();
+    if (!parsedMessageObject)
+        return;
+
     auto sessionID = parsedMessageObject->getString("sessionID"_s);
     if (!sessionID)
         return;

@@ -27,17 +27,24 @@
 #include "FontRanges.h"
 
 #include "Font.h"
-#include "FontSelector.h"
 #include "GlyphPage.h"
 #include <wtf/Assertions.h>
+#include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/CharacterProperties.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
+WTF_MAKE_TZONE_ALLOCATED_IMPL(FontRanges);
+
 const Font* FontRanges::Range::font(ExternalResourceDownloadPolicy policy) const
 {
     return protect(m_fontAccessor)->font(policy);
+}
+
+const Font* FontRanges::Range::fontIfRealized() const
+{
+    return protect(m_fontAccessor)->fontIfRealized();
 }
 
 FontRanges::FontRanges(FontRanges&& other, IsGenericFontFamily isGenericFontFamily)
@@ -60,6 +67,11 @@ private:
     }
 
     const Font* font(ExternalResourceDownloadPolicy) const final
+    {
+        return m_font.get();
+    }
+
+    const Font* fontIfRealized() const final
     {
         return m_font.get();
     }

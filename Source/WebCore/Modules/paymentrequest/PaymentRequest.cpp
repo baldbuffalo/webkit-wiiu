@@ -55,6 +55,7 @@
 #include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/ThrowScope.h>
 #include <wtf/ASCIICType.h>
+#include <wtf/Borrow.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -67,7 +68,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(PaymentRequest);
 
 // Implements the IsWellFormedCurrencyCode abstract operation from ECMA 402
 // https://tc39.github.io/ecma402/#sec-iswellformedcurrencycode
-static bool LEGACY_NODELETE isWellFormedCurrencyCode(const String& currency)
+NODELETE static bool isWellFormedCurrencyCode(const String& currency)
 {
     if (currency.length() == 3)
         return currency.containsOnly<isASCIIAlpha>();
@@ -125,7 +126,7 @@ static ExceptionOr<void> checkAndCanonicalizeTotal(PaymentItem& total)
 
 // Implements "validate a standardized payment method identifier"
 // https://www.w3.org/TR/payment-method-id/#validity-0
-static bool LEGACY_NODELETE isValidStandardizedPaymentMethodIdentifier(StringView identifier)
+NODELETE static bool isValidStandardizedPaymentMethodIdentifier(StringView identifier)
 {
     enum class State {
         Start,
@@ -181,7 +182,7 @@ static bool isValidURLBasedPaymentMethodIdentifier(const URL& url)
 // https://www.w3.org/TR/payment-method-id/#validity
 std::optional<PaymentRequest::MethodIdentifier> convertAndValidatePaymentMethodIdentifier(const String& identifier)
 {
-    URL url { identifier };
+    URL url { identifier.impl() };
     if (!url.isValid()) {
         if (isValidStandardizedPaymentMethodIdentifier(identifier))
             return { identifier };
@@ -202,7 +203,7 @@ enum class IsUpdate {
 static ExceptionOr<std::tuple<String, Vector<String>>> checkAndCanonicalizeDetails(ScriptExecutionContext& context, PaymentDetailsBase& details, bool requestShipping, IsUpdate isUpdate)
 {
     if (details.displayItems) {
-        for (auto& item : *details.displayItems) {
+        for (auto& item : borrow(*details.displayItems)) {
             auto paymentItemResult = checkAndCanonicalizePaymentItem(item, NegativeAmountAllowed::Yes);
             if (paymentItemResult.hasException())
                 return paymentItemResult.releaseException();
@@ -214,7 +215,7 @@ static ExceptionOr<std::tuple<String, Vector<String>>> checkAndCanonicalizeDetai
         if (details.shippingOptions) {
             HashSet<String> seenShippingOptionIDs;
             bool didLog = false;
-            for (auto& shippingOption : *details.shippingOptions) {
+            for (auto& shippingOption : borrow(*details.shippingOptions)) {
                 auto exception = checkAndCanonicalizeAmount(shippingOption.amount);
                 if (exception.hasException())
                     return exception.releaseException();
@@ -245,7 +246,7 @@ static ExceptionOr<std::tuple<String, Vector<String>>> checkAndCanonicalizeDetai
     Vector<String> serializedModifierData;
     if (details.modifiers) {
         serializedModifierData.reserveInitialCapacity(details.modifiers->size());
-        for (auto& modifier : *details.modifiers) {
+        for (auto& modifier : borrow(*details.modifiers)) {
             if (isUpdate == IsUpdate::Yes) {
                 auto paymentMethodIdentifier = convertAndValidatePaymentMethodIdentifier(modifier.supportedMethods);
                 if (!paymentMethodIdentifier)
@@ -258,7 +259,7 @@ static ExceptionOr<std::tuple<String, Vector<String>>> checkAndCanonicalizeDetai
                     return totalResult.releaseException();
             }
 
-            for (auto& item : modifier.additionalDisplayItems) {
+            for (auto& item : borrow(modifier.additionalDisplayItems)) {
                 auto paymentItemResult = checkAndCanonicalizePaymentItem(item, NegativeAmountAllowed::Yes);
                 if (paymentItemResult.hasException())
                     return paymentItemResult.releaseException();
@@ -293,14 +294,15 @@ static String stringify(const PaymentRequest::MethodIdentifier& identifier)
 {
     return WTF::switchOn(identifier,
         [] (const String& string) { return string; },
-        [] (const URL& url) { return url.string(); }
+        [](const URL& url) -> String { return url.string(); }
     );
 }
 
 // Implements the PaymentRequest Constructor
 // https://www.w3.org/TR/payment-request/#constructor
-ExceptionOr<Ref<PaymentRequest>> PaymentRequest::create(Document& document, Vector<PaymentMethodData>&& methodData, PaymentDetailsInit&& details, PaymentOptions&& options)
+ExceptionOr<Ref<PaymentRequest>> PaymentRequest::create(Document& document, Vector<PaymentMethodData>&& methodDataMoveIn, PaymentDetailsInit&& details, PaymentOptions&& options)
 {
+    const auto methodData = WTF::move(methodDataMoveIn);
     auto canCreateSession = PaymentHandler::canCreateSession(document);
     if (canCreateSession.hasException())
         return canCreateSession.releaseException();
@@ -311,8 +313,7 @@ ExceptionOr<Ref<PaymentRequest>> PaymentRequest::create(Document& document, Vect
     if (methodData.isEmpty())
         return Exception { ExceptionCode::TypeError, "At least one payment method is required."_s };
 
-    Vector<Method> serializedMethodData;
-    serializedMethodData.reserveInitialCapacity(methodData.size());
+    Vector<Method> serializedMethodData(ReserveCapacityTag { }, methodData.size());
     HashSet<String> seenMethodIDs;
     for (auto& paymentMethod : methodData) {
         auto identifier = convertAndValidatePaymentMethodIdentifier(paymentMethod.supportedMethods);
@@ -406,7 +407,7 @@ void PaymentRequest::show(Document& document, RefPtr<DOMPromise>&& detailsPromis
     m_showPromise = makeUnique<ShowPromise>(WTF::move(promise));
 
     RefPtr<PaymentHandler> selectedPaymentHandler;
-    for (auto& paymentMethod : m_serializedMethodData) {
+    for (auto& paymentMethod : borrow(m_serializedMethodData)) {
         auto data = parse(document, paymentMethod.serializedData);
         if (data.hasException()) {
             settleShowPromise(data.releaseException());
@@ -540,7 +541,7 @@ void PaymentRequest::canMakePayment(Document& document, CanMakePaymentPromise&& 
         return;
     }
 
-    for (auto& paymentMethod : m_serializedMethodData) {
+    for (auto& paymentMethod : borrow(m_serializedMethodData)) {
         auto handler = PaymentHandler::create(document, *this, paymentMethod.identifier);
         if (!handler)
             continue;
@@ -596,8 +597,9 @@ void PaymentRequest::paymentMethodChanged(const String& methodName, PaymentMetho
     });
 }
 
-ExceptionOr<void> PaymentRequest::updateWith(UpdateReason reason, Ref<DOMPromise>&& promise)
+ExceptionOr<void> PaymentRequest::updateWith(UpdateReason reason, Ref<DOMPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     if (m_state != State::Interactive)
         return Exception { ExceptionCode::InvalidStateError };
 
@@ -615,8 +617,9 @@ ExceptionOr<void> PaymentRequest::updateWith(UpdateReason reason, Ref<DOMPromise
     return { };
 }
 
-ExceptionOr<void> PaymentRequest::completeMerchantValidation(Event& event, Ref<DOMPromise>&& merchantSessionPromise)
+ExceptionOr<void> PaymentRequest::completeMerchantValidation(Event& event, Ref<DOMPromise>&& merchantSessionPromiseMoveIn)
 {
+    const Ref merchantSessionPromise = WTF::move(merchantSessionPromiseMoveIn);
     if (m_state != State::Interactive)
         return Exception { ExceptionCode::InvalidStateError };
 
@@ -645,8 +648,9 @@ ExceptionOr<void> PaymentRequest::completeMerchantValidation(Event& event, Ref<D
     return { };
 }
 
-void PaymentRequest::dispatchAndCheckUpdateEvent(Ref<PaymentRequestUpdateEvent>&& event)
+void PaymentRequest::dispatchAndCheckUpdateEvent(Ref<PaymentRequestUpdateEvent>&& eventMoveIn)
 {
+    const Ref event = WTF::move(eventMoveIn);
     dispatchEvent(event);
 
     if (event->didCallUpdateWith())
@@ -772,8 +776,9 @@ void PaymentRequest::accept(const String& methodName, PaymentResponse::DetailsFu
     m_state = State::Closed;
 }
 
-void PaymentRequest::accept(const String& methodName, PaymentResponse::DetailsFunction&& detailsFunction, Ref<PaymentAddress>&& shippingAddress, const String& payerName, const String& payerEmail, const String& payerPhone)
+void PaymentRequest::accept(const String& methodName, PaymentResponse::DetailsFunction&& detailsFunction, Ref<PaymentAddress>&& shippingAddressMoveIn, const String& payerName, const String& payerEmail, const String& payerPhone)
 {
+    const Ref shippingAddress = WTF::move(shippingAddressMoveIn);
     ASSERT(!m_isUpdating);
     ASSERT(m_state == State::Interactive);
 

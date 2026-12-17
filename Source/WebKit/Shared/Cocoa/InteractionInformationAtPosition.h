@@ -76,7 +76,9 @@ struct InteractionInformationAtPosition {
         bool isARIASlider,
         bool isCustomSlider,
         bool hasDirectionalResizeCursor,
+        bool hasGrabCursor,
         bool isInResizeControl,
+        bool isHoverActivatedByClick,
         bool isOverVideo,
         bool isNearMarkedText,
 #if PLATFORM(IOS_FAMILY)
@@ -113,7 +115,7 @@ struct InteractionInformationAtPosition {
 #endif
         bool shouldTreatLongClickAsSecondaryClickQuirk,
         WebCore::FloatPoint&& adjustedPointForNodeRespondingToClickEvents,
-        std::optional<WebCore::IntPoint>&& automationAdjustedInteractionLocation,
+        std::optional<WebCore::IntPoint>&& nearbySliderInteractionLocation,
         URL&&,
         URL&& imageURL,
         URL&& modelURL,
@@ -161,7 +163,13 @@ struct InteractionInformationAtPosition {
     // Web content uses this to mark something that is manipulated by dragging along that axis -- a slider, for example.
     bool hasDirectionalResizeCursor { false };
 
+    // `cursor` at the hit node says that it can be dragged in any direction (`grab`, `grabbing`, `move`, `all-scroll`).
+    // Web content uses this to mark something that is moved by dragging it -- a map, for example.
+    bool hasGrabCursor { false };
+
     bool isInResizeControl { false };
+
+    bool isHoverActivatedByClick { false };
 
     bool isOverVideo { false };
 
@@ -201,7 +209,8 @@ struct InteractionInformationAtPosition {
     bool shouldTreatLongClickAsSecondaryClickQuirk { false };
     WebCore::FloatPoint adjustedPointForNodeRespondingToClickEvents;
 
-    std::optional<WebCore::IntPoint> automationAdjustedInteractionLocation;
+    // Where a touch near a slider that is too thin to reliably hit should interact with it instead, in root view coordinates.
+    std::optional<WebCore::IntPoint> nearbySliderInteractionLocation;
 
     URL url;
     URL imageURL;

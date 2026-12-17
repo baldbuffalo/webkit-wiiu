@@ -52,9 +52,9 @@ struct FileInformation {
 static void appendDirectoryFiles(const String& directory, const String& relativePath, Vector<FileInformation>& files)
 {
     ASSERT(!isMainThread());
-    FileSystem::traverseDirectory(directory, [&](const String& childName, FileSystem::FileType fileType) {
-        auto childPath = FileSystem::pathByAppendingComponent(directory, childName);
-        if (FileSystem::isHiddenFile(childPath))
+    FileSystem::traverseDirectory(directory.impl(), [&](const String& childName, FileSystem::FileType fileType) {
+        String childPath = FileSystem::pathByAppendingComponent(directory, childName);
+        if (FileSystem::isHiddenFile(childPath.impl()))
             return;
 
         auto childRelativePath = makeString(relativePath, '/', childName);
@@ -70,8 +70,8 @@ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFil
     ASSERT(!isMainThread());
     Vector<FileInformation> files;
     for (auto& info : paths) {
-        if (FileSystem::fileType(info.path) == FileSystem::FileType::Directory)
-            appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path), files);
+        if (FileSystem::fileType(info.path.impl()) == FileSystem::FileType::Directory)
+            appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path.impl()), files);
         else
             files.append(FileInformation { info.path, { }, info.displayName });
     }
@@ -80,7 +80,7 @@ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFil
 
 static Ref<FileList> toFileList(Document* document, const Vector<FileInformation>& files)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     auto fileObjects = files.map([document](auto& file) {
         if (file.relativePath.isNull())
             return File::create(document, file.path, { }, file.displayName);

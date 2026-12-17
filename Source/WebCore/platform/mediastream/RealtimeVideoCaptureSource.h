@@ -69,13 +69,13 @@ protected:
     void setSupportedPresets(Vector<VideoPresetData>&&);
     virtual const Vector<VideoPreset>& presets();
 
-    bool LEGACY_NODELETE frameRateRangeIncludesRate(const FrameRateRange&, double);
+    NODELETE bool frameRateRangeIncludesRate(const FrameRateRange&, double);
 
     void updateCapabilities(RealtimeMediaSourceCapabilities&);
 
     void dispatchVideoFrameToObservers(VideoFrame&, VideoFrameTimeMetadata);
 
-    static std::span<const IntSize> LEGACY_NODELETE standardVideoSizes();
+    NODELETE static std::span<const IntSize> standardVideoSizes();
 
     virtual Ref<TakePhotoNativePromise> takePhotoInternal(PhotoSettings&&);
     bool mutedForPhotoCapture() const { return m_mutedForPhotoCapture; }
@@ -95,12 +95,11 @@ private:
     std::optional<CaptureSizeFrameRateAndZoom> bestSupportedSizeFrameRateAndZoom(const VideoPresetConstraints&, TryPreservingSize = TryPreservingSize::Yes);
     std::optional<CaptureSizeFrameRateAndZoom> bestSupportedSizeFrameRateAndZoomConsideringObservers(const VideoPresetConstraints&);
 
-    bool LEGACY_NODELETE presetSupportsFrameRate(const VideoPreset&, double);
-    bool LEGACY_NODELETE presetSupportsZoom(const VideoPreset&, double);
+    NODELETE bool presetSupportsFrameRate(const VideoPreset&, double);
+    NODELETE bool presetSupportsZoom(const VideoPreset&, double);
 
     void setSizeFrameRateAndZoomForPhoto(CaptureSizeFrameRateAndZoom&&);
     Ref<TakePhotoNativePromise> takePhoto(PhotoSettings&&) final;
-    bool isPowerEfficient() const final;
 
     void orientationChanged(IntDegrees) override;
 
@@ -137,7 +136,7 @@ struct SizeFrameRateAndZoom {
     std::optional<double> frameRate;
     std::optional<double> zoom;
 
-    String toJSONString() const;
+    RefPtr<StringImpl> toJSONString() const;
     Ref<JSON::Object> toJSONObject() const;
 };
 
@@ -155,7 +154,7 @@ namespace WTF {
 template<typename Type> struct LogArgument;
 template <>
 struct LogArgument<WebCore::SizeFrameRateAndZoom> {
-    static String toString(const WebCore::SizeFrameRateAndZoom& size)
+    static RefPtr<StringImpl> toString(const WebCore::SizeFrameRateAndZoom& size)
     {
         return size.toJSONString();
     }

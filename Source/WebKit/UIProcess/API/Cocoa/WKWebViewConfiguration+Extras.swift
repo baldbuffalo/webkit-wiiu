@@ -28,6 +28,9 @@ import WebKit_Private
 import WebKit_Private.WKPreferencesPrivate
 
 extension WKWebViewConfiguration {
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally forwards processPool SPI for testing")
+    #endif
     convenience init(_ wrapped: WebPage.Configuration) {
         self.init()
 
@@ -49,8 +52,9 @@ extension WKWebViewConfiguration {
         self.showsSystemScreenTimeBlockingView = wrapped.showsSystemScreenTimeBlockingView
         #endif
 
-        #if WTF_PLATFORM_IOS_FAMILY
         self.dataDetectorTypes = wrapped.dataDetectorTypes
+
+        #if WTF_PLATFORM_IOS_FAMILY
         self.ignoresViewportScaleLimits = wrapped.ignoresViewportScaleLimits
 
         if wrapped.mediaPlaybackBehavior != .automatic {
@@ -91,8 +95,8 @@ extension WKWebViewConfiguration {
 
         self._backgroundTextExtractionEnabled = wrapped.backgroundTextExtractionEnabled
 
-        if wrapped.siteIsolationEnabled {
-            self.preferences._siteIsolationEnabled = true
+        if wrapped.didEnableSiteIsolation {
+            self.enableSiteIsolation()
         }
     }
 }

@@ -36,11 +36,11 @@
 #include <WebCore/StyleSepiaFunction.h>
 #include <wtf/StdLibExtras.h>
 
-#if ENABLE(NEUTRALIZE_COLOR_FILTER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 // FIXME: Properly support using WKA in modules.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnon-modular-include-in-module"
-#include <WebKitAdditions/AppleNeutralizeFunction.h>
+#include <WebKitAdditions/ColorSchemeAdjustFunction.h>
 #pragma clang diagnostic pop
 #endif
 
@@ -59,8 +59,8 @@ namespace Style {
 // Any <apple-color-filter-function>.
 // (Equivalent of https://drafts.fxtf.org/filter-effects/#typedef-filter-function)
 using AppleColorFilterValueKind = Variant<
-#if ENABLE(NEUTRALIZE_COLOR_FILTER)
-    AppleNeutralizeFunction,
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    ColorSchemeAdjustFunction,
 #endif
     AppleInvertLightnessFunction,
     BrightnessFunction,
@@ -99,7 +99,7 @@ struct AppleColorFilter : ListOrNone<AppleColorFilterValueList> {
 
     using ListOrNone<AppleColorFilterValueList>::ListOrNone;
 
-    static const AppleColorFilter& LEGACY_NODELETE none();
+    NODELETE static const AppleColorFilter& none();
 
     bool transformColor(WebCore::Color&) const;
     bool inverseTransformColor(WebCore::Color&) const;
@@ -125,7 +125,7 @@ template<> struct CSSValueCreation<AppleColorFilter> { auto operator()(CSSValueP
 // MARK: - Blending
 
 template<> struct Blending<AppleColorFilter> {
-    bool LEGACY_NODELETE canBlend(const AppleColorFilter&, const AppleColorFilter&, CompositeOperation);
+    NODELETE bool canBlend(const AppleColorFilter&, const AppleColorFilter&, CompositeOperation);
     constexpr auto requiresInterpolationForAccumulativeIteration(const AppleColorFilter&, const AppleColorFilter&) -> bool { return true; }
     auto blend(const AppleColorFilter&, const AppleColorFilter&, const Style::ComputedStyle&, const Style::ComputedStyle&, const BlendingContext&) -> AppleColorFilter;
 };

@@ -146,15 +146,15 @@ class Tracker(GenericTracker):
 
         def prompt() -> str:
             result = "GitHub's API\nProvide {} username and access token to create and update pull requests".format(hostname)
-            if webkitcorepy.Terminal.open_url(
-                '{}?scopes=repo,workflow&description={}%20Local%20Automation'.format(token_url, self.name),
-                prompt='Please press Return key to open the GitHub token generation web page.\n'
-                        'Options are preconfigured, set your expiration date and then click "Generate token": ',
-            ):
+            generate_url = '{}?scopes=repo,workflow&description={}%20Local%20Automation'.format(token_url, self.name)
+            sys.stderr.write(
+                "A {host} 'Personal access token (classic)' with 'repo' and 'workflow' scopes is required.\n"
+                'Generate one at the following URL (options are preconfigured, set your expiration date and then click "Generate token"):\n'
+                '{url}\n'.format(host=hostname, url=generate_url),
+            )
+            if webkitcorepy.Terminal.choose('Would you like to open this URL in your browser?', default='Yes') == 'Yes' and webkitcorepy.Terminal.open_url(generate_url):
                 return result
-            return '''{}
-Please go to {token_url} and generate a new 'Personal access token' via 'Developer settings'
-with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} user'''.format(result, token_url=token_url, host=hostname)
+            return '{}\nIf you are on a system without a web browser, open the URL above on another machine'.format(result)
 
         return webkitcorepy.credentials(
             url=self.api_url,
@@ -190,7 +190,7 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
 
     def request(
         self, path: str | None = None, params: dict[str, Any] | None = None, method: str = 'GET', headers: dict[str, str] | None = None,
-        authenticated: bool | None = None, paginate: bool = True, json: Any = None, error_message: str | None = None,
+        authenticated: bool | None = None, paginate: bool = True, json: Any = None, error_message: str | webkitcorepy.CallByNeed[str] | None = None,
     ) -> Any:
         headers = {key: value for key, value in headers.items()} if headers else dict()
         headers['Accept'] = headers.get('Accept', self.ACCEPT_HEADER)
@@ -386,12 +386,17 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
         self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
         project: str | None = None, component: str | None = None, version: str | None = None, labels: list[str] | None = None,
         original: Issue | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
-        see_also: list[str] | None = None, **properties: Any,
+        see_also: list[str] | None = None, title: str | None = None, **properties: Any,
     ) -> Issue | Issue.Comment | None:
         update_dict: dict[str, Any] = dict()
 
         if properties:
             raise TypeError("'{}' is an invalid property".format(list(properties.keys())[0]))
+
+        if title is not None:
+            if not title:
+                raise ValueError('Title cannot be empty')
+            update_dict['title'] = title
 
         if assignee:
             if not isinstance(assignee, User):
@@ -451,7 +456,7 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
                 method='PUT',
                 authenticated=True,
                 json=dict(labels=labels),
-                error_message="Failed to modify '{}'".format(issue)
+                error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
             )
             if not response:
                 if not update_dict:
@@ -468,12 +473,14 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
                 method='PATCH',
                 authenticated=True,
                 json=update_dict,
-                error_message="Failed to modify '{}'".format(issue)
+                error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
             )
             if not response:
                 if opened is not None:
                     issue._opened = None
                 return None
+            if title is not None:
+                issue._title = title
 
         if source_changes:
             sys.stderr.write('GitHub does not support source changes at this time\n')
@@ -500,7 +507,7 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
             method='POST',
             authenticated=True,
             json={'assignees': assignees},
-            error_message="Failed to modify '{}'".format(issue)
+            error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
         )
         if not response:
             issue._assignee = None
@@ -518,7 +525,7 @@ with 'repo' and 'workflow' access and appropriate 'Expiration' for your {host} u
             method='POST',
             authenticated=True,
             json=dict(body=text),
-            error_message="Failed to add comment to '{}'".format(issue)
+            error_message=webkitcorepy.CallByNeed(lambda: f"Failed to add comment to '{issue}'")
         )
         if not data:
             return None

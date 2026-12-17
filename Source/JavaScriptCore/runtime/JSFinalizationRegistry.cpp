@@ -83,8 +83,8 @@ void JSFinalizationRegistry::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     for (auto& holdings : thisObject->m_noUnregistrationDead)
         visitor.append(holdings);
 
-    size_t totalBufferSizesInBytes = thisObject->m_deadRegistrations.capacity() * sizeof(typename decltype(thisObject->m_deadRegistrations)::KeyValuePairType);
-    totalBufferSizesInBytes += thisObject->m_liveRegistrations.capacity() * sizeof(typename decltype(thisObject->m_deadRegistrations)::KeyValuePairType);
+    size_t totalBufferSizesInBytes = thisObject->m_deadRegistrations.byteSize();
+    totalBufferSizesInBytes += thisObject->m_liveRegistrations.byteSize();
     totalBufferSizesInBytes += thisObject->m_noUnregistrationLive.capacity() * sizeof(decltype(thisObject->m_noUnregistrationLive.takeLast()));
     totalBufferSizesInBytes += thisObject->m_noUnregistrationDead.capacity() * sizeof(decltype(thisObject->m_noUnregistrationLive.takeLast()));
     thisObject->vm().heap.reportExtraMemoryVisited(totalBufferSizesInBytes);
@@ -117,14 +117,22 @@ void JSFinalizationRegistry::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
         return false;
     });
 
+    m_deadRegistrations.removeIf([&] (auto& bucket) -> bool {
+        ASSERT(bucket.value.size());
+        if (vm.heap.isMarked(bucket.key))
+            return false;
+        m_noUnregistrationDead.appendVector(WTF::move(bucket.value));
+        return true;
+    });
+
     m_liveRegistrations.removeIf([&] (auto& bucket) -> bool {
         ASSERT(bucket.value.size());
 
         bool keyIsDead = !vm.heap.isMarked(bucket.key);
-        DeadRegistrations* deadList = nullptr;
-        auto getDeadList = [&] () -> DeadRegistrations& {
+        DeadRegistrationsForToken* deadList = nullptr;
+        auto getDeadList = [&] -> DeadRegistrationsForToken& {
             if (!deadList) [[unlikely]]
-                deadList = &m_deadRegistrations.add(bucket.key, DeadRegistrations()).iterator->value;
+                deadList = &m_deadRegistrations.add(bucket.key, DeadRegistrationsForToken()).iterator->value;
             return *deadList;
         };
 
@@ -210,7 +218,7 @@ void JSFinalizationRegistry::registerTarget(VM& vm, JSCell* target, JSValue hold
         m_noUnregistrationLive.append(WTF::move(registration));
     else {
         RELEASE_ASSERT(token.isCell());
-        auto result = m_liveRegistrations.add(token.asCell(), LiveRegistrations());
+        auto result = m_liveRegistrations.add(token.asCell(), LiveRegistrationsForToken());
         result.iterator->value.append(WTF::move(registration));
     }
     vm.writeBarrier(this);

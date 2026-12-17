@@ -33,6 +33,7 @@
 #include "PendingStreamState.h"
 #include "SWContextManager.h"
 #include "SharedBuffer.h"
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WorkQueue.h>
@@ -89,14 +90,14 @@ void FormDataConsumer::read()
 
 void FormDataConsumer::consumeData(const Vector<uint8_t>& content)
 {
-    consume(content.span());
+    consume(borrow(content)->span());
 }
 
 void FormDataConsumer::consumeFile(const String& filename)
 {
     m_isReadingFile = true;
     m_fileQueue->dispatch([weakThis = WeakPtr { *this }, identifier = m_context->identifier(), path = filename.isolatedCopy()]() mutable {
-        ScriptExecutionContext::postTaskTo(identifier, [weakThis = WTF::move(weakThis), content = FileSystem::readEntireFile(path)](auto&) {
+        ScriptExecutionContext::postTaskTo(identifier, [weakThis = WTF::move(weakThis), content = FileSystem::readEntireFile(path.impl())](auto&) {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || !protectedThis->m_isReadingFile)
                 return;
@@ -107,7 +108,7 @@ void FormDataConsumer::consumeFile(const String& filename)
                 return;
             }
 
-            protectedThis->consume(*content);
+            protectedThis->consume(borrow(*content)->span());
         });
     });
 }

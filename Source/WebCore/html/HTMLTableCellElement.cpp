@@ -114,13 +114,11 @@ void HTMLTableCellElement::attributeChanged(const QualifiedName& name, const Ato
 {
     HTMLTablePartElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);
 
-    if (name == rowspanAttr || name == colspanAttr) {
-        if (CheckedPtr tableCell = dynamicDowncast<RenderTableCell>(renderer()))
-            tableCell->colSpanOrRowSpanChanged();
-    }
+    if (name == rowspanAttr || name == colspanAttr || name == nowrapAttr)
+        invalidateRendererState();
 }
 
-const MutableStyleProperties* HTMLTableCellElement::additionalPresentationalHintStyle() const
+const ImmutableStyleProperties* HTMLTableCellElement::additionalPresentationalHintStyle() const
 {
     if (auto table = findParentTable())
         return table->additionalCellStyle();

@@ -46,6 +46,7 @@
 #import <numbers>
 #import <pal/cf/CoreAudioExtras.h>
 #import <wtf/IndexedRange.h>
+#import <wtf/NeverDestroyed.h>
 #import <wtf/RunLoop.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -58,7 +59,7 @@
 
 namespace WebCore {
 
-static inline size_t LEGACY_NODELETE alignTo16Bytes(size_t size)
+NODELETE static inline size_t alignTo16Bytes(size_t size)
 {
     return (size + 15) & ~15;
 }
@@ -95,14 +96,56 @@ CaptureSourceOrError MockRealtimeAudioSource::create(String&& deviceID, AtomStri
 
 class MockAudioCaptureInternalUnitState : public ThreadSafeRefCounted<MockAudioCaptureInternalUnitState> {
 public:
-    static Ref<MockAudioCaptureInternalUnitState> LEGACY_NODELETE create() { return adoptRef(*new MockAudioCaptureInternalUnitState()); }
+    NODELETE static Ref<MockAudioCaptureInternalUnitState> create() { return adoptRef(*new MockAudioCaptureInternalUnitState()); }
 
-    bool LEGACY_NODELETE isProducingData() const { return m_isProducingData; }
-    void LEGACY_NODELETE setIsProducingData(bool value) { m_isProducingData = value; }
+    NODELETE bool isProducingData() const { return m_isProducingData; }
+    NODELETE void setIsProducingData(bool value) { m_isProducingData = value; }
+    uint64_t deactivationRequestCountAtStart() const { return m_deactivationRequestCountAtStart; }
+    void setDeactivationRequestCountAtStart(uint64_t count) { m_deactivationRequestCountAtStart = count; }
 
 private:
     bool m_isProducingData { false };
+    uint64_t m_deactivationRequestCountAtStart { 0 };
 };
+
+#if PLATFORM(IOS_FAMILY)
+static Vector<Ref<MockAudioCaptureInternalUnitState>>& internalUnitStates()
+{
+    static NeverDestroyed<Vector<Ref<MockAudioCaptureInternalUnitState>>> states;
+    return states;
+}
+
+class MockAudioSessionDeactivationObserver final : public AudioSessionInterruptionObserver, public RefCounted<MockAudioSessionDeactivationObserver> {
+public:
+    static void ensureRegistered()
+    {
+        static NeverDestroyed<Ref<MockAudioSessionDeactivationObserver>> observer = [] {
+            Ref observer = adoptRef(*new MockAudioSessionDeactivationObserver);
+            AudioSession::addInterruptionObserver(observer);
+            return observer;
+        }();
+    }
+
+    void ref() const final { RefCounted::ref(); }
+    void deref() const final { RefCounted::deref(); }
+
+private:
+    void beginAudioSessionInterruption() final { }
+    void endAudioSessionInterruption(AudioSession::MayResume) final { }
+
+    // Like iOS, stop the I/O of units that were started before the audio session deactivation was requested.
+    void audioSessionActiveStateChanged() final
+    {
+        if (AudioSession::singleton().isActive())
+            return;
+        auto deactivationRequestCount = AudioSession::singleton().deactivationRequestCountForTesting();
+        for (Ref state : internalUnitStates()) {
+            if (state->deactivationRequestCountAtStart() < deactivationRequestCount)
+                state->setIsProducingData(false);
+        }
+    }
+};
+#endif
 
 class MockAudioCaptureInternalUnit :  public CoreAudioCaptureUnit::InternalUnit {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(MockAudioCaptureInternalUnit);
@@ -125,7 +168,7 @@ private:
     bool setVoiceActivityDetection(bool) final;
     bool canRenderAudio() const final { return false; }
 
-    int LEGACY_NODELETE sampleRate() const { return m_streamFormat.mSampleRate; }
+    NODELETE int sampleRate() const { return m_streamFormat.mSampleRate; }
     void tick();
 
     void generateSampleBuffers(MonotonicTime);
@@ -134,7 +177,7 @@ private:
 
     void voiceDetected();
 
-    static Seconds LEGACY_NODELETE renderInterval() { return 20_ms; }
+    NODELETE static Seconds renderInterval() { return 20_ms; }
 
     std::unique_ptr<WebAudioBufferList> m_audioBufferList;
 
@@ -208,7 +251,7 @@ void MockAudioCaptureUnit::increaseBufferSize()
     s_shouldIncreaseBufferSize = true;
 }
 
-static AudioStreamBasicDescription LEGACY_NODELETE createAudioFormat(Float64 sampleRate, UInt32 channelCount)
+NODELETE static AudioStreamBasicDescription createAudioFormat(Float64 sampleRate, UInt32 channelCount)
 {
     AudioStreamBasicDescription format;
     const int bytesPerFloat = sizeof(Float32);
@@ -228,11 +271,20 @@ MockAudioCaptureInternalUnit::MockAudioCaptureInternalUnit(bool enableEchoCancel
     , m_workQueue(WorkQueue::create("MockAudioCaptureInternalUnit Capture Queue"_s, WorkQueue::QOS::UserInteractive))
 {
     m_streamFormat = m_outputStreamFormat = createAudioFormat(44100, 2);
+#if PLATFORM(IOS_FAMILY)
+    MockAudioSessionDeactivationObserver::ensureRegistered();
+    internalUnitStates().append(m_internalState);
+#endif
 }
 
 MockAudioCaptureInternalUnit::~MockAudioCaptureInternalUnit()
 {
     ASSERT(!m_internalState->isProducingData());
+#if PLATFORM(IOS_FAMILY)
+    internalUnitStates().removeFirstMatching([&](auto& state) {
+        return state.ptr() == m_internalState.ptr();
+    });
+#endif
 }
 
 OSStatus MockAudioCaptureInternalUnit::initialize()
@@ -251,6 +303,7 @@ OSStatus MockAudioCaptureInternalUnit::start()
 
     m_lastRenderTime = MonotonicTime::now();
 
+    m_internalState->setDeactivationRequestCountAtStart(AudioSession::singleton().deactivationRequestCountForTesting());
     m_internalState->setIsProducingData(true);
     m_workQueue->dispatch([this, renderTime = m_lastRenderTime] {
         generateSampleBuffers(renderTime);
@@ -294,13 +347,15 @@ bool MockAudioCaptureInternalUnit::setVoiceActivityDetection(bool shouldEnable)
 
 void MockAudioCaptureInternalUnit::voiceDetected()
 {
+    if (!m_internalState->isProducingData())
+        return;
     CoreAudioCaptureUnit::defaultSingleton().voiceActivityDetected();
     CoreAudioCaptureUnit::defaultSingleton().disableVoiceActivityThrottleTimerForTesting();
 }
 
 void MockAudioCaptureInternalUnit::reconfigure()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workQueue.get());
 
     auto rate = sampleRate();
     ASSERT(rate);
@@ -330,7 +385,7 @@ void MockAudioCaptureInternalUnit::reconfigure()
 
 void MockAudioCaptureInternalUnit::emitSampleBuffers(uint32_t frameCount)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workQueue.get());
     ASSERT(m_formatDescription);
 
     CMTime startTime = PAL::CMTimeMake(m_samplesEmitted, sampleRate());

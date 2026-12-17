@@ -33,7 +33,7 @@
 #include "JSCJSValueInlines.h"
 #include "LinkBuffer.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 LazyJSValue LazyJSValue::newString(Graph& graph, const String& string)
 {
@@ -59,7 +59,7 @@ JSValue LazyJSValue::getValue(VM& vm) const
     return JSValue();
 }
 
-static TriState LEGACY_NODELETE equalToSingleCharacter(JSValue value, char16_t character)
+NODELETE static TriState equalToSingleCharacter(JSValue value, char16_t character)
 {
     if (!value.isString())
         return TriState::False;
@@ -75,7 +75,7 @@ static TriState LEGACY_NODELETE equalToSingleCharacter(JSValue value, char16_t c
     return triState(string->at(0) == character);
 }
 
-static TriState LEGACY_NODELETE equalToStringImpl(JSValue value, StringImpl* stringImpl)
+NODELETE static TriState equalToStringImpl(JSValue value, StringImpl* stringImpl)
 {
     if (!value.isString())
         return TriState::False;
@@ -88,7 +88,7 @@ static TriState LEGACY_NODELETE equalToStringImpl(JSValue value, StringImpl* str
     return triState(WTF::equal(stringImpl, string));
 }
 
-const StringImpl* LazyJSValue::tryGetStringImpl() const
+StringImpl* LazyJSValue::tryGetStringImpl() const
 {
     switch (m_kind) {
     case KnownStringImpl:
@@ -107,24 +107,7 @@ const StringImpl* LazyJSValue::tryGetStringImpl() const
     return nullptr;
 }
 
-struct CrossThreadStringTranslator {
-    static unsigned hash(const StringImpl* impl)
-    {
-        return impl->concurrentHash();
-    }
-
-    static bool LEGACY_NODELETE equal(const String& string, const StringImpl* impl)
-    {
-        return WTF::equal(string.impl(), impl);
-    }
-
-    static void translate(String& location, const StringImpl* impl, unsigned)
-    {
-        location = impl->isolatedCopy();
-    }
-};
-
-String LazyJSValue::tryGetString(Graph& graph) const
+String LazyJSValue::tryGetString() const
 {
     switch (m_kind) {
     case NewStringImpl:
@@ -135,14 +118,13 @@ String LazyJSValue::tryGetString(Graph& graph) const
 
     case KnownValue:
     case KnownStringImpl:
-        if (const StringImpl* string = tryGetStringImpl()) {
+        if (auto* string = tryGetStringImpl()) {
             unsigned ginormousStringLength = 10000;
             if (string->length() > ginormousStringLength)
                 return String();
-            
-            return *graph.m_copiedStrings.add<CrossThreadStringTranslator>(string).iterator;
+            return String { string };
         }
-        
+
         return String();
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -291,7 +273,7 @@ void LazyJSValue::dumpInContext(PrintStream& out, DumpContext* context) const
     case SingleCharacterString:
         out.print("Lazy:SingleCharacterString(");
         out.printf("%04X", static_cast<unsigned>(character()));
-        out.print(" / ", StringImpl::utf8ForCharacters(span(u.character)).value(), ")");
+        out.print(" / ", makeUTF8CString(span(u.character)), ")");
         return;
     case KnownStringImpl:
         out.print("Lazy:KnownString(", stringImpl(), ")");
@@ -308,7 +290,7 @@ void LazyJSValue::dump(PrintStream& out) const
     dumpInContext(out, nullptr);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

@@ -33,14 +33,24 @@
 #include "StyleInvalidImage.h"
 #include "StyleValueTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF::String Content::altText() const
 {
     if (auto* contentData = tryData())
         return contentData->alt.value_or(String { nullString() }).value;
     return { };
+}
+
+Style::Image* Content::tryReplacementImage() const
+{
+    auto* contentData = tryData();
+    if (!contentData || contentData->visible.size() != 1)
+        return nullptr;
+    auto* image = std::get_if<Image>(&contentData->visible[0]);
+    if (!image)
+        return nullptr;
+    return image->image.value.ptr();
 }
 
 // MARK: - Conversion
@@ -220,5 +230,4 @@ Ref<CSSValue> CSSValueCreation<Content>::operator()(CSSValuePool&, const Style::
     return CSSContentValue::create(toCSS(value, style));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

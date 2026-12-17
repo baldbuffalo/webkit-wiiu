@@ -31,6 +31,7 @@
 
 #include "Logging.h"
 #include "Page.h"
+#include <wtf/Borrow.h>
 #include <wtf/OptionSet.h>
 #include <wtf/RunLoop.h>
 #include <wtf/text/TextStream.h>
@@ -51,7 +52,7 @@ void WheelEventTestMonitor::clearAllTestDeferrals()
 {
     Locker locker { m_lock };
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_deferCompletionReasons.clear();
     m_completionCallback = nullptr;
     m_everHadDeferral = false;
@@ -64,7 +65,7 @@ void WheelEventTestMonitor::setTestCallbackAndStartMonitoring(bool expectWheelEn
 {
     Locker locker { m_lock };
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_completionCallback = WTF::move(functionCallback);
 #if ENABLE(KINETIC_SCROLLING)
     m_expectWheelEndOrCancel = expectWheelEndOrCancel;
@@ -141,7 +142,7 @@ void WheelEventTestMonitor::scheduleCallbackCheck()
 
 void WheelEventTestMonitor::checkShouldFireCallbacks()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     {
         Locker locker { m_lock };
 
@@ -193,7 +194,7 @@ TextStream& operator<<(TextStream& ts, WheelEventTestMonitor::DeferReason reason
 
 TextStream& operator<<(TextStream& ts, const WheelEventTestMonitor::ScrollableAreaReasonMap& reasonMap)
 {
-    for (const auto& regionReasonsPair : reasonMap)
+    for (const auto& regionReasonsPair : borrow(reasonMap))
         ts << "   scroll region: "_s << regionReasonsPair.key << " reasons: "_s << regionReasonsPair.value;
 
     return ts;

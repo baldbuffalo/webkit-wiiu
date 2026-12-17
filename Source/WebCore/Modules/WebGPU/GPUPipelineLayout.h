@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "EventTarget.h"
 #include <WebCore/WebGPUCppAPI.h>
 #include <wtf/Ref.h>
@@ -43,13 +45,13 @@ public:
         return adoptRef(*new GPUPipelineLayout(WTF::move(backing), WTF::move(label), device));
     }
 
-    String LEGACY_NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
 
-    ::WebGPU::PipelineLayout& backing() { return m_backing; }
-    const ::WebGPU::PipelineLayout& backing() const { return m_backing; }
+    ::WebGPU::PipelineLayout& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::PipelineLayout& backing() const LIFETIME_BOUND { return m_backing; }
 
-    GPUDevice* LEGACY_NODELETE device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 
@@ -62,3 +64,5 @@ private:
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

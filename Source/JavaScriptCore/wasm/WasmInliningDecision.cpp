@@ -27,6 +27,8 @@
 #include "config.h"
 #include "WasmInliningDecision.h"
 
+#include "WasmCallee.h"
+#include "WasmIPIntGenerator.h"
 #include "WasmMergedProfile.h"
 #include "WasmModule.h"
 #include "WasmModuleInformation.h"
@@ -38,6 +40,15 @@
 namespace JSC::Wasm {
 namespace WasmInliningDecisionInternal {
 static constexpr bool verbose = false;
+}
+
+static bool ensureCalleeParsedForInlining(Module& module, const IPIntCallee& callee)
+{
+    if (!callee.isLazy())
+        return true;
+    Ref info = module.moduleInformation();
+    Ref protectedCallee = const_cast<IPIntCallee&>(callee);
+    return parseAndInitializeIPIntCallee(protectedCallee.get(), info.get(), ExceptionProposalMode::SpeculativeInlining).has_value();
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InliningNode);
@@ -121,6 +132,7 @@ void InliningNode::inlineNode(InliningDecision& decision)
         return;
 
     m_isUnused = false;
+    m_profile = profile;
     m_callSites.grow(profile->size());
 
     for (unsigned index = 0; index < m_callSites.size(); ++index) {
@@ -144,7 +156,16 @@ void InliningNode::inlineNode(InliningDecision& decision)
     }
 }
 
-static double LEGACY_NODELETE budgetScaleFactor(const Module& module)
+// A call that ran at most once while its function was entered many times is typically a one-time
+// initialization behind a flag, so the profile is trusted to keep it off the hot path.
+bool InliningNode::isColdCallSite(unsigned callProfileIndex) const
+{
+    if (!m_profile)
+        return false;
+    return m_profile->totalCount() >= Options::wasmColdCallSiteMinimumEntryCount() && m_profile->callCount(callProfileIndex) <= Options::wasmColdCallSiteMaximumCallCount();
+}
+
+NODELETE static double budgetScaleFactor(const Module& module)
 {
     // If there are few small functions, that indicates that the toolchain
     // already performed significant inlining, so we reduce the budget
@@ -247,6 +268,11 @@ void InliningDecision::expand()
 
         if (!canInline(target, initialWasmSize, inlinedWasmSize)) {
             dataLogLnIf(WasmInliningDecisionInternal::verbose, "not enough inlining budget]");
+            continue;
+        }
+
+        SUPPRESS_UNCOUNTED_ARG if (!ensureCalleeParsedForInlining(m_module, target->callee())) {
+            dataLogLnIf(WasmInliningDecisionInternal::verbose, "callee body does not parse]");
             continue;
         }
 

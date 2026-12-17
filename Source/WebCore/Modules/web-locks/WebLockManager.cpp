@@ -46,6 +46,7 @@
 #include "WorkerLoaderProxy.h"
 #include "WorkerThread.h"
 #include <JavaScriptCore/HeapCellInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/RunLoop.h>
 #include <wtf/text/MakeString.h>
@@ -70,7 +71,7 @@ struct WebLockManager::LockRequest {
     RefPtr<AbortSignal> signal;
     std::optional<uint32_t> signalAlgorithmIdentifier;
 
-    bool LEGACY_NODELETE isValid() const { return !!lockIdentifier; }
+    NODELETE bool isValid() const { return !!lockIdentifier; }
 
     void removeSignalAlgorithm()
     {
@@ -189,8 +190,9 @@ void WebLockManager::request(const String& name, Ref<WebLockGrantedCallback>&& g
     request(name, { }, WTF::move(grantedCallback), WTF::move(promise));
 }
 
-void WebLockManager::request(const String& name, Options&& options, Ref<WebLockGrantedCallback>&& grantedCallback, Ref<DeferredPromise>&& releasePromise)
+void WebLockManager::request(const String& name, Options&& options, Ref<WebLockGrantedCallback>&& grantedCallback, Ref<DeferredPromise>&& releasePromiseMoveIn)
 {
+    Ref releasePromise = WTF::move(releasePromiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context) {
         releasePromise->reject(ExceptionCode::InvalidStateError, "Context is invalid"_s);
@@ -303,8 +305,9 @@ void WebLockManager::didCompleteLockRequest(WebLockIdentifier lockIdentifier, bo
     });
 }
 
-void WebLockManager::query(Ref<DeferredPromise>&& promise)
+void WebLockManager::query(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context) {
         promise->reject(ExceptionCode::InvalidStateError, "Context is invalid"_s);
@@ -344,17 +347,20 @@ void WebLockManager::signalToAbortTheRequest(WebLockIdentifier lockIdentifier, J
     if (!scriptExecutionContext() || !m_mainThreadBridge)
         return;
 
-    auto requestsIterator = m_pendingRequests.find(lockIdentifier);
-    if (requestsIterator == m_pendingRequests.end())
-        return;
-    auto& request = requestsIterator->value;
+    {
+        Borrow pendingRequests { m_pendingRequests };
+        auto requestsIterator = pendingRequests->find(lockIdentifier);
+        if (requestsIterator == pendingRequests->end())
+            return;
+        auto& request = requestsIterator->value;
 
-    m_mainThreadBridge->abortLockRequest(*request.lockIdentifier, request.name, [weakThis = WeakPtr { *this }, lockIdentifier](bool wasAborted) {
-        if (wasAborted && weakThis) {
-            if (auto request = weakThis->m_pendingRequests.take(lockIdentifier); request.isValid())
-                request.removeSignalAlgorithm();
-        }
-    });
+        m_mainThreadBridge->abortLockRequest(*request.lockIdentifier, request.name, [weakThis = WeakPtr { *this }, lockIdentifier](bool wasAborted) {
+            if (wasAborted && weakThis) {
+                if (auto request = weakThis->m_pendingRequests.take(lockIdentifier); request.isValid())
+                    request.removeSignalAlgorithm();
+            }
+        });
+    }
     if (RefPtr releasePromise = m_releasePromises.take(lockIdentifier))
         releasePromise->reject<IDLAny>(reason);
 }
@@ -378,15 +384,15 @@ void WebLockManager::stop()
 
 void WebLockManager::clientIsGoingAway()
 {
-    for (auto& request : m_pendingRequests.values())
+    for (auto& request : borrow(m_pendingRequests).values())
         request.removeSignalAlgorithm();
 
     // Reject all pending promises before clearing.
     auto releasePromises = std::exchange(m_releasePromises, { });
-    for (auto& promise : releasePromises.values())
+    for (auto& promise : borrow(releasePromises).values())
         protect(promise)->reject(ExceptionCode::AbortError, "Promise was rejected because the browsing context is going away"_s);
     auto queryPromises = std::exchange(m_queryPromises, { });
-    for (auto& promise : queryPromises.values())
+    for (auto& promise : borrow(queryPromises).values())
         protect(promise)->reject(ExceptionCode::AbortError, "Promise was rejected because the browsing context is going away"_s);
     m_pendingRequests.clear();
     m_releasePromises.clear();

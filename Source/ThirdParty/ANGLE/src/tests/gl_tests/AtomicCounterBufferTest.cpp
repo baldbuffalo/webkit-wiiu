@@ -8,8 +8,10 @@
 //
 
 #include <array>
+#include <string_view>
+#include <vector>
 
-#include "common/unsafe_buffers.h"
+#include "common/span.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 
@@ -169,14 +171,12 @@ TEST_P(AtomicCounterBufferTest31, TessellationControlShaderMaxAtomicCounterTests
     // Create and Bind Atomic Counter Buffer Object
     GLuint atomicBufferID;
     glGenBuffers(1, &atomicBufferID);
-    GLuint *atomicBufferData = new GLuint[maxTessellationControlAtomicCounters];
-    ANGLE_UNSAFE_TODO(
-        memset(atomicBufferData, 0, sizeof(GLuint) * maxTessellationControlAtomicCounters));
+    std::vector<GLuint> atomicBufferData(maxTessellationControlAtomicCounters, 0u);
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicBufferID);
     glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(GLuint) * maxTessellationControlAtomicCounters,
                  NULL, GL_DYNAMIC_COPY);
     glBufferSubData(GL_ATOMIC_COUNTER_BUFFER, 0,
-                    sizeof(GLuint) * maxTessellationControlAtomicCounters, atomicBufferData);
+                    sizeof(GLuint) * maxTessellationControlAtomicCounters, atomicBufferData.data());
     glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 0, atomicBufferID);
 
     // Bind nLoopIterationsUniformLocation uniform
@@ -195,7 +195,7 @@ TEST_P(AtomicCounterBufferTest31, TessellationControlShaderMaxAtomicCounterTests
     ASSERT_GL_NO_ERROR();
 
     // Check the value of atomic counter buffer
-    GLuint *atomicBufferResult = (GLuint *)glMapBufferRange(
+    auto atomicBufferResult = MapBufferRange<const GLuint>(
         GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint) * maxTessellationControlAtomicCounters,
         GL_MAP_READ_BIT);
 
@@ -210,7 +210,7 @@ TEST_P(AtomicCounterBufferTest31, TessellationControlShaderMaxAtomicCounterTests
                 expected_value++;
             }
         }
-        ANGLE_UNSAFE_TODO(EXPECT_EQ(atomicBufferResult[n_ac - 1], expected_value));
+        EXPECT_EQ(atomicBufferResult[n_ac - 1], expected_value);
     }
 
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
@@ -316,14 +316,13 @@ TEST_P(AtomicCounterBufferTest31, TessellationEvaluationShaderMaxAtomicCounterTe
     // Create and Bind Atomic Counter Buffer Object
     GLuint atomicBufferID;
     glGenBuffers(1, &atomicBufferID);
-    GLuint *atomicBufferData = new GLuint[maxTessellationEvaluationAtomicCounters];
-    ANGLE_UNSAFE_TODO(
-        memset(atomicBufferData, 0, sizeof(GLuint) * maxTessellationEvaluationAtomicCounters));
+    std::vector<GLuint> atomicBufferData(maxTessellationEvaluationAtomicCounters, 0u);
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicBufferID);
     glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(GLuint) * maxTessellationEvaluationAtomicCounters,
                  NULL, GL_DYNAMIC_COPY);
     glBufferSubData(GL_ATOMIC_COUNTER_BUFFER, 0,
-                    sizeof(GLuint) * maxTessellationEvaluationAtomicCounters, atomicBufferData);
+                    sizeof(GLuint) * maxTessellationEvaluationAtomicCounters,
+                    atomicBufferData.data());
     glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 0, atomicBufferID);
 
     // Bind nLoopIterationsUniformLocation uniform
@@ -342,13 +341,13 @@ TEST_P(AtomicCounterBufferTest31, TessellationEvaluationShaderMaxAtomicCounterTe
     ASSERT_GL_NO_ERROR();
 
     // Check the value of atomic counter buffer
-    GLuint *atomicBufferResult = (GLuint *)glMapBufferRange(
+    auto atomicBufferResult = MapBufferRange<const GLuint>(
         GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint) * maxTessellationEvaluationAtomicCounters,
         GL_MAP_READ_BIT);
     unsigned int expected_value = tessellationControlPointsCount;
     for (GLint n_ac = 0; n_ac < maxTessellationEvaluationAtomicCounters; ++n_ac)
     {
-        ANGLE_UNSAFE_TODO(EXPECT_EQ(atomicBufferResult[n_ac], expected_value));
+        EXPECT_EQ(atomicBufferResult[n_ac], expected_value);
     }
 
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
@@ -691,14 +690,76 @@ TEST_P(AtomicCounterBufferTest31, AtomicCounterIncrementAndDecrement)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicCounterBuffer);
-    void *mappedBuffer =
-        glMapBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint) * 3, GL_MAP_READ_BIT);
-    ANGLE_UNSAFE_TODO(memcpy(bufferData, mappedBuffer, sizeof(bufferData)));
+    auto mappedBuffer = MapBufferRange<const GLuint>(GL_ATOMIC_COUNTER_BUFFER, 0,
+                                                     sizeof(GLuint) * 3, GL_MAP_READ_BIT);
+    Span(bufferData).copy_from(mappedBuffer);
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
 
     EXPECT_EQ(11u, bufferData[0]);
     EXPECT_EQ(4u, bufferData[1]);
     EXPECT_EQ(0u, bufferData[2]);
+}
+
+// Test that dispatching with an atomic counter buffer that has no data store does not crash, and
+// that the buffer is used once its data store is allocated.
+TEST_P(AtomicCounterBufferTest31, AtomicCounterBufferWithoutStorage)
+{
+    // Using a buffer without a data store does not guarantee valid data, but the Vulkan backend has
+    // a workaround to prevent crashes in this case.
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x=1) in;
+
+layout(binding = 0, offset = 0) uniform atomic_uint ac;
+
+void main()
+{
+    atomicCounterIncrement(ac);
+})";
+
+    constexpr GLuint kInitialValue = 5u;
+
+    // Specifying the data store fails because no buffer is bound to GL_ATOMIC_COUNTER_BUFFER.
+    GLBuffer atomicCounterBuffer;
+    glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(kInitialValue), nullptr, GL_STATIC_DRAW);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glBufferSubData(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(kInitialValue), &kInitialValue);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Open a render pass to ensure that the dispatch after glMemoryBarrier checks whether the
+    // render pass uses the bound atomic counter buffers.
+    ANGLE_GL_PROGRAM(drawProgram, essl31_shaders::vs::Simple(), essl31_shaders::fs::Red());
+    drawQuad(drawProgram, essl31_shaders::PositionAttrib(), 0.0f);
+
+    // Setup program for dispatch
+    ANGLE_GL_COMPUTE_PROGRAM(program, kCS);
+    glUseProgram(program);
+
+    // Bind the buffer without a data store and dispatch.  The result is undefined.
+    glBindBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, atomicCounterBuffer, 0, sizeof(kInitialValue));
+    ASSERT_GL_NO_ERROR();
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Specify the data store and dispatch again.  The buffer must now be used.
+    glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicCounterBuffer);
+    glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(kInitialValue), &kInitialValue, GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+    glMemoryBarrier(GL_ATOMIC_COUNTER_BARRIER_BIT);
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Read back atomic counter buffer
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    Span<const GLuint> mappedBuffer =
+        MapBufferRange<const GLuint>(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint), GL_MAP_READ_BIT);
+    ASSERT_GL_NO_ERROR();
+    ASSERT_FALSE(mappedBuffer.empty());
+
+    const GLuint result = mappedBuffer[0];
+    glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
+    EXPECT_EQ(kInitialValue + 1, result);
 }
 
 // Tests multiple atomic counter buffers.
@@ -875,9 +936,9 @@ void main()
 
     std::array<unsigned int, kAtomicCounterCount> result = {};
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicCounterBuffer);
-    void *mappedBuffer =
-        glMapBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(bufferData), GL_MAP_READ_BIT);
-    ANGLE_UNSAFE_TODO(memcpy(result.data(), mappedBuffer, sizeof(bufferData)));
+    auto mappedBuffer = MapBufferRange<const GLuint>(GL_ATOMIC_COUNTER_BUFFER, 0,
+                                                     sizeof(bufferData), GL_MAP_READ_BIT);
+    Span(result).copy_from(mappedBuffer);
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
 
     for (uint32_t index = 0; index < kAtomicCounterCount; ++index)
@@ -994,9 +1055,9 @@ void main()
 
     // Array containing the names of all active atomic counters in the shader */
     GLenum activeVariablesProperty = GL_ACTIVE_VARIABLES;
-    constexpr std::array<const char *, 4> activeACNames = {"ac", "acArray[0]", "acArrayArray[0][0]",
-                                                           "acArrayArray[1][0]"};
-    constexpr int numACs                                = static_cast<int>(activeACNames.size());
+    constexpr std::array<std::string_view, 4> activeACNames = {
+        "ac", "acArray[0]", "acArrayArray[0][0]", "acArrayArray[1][0]"};
+    constexpr int numACs = static_cast<int>(activeACNames.size());
     std::array<GLuint, numACs> uniformsIndices;
 
     // Getting the uniform indices for the later queries.
@@ -1017,23 +1078,25 @@ void main()
     {
         GLint size;
         GLenum type;
+        GLsizei nameLength = 0;
 
-        glGetActiveUniform(program, uniformsIndices[index], maxLength, nullptr, &size, &type,
+        glGetActiveUniform(program, uniformsIndices[index], maxLength, &nameLength, &size, &type,
                            queryNames.data());
+        const Span<const char> queryName = Span(queryNames).first(nameLength);
 
-        if (0 == ANGLE_UNSAFE_TODO(std::strcmp(queryNames.data(), activeACNames[0])))
+        if (queryName == Span(activeACNames[0]))
         {
             EXPECT_EQ(queryOffsets[index], 0);
         }
-        else if (0 == ANGLE_UNSAFE_TODO(std::strcmp(queryNames.data(), activeACNames[1])))
+        else if (queryName == Span(activeACNames[1]))
         {
             EXPECT_EQ(queryOffsets[index], 4);
         }
-        else if (0 == ANGLE_UNSAFE_TODO(std::strcmp(queryNames.data(), activeACNames[2])))
+        else if (queryName == Span(activeACNames[2]))
         {
             EXPECT_EQ(queryOffsets[index], 12);
         }
-        else if (0 == ANGLE_UNSAFE_TODO(std::strcmp(queryNames.data(), activeACNames[3])))
+        else if (queryName == Span(activeACNames[3]))
         {
             EXPECT_EQ(queryOffsets[index], 24);
         }
@@ -1063,9 +1126,10 @@ void main()
 
     // Read back buffer data
     std::array<GLuint, kAtomicCounterCount> results = {};
-    void *ptr = glMapBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(results), GL_MAP_READ_BIT);
-    ASSERT_NE(ptr, nullptr);
-    ANGLE_UNSAFE_TODO(memcpy(results.data(), ptr, sizeof(results)));
+    auto mapped =
+        MapBufferRange<const GLuint>(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(results), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    Span(results).copy_from(mapped);
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
 
     // Validate values:

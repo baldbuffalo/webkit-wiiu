@@ -40,6 +40,7 @@
 #include "HRTFPanner.h"
 #include <algorithm>
 #include <math.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -68,7 +69,7 @@ constexpr size_t ResponseFrameSize = 256;
 constexpr float ResponseSampleRate = 44100;
 
 static Lock audioBusMapLock;
-static HashMap<String, Ref<AudioBus>>& LEGACY_NODELETE concatenatedImpulseResponsesMap() WTF_REQUIRES_LOCK(audioBusMapLock)
+NODELETE static HashMap<String, Ref<AudioBus>>& concatenatedImpulseResponsesMap() WTF_REQUIRES_LOCK(audioBusMapLock)
 {
     static NeverDestroyed<HashMap<String, Ref<AudioBus>>> audioBusMap;
     return audioBusMap;
@@ -82,7 +83,7 @@ static RefPtr<AudioBus> getConcatenatedImpulseResponsesForSubject(const String& 
     {
         Locker locker { audioBusMapLock };
         auto& cache = concatenatedImpulseResponsesMap();
-        bus = cache.get(subjectName);
+        bus = borrow(cache)->get(subjectName);
         if (!bus) {
             bus = AudioBus::loadPlatformResource(subjectName, ResponseSampleRate);
             ASSERT(bus);

@@ -417,6 +417,12 @@ CallCapture ParseCallCapture(const Token &nameToken,
                                                                                        strings);
         return CallCapture(EntryPoint::EGLLockVulkanQueueANGLE, std::move(params));
     }
+    if (strcmp(nameToken, "eglLoseDeviceANGLE") == 0)
+    {
+        ParamBuffer params = ParseParameters<std::remove_pointer<PFNEGLLOSEDEVICEANGLEPROC>::type>(
+            paramTokens, strings);
+        return CallCapture(EntryPoint::EGLLoseDeviceANGLE, std::move(params));
+    }
     if (strcmp(nameToken, "eglMakeCurrent") == 0)
     {
         ParamBuffer params =
@@ -5606,6 +5612,13 @@ CallCapture ParseCallCapture(const Token &nameToken,
                 paramTokens, strings);
         return CallCapture(EntryPoint::GLTexStorage3DMultisample, std::move(params));
     }
+    if (strcmp(nameToken, "glTexStorage3DMultisampleANGLE") == 0)
+    {
+        ParamBuffer params =
+            ParseParameters<std::remove_pointer<PFNGLTEXSTORAGE3DMULTISAMPLEANGLEPROC>::type>(
+                paramTokens, strings);
+        return CallCapture(EntryPoint::GLTexStorage3DMultisampleANGLE, std::move(params));
+    }
     if (strcmp(nameToken, "glTexStorage3DMultisampleOES") == 0)
     {
         ParamBuffer params =
@@ -6343,12 +6356,6 @@ CallCapture ParseCallCapture(const Token &nameToken,
             ParseParameters<decltype(UpdateClientArrayPointer)>(paramTokens, strings);
         return CallCapture("UpdateClientArrayPointer", std::move(params));
     }
-    if (strcmp(nameToken, "UpdateClientArrayPointerWithOffset") == 0)
-    {
-        ParamBuffer params =
-            ParseParameters<decltype(UpdateClientArrayPointerWithOffset)>(paramTokens, strings);
-        return CallCapture("UpdateClientArrayPointerWithOffset", std::move(params));
-    }
     if (strcmp(nameToken, "UpdateClientBufferData") == 0)
     {
         ParamBuffer params =
@@ -6730,11 +6737,6 @@ void ReplayCustomFunctionCall(const CallCapture &call, const TraceFunctionMap &c
     if (call.customFunctionName == "UpdateClientArrayPointer")
     {
         DispatchCallCapture(UpdateClientArrayPointer, captures);
-        return;
-    }
-    if (call.customFunctionName == "UpdateClientArrayPointerWithOffset")
-    {
-        DispatchCallCapture(UpdateClientArrayPointerWithOffset, captures);
         return;
     }
     if (call.customFunctionName == "UpdateClientBufferData")

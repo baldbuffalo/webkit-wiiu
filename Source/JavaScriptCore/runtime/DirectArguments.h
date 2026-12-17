@@ -25,8 +25,8 @@
 
 #pragma once
 
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/CagedBarrierPtr.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
 #include <JavaScriptCore/DirectArgumentsOffset.h>
 #include <JavaScriptCore/GenericArgumentsImpl.h>
 #include <wtf/CagedPtr.h>
@@ -174,7 +174,7 @@ private:
         return std::bit_cast<WriteBarrier<Unknown>*>(std::bit_cast<char*>(this) + storageOffset());
     }
     
-    unsigned LEGACY_NODELETE mappedArgumentsSize();
+    NODELETE unsigned mappedArgumentsSize();
     
     WriteBarrier<JSFunction> m_callee;
     uint32_t m_length; // Always the actual length of captured arguments and never what was stored into the length property.

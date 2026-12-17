@@ -32,19 +32,23 @@ from collections import Counter
 
 class QuirkTableValidator(object):
     """Validates a parsed QuirkTable.json against the files next to it.
-    This validator mirrors the runtime parser in RuntimeQuirkTable.cpp
+    This validator mirrors the runtime parser in QuirkTable.cpp
     """
 
-    ROW_FIELDS = ('bugs', 'comment', 'matches', 'embeddedMatches', 'excludeMatches', 'queryContains', 'fragmentContains', 'environment', 'available', 'behaviors')
+    ROW_FIELDS = ('bugs', 'comment', 'matches', 'embeddedMatches', 'excludeMatches', 'queryContains', 'fragmentContains', 'environment', 'available', 'osVersion', 'webKitVersion', 'behaviors')
     PATTERN_FIELDS = ('matches', 'embeddedMatches', 'excludeMatches')
     SUBSTRING_FIELDS = ('queryContains', 'fragmentContains')
-    PARAMETER_FIELDS = {'script': 'Script', 'userAgent': 'UserAgent', 'chromeCompatibilityVersion': 'ChromeCompatibilityVersion', 'cookieNames': 'CookieNames'}
-    CONDITION_FIELDS = {'elementSelector': 'ElementSelector', 'secondaryURL': 'SecondaryURL', 'documentSelector': 'DocumentSelector'}
+    PARAMETER_FIELDS = {'script': 'Script', 'userAgent': 'UserAgent', 'chromeCompatibilityVersion': 'ChromeCompatibilityVersion', 'cookieNames': 'CookieNames', 'styleSheet': 'StyleSheet', 'styleOverride': 'StyleOverride'}
+    CONDITION_FIELDS = {'elementSelector': 'ElementSelector', 'secondaryURL': 'SecondaryURL', 'documentSelector': 'DocumentSelector', 'computedStyle': 'ComputedStyle'}
     LIST_FIELDS = ('cookieNames', 'secondaryURL')
+    # Objects of CSS longhand names to values. The names and values are checked when the table is parsed.
+    DECLARATION_FIELDS = ('styleOverride', 'computedStyle')
     BEHAVIOR_FIELDS = ('id',) + tuple(PARAMETER_FIELDS) + tuple(CONDITION_FIELDS) + ('bugs', 'comment')
     BUG_LINK = re.compile(r'^(rdar://\d+|https://webkit\.org/b/\d+)$')
     AVAILABLE_TOKEN = re.compile(r' *(\|\||&&|!|\(|\)|[A-Za-z0-9_]+)')
     MAXIMUM_AVAILABLE_NESTING_DEPTH = 32
+    VERSION = re.compile(r'[0-9]{1,10}(\.[0-9]{1,10}){0,2}')
+    MAXIMUM_VERSION_COMPONENT = 0xFFFFFFFF
 
     def __init__(self, directory):
         self._directory = directory
@@ -56,15 +60,20 @@ class QuirkTableValidator(object):
         self._behaviors = self._read_behaviors(os.path.join(self._directory, 'QuirkBehaviors.yaml'))
         self._build_conditions = self._read_build_conditions(os.path.join(self._directory, 'QuirkBuildConditions.yaml'))
         self._environments = self._read_enumerators(os.path.join(self._directory, 'QuirkMatchPattern.h'), 'URLEnvironment')
-        if self._behaviors is None or self._build_conditions is None or self._environments is None:
+        self._operating_systems = self._read_os_names(os.path.join(self._directory, 'QuirkMatchPattern.h'))
+        if self._behaviors is None or self._build_conditions is None or self._environments is None or self._operating_systems is None:
             return self._errors
 
-        if not isinstance(table, dict) or list(table.keys()) != ['quirks'] or not isinstance(table['quirks'], list):
-            self._error('The top level must be an object whose only key is "quirks", an array of rows.')
+        if not isinstance(table, dict) or not isinstance(table.get('quirks'), list) or not isinstance(table.get('constants', {}), dict) or not set(table) <= {'quirks', 'constants'}:
+            self._error('The top level must be an object with a "quirks" array of rows and an optional "constants" object.')
             return self._errors
 
+        self._namespaces = set()
+        self._constants = self._read_constants(table.get('constants', {}))
+        self._used_constants = set()
         for index, row in enumerate(table['quirks']):
             self._check_row(row, index)
+        self._check_unused_constants()
         return self._errors
 
     def _error(self, message):
@@ -137,6 +146,41 @@ class QuirkTableValidator(object):
         enum = re.search(r'enum class %s\b[^{]*\{([^}]*)\}' % enum_name, contents)
         return set(re.findall(r'\w+', enum.group(1))) if enum else set()
 
+    def _read_os_names(self, path):
+        contents = self._read_file(path)
+        if contents is None:
+            return None
+        names = set(re.findall(r'\{ OS::\w+, "(\w+)"_s \}', contents))
+        if not names:
+            self._error('Could not find any OSVersionCondition::osNames entries in %s; update _read_os_names if their format changed.' % os.path.basename(path))
+            return None
+        return names
+
+    def _parse_version(self, version):
+        if not isinstance(version, str) or not self.VERSION.fullmatch(version):
+            return None
+        components = tuple(int(component) for component in version.split('.'))
+        return components if max(components) <= self.MAXIMUM_VERSION_COMPONENT else None
+
+    def _is_os_version_condition(self, condition):
+        if not isinstance(condition, dict) or not condition:
+            return False
+        for name, version_range in condition.items():
+            if name not in self._operating_systems:
+                return False
+            if not self._is_version_range(version_range):
+                return False
+        return True
+
+    def _is_version_range(self, version_range):
+        if not isinstance(version_range, dict) or not version_range or not version_range.keys() <= {'min', 'max'}:
+            return False
+        minimum, maximum = (self._parse_version(version_range[key]) if key in version_range else () for key in ('min', 'max'))
+        if minimum is None or maximum is None:
+            return False
+        count = min(len(minimum), len(maximum))
+        return minimum[:count] <= maximum[:count]
+
     def _is_available_expression(self, expression):
         if not isinstance(expression, str):
             return False
@@ -206,6 +250,48 @@ class QuirkTableValidator(object):
             return 'quirks[%d] (%s)' % (index, patterns[0])
         return 'quirks[%d]' % index
 
+    def _read_constants(self, namespace, namespace_path=None, constants=None):
+        """Flattens nested namespace objects into a dict keyed by dotted path ("userAgents.chrome.mac")."""
+        if constants is None:
+            constants = {}
+        for name, value in namespace.items():
+            path = name if namespace_path is None else '%s.%s' % (namespace_path, name)
+            if not name or '.' in name:
+                self._error('constant "%s" has an empty name or a name containing ".".' % path)
+            elif isinstance(value, dict) and value:
+                self._namespaces.add(path)
+                self._read_constants(value, path, constants)
+            elif self._is_non_empty_string(value) or self._is_non_empty_string_list(value):
+                constants[path] = value
+            else:
+                self._error('constant "%s" must be a non-empty string, a non-empty array of non-empty strings, or a non-empty namespace object.' % path)
+        return constants
+
+    def _resolve_constants(self, entry, location, skipped_fields=()):
+        """Returns a copy of entry with each { "constant": path } field value replaced by that constant.
+        Like the runtime parser, a field naming an unknown constant is an error and is treated as having no value.
+        """
+        resolved = {}
+        for field, value in entry.items():
+            if field in skipped_fields or not isinstance(value, dict) or list(value) != ['constant']:
+                resolved[field] = value
+                continue
+            name = value['constant']
+            if name not in self._constants:
+                if isinstance(name, str) and name in self._namespaces:
+                    self._error('%s: "%s" refers to "%s", which is a namespace, not a constant.' % (location, field, name))
+                else:
+                    self._error('%s: "%s" refers to an unknown constant %s.' % (location, field, json.dumps(name)))
+                resolved[field] = None
+                continue
+            self._used_constants.add(name)
+            resolved[field] = self._constants[name]
+        return resolved
+
+    def _check_unused_constants(self):
+        for path in sorted(set(self._constants) - self._used_constants):
+            self._error('constant "%s" is never used.' % path)
+
     def _check_notes(self, entry, location):
         if 'comment' in entry and not self._is_non_empty_string(entry['comment']):
             self._error('%s: "comment" must be a non-empty string.' % location)
@@ -222,6 +308,7 @@ class QuirkTableValidator(object):
         if not isinstance(row, dict):
             self._error('%s: a row must be an object.' % location)
             return
+        row = self._resolve_constants(row, location, skipped_fields=('behaviors',))
 
         for field in row:
             if field not in self.ROW_FIELDS:
@@ -243,6 +330,12 @@ class QuirkTableValidator(object):
         if 'available' in row and not self._is_available_expression(row['available']):
             self._error('%s: "available" must be build condition names combined with !, &&, || and parentheses.' % location)
 
+        if 'osVersion' in row and not self._is_os_version_condition(row['osVersion']):
+            self._error('%s: "osVersion" must map OS names to { "min", "max" } version ranges such as { "iOS": { "min": "17", "max": "18.2" } }.' % location)
+
+        if 'webKitVersion' in row and not self._is_version_range(row['webKitVersion']):
+            self._error('%s: "webKitVersion" must be a { "min", "max" } version range such as { "min": "627.1", "max": "627.1.10" }.' % location)
+
         behaviors = row.get('behaviors')
         if not isinstance(behaviors, list) or not behaviors:
             self._error('%s: "behaviors" must be a non-empty array.' % location)
@@ -258,6 +351,7 @@ class QuirkTableValidator(object):
         if not isinstance(entry, dict):
             self._error('%s: a behavior must be an object.' % location)
             return
+        entry = self._resolve_constants(entry, location)
 
         for field in entry:
             if field not in self.BEHAVIOR_FIELDS:
@@ -278,6 +372,11 @@ class QuirkTableValidator(object):
 
         for field in tuple(self.PARAMETER_FIELDS) + tuple(self.CONDITION_FIELDS):
             if field not in entry:
+                continue
+            if field in self.DECLARATION_FIELDS:
+                declarations = entry[field]
+                if not isinstance(declarations, dict) or not declarations or not all(self._is_non_empty_string(name) and self._is_non_empty_string(value) for name, value in declarations.items()):
+                    self._error('%s: "%s" must be a non-empty object of property names to non-empty strings.' % (location, field))
                 continue
             is_list = field in self.LIST_FIELDS
             if not (self._is_non_empty_string_list(entry[field]) if is_list else self._is_non_empty_string(entry[field])):

@@ -80,7 +80,7 @@ public:
     static void setSharedSession(Ref<AudioSession>&&);
     static AudioSession& singleton();
 
-    static bool LEGACY_NODELETE enableMediaPlayback();
+    NODELETE static bool enableMediaPlayback();
 
     using SetActivePromise = GenericPromise;
     using ChangedObserver = WTF::Observer<void(AudioSession&)>;
@@ -135,7 +135,8 @@ public:
     // How many times the audio session has been made active, counting only transitions from inactive to active.
     using ActivationCountPromise = NativePromise<uint64_t, void>;
     virtual Ref<ActivationCountPromise> systemActivationCountForTesting();
-    uint64_t LEGACY_NODELETE activationCountForTesting() const;
+    NODELETE uint64_t activationCountForTesting() const;
+    NODELETE uint64_t deactivationRequestCountForTesting() const;
 
     virtual void clearInterruptionFlagForTesting() { }
 
@@ -146,8 +147,8 @@ public:
 
     void setRoutingArbitrationClient(AudioSessionRoutingArbitrationClient& client) { m_routingArbitrationClient = client; }
 
-    static bool LEGACY_NODELETE shouldManageAudioSessionCategory();
-    static void LEGACY_NODELETE setShouldManageAudioSessionCategory(bool);
+    NODELETE static bool shouldManageAudioSessionCategory();
+    NODELETE static void setShouldManageAudioSessionCategory(bool);
 
     virtual void setHostProcessAttribution(audit_token_t) { };
     virtual void setPresentingProcesses(Vector<audit_token_t>&&) { };
@@ -163,24 +164,25 @@ public:
 
 protected:
     friend class NeverDestroyed<AudioSession>;
-    AudioSession();
+    NODELETE AudioSession();
 
     virtual Ref<SetActivePromise> tryToSetActiveInternal(bool);
-    void LEGACY_NODELETE setActive(bool);
+    NODELETE void setActive(bool);
     void activeStateChanged();
 
     Logger& logger();
     ASCIILiteral logClassName() const { return "AudioSession"_s; }
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
     uint64_t logIdentifier() const { return 0; }
 
-    mutable RefPtr<Logger> m_logger;
+    const RefPtr<Logger> m_logger;
 
     WeakPtr<AudioSessionRoutingArbitrationClient> m_routingArbitrationClient;
     AudioSession::CategoryType m_categoryOverride { AudioSession::CategoryType::None };
     bool m_active { false }; // Used only for testing.
     bool m_isInterrupted { false };
     uint64_t m_activationCountForTesting { 0 };
+    uint64_t m_deactivationRequestCountForTesting { 0 };
 };
 
 class AudioSessionInterruptionObserver : public AbstractRefCountedAndCanMakeWeakPtr<AudioSessionInterruptionObserver> {
@@ -228,49 +230,49 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::RouteSharingPolicy> {
-    static String toString(const WebCore::RouteSharingPolicy policy)
+    static RefPtr<StringImpl> toString(const WebCore::RouteSharingPolicy policy)
     {
-        return convertEnumerationToString(policy);
+        return convertEnumerationToString(policy).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::AudioSession::CategoryType> {
-    static String toString(const WebCore::AudioSession::CategoryType category)
+    static RefPtr<StringImpl> toString(const WebCore::AudioSession::CategoryType category)
     {
-        return convertEnumerationToString(category);
+        return convertEnumerationToString(category).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::AudioSession::Mode> {
-    static String toString(const WebCore::AudioSession::Mode mode)
+    static RefPtr<StringImpl> toString(const WebCore::AudioSession::Mode mode)
     {
-        return convertEnumerationToString(mode);
+        return convertEnumerationToString(mode).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::AudioSessionRoutingArbitrationClient::RoutingArbitrationError> {
-    static String toString(const WebCore::AudioSessionRoutingArbitrationClient::RoutingArbitrationError error)
+    static RefPtr<StringImpl> toString(const WebCore::AudioSessionRoutingArbitrationClient::RoutingArbitrationError error)
     {
-        return convertEnumerationToString(error);
+        return convertEnumerationToString(error).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::AudioSessionRoutingArbitrationClient::DefaultRouteChanged> {
-    static String toString(const WebCore::AudioSessionRoutingArbitrationClient::DefaultRouteChanged changed)
+    static RefPtr<StringImpl> toString(const WebCore::AudioSessionRoutingArbitrationClient::DefaultRouteChanged changed)
     {
-        return convertEnumerationToString(changed);
+        return convertEnumerationToString(changed).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::AudioSession::SoundStageSize> {
-    static String toString(const WebCore::AudioSession::SoundStageSize size)
+    static RefPtr<StringImpl> toString(const WebCore::AudioSession::SoundStageSize size)
     {
-        return convertEnumerationToString(size);
+        return convertEnumerationToString(size).releaseImpl();
     }
 };
 

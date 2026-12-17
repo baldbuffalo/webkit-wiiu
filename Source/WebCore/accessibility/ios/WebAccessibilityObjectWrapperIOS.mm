@@ -54,6 +54,7 @@
 #import "IntRect.h"
 #import "LocalFrame.h"
 #import "LocalFrameInlines.h"
+#import "LocalFrameView.h"
 #import "LocalizedStrings.h"
 #import "Page.h"
 #import "Range.h"
@@ -73,6 +74,7 @@
 #import "WebCoreThread.h"
 #import <CoreText/CoreText.h>
 #import <wtf/HashFunctions.h>
+#import <wtf/IterationStatus.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/SoftLinking.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -84,10 +86,10 @@
 
 #if ENABLE(SPATIAL_IMAGE_CONTROLS)
 #import "HTMLImageElement.h"
-#import "LocalFrameView.h"
 #import "SpatialImageControls.h"
-#import <pal/ios/UIKitSoftLink.h>
 #endif
+
+#import <pal/ios/UIKitSoftLink.h>
 
 @interface NSObject (AccessibilityPrivate)
 - (void)_accessibilityUnregister;
@@ -108,17 +110,27 @@
 - (NSInteger)positionForTextMarker:(id)marker;
 @end
 
-@implementation WAKView (iOSAccessibility)
-
-- (BOOL)accessibilityIsIgnored
-{
-    return YES;
-}
-
-@end
-
 using namespace WebCore;
 using namespace HTMLNames;
+
+// True if |object| has a descendant other than the containers of a frame (such as an <object> showing an SVG).
+static bool hasNonFrameContent(AXCoreObject& object)
+{
+    return Accessibility::findUnignoredDescendant(object, /* includeSelf */ false, [](auto& descendant) {
+        switch (descendant.role()) {
+        case AccessibilityRole::Generic:
+        case AccessibilityRole::Group:
+            return !descendant.descriptionAttributeValue().isEmpty();
+        case AccessibilityRole::FrameHost:
+        case AccessibilityRole::LocalFrame:
+        case AccessibilityRole::ScrollArea:
+        case AccessibilityRole::WebArea:
+            return false;
+        default:
+            return true;
+        }
+    });
+}
 
 static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityObjectWrapper *wrapper)
 {
@@ -262,11 +274,22 @@ static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityO
     return m_axObject.get();
 }
 
+- (NSArray *)accessibilityFormValidationFields
+{
+    return m_formValidationFields.get();
+}
+
+- (void)_setAccessibilityFormValidationFields:(NSArray *)fields
+{
+    m_formValidationFields = fields;
+}
+
 - (void)detach
 {
     // rdar://8798960 Make sure the object is gone early, so that anything _accessibilityUnregister
     // does can't call back into the render tree.
     [super detach];
+    m_formValidationFields = nil;
 
     if ([self respondsToSelector:@selector(_accessibilityUnregister)])
         [self _accessibilityUnregister];
@@ -395,7 +418,7 @@ static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityO
     // Try a fuzzy hit test first to find an accessible element.
     RefPtr<AXCoreObject> axObject = nullptr;
     {
-        AXAttributeCacheScope enableCache(self.axBackingObject->axObjectCache());
+        AXAttributeCacheScope enableCache(protect(self.axBackingObject->axObjectCache()));
         axObject = protect(self.axBackingObject)->accessibilityHitTest(IntPoint(point));
     }
 
@@ -403,7 +426,7 @@ static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityO
         return nil;
 
     if (RetainPtr remoteElement = axObject->remoteFramePlatformElement())
-        return remoteElement.unsafeGet();
+        return remoteElement.autorelease();
 
     // If this is a good accessible object to return, no extra work is required.
     RetainPtr axObjectWrapper = axObject->wrapper();
@@ -431,29 +454,18 @@ static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityO
         cache->stopCachingComputedObjectAttributes();
 }
 
-enum class AccessibilityElementsCollectionMode : bool {
-    CountOnly,
-    Elements,
-};
-
-struct AccessibilityElementsResult {
-    NSInteger count { 0 };
-    RetainPtr<NSMutableArray> elements;
-};
-
-- (AccessibilityElementsResult)_collectAccessibilityElements:(AccessibilityElementsCollectionMode)mode
+// Visits this object's platform accessibility elements in order, stopping early if the visitor returns IterationStatus::Done.
+// accessibilityElementAtIndex: and indexOfAccessibilityElement: are called once per child when an assistive technology walks
+// a container by index, so they must not materialize the full element array on every call; doing so makes walking a container
+// with thousands of children (e.g. a long list of links) quadratic in allocations and wrapper lookups, hanging the web process.
+- (void)_forEachAccessibilityElement:(const Function<IterationStatus(id)>&)visitor
 {
     RefPtr backingObject = [self axBackingObject];
-    AccessibilityElementsResult result;
-    bool shouldCollectElements = mode == AccessibilityElementsCollectionMode::Elements;
-    if (shouldCollectElements)
-        result.elements = adoptNS([[NSMutableArray alloc] init]);
 
 #if ENABLE(SPATIAL_IMAGE_CONTROLS)
     if ([self hasImageControls]) {
-        if (shouldCollectElements)
-            [result.elements addObject:[self mockImageElement]];
-        result.count++;
+        if (visitor([self mockImageElement]) == IterationStatus::Done)
+            return;
     }
 #endif
 
@@ -478,22 +490,20 @@ struct AccessibilityElementsResult {
         if (!element)
             continue;
 
-        if (shouldCollectElements)
-            [result.elements addObject:element];
-        result.count++;
+        if (visitor(element.get()) == IterationStatus::Done)
+            return;
 
         // After adding a base-select to its parent's children, inject the popover as
         // a sibling based on the reasoning above.
         if (RefPtr select = dynamicDowncast<HTMLSelectElement>(child->node()); select && select->usesBaseAppearancePicker()) {
             if (RefPtr popover = select->pickerPopoverElement()) {
-                if (shouldCollectElements) {
-                    CheckedPtr cache = downcast<AccessibilityObject>(child.get()).axObjectCache();
-                    if (RefPtr axPopover = cache ? cache->getOrCreate(*popover) : nullptr) {
-                        if (RetainPtr popoverWrapper = axPopover->wrapper())
-                            [result.elements addObject:popoverWrapper];
+                CheckedPtr cache = downcast<AccessibilityObject>(child).axObjectCache();
+                if (RefPtr axPopover = cache ? cache->getOrCreate(*popover) : nullptr) {
+                    if (RetainPtr popoverWrapper = axPopover->wrapper()) {
+                        if (visitor(popoverWrapper.get()) == IterationStatus::Done)
+                            return;
                     }
                 }
-                result.count++;
             }
         }
     }
@@ -501,14 +511,11 @@ struct AccessibilityElementsResult {
 #if ENABLE(MODEL_ELEMENT_ACCESSIBILITY)
     if (self.axBackingObject->isModel()) {
         for (auto child : backingObject->modelElementChildren().children) {
-            if (shouldCollectElements)
-                [result.elements addObject:child.get()];
-            result.count++;
+            if (visitor(child.get()) == IterationStatus::Done)
+                return;
         }
     }
 #endif
-
-    return result;
 }
 
 - (NSArray *)accessibilityElements
@@ -521,7 +528,12 @@ struct AccessibilityElementsResult {
             return [attachmentView accessibilityElements];
     }
 
-    return [self _collectAccessibilityElements:AccessibilityElementsCollectionMode::Elements].elements.autorelease();
+    RetainPtr elements = adoptNS([[NSMutableArray alloc] init]);
+    [self _forEachAccessibilityElement:[&](id element) {
+        [elements addObject:element];
+        return IterationStatus::Continue;
+    }];
+    return elements.autorelease();
 }
 
 - (NSInteger)accessibilityElementCount
@@ -534,7 +546,12 @@ struct AccessibilityElementsResult {
             return [attachmentView accessibilityElementCount];
     }
 
-    return [self _collectAccessibilityElements:AccessibilityElementsCollectionMode::CountOnly].count;
+    NSInteger count = 0;
+    [self _forEachAccessibilityElement:[&](id) {
+        ++count;
+        return IterationStatus::Continue;
+    }];
+    return count;
 }
 
 - (id)accessibilityElementAtIndex:(NSInteger)index
@@ -547,10 +564,18 @@ struct AccessibilityElementsResult {
             return [attachmentView accessibilityElementAtIndex:index];
     }
 
-    auto elements = [self _collectAccessibilityElements:AccessibilityElementsCollectionMode::Elements].elements;
-    if (index < 0 || static_cast<NSUInteger>(index) >= [elements count])
+    if (index < 0)
         return nil;
-    return elements[index];
+
+    NSInteger currentIndex = 0;
+    RetainPtr<id> result;
+    [self _forEachAccessibilityElement:[&](id element) {
+        if (currentIndex++ != index)
+            return IterationStatus::Continue;
+        result = element;
+        return IterationStatus::Done;
+    }];
+    return result.autorelease();
 }
 
 - (NSInteger)indexOfAccessibilityElement:(id)element
@@ -563,7 +588,17 @@ struct AccessibilityElementsResult {
             return [attachmentView indexOfAccessibilityElement:element];
     }
 
-    return [[self _collectAccessibilityElements:AccessibilityElementsCollectionMode::Elements].elements indexOfObject:element];
+    NSInteger currentIndex = 0;
+    NSInteger foundIndex = NSNotFound;
+    [self _forEachAccessibilityElement:[&, element = RetainPtr<id> { element }](id candidate) {
+        if ([candidate isEqual:element.get()]) {
+            foundIndex = currentIndex;
+            return IterationStatus::Done;
+        }
+        ++currentIndex;
+        return IterationStatus::Continue;
+    }];
+    return foundIndex;
 }
 
 - (CGPathRef)_accessibilityPath
@@ -666,13 +701,13 @@ struct AccessibilityElementsResult {
     return roleValue == AccessibilityRole::ApplicationDialog || roleValue == AccessibilityRole::ApplicationAlertDialog;
 }
 
-using AccessibilityRoleSet = HashSet<AccessibilityRole, IntHash<AccessibilityRole>, WTF::StrongEnumHashTraits<AccessibilityRole>>;
+using AccessibilityRoleSet = HashSet<AccessibilityRole, IntHash<AccessibilityRole>>;
 static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descendant, const AccessibilityRoleSet& roles)
 {
     RefPtr ancestor = Accessibility::findAncestor(descendant, false, [&roles] (const auto& object) {
         return roles.contains(object.role());
     });
-    return ancestor ? ancestor->wrapper() : nil;
+    return ancestor ? protect(ancestor->wrapper()).autorelease() : nil;
 }
 
 - (AccessibilityObjectWrapper *)_accessibilityTreeAncestor
@@ -735,7 +770,7 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
     RefPtr ancestor = Accessibility::findAncestor(protect(*self.axBackingObject).get(), false, [] (const auto& object) {
         return object.isFieldset();
     });
-    return ancestor ? ancestor->wrapper() : nil;
+    return ancestor ? protect(ancestor->wrapper()).autorelease() : nil;
 }
 
 // FIXME: Switch to exposing BEAccessibilityContainerTypeFieldset directly in the wrapper via browserAccessibilityContainerType.
@@ -963,12 +998,14 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
 
     if (backingObject->isSelected())
         traits |= [self _axSelectedTrait];
+    else if (RefPtr treeItem = [self treeItemParentForObject:backingObject.get()]; treeItem && !backingObject->isControl() && treeItem->isSelected())
+        traits |= [self _axSelectedTrait];
 
     if (!backingObject->isEnabled())
         traits |= [self _axNotEnabledTrait];
 
     // If the treeitem supports the checked state, then it should also be marked with toggle status.
-    if (backingObject->supportsCheckedState())
+    if ([self checkedStateObject])
         traits |= [self _axToggleTrait];
 
     if (m_accessibilityTraitsFromAncestor == ULLONG_MAX)
@@ -1011,6 +1048,10 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
         return false;
 #endif
 
+    // Empty cells of a data table are still cells a user should be able to navigate to.
+    if (backingObject->isExposedTableCell() && ![self accessibilityElementCount])
+        return true;
+
     switch (backingObject->role()) {
     case AccessibilityRole::TextField:
     case AccessibilityRole::TextArea:
@@ -1046,7 +1087,11 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
             return false;
 
         // Text elements that are just pieces of links or headers should not be exposed.
-        if ([protect(AccessibilityUnignoredAncestor([self accessibilityContainer])) containsUnnaturallySegmentedChildren])
+        if ([protect(AccessibilityUnignoredAncestor(dynamic_objc_cast<WebAccessibilityObjectWrapper>([self accessibilityContainer]))) containsUnnaturallySegmentedChildren])
+            return false;
+
+        // The text of a label for a checkbox or radio button is already spoken as that control's name.
+        if (RefPtr control = downcast<AccessibilityObject>(*backingObject).controlForLabelElement(); control && control->isCheckboxOrRadio() && !control->isIgnored())
             return false;
         return true;
     }
@@ -1063,7 +1108,11 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
     case AccessibilityRole::Link:
         // Links can sometimes be elements (when they only contain static text or don't contain anything).
         // They should not be elements when containing text and other types.
-        return [self containsUnnaturallySegmentedChildren] || ![self accessibilityElementCount];
+        return [self containsUnnaturallySegmentedChildren] || ![self accessibilityElementCount] || !hasNonFrameContent(*backingObject);
+    case AccessibilityRole::Summary:
+        if ([self containsUnnaturallySegmentedChildren])
+            return true;
+        [[fallthrough]];
     case AccessibilityRole::Group:
         if ([self isSVGGroupElement])
             return true;
@@ -1145,7 +1194,6 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
     case AccessibilityRole::Subscript:
     case AccessibilityRole::Suggestion:
     case AccessibilityRole::Superscript:
-    case AccessibilityRole::Summary:
     case AccessibilityRole::SVGRoot:
     case AccessibilityRole::SVGTextPath:
     case AccessibilityRole::SVGText:
@@ -1351,7 +1399,8 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
     if ([self stringValueShouldBeUsedInLabel]) {
         RetainPtr valueLabel = backingObject->stringValue().createNSString();
         valueLabel = [valueLabel stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        appendStringToResult(result, valueLabel.get());
+        if (![valueLabel isEqualToString:title.createNSString().get()])
+            appendStringToResult(result, valueLabel.get());
     }
     appendStringToResult(result, landmarkDescription.get());
     appendStringToResult(result, interactiveVideoDescription.get());
@@ -1376,7 +1425,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
 
     RefPtr titleElement = protect(self.axBackingObject)->titleUIElement();
     if (titleElement)
-        return titleElement->wrapper();
+        return protect(titleElement->wrapper()).autorelease();
 
     return nil;
 }
@@ -1438,7 +1487,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         return nil;
 
     RefPtr cell = table->cellForColumnAndRow(column, row);
-    return cell ? cell->wrapper() : nil;
+    return cell ? protect(cell->wrapper()).autorelease() : nil;
 }
 
 - (NSUInteger)accessibilityRowCount
@@ -1563,13 +1612,21 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         if (listItemChildren.isEmpty())
             return NSMakeRange(NSNotFound, 0);
 
-        // Only expose positional information for the first non-list-marker child in a list item.
+        // Only expose positional information for the first element of the first non-list-marker child in a list item.
+        RefPtr<AXCoreObject> firstContent;
         for (const auto& child : listItemChildren) {
             if (child->role() != AccessibilityRole::ListMarker) {
-                if (child.ptr() == self.axBackingObject)
-                    break;
-                return NSMakeRange(NSNotFound, 0);
+                firstContent = child.ptr();
+                break;
             }
+        }
+        if (firstContent) {
+            while (firstContent && firstContent.get() != self.axBackingObject) {
+                auto children = firstContent->stitchedUnignoredChildren();
+                firstContent = children.isEmpty() ? nullptr : children[0].ptr();
+            }
+            if (!firstContent)
+                return NSMakeRange(NSNotFound, 0);
         }
 
         if (RefPtr listAncestor = Accessibility::findAncestor(*protect(self.axBackingObject), false, [] (const auto& object) {
@@ -1657,8 +1714,8 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         return value;
 
     Ref<AccessibilityObject> backingObject = *self.axBackingObject;
-    if (backingObject->supportsCheckedState()) {
-        switch (backingObject->checkboxOrRadioValue()) {
+    if (RefPtr checkedStateObject = [self checkedStateObject]) {
+        switch (checkedStateObject->checkboxOrRadioValue()) {
         case AccessibilityButtonState::Off:
             return @"0";
         case AccessibilityButtonState::On:
@@ -1871,11 +1928,35 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         cache->relayNotification({ notificationName }, notificationData);
 }
 
+// When a link is not an accessibility element and its only element is self, self stands in for the link, so it takes the
+// link's frame, which can be larger (e.g. a padded inline-block link).
+- (RefPtr<AccessibilityObject>)_accessibilityObjectForFrame
+{
+    RefPtr<AccessibilityObject> backingObject = self.axBackingObject;
+    if (!backingObject)
+        return nullptr;
+
+    RefPtr link = Accessibility::findAncestor(*backingObject, false, [](const auto& ancestor) {
+        return ancestor.isLink();
+    });
+    if (!link)
+        return backingObject;
+
+    RetainPtr linkWrapper = link->wrapper();
+    if (!linkWrapper || [linkWrapper isAccessibilityElement] || [linkWrapper accessibilityElementCount] != 1 || [linkWrapper accessibilityElementAtIndex:0] != self)
+        return backingObject;
+    return link;
+}
+
 - (CGRect)_accessibilityRelativeFrame
 {
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
+    RefPtr object = [self _accessibilityObjectForFrame];
+    if (!object)
+        return CGRectZero;
     auto rect = FloatRect(snappedIntRect(object->elementRect()));
+#if !ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     rect.moveBy({ object->remoteFrameOffset() });
+#endif
     return [self convertRectToSpace:rect space:AccessibilityConversionSpace::Page];
 }
 
@@ -1919,20 +2000,24 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
     if (![self _prepareAccessibilityCall])
         return CGRectZero;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
+    RefPtr object = [self _accessibilityObjectForFrame];
     auto rect = FloatRect(snappedIntRect(object->elementRect()));
+#if !ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     rect.moveBy({ object->remoteFrameOffset() });
+#endif
+    // With ACCESSIBILITY_LOCAL_FRAME, the screen conversion uses this frame's own screen position,
+    // which already includes the frame's offset within the main frame.
     return [self convertRectToSpace:rect space:AccessibilityConversionSpace::Screen];
 }
 
-// Checks whether a link contains only static text and images (and has been divided unnaturally by <spans> and other nefarious mechanisms).
+// Checks whether a link or summary contains only static text and images (and has been divided unnaturally by <spans> and other nefarious mechanisms).
 - (BOOL)containsUnnaturallySegmentedChildren
 {
     if (!self.axBackingObject)
         return NO;
 
     AccessibilityRole role = self.axBackingObject->role();
-    if (role != AccessibilityRole::Link)
+    if (role != AccessibilityRole::Link && role != AccessibilityRole::Summary)
         return NO;
 
     const auto& children = protect(self.axBackingObject)->stitchedUnignoredChildren();
@@ -1969,7 +2054,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         return nil;
 
     RefPtr<AccessibilityObject> object = self.axBackingObject;
-    AXAttributeCacheScope enableCache(object->axObjectCache());
+    AXAttributeCacheScope enableCache(protect(object->axObjectCache()));
 
     // As long as there's a parent wrapper, that's the correct chain to climb. Use the cross-frame variant
     // so that ascending out of a local iframe reaches the hosting frame in the parent document. Without this,
@@ -1977,8 +2062,11 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
     // VoiceOver can neither advance past the last iframe element nor resolve the view/window needed to draw its cursor.
     // This mirrors the macOS wrapper (handleParentAttribute / scrollViewParent).
     RefPtr parent = object->crossFrameParentObjectUnignored();
+    // A base appearance picker is listed as a sibling of its select, see _forEachAccessibilityElement:.
+    if (parent && is<SelectPopoverElement>(object->node()))
+        parent = parent->crossFrameParentObjectUnignored();
     if (parent)
-        return parent->wrapper();
+        return protect(parent->wrapper()).autorelease();
 
     // Mock objects can have their parents detached but still exist in the cache.
     if (object->isDetachedFromParent())
@@ -2130,12 +2218,12 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    return createNSArray(protect(self.axBackingObject)->flowToObjects(), [] (auto&& child) -> id {
-        auto wrapper = child->wrapper();
+    return createNSArray(protect(self.axBackingObject)->flowToObjects(), [] (auto&& child) -> RetainPtr<id> {
+        RetainPtr wrapper = child->wrapper();
         AX_ASSERT(wrapper);
 
         if (child->isAttachment()) {
-            if (auto attachmentView = wrapper.attachmentView)
+            if (auto attachmentView = [wrapper attachmentView])
                 return attachmentView;
         }
 
@@ -2188,7 +2276,7 @@ static NSArray *accessibleElementsForObjects(const AXCoreObject::AccessibilityCh
         return nil;
 
     RefPtr owner = protect(self.axBackingObject)->formOwnerObject();
-    return owner ? owner->wrapper() : nil;
+    return owner ? protect(owner->wrapper()).autorelease() : nil;
 }
 
 - (id)accessibilityLinkedElement
@@ -2208,9 +2296,9 @@ static NSArray *accessibleElementsForObjects(const AXCoreObject::AccessibilityCh
     // AXCoreObject::linkedObject may return an object that is exposed in other platforms but not on iOS, i.e., grouping or structure elements like <div> or <p>.
     // Thus find the next accessible object that is exposed on iOS.
     RefPtr linkedObject = firstAccessibleObjectFromNode(protect(linkedObjects[0]->node()), [] (const auto& accessible) {
-        return accessible.wrapper().isAccessibilityElement;
+        return [protect(accessible.wrapper()) isAccessibilityElement];
     });
-    return linkedObject ? linkedObject->wrapper() : nil;
+    return linkedObject ? protect(linkedObject->wrapper()).autorelease() : nil;
 }
 
 - (BOOL)isAttachment
@@ -2287,7 +2375,7 @@ static RenderObject* rendererForView(WAKView* view)
 
 - (id)_accessibilityParentForSubview:(id)subview
 {
-    CheckedPtr renderer = rendererForView(subview);
+    CheckedPtr renderer = rendererForView(dynamic_objc_cast<WAKView>(subview));
     if (!renderer)
         return nil;
 
@@ -2297,7 +2385,7 @@ static RenderObject* rendererForView(WAKView* view)
 
     RefPtr object = cache->getOrCreate(*renderer);
     RefPtr parent = object ? object->parentObjectUnignored() : nullptr;
-    return parent ? parent->wrapper() : nil;
+    return parent ? protect(parent->wrapper()).autorelease() : nil;
 }
 
 // These will be used by the UIKit wrapper to calculate an appropriate description of scroll status.
@@ -2357,6 +2445,32 @@ static RenderObject* rendererForView(WAKView* view)
     }))
         return parent;
     return nil;
+}
+
+// Since treeitems containing text are not accessibility elements on iOS, expose their checked state on their non-control children.
+- (RefPtr<AXCoreObject>)checkedStateObject
+{
+    RefPtr<AXCoreObject> backingObject = self.axBackingObject;
+    if (!backingObject)
+        return nullptr;
+
+    if (backingObject->supportsCheckedState())
+        return backingObject;
+
+    if (backingObject->isControl() || backingObject->isLink())
+        return nullptr;
+
+    RefPtr treeItemParent = [self treeItemParentForObject:backingObject.get()];
+    if (treeItemParent && treeItemParent->supportsCheckedState())
+        return treeItemParent;
+    return nullptr;
+}
+
+- (AXCoreObject*)expandableRowAncestorForObject:(AXCoreObject*)object
+{
+    return Accessibility::findAncestor<AXCoreObject>(*object, true, [](const AXCoreObject& ancestor) {
+        return ancestor.role() == AccessibilityRole::Row && ancestor.supportsExpanded();
+    });
 }
 
 - (NSArray<WebAccessibilityObjectWrapper *> *)accessibilityFindMatchingObjects:(NSDictionary *)parameters
@@ -2818,6 +2932,42 @@ static RenderObject* rendererForView(WAKView* view)
     return [WebAccessibilityTextMarker textMarkerWithVisiblePosition:lineStart cache:protect(self.axBackingObject->axObjectCache())];
 }
 
+- (WebAccessibilityTextMarker *)textMarkerForMarker:(WebAccessibilityTextMarker *)marker usingCacheFunction:(CharacterOffset (AXObjectCache::*)(const CharacterOffset&))cacheFunction
+{
+    if (![self _prepareAccessibilityCall])
+        return nil;
+
+    if (!marker)
+        return nil;
+
+    CheckedPtr cache = self.axBackingObject->axObjectCache();
+    if (!cache)
+        return nil;
+
+    CharacterOffset characterOffset = ((*cache).*cacheFunction)([marker characterOffset]);
+    return [WebAccessibilityTextMarker textMarkerWithCharacterOffset:characterOffset cache:cache.get()];
+}
+
+- (WebAccessibilityTextMarker *)paragraphEndMarkerForMarker:(WebAccessibilityTextMarker *)marker
+{
+    return [self textMarkerForMarker:marker usingCacheFunction:&AXObjectCache::nextParagraphEndCharacterOffset];
+}
+
+- (WebAccessibilityTextMarker *)paragraphStartMarkerForMarker:(WebAccessibilityTextMarker *)marker
+{
+    return [self textMarkerForMarker:marker usingCacheFunction:&AXObjectCache::previousParagraphStartCharacterOffset];
+}
+
+- (WebAccessibilityTextMarker *)sentenceEndMarkerForMarker:(WebAccessibilityTextMarker *)marker
+{
+    return [self textMarkerForMarker:marker usingCacheFunction:&AXObjectCache::nextSentenceEndCharacterOffset];
+}
+
+- (WebAccessibilityTextMarker *)sentenceStartMarkerForMarker:(WebAccessibilityTextMarker *)marker
+{
+    return [self textMarkerForMarker:marker usingCacheFunction:&AXObjectCache::previousSentenceStartCharacterOffset];
+}
+
 - (NSArray *)misspellingTextMarkerRange:(NSArray *)startMarkers forward:(BOOL)forward
 {
     AXTRACE("misspellingTextMarkerRange:forward:"_s);
@@ -2934,7 +3084,7 @@ static RenderObject* rendererForView(WAKView* view)
     });
 
     return createNSArray(rects, [self] (const auto& rect) {
-        return [NSValue valueWithRect:[self convertRectToSpace:FloatRect(rect) space:AccessibilityConversionSpace::Screen]];
+        return [NSValue valueWithCGRect:[self convertRectToSpace:FloatRect(rect) space:AccessibilityConversionSpace::Screen]];
     }).autorelease();
 }
 
@@ -2951,7 +3101,7 @@ static RenderObject* rendererForView(WAKView* view)
     if (geometries.isEmpty())
         return nil;
     return createNSArray(geometries, [&] (auto& geometry) {
-        return [NSValue valueWithRect:[self convertRectToSpace:FloatRect(geometry.rect()) space:AccessibilityConversionSpace::Screen]];
+        return [NSValue valueWithCGRect:[self convertRectToSpace:FloatRect(geometry.rect()) space:AccessibilityConversionSpace::Screen]];
     }).autorelease();
 }
 
@@ -3224,7 +3374,12 @@ static RenderObject* rendererForView(WAKView* view)
     if (RefPtr treeItemParent = [self treeItemParentForObject:protect(self.axBackingObject).get()])
         return treeItemParent->supportsExpanded();
 
-    return protect(self.axBackingObject)->supportsExpanded();
+    RefPtr<AccessibilityObject> backingObject = self.axBackingObject;
+    if (!backingObject->supportsExpanded()) {
+        if (RefPtr row = [self expandableRowAncestorForObject:backingObject.get()])
+            return row->supportsExpanded();
+    }
+    return backingObject->supportsExpanded();
 }
 
 - (BOOL)accessibilityIsExpanded
@@ -3240,7 +3395,12 @@ static RenderObject* rendererForView(WAKView* view)
     if (RefPtr treeItemParent = [self treeItemParentForObject:protect(self.axBackingObject).get()])
         return treeItemParent->isExpanded();
 
-    return protect(self.axBackingObject)->isExpanded();
+    RefPtr<AccessibilityObject> backingObject = self.axBackingObject;
+    if (!backingObject->supportsExpanded()) {
+        if (RefPtr row = [self expandableRowAncestorForObject:backingObject.get()])
+            return row->isExpanded();
+    }
+    return backingObject->isExpanded();
 }
 
 - (BOOL)accessibilityIsShowingValidationMessage
@@ -3287,8 +3447,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathRootIndexObject() ? object->mathRootIndexObject()->wrapper() : 0;
+    RefPtr rootIndex = protect(self.axBackingObject)->mathRootIndexObject();
+    return rootIndex ? protect(rootIndex->wrapper()).autorelease() : nil;
 }
 
 - (NSArray *)accessibilityMathRadicand
@@ -3305,8 +3465,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathNumeratorObject() ? object->mathNumeratorObject()->wrapper() : 0;
+    RefPtr numerator = protect(self.axBackingObject)->mathNumeratorObject();
+    return numerator ? protect(numerator->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathDenominatorObject
@@ -3314,8 +3474,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathDenominatorObject() ? object->mathDenominatorObject()->wrapper() : 0;
+    RefPtr denominator = protect(self.axBackingObject)->mathDenominatorObject();
+    return denominator ? protect(denominator->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathBaseObject
@@ -3323,8 +3483,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathBaseObject() ? object->mathBaseObject()->wrapper() : 0;
+    RefPtr base = protect(self.axBackingObject)->mathBaseObject();
+    return base ? protect(base->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathSubscriptObject
@@ -3332,8 +3492,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathSubscriptObject() ? object->mathSubscriptObject()->wrapper() : 0;
+    RefPtr subscript = protect(self.axBackingObject)->mathSubscriptObject();
+    return subscript ? protect(subscript->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathSuperscriptObject
@@ -3341,8 +3501,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathSuperscriptObject() ? object->mathSuperscriptObject()->wrapper() : 0;
+    RefPtr superscript = protect(self.axBackingObject)->mathSuperscriptObject();
+    return superscript ? protect(superscript->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathUnderObject
@@ -3350,8 +3510,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathUnderObject() ? object->mathUnderObject()->wrapper() : 0;
+    RefPtr under = protect(self.axBackingObject)->mathUnderObject();
+    return under ? protect(under->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathOverObject
@@ -3359,8 +3519,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathOverObject() ? object->mathOverObject()->wrapper() : 0;
+    RefPtr over = protect(self.axBackingObject)->mathOverObject();
+    return over ? protect(over->wrapper()).autorelease() : nil;
 }
 
 - (NSString *)accessibilityPlatformMathSubscriptKey

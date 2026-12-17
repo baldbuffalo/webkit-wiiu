@@ -558,6 +558,22 @@ TEST(FloatRect, Scale)
     EXPECT_FLOAT_EQ(230.0f, rect.maxY());
 }
 
+TEST(FloatRect, Scaled)
+{
+    constexpr WebCore::FloatRect rect(20.0f, 30.0f, 100.0f, 200.0f);
+
+    constexpr auto uniformlyScaled = rect.scaled(2.0f);
+    static_assert(uniformlyScaled == WebCore::FloatRect(40.0f, 60.0f, 200.0f, 400.0f));
+
+    auto nonUniformlyScaled = rect.scaled(0.5f, 2.0f);
+    EXPECT_FLOAT_EQ(10.0f, nonUniformlyScaled.x());
+    EXPECT_FLOAT_EQ(60.0f, nonUniformlyScaled.maxX());
+    EXPECT_FLOAT_EQ(60.0f, nonUniformlyScaled.y());
+    EXPECT_FLOAT_EQ(460.0f, nonUniformlyScaled.maxY());
+
+    EXPECT_EQ(WebCore::FloatRect(20.0f, 30.0f, 100.0f, 200.0f), rect);
+}
+
 TEST(FloatRect, Transpose)
 {
     WebCore::FloatRect rect(20.0f, 30.0f, 100.0f, 200.0f);
@@ -700,6 +716,13 @@ TEST(FloatRect, EnclosingAndRounding)
     EXPECT_FLOAT_EQ(20.0f, enclosed2.y());
     EXPECT_FLOAT_EQ(1034.5f, enclosed2.maxX());
     EXPECT_FLOAT_EQ(788.5f, enclosed2.maxY());
+
+    auto rounded { WebCore::roundRectToDevicePixels(WebCore::FloatRect { 10.2f, 20.3f, 100.1f, 49.9f }, 2.0f) };
+
+    EXPECT_FLOAT_EQ(10.0f, rounded.x());
+    EXPECT_FLOAT_EQ(20.5f, rounded.y());
+    EXPECT_FLOAT_EQ(110.5f, rounded.maxX());
+    EXPECT_FLOAT_EQ(70.0f, rounded.maxY());
 }
 
 TEST(FloatRect, EnclosingIntRect)

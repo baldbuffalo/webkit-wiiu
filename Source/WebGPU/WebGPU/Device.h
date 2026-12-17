@@ -25,6 +25,11 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
+#import "Adapter.h"
 #import "BindableResource.h"
 #import "HardwareCapabilities.h"
 #import "Queue.h"
@@ -37,7 +42,9 @@
 #import <WebGPU/WebGPUCpp.h>
 #import <expected>
 #import <simd/matrix_types.h>
+#import <wtf/Box.h>
 #import <wtf/CompletionHandler.h>
+#import <wtf/Deque.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/Function.h>
 #import <wtf/HashIterators.h>
@@ -45,6 +52,7 @@
 #import <wtf/HashTable.h>
 #import <wtf/KeyValuePair.h>
 #import <wtf/Ref.h>
+#import <wtf/SharedTask.h>
 #import <wtf/SwiftBridging.h>
 #import <wtf/TZoneMalloc.h>
 #import <wtf/ThreadSafeWeakHashSet.h>
@@ -144,13 +152,28 @@ public:
     void popErrorScope(CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)>&&) final;
     void pushErrorScope(WebGPU::ErrorFilter) final;
     void resolveDeviceLostPromise(CompletionHandler<void(WebGPU::DeviceLostReason, String&&)>&&) final;
-    void resolveUncapturedErrorEvent(CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)>&&) final;
+    void setUncapturedErrorCallback(Function<void(WebGPU::Error&&)>&&) final;
     void pauseAllErrorReporting(bool pause) final;
-    void LEGACY_NODELETE setLabel(String&&) final;
 
-    bool LEGACY_NODELETE isValid() const final { return m_device; }
-    bool isLost() const { return m_isLost; }
-    const Limits& LEGACY_NODELETE limits() const LIFETIME_BOUND final { return m_capabilities.limits; }
+    RefPtr<WebGPU::BindGroup> createInvalidBindGroup() final;
+    RefPtr<WebGPU::BindGroupLayout> createInvalidBindGroupLayout() final;
+    RefPtr<WebGPU::Buffer> createInvalidBuffer() final;
+    RefPtr<WebGPU::CommandBuffer> createInvalidCommandBuffer() final;
+    RefPtr<WebGPU::CommandEncoder> createInvalidCommandEncoder() final;
+    RefPtr<WebGPU::ComputePipeline> createInvalidComputePipeline() final;
+    RefPtr<WebGPU::PipelineLayout> createInvalidPipelineLayout() final;
+    RefPtr<WebGPU::QuerySet> createInvalidQuerySet() final;
+    RefPtr<WebGPU::RenderBundleEncoder> createInvalidRenderBundleEncoder(String&& error) final;
+    RefPtr<WebGPU::RenderPipeline> createInvalidRenderPipeline() final;
+    RefPtr<WebGPU::Sampler> createInvalidSampler() final;
+    RefPtr<WebGPU::ShaderModule> createInvalidShaderModule() final;
+    RefPtr<WebGPU::Texture> createInvalidTexture() final;
+
+    NODELETE void setLabel(String&&) final;
+
+    NODELETE bool isValid() const final { return m_device; }
+    NODELETE bool isLost() const final { return m_isLost; }
+    NODELETE const Limits& limits() const LIFETIME_BOUND final { return m_capabilities.limits; }
     const Limits limitsCopy() const { return m_capabilities.limits; }
     const HardwareCapabilities::BaseCapabilities& baseCapabilities() const LIFETIME_BOUND { return m_capabilities.baseCapabilities; }
 
@@ -161,13 +184,19 @@ public:
 
     id<MTLDevice> _Nullable device() const { return m_device; }
     void generateAValidationError(NSString * message);
-    void generateAValidationError(String&& message);
+    void generateAValidationError(String&& message) final;
     void generateAnOutOfMemoryError(String&& message);
     void generateAnInternalError(String&& message);
 
-    RefPtr<Instance> instance() const { return m_instance.get(); }
-    Adapter& adapter() const { return m_adapter; }
-#if CPU(X86_64)
+    RefPtr<WebGPU::Instance> instance() const final;
+    // The Metal instance, for the callers that need what only it has.
+    ThreadSafeWeakPtr<Instance> weakInstance() const { return m_instance; }
+    Adapter& adapter() const final { return m_adapter; }
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+    // MTLSimDevice reports hasUnifiedMemory = NO, even though MTLStorageModeShared is the only
+    // CPU-accessible buffer storage mode on iOS-family simulators.
+    bool hasUnifiedMemory() const { return true; }
+#elif CPU(X86_64)
     bool hasUnifiedMemory() const { return false; }
 #else
     bool hasUnifiedMemory() const { return m_device.hasUnifiedMemory; }
@@ -183,19 +212,19 @@ public:
     uint32_t maxBuffersForFragmentStage() const { return m_capabilities.limits.maxBindGroups; }
 
     uint32_t maxBuffersForComputeStage() const { return m_capabilities.limits.maxBindGroups; }
-    uint32_t LEGACY_NODELETE vertexBufferIndexForBindGroup(uint32_t groupIndex) const;
+    NODELETE uint32_t vertexBufferIndexForBindGroup(uint32_t groupIndex) const;
 
     id<MTLBuffer> newBufferWithBytes(const void*, size_t, MTLResourceOptions, bool skipMemoryAttribution = false) const;
     id<MTLBuffer> newBufferWithBytesNoCopy(void*, size_t, MTLResourceOptions, bool skipMemoryAttribution = false) const;
     id<MTLTexture> newTextureWithDescriptor(MTLTextureDescriptor *, IOSurfaceRef = nullptr, NSUInteger plane = 0) const;
 
-    static bool LEGACY_NODELETE isStencilOnlyFormat(MTLPixelFormat);
-    bool LEGACY_NODELETE shouldStopCaptureAfterSubmit();
+    NODELETE static bool isStencilOnlyFormat(MTLPixelFormat);
+    NODELETE bool shouldStopCaptureAfterSubmit();
     id<MTLBuffer> placeholderBuffer() const { return m_placeholderBuffer; }
     uint64_t placeholderBufferUniqueId() const { return m_placeholderBuffer.gpuAddress; }
 
-    id<MTLTexture> LEGACY_NODELETE placeholderTexture(WebGPU::TextureFormat) const;
-    bool LEGACY_NODELETE isDestroyed() const;
+    NODELETE id<MTLTexture> placeholderTexture(WebGPU::TextureFormat) const;
+    NODELETE bool isDestroyed() const;
     NSString *errorValidatingTextureCreation(const WebGPU::TextureDescriptor&);
     id<MTLBuffer> _Nullable dispatchCallBuffer();
     id<MTLComputePipelineState> _Nullable dispatchCallPipelineState(id<MTLFunction>);
@@ -206,8 +235,17 @@ public:
     id<MTLFunction> icbCommandClampFunction(MTLIndexType);
     id<MTLRenderPipelineState> _Nullable icbIndirectEncodePipeline(bool isIndexed, MTLIndexType, NSUInteger rasterSampleCount);
     id<MTLFunction> icbIndirectEncodeFunction(bool isIndexed, MTLIndexType);
+    struct ArgumentBufferAllocation {
+        id<MTLBuffer> _Nullable buffer { nil };
+        NSUInteger offset { 0 };
+        NSUInteger length { 0 };
+    };
+    ArgumentBufferAllocation suballocateArgumentBuffer(NSUInteger length, NSUInteger alignment = 256) const;
     id<MTLBuffer> safeCreateBuffer(NSUInteger length, MTLStorageMode, bool skipMemoryAttribution = false, MTLCPUCacheMode = MTLCPUCacheModeDefaultCache, MTLHazardTrackingMode = MTLHazardTrackingModeDefault) const;
     id<MTLBuffer> safeCreateBuffer(NSUInteger, bool skipMemoryAttribution = false) const;
+    id<MTLBuffer> zeroBuffer(NSUInteger length) const;
+    void recycleBuffer(id<MTLBuffer>) const;
+    id<MTLArgumentEncoder> _Nullable cachedArgumentEncoder(NSArray<MTLArgumentDescriptor *> *, size_t stage) const;
     template<typename T>
     id<MTLBuffer> safeCreateBufferWithData(const T& data) const
     {
@@ -216,28 +254,36 @@ public:
         return buffer;
     }
     void loseTheDevice(WebGPU::DeviceLostReason);
-    int LEGACY_NODELETE bufferIndexForICBContainer() const;
+    NODELETE int bufferIndexForICBContainer() const;
     void setOwnerWithIdentity(id<MTLResource>) const;
     struct ExternalTextureData {
         id<MTLTexture> _Nullable texture0 { nil };
         id<MTLTexture> _Nullable texture1 { nil };
         simd::float3x2 uvRemappingMatrix;
         simd::float4x3 colorSpaceConversionMatrix;
-        // Converts the frame's primaries to the color space the import asked for, applied to
-        // linear-light values. All zero, which no real conversion can be, when the frame's primaries
-        // already are that color space and the transfer function round trip has to be skipped.
-        simd::float3x3 primariesConversionMatrix { simd::float3x3(0.f) };
+        // The xyz of each column convert the frame's primaries to the color space the import asked
+        // for, applied to linear-light values. They are all zero, which no real conversion can be,
+        // when the frame's primaries already are that color space. The first column's w describes
+        // the frame's transfer function: 0 for SDR, which the shader treats as sRGB-encoded, 1 for
+        // PQ and 2 for HLG, both of which are decoded. The second column's w is 1 when that color
+        // space is linear, which leaves the result linear, and 0 when it is sRGB-encoded. The third
+        // column's w is the linear HDR headroom that HDR is tone mapped to, as shaderTargetHeadroom() gives
+        // it: 1 for SDR, 0 for none, which keeps all of it above 1.0. A frame whose xyz are all
+        // zero, which is SDR, and which is imported into an sRGB-encoded color space skips the
+        // transfer function round trip entirely. Three float4 columns rather than a float3x3 and a
+        // column more, so that it is no larger than a float3x3.
+        simd::float3x4 primariesConversionMatrix { simd::float3x4(0.f) };
     };
     // A single-plane frame's color is premultiplied into a copy when it is imported for sampling,
     // because textureSampleBaseClampToEdge() has to filter premultiplied color rather than
     // premultiply what the sampler filtered. copyExternalImageToTexture() carries the frame's color
     // through unchanged instead, and asks for the planes as they arrived.
     enum class PremultiplyAlpha : bool { No, Yes };
-    ExternalTextureData createExternalTextureFromPixelBuffer(CVPixelBufferRef, WebGPU::PredefinedColorSpace, PremultiplyAlpha) const;
+    ExternalTextureData createExternalTextureFromPixelBuffer(CVPixelBufferRef, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHDRHeadroom, PremultiplyAlpha) const;
     id<MTLTexture> _Nullable premultipliedAlphaTexture(id<MTLTexture>, MTLPixelFormat, std::optional<MTLTextureSwizzleChannels> sourceSwizzle) const;
     id<MTLComputePipelineState> _Nullable premultiplyAlphaPipeline() const;
     RefPtr<XRSubImage> getXRViewSubImage(XRProjectionLayer&);
-    RefPtr<XRSubImage> LEGACY_NODELETE getXRViewSubImage() const;
+    NODELETE RefPtr<XRSubImage> getXRViewSubImage() const;
     id<MTLTexture> _Nullable getXRViewSubImageDepthTexture() const;
     const std::optional<const MachSendRight> webProcessID() const;
 #if CPU(X86_64)
@@ -245,11 +291,21 @@ public:
 #else
     constexpr bool isIntel() const { return false; }
 #endif
-    bool LEGACY_NODELETE pauseErrorReporting(bool pauseReporting);
+    NODELETE bool pauseErrorReporting(bool pauseReporting);
     bool enableEncoderTimestamps() const;
     id<MTLCounterSampleBuffer> timestampsBuffer(id<MTLCommandBuffer>, size_t);
     void resolveTimestampsForBuffer(id<MTLCommandBuffer>);
     id<MTLSharedEvent> _Nonnull resolveTimestampsSharedEvent();
+    // https://www.w3.org/TR/webgpu/#abstract-opdef-current-queue-timestamp
+    // https://www.w3.org/TR/hr-time-3/#dfn-coarsen-time
+    static constexpr uint64_t timestampQuantizationNanoseconds = 1'000'000;
+    struct TimestampCoarseningParameters {
+        uint64_t origin { 0 };
+        uint64_t randomPhase { 0 };
+        uint64_t randomBase { 0 };
+    };
+    TimestampCoarseningParameters ensureTimestampCoarseningParameters() const;
+    id<MTLComputePipelineState> _Nullable coarsenTimestampsPipelineState() const;
     uint32_t maxVerticesPerDrawCall() const { return m_maxVerticesPerDrawCall; }
     void trackTimestampsBuffer(id<MTLCommandBuffer>, id<MTLCounterSampleBuffer>);
 
@@ -265,8 +321,10 @@ public:
     {
         m_commandEncoderMap.remove(identifier);
     }
+    // Invalid encoders take an identifier from here too, so that they never alias a live encoder. rdar://178679545
+    uint64_t generateCommandEncoderId() { return m_commandEncoderId++; }
     bool supportsResidencySets() { return m_capabilities.baseCapabilities.supportsResidencySets; }
-    bool LEGACY_NODELETE isCachedCompatibile(const BindGroupLayout&, const BindGroupLayout&) const;
+    NODELETE bool isCachedCompatibile(const BindGroupLayout&, const BindGroupLayout&) const;
     void setCachedCompatibile(const BindGroupLayout&, const BindGroupLayout&) const;
     void removeCachedBindGroupLayout(const BindGroupLayout&) const;
     static constexpr uint64_t maxPipelines = (1ull << (64 - 5));
@@ -278,23 +336,73 @@ public:
         return nullptr;
     }
     void removeBufferFromCache(uint64_t address) { m_bufferMap.remove(address); }
+    uint64_t maxTotalBufferSize() const;
+    void didFreeBuffer(uint64_t size) { Ref { m_bufferMemoryTracker }->didFree(size); }
     void addTexture(const Texture&);
     uint32_t appleGPUFamily() const { return m_appleGPUFamily; }
     void setRasterizationMapsForTexture(MTLResourceID, id<MTLRasterizationRateMap> left, id<MTLRasterizationRateMap> right);
     static id<MTLFunction> nopVertexFunction(id<MTLDevice>);
+    id<MTLDepthStencilState> _Nullable clearDepthStencilState() const;
+    id<MTLRenderPipelineState> _Nullable clearRenderPipelineState(NSUInteger sampleCount, MTLPixelFormat color0, MTLPixelFormat color1, MTLPixelFormat color2, MTLPixelFormat color3, MTLPixelFormat color4, MTLPixelFormat color5, MTLPixelFormat color6, MTLPixelFormat color7, MTLPixelFormat depthFormat, MTLPixelFormat stencilFormat) const;
     void makeSubmitInvalidClearingEncoders(TrackedResourceContainer&);
+
+    void reportUncapturedValidationError(String&&);
+    void completeReadyPendingShaderModules();
+    void drainPendingShaderModules();
+    void registerPendingComputePipeline(ComputePipeline&);
+    void registerPendingRenderPipeline(RenderPipeline&);
+    void completeReadyPendingPipelines();
+    void drainPendingPipelines();
+    static bool deferredCompilationEnabled();
+    struct ErrorScope {
+        explicit ErrorScope(WebGPU::ErrorFilter errorFilter)
+            : filter(errorFilter)
+        {
+        }
+
+        const WebGPU::ErrorFilter filter;
+        uint64_t nextOperationIndex { 0 };
+        uint64_t winningErrorIndex { std::numeric_limits<uint64_t>::max() };
+        std::optional<WebGPU::Error> error;
+        uint32_t pendingAsyncOperations { 0 };
+        CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)> popCallback;
+
+        void recordErrorAt(uint64_t operationIndex, WebGPU::ErrorType type, String&& message)
+        {
+            if (operationIndex < winningErrorIndex) {
+                winningErrorIndex = operationIndex;
+                error = WebGPU::Error { type, WTF::move(message) };
+            }
+        }
+
+        void completeAsyncOperation(bool deviceIsLost)
+        {
+            ASSERT(pendingAsyncOperations);
+            if (!--pendingAsyncOperations && popCallback) {
+                auto callback = WTF::move(popCallback);
+                if (deviceIsLost)
+                    callback(true, std::nullopt);
+                else {
+                    bool caughtNoError = !error;
+                    callback(caughtNoError, WTF::move(error));
+                }
+            }
+        }
+    };
+    std::unique_ptr<struct PendingPipelineErrorState> reservePendingPipelineErrorState();
+    void resolvePendingPipelineErrorState(std::unique_ptr<struct PendingPipelineErrorState>&&, std::optional<String>&& validationError, std::optional<String>&& outOfMemoryError);
 
 private:
     Device(id<MTLDevice>, id<MTLCommandQueue> defaultQueue, HardwareCapabilities&&, Adapter&);
     Device(Adapter&);
 
-    struct ErrorScope;
-    ErrorScope* LEGACY_NODELETE currentErrorScope(WebGPU::ErrorFilter);
+    NODELETE Box<ErrorScope> currentErrorScope(WebGPU::ErrorFilter);
     // Whether popping succeeds without a scope to pop: true for a lost device, false for an empty
     // stack. std::nullopt when there is a scope to pop.
-    std::optional<bool> LEGACY_NODELETE validatePopErrorScope() const;
+    NODELETE std::optional<bool> validatePopErrorScope() const;
+    void dispatchUncapturedError(WebGPU::Error&&);
 
-    bool LEGACY_NODELETE validateRenderPipeline(const WebGPU::RenderPipelineDescriptor&);
+    NODELETE bool validateRenderPipeline(const WebGPU::RenderPipelineDescriptor&);
 
     enum class LibraryCompilation : bool { Synchronous, Asynchronous };
     // Asynchronous, unless something process-wide requires compiling one pipeline at a time.
@@ -305,25 +413,28 @@ private:
 
     void createComputePipeline(const WebGPU::ComputePipelineDescriptor&, bool isAsync, const ComputePipeline* pipelineToReplace, LibraryCompilation, CompletionHandler<void(std::pair<Ref<ComputePipeline>, NSString*>&&)>&&);
     void createRenderPipeline(const WebGPU::RenderPipelineDescriptor&, bool isAsync, const RenderPipeline* pipelineToReplace, LibraryCompilation, CompletionHandler<void(std::pair<Ref<RenderPipeline>, NSString*>&&)>&&);
+#if HAVE(COREVIDEO_METAL_SUPPORT)
+    RetainPtr<CVPixelBufferRef> conformExternalTexturePixelBuffer(CVPixelBufferRef) const;
+#endif
 
     void makeInvalid();
     Ref<BindGroupLayout> createBindGroupLayout(const String& label, Vector<ResolvedBindGroupLayoutEntry>&&, bool isAutoGenerated);
     NSString * _Nullable addPipelineLayouts(Vector<Vector<ResolvedBindGroupLayoutEntry>>&, const std::optional<WGSL::PipelineLayout>&);
-    Ref<PipelineLayout> generatePipelineLayout(const Vector<Vector<ResolvedBindGroupLayoutEntry>>& bindGroupEntries);
+    Ref<PipelineLayout> generatePipelineLayout(const Vector<Vector<ResolvedBindGroupLayoutEntry>>& bindGroupEntries, uint32_t immediateSize = 0);
 
     void captureFrameIfNeeded() const;
     GPUShaderValidation shaderValidationState() const;
 
-    struct ErrorScope {
-        std::optional<WebGPU::Error> error;
-        const WebGPU::ErrorFilter filter;
-    };
     id<MTLDevice> _Nullable m_device { nil };
     const Ref<Queue> m_defaultQueue;
 
-    CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)> m_uncapturedErrorCallback;
-    Vector<ErrorScope> m_errorScopeStack;
-    RefPtr<XRSubImage> m_xrSubImage;
+    // Shared, so that the callback stays alive while it runs even if it replaces itself or loses the device.
+    RefPtr<SharedTask<void(WebGPU::Error&&)>> m_uncapturedErrorCallback;
+    Vector<Box<ErrorScope>> m_errorScopeStack;
+    Deque<ThreadSafeWeakPtr<ShaderModule>> m_pendingShaderModules;
+    Deque<ThreadSafeWeakPtr<ComputePipeline>> m_pendingComputePipelines;
+    Deque<ThreadSafeWeakPtr<RenderPipeline>> m_pendingRenderPipelines;
+    const RefPtr<XRSubImage> m_xrSubImage;
 
     CompletionHandler<void(WebGPU::DeviceLostReason, String&&)> m_deviceLostCallback;
     bool m_isLost { false };
@@ -333,11 +444,18 @@ private:
     HardwareCapabilities m_capabilities { };
 
     id<MTLBuffer> m_placeholderBuffer { };
+    mutable id<MTLBuffer> _Nullable m_zeroBuffer { nil };
+    mutable id<MTLBuffer> _Nullable m_argumentBufferSlab { nil };
+    mutable NSUInteger m_argumentBufferSlabOffset { 0 };
     id<MTLTexture> m_placeholderTexture { nil };
     id<MTLTexture> m_placeholderDepthStencilTexture { nil };
     id<MTLBuffer> _Nullable m_dispatchCallBuffer { nil };
     id<MTLComputePipelineState> _Nullable m_dispatchCallPipelineState { nil };
     mutable id<MTLComputePipelineState> _Nullable m_premultiplyAlphaPipeline { nil };
+    mutable id<MTLComputePipelineState> _Nullable m_coarsenTimestampsPipelineState { nil };
+    mutable bool m_coarsenTimestampsPipelineCreationFailed { false };
+    mutable std::optional<TimestampCoarseningParameters> m_timestampCoarseningParameters;
+    mutable id<MTLDepthStencilState> _Nullable m_clearDepthStencilState { nil };
 
     id<MTLRenderPipelineState> _Nullable m_indexBufferClampUintPSO { nil };
     id<MTLRenderPipelineState> _Nullable m_indexBufferClampUshortPSO { nil };
@@ -364,17 +482,32 @@ private:
 
     const Ref<Adapter> m_adapter;
     const ThreadSafeWeakPtr<Instance> m_instance;
+    const Ref<BufferMemoryTracker> m_bufferMemoryTracker;
 #if HAVE(COREVIDEO_METAL_SUPPORT)
     RetainPtr<CVMetalTextureCacheRef> m_coreVideoTextureCache;
+    mutable RetainPtr<CFTypeRef> m_pixelTransferSession;
+    mutable RetainPtr<CVPixelBufferPoolRef> m_pixelTransferBufferPool;
+    mutable size_t m_pixelTransferBufferPoolWidth { 0 };
+    mutable size_t m_pixelTransferBufferPoolHeight { 0 };
+    mutable bool m_pixelTransferBufferPoolUsesIOSurface { false };
 #endif
     NSMapTable<id<MTLCommandBuffer>, NSMutableArray<id<MTLCounterSampleBuffer>>*>* m_sampleCounterBuffers;
     NSMapTable<id<MTLCommandBuffer>, NSMutableArray<id<MTLBuffer>>*>* m_resolvedSampleCounterBuffers;
     id<MTLSharedEvent> _Nullable m_resolveTimestampsSharedEvent { nil };
-    HashMap<uint64_t, CommandEncoder*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_commandEncoderMap;
-    HashMap<uint64_t, Buffer*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_bufferMap;
+    HashMap<uint64_t, CommandEncoder*> m_commandEncoderMap;
+    HashMap<uint64_t, Buffer*> m_bufferMap;
     ThreadSafeWeakHashSet<Texture> m_textures;
-    mutable HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_bindGroupCompatibilityCache;
-    uint64_t m_commandEncoderId { 0 };
+    mutable HashSet<uint64_t> m_bindGroupCompatibilityCache;
+    struct RecycledBufferEntry {
+        RetainPtr<id<MTLBuffer>> buffer;
+        uint64_t reusableAfterCompletedCount { 0 };
+    };
+    mutable HashMap<uint64_t, Deque<RecycledBufferEntry>> m_recycledBuffers;
+    mutable size_t m_recycledBufferBytes { 0 };
+    mutable HashMap<uint64_t, RetainPtr<id<MTLArgumentEncoder>>> m_argumentEncoderCache;
+    OptionSet<WGSL::Extension> m_wgslSupportedExtensions;
+    bool m_hasBuiltWGSLSupportedExtensions { false };
+    uint64_t m_commandEncoderId { 1 };
     uint64_t m_pipelineLayoutId { 0 };
     uint64_t m_pipelineId { 0 };
     uint32_t m_bindGroupLayoutId { 0 };
@@ -384,6 +517,15 @@ private:
     const uint32_t m_maxVerticesPerDrawCall { 0 };
     bool m_shaderValidationEnabled { true };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refDevice, derefDevice);
+
+struct PendingPipelineErrorState {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(PendingPipelineErrorState);
+    Box<Device::ErrorScope> validationScope;
+    uint64_t validationOperationIndex { 0 };
+    Box<Device::ErrorScope> outOfMemoryScope;
+    uint64_t outOfMemoryOperationIndex { 0 };
+    bool suppressErrors { false };
+};
 
 } // namespace WebGPU::Metal
 

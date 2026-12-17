@@ -43,6 +43,7 @@
 #include "Pattern.h"
 #include "ShadowBlur.h"
 #include "Timer.h"
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cg/CoreGraphicsSPI.h>
 #include <pal/spi/cg/ImageIOSPI.h>
 #include <wtf/MathExtras.h>
@@ -52,7 +53,7 @@
 #include <wtf/ZippedRange.h>
 #include <wtf/text/TextStream.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
@@ -60,6 +61,13 @@
 
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/IOSurfaceAdditionsBefore.mm>)
 #include <WebKitAdditions/IOSurfaceAdditionsBefore.mm>
+#endif
+
+#ifndef CGIOSurfaceContextUsingWebKitBehavior
+static inline bool CGIOSurfaceContextUsingWebKitBehavior(CGContextRef)
+{
+    return false;
+}
 #endif
 
 namespace WebCore {
@@ -70,6 +78,33 @@ static void setCGFillColor(CGContextRef context, const Color& color, const Color
 {
     CGContextSetFillColorWithColor(context, cachedCGColorInDestinationStandardRange(color, colorSpace).get());
 }
+
+#if HAVE(CGCONTEXT_STROKE_ARC)
+// A butt-capped stroke of width r along the arc of radius r / 2 covers exactly the pie wedge of radius r.
+// Drawing the wedge as a stroked arc lets the renderer batch it with other stroked arcs.
+static void fillPieWedgeAsStrokeArc(CGContextRef context, const PathArc& arc, const Color& color, const ColorSpace& colorSpace)
+{
+    CGContextSaveGState(context);
+    CGContextSetStrokeColorWithColor(context, cachedCGColorInDestinationStandardRange(color, colorSpace).get());
+    CGContextSetLineWidth(context, arc.radius);
+    CGContextSetLineCap(context, kCGLineCapButt);
+    CGContextSetLineDash(context, 0, nullptr, 0);
+    CGContextStrokeArc(context, arc.center.x(), arc.center.y(), arc.radius / 2, arc.startAngle, arc.endAngle, arc.direction == RotationDirection::Counterclockwise);
+    CGContextRestoreGState(context);
+}
+
+// Limited to fills where any coverage difference between the stroke and the fill is invisible: a pixel drawn twice looks
+// the same as once, and a wedge that winds more than once is filled solid, as the stroke paints it.
+static bool canFillPieWedgeAsStrokeArc(const GraphicsContext& context)
+{
+    return context.fillRule() == WindRule::NonZero
+        && context.fillColor().isOpaque()
+        && context.alpha() == 1
+        && context.compositeOperation() == CompositeOperator::SourceOver
+        && context.blendMode() == BlendMode::Normal
+        && !context.hasDropShadow();
+}
+#endif
 
 CGAffineTransform getUserToBaseCTM(CGContextRef context)
 {
@@ -104,7 +139,7 @@ static InterpolationQuality coreInterpolationQuality(CGContextRef context)
     return InterpolationQuality::Default;
 }
 
-static CGTextDrawingMode LEGACY_NODELETE cgTextDrawingMode(TextDrawingModeFlags mode)
+NODELETE static CGTextDrawingMode cgTextDrawingMode(TextDrawingModeFlags mode)
 {
     bool fill = mode.contains(TextDrawingMode::Fill);
     bool stroke = mode.contains(TextDrawingMode::Stroke);
@@ -115,7 +150,7 @@ static CGTextDrawingMode LEGACY_NODELETE cgTextDrawingMode(TextDrawingModeFlags 
     return kCGTextStroke;
 }
 
-static CGBlendMode LEGACY_NODELETE selectCGBlendMode(CompositeOperator compositeOperator, BlendMode blendMode)
+NODELETE static CGBlendMode selectCGBlendMode(CompositeOperator compositeOperator, BlendMode blendMode)
 {
     switch (blendMode) {
     case BlendMode::Normal:
@@ -200,6 +235,75 @@ static void setCGContextPath(CGContextRef context, const Path& path)
     addToCGContextPath(context, path);
 }
 
+static FloatRect strokedPathBoundingBox(CGContextRef context, NOESCAPE const Invocable<void()> auto& addPathAndStrokeStyle)
+{
+    CGContextStateSaver stateSaver(context);
+    addPathAndStrokeStyle();
+    CGContextReplacePathWithStrokedPath(context);
+    FloatRect bounds = CGContextGetPathBoundingBox(context);
+    CGContextBeginPath(context);
+    return bounds;
+}
+
+#if !HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)
+// Older transparency layers are bounded by the clip, so content outside of it would lose its shadow.
+void GraphicsContextCG::paintGradientInCGLayer(const Gradient& gradient, const AffineTransform& gradientSpaceTransform, const FloatRect& contentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
+{
+    FloatRect layerBounds = enclosingIntRect(contentBounds);
+    if (layerBounds.isEmpty())
+        return;
+
+    const RetainPtr<CGContextRef>& context = contextForDraw();
+    FloatSize layerSize = getCTM().mapSize(layerBounds.size());
+    RetainPtr layer = adoptCF(CGLayerCreateWithContext(context.get(), layerSize, 0));
+    RetainPtr layerContext = CGLayerGetContext(layer.get());
+
+    CGContextScaleCTM(layerContext.get(), layerSize.width() / layerBounds.width(), layerSize.height() / layerBounds.height());
+    CGContextTranslateCTM(layerContext.get(), -layerBounds.x(), -layerBounds.y());
+    clip(layerContext.get());
+    CGContextConcatCTM(layerContext.get(), gradientSpaceTransform);
+    gradient.paint(layerContext.get());
+    CGContextDrawLayerInRect(context.get(), layerBounds, layer.get());
+}
+#endif
+
+void GraphicsContextCG::paintGradientInClip(const Gradient& gradient, const AffineTransform& gradientSpaceTransform, NOESCAPE const Invocable<FloatRect()> auto& computeContentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip)
+{
+    bool hasDropShadow = this->hasDropShadow();
+#if !HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)
+    if (hasDropShadow) {
+        paintGradientInCGLayer(gradient, gradientSpaceTransform, computeContentBounds(), clip);
+        return;
+    }
+#endif
+
+    const RetainPtr<CGContextRef>& context = contextForDraw();
+
+    // The clip has to be applied inside the transparency layer, otherwise it would also clip away the shadow.
+    // Passing the content bounds to CGContextBeginTransparencyLayerWithRect() would lose the shadow of content
+    // outside the clip (rdar://190563103), so bound the layer with a clip covering the content and its shadow.
+    if (hasDropShadow) {
+        auto layerBounds = boundsIncludingDropShadow(computeContentBounds());
+        CGContextSaveGState(context.get());
+        CGContextClipToRect(context.get(), layerBounds);
+        CGContextBeginTransparencyLayer(context.get(), nullptr);
+#if !HAVE(FIX_FOR_RADAR_190563103)
+        // FIXME: Remove this workaround once the system framework rdar://190563103 is fixed.
+        CGContextClearRect(context.get(), layerBounds);
+#endif
+    }
+    {
+        CGContextStateSaver stateSaver(context.get());
+        clip(context.get());
+        CGContextConcatCTM(context.get(), gradientSpaceTransform);
+        gradient.paint(*this);
+    }
+    if (hasDropShadow) {
+        CGContextEndTransparencyLayer(context.get());
+        CGContextRestoreGState(context.get());
+    }
+}
+
 static void drawPathWithCGContext(CGContextRef context, CGPathDrawingMode drawingMode, const Path& path)
 {
     CGContextDrawPathDirect(context, drawingMode, protect(path.platformPath()), nullptr);
@@ -230,11 +334,10 @@ GraphicsContextCG::GraphicsContextCG(CGContextRef cgContext, CGContextSource sou
     , m_cgContext(cgContext)
     , m_renderingMode(knownRenderingMode.value_or(renderingModeForCGContext(cgContext, source)))
     , m_isLayerCGContext(source == GraphicsContextCG::CGContextFromCALayer)
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    , m_strokesArcsLikeFills(CGIOSurfaceContextUsingWebKitBehavior(cgContext))
+#endif
 {
-    if (!cgContext)
-        return;
-    // Make sure the context starts in sync with our state.
-    didUpdateState(m_state);
 }
 
 GraphicsContextCG::~GraphicsContextCG() = default;
@@ -274,29 +377,49 @@ const ColorSpace& GraphicsContextCG::colorSpace() const
 
 void GraphicsContextCG::save(GraphicsContextState::Purpose purpose)
 {
+    // Apply the state before saving, so that the state pushed on the stack describes the gstate
+    // saved below. This has to happen before GraphicsContext::save(), because
+    // Purpose::TransparencyLayer resets the properties CG resets for a layer without marking them
+    // as changed, and a pending change to them would otherwise reach the context as the reset
+    // value instead of the value the layer has to be composited with.
+    updatePlatformContextStateIfNeeded();
     GraphicsContext::save(purpose);
     CGContextSaveGState(contextForState());
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    m_hasLineDashStack.append(bool { m_hasLineDash });
+#endif
 }
 
-void GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
+bool GraphicsContextCG::restore(GraphicsContextState::Purpose purpose)
 {
-    if (!stackSize())
-        return;
+    if (!canRestore(purpose))
+        return false;
 
     GraphicsContext::restore(purpose);
     CGContextRestoreGState(contextForState());
     m_userToDeviceTransformKnownToBeIdentity = false;
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    if (!m_hasLineDashStack.isEmpty())
+        m_hasLineDash = m_hasLineDashStack.takeLast();
+#endif
+    return true;
 }
 
-void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& srcRect, ImageDrawingOptions options)
+void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions options)
 {
     auto image = nativeImage.platformImage();
     if (!image)
         return;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
-    if (options.invertContent() == InvertContent::Yes) {
-        if (auto colorMatrix = AXCustomColorModeController::colorMatrixForImageInversion(nativeImage.paintTimeTransformation())) {
+#if ENABLE(ADAPTIVE_DARK_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
+    if (auto invertContent = options.invertContent(); invertContent == InvertContent::Yes || invertContent == InvertContent::Forced) {
+        auto colorMatrix = [&] -> std::optional<GraphicsColorMatrix> {
+            if (invertContent == InvertContent::Forced)
+                return AXCustomColorModeController::colorPreservingInvertMatrix();
+            auto sourceRect = options.orientation() == ImageOrientation::Orientation::None ? std::optional { normalizeRect(srcRect) } : std::nullopt;
+            return AXCustomColorModeController::colorMatrixForImageInversion(nativeImage.paintTimeTransformation(sourceRect));
+        }();
+        if (colorMatrix) {
             GraphicsContextStateSaver stateSaver(*this);
             clip(normalizeRect(destRect));
             setStyle(*colorMatrix);
@@ -331,7 +454,7 @@ void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const Fl
         return !WTF::areEssentiallyEqual(xScale, yScale) || xScale > 1;
     };
 
-    auto getSubimage = [](CGImageRef image, const FloatSize& imageSize, const FloatRect& subimageRect, ImageDrawingOptions options) -> RetainPtr<CGImageRef> {
+    auto getSubimage = [](CGImageRef image, const FloatSize& imageSize, const FloatRect& subimageRect, RasterDrawingOptions options) -> RetainPtr<CGImageRef> {
         auto physicalSubimageRect = subimageRect;
 
         if (options.orientation() != ImageOrientation::Orientation::None) {
@@ -358,7 +481,7 @@ void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const Fl
         RetainPtr cdrStrengthNumber = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &cdrStrength));
         RetainPtr averageLightLevelNumber = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &averageLightLevel));
 
-        CFTypeRef toneMappingKeys[] = { kCGContentEDRStrength, kCGContentAverageLightLevel, kCGConstrainedDynamicRange };
+        CFTypeRef toneMappingKeys[] = { PAL::kCGContentEDRStrength, kCGContentAverageLightLevel, PAL::kCGConstrainedDynamicRange };
         CFTypeRef toneMappingValues[] = { edrStrengthNumber.get(), averageLightLevelNumber.get(), cdrStrengthNumber.get() };
 
         RetainPtr toneMappingOptions = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, toneMappingKeys, toneMappingValues, sizeof(toneMappingKeys) / sizeof(toneMappingKeys[0]), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
@@ -490,10 +613,24 @@ static void drawPatternReleaseCallback(void* info)
     SUPPRESS_RETAINPTR_CTOR_ADOPT callOnMainThread([image = adoptCF(static_cast<CGImageRef>(info))] { });
 }
 
-void GraphicsContextCG::drawPattern(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImageDrawingOptions options)
+void GraphicsContextCG::drawPattern(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, RasterDrawingOptions options)
 {
     if (!patternTransform.isInvertible())
         return;
+
+#if ENABLE(ADAPTIVE_DARK_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
+    // Tiles are never classified, so only an unconditional inversion applies to them.
+    if (options.invertContent() == InvertContent::Forced) {
+        GraphicsContextStateSaver stateSaver(*this);
+        clip(destRect);
+        setStyle(AXCustomColorModeController::colorPreservingInvertMatrix());
+        setCompositeOperation(options.compositeOperator(), options.blendMode());
+        beginTransparencyLayer(options.compositeOperator(), options.blendMode());
+        drawPattern(nativeImage, destRect, tileRect, patternTransform, phase, spacing, { options, InvertContent::No, CompositeOperator::SourceOver, BlendMode::Normal });
+        endTransparencyLayer();
+        return;
+    }
+#endif
 
     auto image = nativeImage.platformImage();
     auto imageSize = nativeImage.size();
@@ -715,7 +852,7 @@ void GraphicsContextCG::applyFillPattern()
     CGContextSetFillPattern(cgContext, platformPattern.get(), &patternAlpha);
 }
 
-static inline bool LEGACY_NODELETE calculateDrawingMode(const GraphicsContext& context, CGPathDrawingMode& mode)
+NODELETE static inline bool calculateDrawingMode(const GraphicsContext& context, CGPathDrawingMode& mode)
 {
     bool shouldFill = context.fillBrush().isVisible();
     bool shouldStroke = context.strokeBrush().isVisible() || (context.strokeStyle() != StrokeStyle::NoStroke);
@@ -775,43 +912,27 @@ void GraphicsContextCG::fillPath(const Path& path)
     const RetainPtr<CGContextRef>& context = contextForDraw();
 
     if (RefPtr fillGradient = this->fillGradient()) {
-        if (hasDropShadow()) {
-            FloatRect rect = path.fastBoundingRect();
-            FloatSize layerSize = getCTM().mapSize(rect.size());
-
-            auto layer = adoptCF(CGLayerCreateWithContext(context, layerSize, 0));
-            RetainPtr layerContext = CGLayerGetContext(layer.get());
-
-            CGContextScaleCTM(layerContext, layerSize.width() / rect.width(), layerSize.height() / rect.height());
-            CGContextTranslateCTM(layerContext, -rect.x(), -rect.y());
-            setCGContextPath(layerContext, path);
-            CGContextConcatCTM(layerContext, fillGradientSpaceTransform());
-
+        paintGradientInClip(*fillGradient, fillGradientSpaceTransform(), [&] {
+            return path.fastBoundingRect();
+        }, [&](CGContextRef clipContext) {
+            setCGContextPath(clipContext, path);
             if (fillRule() == WindRule::EvenOdd)
-                CGContextEOClip(layerContext);
+                CGContextEOClip(clipContext);
             else
-                CGContextClip(layerContext);
-
-            fillGradient->paint(layerContext);
-            CGContextDrawLayerInRect(context, rect, layer.get());
-        } else {
-            setCGContextPath(context, path);
-            CGContextStateSaver stateSaver(context);
-            CGContextConcatCTM(context, fillGradientSpaceTransform());
-
-            if (fillRule() == WindRule::EvenOdd)
-                CGContextEOClip(context);
-            else
-                CGContextClip(context);
-
-            fillGradient->paint(*this);
-        }
+                CGContextClip(clipContext);
+        });
 
         return;
     }
 
     if (fillPattern())
         applyFillPattern();
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    else if (auto arc = m_strokesArcsLikeFills ? path.pieWedgeArc() : std::nullopt; arc && arc->radius > 0 && canFillPieWedgeAsStrokeArc(*this)) {
+        fillPieWedgeAsStrokeArc(context.get(), *arc, fillColor(), colorSpace());
+        return;
+    }
+#endif
 
     drawPathWithCGContext(context, fillRule() == WindRule::EvenOdd ? kCGPathEOFill : kCGPathFill, path);
 }
@@ -824,44 +945,16 @@ void GraphicsContextCG::strokePath(const Path& path)
     const RetainPtr<CGContextRef>& context = contextForDraw();
 
     if (RefPtr strokeGradient = this->strokeGradient()) {
-        if (hasDropShadow()) {
-            FloatRect rect = path.fastBoundingRect();
-            float lineWidth = strokeThickness();
-            float doubleLineWidth = lineWidth * 2;
-            float adjustedWidth = ceilf(rect.width() + doubleLineWidth);
-            float adjustedHeight = ceilf(rect.height() + doubleLineWidth);
-
-            FloatSize layerSize = getCTM().mapSize(FloatSize(adjustedWidth, adjustedHeight));
-
-            auto layer = adoptCF(CGLayerCreateWithContext(context, layerSize, 0));
-            RetainPtr layerContext = CGLayerGetContext(layer.get());
-            CGContextSetLineWidth(layerContext, lineWidth);
-
-            // Compensate for the line width, otherwise the layer's top-left corner would be
-            // aligned with the rect's top-left corner. This would result in leaving pixels out of
-            // the layer on the left and top sides.
-            float translationX = lineWidth - rect.x();
-            float translationY = lineWidth - rect.y();
-            CGContextScaleCTM(layerContext, layerSize.width() / adjustedWidth, layerSize.height() / adjustedHeight);
-            CGContextTranslateCTM(layerContext, translationX, translationY);
-
-            setCGContextPath(layerContext, path);
-            CGContextReplacePathWithStrokedPath(layerContext);
-            CGContextClip(layerContext);
-            CGContextConcatCTM(layerContext, strokeGradientSpaceTransform());
-            strokeGradient->paint(layerContext);
-
-            float destinationX = roundf(rect.x() - lineWidth);
-            float destinationY = roundf(rect.y() - lineWidth);
-            CGContextDrawLayerInRect(context, CGRectMake(destinationX, destinationY, adjustedWidth, adjustedHeight), layer.get());
-        } else {
-            CGContextStateSaver stateSaver(context);
-            setCGContextPath(context, path);
-            CGContextReplacePathWithStrokedPath(context);
-            CGContextClip(context);
-            CGContextConcatCTM(context, strokeGradientSpaceTransform());
-            strokeGradient->paint(*this);
-        }
+        paintGradientInClip(*strokeGradient, strokeGradientSpaceTransform(), [&] {
+            return strokedPathBoundingBox(context.get(), [&] {
+                setCGContextPath(context.get(), path);
+            });
+        }, [&](CGContextRef clipContext) {
+            CGContextSetLineWidth(clipContext, strokeThickness());
+            setCGContextPath(clipContext, path);
+            CGContextReplacePathWithStrokedPath(clipContext);
+            CGContextClip(clipContext);
+        });
         return;
     }
 
@@ -904,32 +997,14 @@ void GraphicsContextCG::fillRect(const FloatRect& rect, RequiresClipToRect requi
     CGContextFillRect(context, rect);
 }
 
-void GraphicsContextCG::fillRect(const FloatRect& rect, Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
+void GraphicsContextCG::fillRect(const FloatRect& rect, const Gradient& gradient, const AffineTransform& gradientSpaceTransform, RequiresClipToRect requiresClipToRect)
 {
-    const RetainPtr<CGContextRef>& context = contextForDraw();
-
-    CGContextStateSaver stateSaver(context);
-    if (hasDropShadow()) {
-        FloatSize layerSize = getCTM().mapSize(rect.size());
-
-        auto layer = adoptCF(CGLayerCreateWithContext(context, layerSize, 0));
-        RetainPtr layerContext = CGLayerGetContext(layer.get());
-
-        CGContextScaleCTM(layerContext, layerSize.width() / rect.width(), layerSize.height() / rect.height());
-        CGContextTranslateCTM(layerContext, -rect.x(), -rect.y());
-        CGContextAddRect(layerContext, rect);
-        CGContextClip(layerContext);
-
-        CGContextConcatCTM(layerContext, gradientSpaceTransform);
-        gradient.paint(layerContext);
-        CGContextDrawLayerInRect(context, rect, layer.get());
-    } else {
-        if (requiresClipToRect == RequiresClipToRect::Yes)
-            CGContextClipToRect(context, rect);
-
-        CGContextConcatCTM(context, gradientSpaceTransform);
-        gradient.paint(*this);
-    }
+    paintGradientInClip(gradient, gradientSpaceTransform, [&] {
+        return rect;
+    }, [&](CGContextRef clipContext) {
+        if (requiresClipToRect == RequiresClipToRect::Yes || hasDropShadow())
+            CGContextClipToRect(clipContext, rect);
+    });
 }
 
 void GraphicsContextCG::fillRect(const FloatRect& rect, const Color& color)
@@ -1089,18 +1164,32 @@ void GraphicsContextCG::clipPath(const Path& path, WindRule clipRule)
     }
 }
 
-void GraphicsContextCG::clipToImageBuffer(ImageBuffer& imageBuffer, const FloatRect& destRect)
+void GraphicsContextCG::clipTransformedPath(const AffineTransform& pathTransform, const Path& path, WindRule clipRule)
 {
-    auto nativeImage = imageBuffer.createNativeImageReference();
-    if (!nativeImage)
+    const RetainPtr<CGContextRef>& context = contextForDraw();
+    if (path.isEmpty()) {
+        CGContextClipToRect(context, CGRectZero);
         return;
+    }
+    // The clip is stored in device space, so the CTM can be restored afterwards without affecting it.
+    auto ctm = CGContextGetCTM(context);
+    CGContextConcatCTM(context, pathTransform);
+    setCGContextPath(context, path);
+    if (clipRule == WindRule::EvenOdd)
+        CGContextEOClip(context);
+    else
+        CGContextClip(context);
+    CGContextSetCTM(context, ctm);
+}
 
+void GraphicsContextCG::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
+{
     // FIXME: This image needs to be grayscale to be used as an alpha mask here.
     const RetainPtr<CGContextRef>& context = contextForDraw();
     CGContextTranslateCTM(context, destRect.x(), destRect.maxY());
     CGContextScaleCTM(context, 1, -1);
     CGContextClipToRect(context, { { }, destRect.size() });
-    CGContextClipToMask(context, { { }, destRect.size() }, nativeImage->platformImage().get());
+    CGContextClipToMask(context, { { }, destRect.size() }, nativeImage.platformImage().get());
     CGContextScaleCTM(context, 1, -1);
     CGContextTranslateCTM(context, -destRect.x(), -destRect.maxY());
 }
@@ -1110,9 +1199,25 @@ IntRect GraphicsContextCG::clipBounds() const
     return enclosingIntRect(CGContextGetClipBoundingBox(contextForDraw()));
 }
 
+void GraphicsContextCG::drawGlyphsImmediate(const FontBase& font, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& point, FontSmoothingMode fontSmoothingMode)
+{
+    auto textDrawingMode = this->textDrawingMode();
+    if (textDrawingMode.contains(TextDrawingMode::Fill) && fillPattern())
+        applyFillPattern();
+    if (textDrawingMode.contains(TextDrawingMode::Stroke) && strokePattern())
+        applyStrokePattern();
+    font.drawGlyphs(*this, glyphs, advances, point, fontSmoothingMode);
+}
+
 void GraphicsContextCG::beginTransparencyLayer(float opacity)
 {
     GraphicsContext::beginTransparencyLayer(opacity);
+
+    // CG composites the layer using the alpha, style and blend mode that are in effect when the
+    // layer begins, and resets them for the layer contents. Purpose::TransparencyLayer resets
+    // them in our state to match, without marking them as changed, so any pending change to them
+    // has to reach the context before that happens.
+    updatePlatformContextStateIfNeeded();
 
     save(GraphicsContextState::Purpose::TransparencyLayer);
 
@@ -1132,6 +1237,9 @@ void GraphicsContextCG::beginTransparencyLayer(CompositeOperator, BlendMode)
 
 void GraphicsContextCG::endTransparencyLayer()
 {
+    if (!canRestore(GraphicsContextState::Purpose::TransparencyLayer))
+        return;
+
     GraphicsContext::endTransparencyLayer();
 
     const RetainPtr<CGContextRef>& context = contextForDraw();
@@ -1149,6 +1257,19 @@ static CGFloat scaledBlurRadius(CGFloat blurRadius, const CGAffineTransform& use
     return std::min(blurRadius, narrowPrecisionToCGFloat(1000.0));
 }
 
+struct BaseSpaceDropShadow {
+    CGSize offset;
+    CGFloat blurRadius;
+};
+
+static BaseSpaceDropShadow baseSpaceDropShadow(const GraphicsDropShadow& shadow, const CGAffineTransform& userToBaseCTM, bool shadowsIgnoreTransforms)
+{
+    CGSize offset = shadow.offset;
+    if (!shadowsIgnoreTransforms)
+        offset = CGSizeApplyAffineTransform(offset, userToBaseCTM);
+    return { offset, scaledBlurRadius(shadow.radius, userToBaseCTM, shadowsIgnoreTransforms) };
+}
+
 void GraphicsContextCG::setCGDropShadow(const std::optional<GraphicsDropShadow>& shadow, bool shadowsIgnoreTransforms)
 {
     if (!shadow || !shadow->color.isValid() || (shadow->offset.isZero() && !shadow->radius)) {
@@ -1157,17 +1278,32 @@ void GraphicsContextCG::setCGDropShadow(const std::optional<GraphicsDropShadow>&
     }
 
     const RetainPtr<CGContextRef>& context = contextForDraw();
-    CGAffineTransform userToBaseCTM = getUserToBaseCTM(context);
-    CGFloat blurRadius = scaledBlurRadius(shadow->radius, userToBaseCTM, shadowsIgnoreTransforms);
+    auto [offset, blurRadius] = baseSpaceDropShadow(*shadow, getUserToBaseCTM(context), shadowsIgnoreTransforms);
 
-    CGSize offset = shadow->offset;
-    if (!shadowsIgnoreTransforms)
-        offset = CGSizeApplyAffineTransform(offset, userToBaseCTM);
-
-    CGContextSetAlpha(context, shadow->opacity);
-
-    auto style = adoptCF(CGStyleCreateShadow2(offset, blurRadius, cachedCGColorInDestinationStandardRange(shadow->color, colorSpace()).get()));
+    // Apply the opacity to the shadow color. Setting it as the context alpha would override the alpha of the drawing.
+    RetainPtr style = adoptCF(CGStyleCreateShadow2(offset, blurRadius, cachedCGColorInDestinationStandardRange(shadow->color.colorWithAlphaMultipliedBy(shadow->opacity), colorSpace()).get()));
     CGContextSetStyle(context, style.get());
+}
+
+FloatRect GraphicsContextCG::boundsIncludingDropShadow(const FloatRect& bounds)
+{
+    auto shadow = dropShadow();
+    ASSERT(shadow);
+
+    AffineTransform userToBaseCTM = getUserToBaseCTM(contextForDraw());
+    auto baseToUserCTM = userToBaseCTM.inverse();
+    if (!baseToUserCTM)
+        return bounds;
+
+    auto [offset, blurRadius] = baseSpaceDropShadow(*shadow, userToBaseCTM, shadowsIgnoreTransforms());
+
+    // CG blurs shadows with a standard deviation of half the blur radius, and bounds the
+    // result at 2.8 standard deviations plus a pixel.
+    FloatRect baseSpaceBounds = userToBaseCTM.mapRect(bounds);
+    FloatRect shadowBounds = baseSpaceBounds;
+    shadowBounds.move(FloatSize(offset));
+    shadowBounds.inflate(1.4 * blurRadius + 1);
+    return baseToUserCTM->mapRect(unionRect(baseSpaceBounds, shadowBounds));
 }
 
 void GraphicsContextCG::clearCGDropShadow()
@@ -1234,16 +1370,26 @@ void GraphicsContextCG::setCGStyle(const std::optional<GraphicsStyle>& style, bo
     );
 }
 
-void GraphicsContextCG::didUpdateState(GraphicsContextState& state)
+void GraphicsContextCG::updatePlatformContextStateIfNeeded() const
 {
-    auto changes = state.changes();
+    if (m_state.changes())
+        const_cast<GraphicsContextCG&>(*this).updatePlatformContextState();
+}
+
+void GraphicsContextCG::updatePlatformContextState()
+{
+    auto changes = m_state.changes();
     if (!changes)
         return;
 
+    // Consume the changes up front: applying them below must not recurse back here, either
+    // via platformContext() or by re-entering through one of the appliers.
+    m_state.didApplyChanges();
+
     if (changes.contains(GraphicsContextState::Change::ShadowsIgnoreTransforms)) {
-        if (state.dropShadow())
+        if (m_state.dropShadow())
             changes.add(GraphicsContextState::Change::DropShadow);
-        if (state.style())
+        if (m_state.style())
             changes.add(GraphicsContextState::Change::Style);
     }
 
@@ -1252,57 +1398,55 @@ void GraphicsContextCG::didUpdateState(GraphicsContextState& state)
     for (auto change : changes) {
         switch (change) {
         case GraphicsContextState::Change::FillBrush:
-            if (!state.fillBrush().hasPatternOrGradient())
-                setCGFillColor(context, state.fillBrush().color(), colorSpace());
+            if (!m_state.fillBrush().hasPatternOrGradient())
+                setCGFillColor(context, m_state.fillBrush().color(), colorSpace());
             break;
 
         case GraphicsContextState::Change::StrokeThickness:
-            CGContextSetLineWidth(context, std::max(state.strokeThickness(), 0.f));
+            CGContextSetLineWidth(context, std::max(m_state.strokeThickness(), 0.f));
             break;
 
         case GraphicsContextState::Change::StrokeBrush:
-            if (!state.strokeBrush().hasPatternOrGradient())
-                CGContextSetStrokeColorWithColor(context, cachedCGColorInDestinationStandardRange(state.strokeBrush().color(), colorSpace()).get());
+            if (!m_state.strokeBrush().hasPatternOrGradient())
+                CGContextSetStrokeColorWithColor(context, cachedCGColorInDestinationStandardRange(m_state.strokeBrush().color(), colorSpace()).get());
             break;
 
         case GraphicsContextState::Change::CompositeMode:
-            setCGBlendMode(context, state.compositeMode().operation, state.compositeMode().blendMode);
+            setCGBlendMode(context, m_state.compositeMode().operation, m_state.compositeMode().blendMode);
             break;
 
         case GraphicsContextState::Change::DropShadow:
-            setCGDropShadow(state.dropShadow(), state.shadowsIgnoreTransforms());
+            setCGDropShadow(m_state.dropShadow(), m_state.shadowsIgnoreTransforms());
             break;
 
         case GraphicsContextState::Change::Style:
-            setCGStyle(state.style(), state.shadowsIgnoreTransforms());
+            setCGStyle(m_state.style(), m_state.shadowsIgnoreTransforms());
             break;
 
         case GraphicsContextState::Change::Alpha:
-            CGContextSetAlpha(context, state.alpha());
+            CGContextSetAlpha(context, m_state.alpha());
             break;
 
         case GraphicsContextState::Change::ImageInterpolationQuality:
-            CGContextSetInterpolationQuality(context, toCGInterpolationQuality(state.imageInterpolationQuality()));
+            CGContextSetInterpolationQuality(context, toCGInterpolationQuality(m_state.imageInterpolationQuality()));
             break;
 
         case GraphicsContextState::Change::TextDrawingMode:
-            CGContextSetTextDrawingMode(context, cgTextDrawingMode(state.textDrawingMode()));
+            CGContextSetTextDrawingMode(context, cgTextDrawingMode(m_state.textDrawingMode()));
             break;
 
         case GraphicsContextState::Change::ShouldAntialias:
-            CGContextSetShouldAntialias(context, state.shouldAntialias());
+            CGContextSetShouldAntialias(context, m_state.shouldAntialias());
             break;
 
         case GraphicsContextState::Change::ShouldSmoothFonts:
-            CGContextSetShouldSmoothFonts(context, state.shouldSmoothFonts());
+            CGContextSetShouldSmoothFonts(context, m_state.shouldSmoothFonts());
             break;
 
         default:
             break;
         }
     }
-
-    state.didApplyChanges();
 }
 
 void GraphicsContextCG::setMiterLimit(float limit)
@@ -1320,43 +1464,17 @@ void GraphicsContextCG::strokeRect(const FloatRect& rect, float lineWidth)
     const RetainPtr<CGContextRef>& context = contextForDraw();
 
     if (RefPtr strokeGradient = this->strokeGradient()) {
-        if (hasDropShadow()) {
-            const float doubleLineWidth = lineWidth * 2;
-            float adjustedWidth = ceilf(rect.width() + doubleLineWidth);
-            float adjustedHeight = ceilf(rect.height() + doubleLineWidth);
-            FloatSize layerSize = getCTM().mapSize(FloatSize(adjustedWidth, adjustedHeight));
-
-            auto layer = adoptCF(CGLayerCreateWithContext(context, layerSize, 0));
-
-            RetainPtr layerContext = CGLayerGetContext(layer.get());
-            CGContextSetLineWidth(layerContext, lineWidth);
-
-            // Compensate for the line width, otherwise the layer's top-left corner would be
-            // aligned with the rect's top-left corner. This would result in leaving pixels out of
-            // the layer on the left and top sides.
-            const float translationX = lineWidth - rect.x();
-            const float translationY = lineWidth - rect.y();
-            CGContextScaleCTM(layerContext, layerSize.width() / adjustedWidth, layerSize.height() / adjustedHeight);
-            CGContextTranslateCTM(layerContext, translationX, translationY);
-
-            CGContextAddRect(layerContext, rect);
-            CGContextReplacePathWithStrokedPath(layerContext);
-            CGContextClip(layerContext);
-            CGContextConcatCTM(layerContext, strokeGradientSpaceTransform());
-            strokeGradient->paint(layerContext);
-
-            const float destinationX = roundf(rect.x() - lineWidth);
-            const float destinationY = roundf(rect.y() - lineWidth);
-            CGContextDrawLayerInRect(context, CGRectMake(destinationX, destinationY, adjustedWidth, adjustedHeight), layer.get());
-        } else {
-            CGContextStateSaver stateSaver(context);
-            CGContextSetLineWidth(context, std::max(lineWidth, 0.f));
-            CGContextAddRect(context, rect);
-            CGContextReplacePathWithStrokedPath(context);
-            CGContextClip(context);
-            CGContextConcatCTM(context, strokeGradientSpaceTransform());
-            strokeGradient->paint(*this);
-        }
+        paintGradientInClip(*strokeGradient, strokeGradientSpaceTransform(), [&] {
+            return strokedPathBoundingBox(context.get(), [&] {
+                CGContextSetLineWidth(context.get(), std::max(lineWidth, 0.f));
+                CGContextAddRect(context.get(), rect);
+            });
+        }, [&](CGContextRef clipContext) {
+            CGContextSetLineWidth(clipContext, std::max(lineWidth, 0.f));
+            CGContextAddRect(clipContext, rect);
+            CGContextReplacePathWithStrokedPath(clipContext);
+            CGContextClip(clipContext);
+        });
         return;
     }
 
@@ -1377,7 +1495,9 @@ void GraphicsContextCG::strokeRect(const FloatRect& rect, float lineWidth)
 void GraphicsContextCG::strokeArc(const PathArc& arc)
 {
 #if HAVE(CGCONTEXT_STROKE_ARC)
-    if (!strokeGradient()) {
+    // FIXME(rdar://194745381): Remove the m_hasLineDash check once Whippet is no longer used for canvas. Whippet's
+    // CGContextStrokeArc ignores the line dash.
+    if (!strokeGradient() && !m_hasLineDash) {
         if (strokePattern())
             applyStrokePattern();
 
@@ -1436,6 +1556,9 @@ void GraphicsContextCG::setLineDash(const DashArray& dashes, float dashOffset)
     }
     auto dashesSpan = dashes.span();
     CGContextSetLineDash(contextForDraw(), dashOffset, dashesSpan.data(), dashesSpan.size());
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    m_hasLineDash = !dashes.isEmpty();
+#endif
 }
 
 void GraphicsContextCG::setLineJoin(LineJoin join)
@@ -1452,6 +1575,11 @@ void GraphicsContextCG::setLineJoin(LineJoin join)
         break;
     }
 }
+
+// The transform functions below apply the pending state to the platform context even though they
+// do not draw. Shadows and styles are converted to device space using the user to base transform,
+// so a pending shadow or style has to reach the context while the transform it was set under is
+// still current. The same applies to the base transform change in applyDeviceScaleFactor().
 
 void GraphicsContextCG::scale(const FloatSize& size)
 {

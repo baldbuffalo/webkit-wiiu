@@ -363,7 +363,7 @@ Ref<SourceBufferPrivate::SamplesPromise> SourceBufferPrivate::bufferedSamplesFor
             return SamplesPromise::createAndResolve(Vector<String> { });
 
         return SamplesPromise::createAndResolve(WTF::map(trackBuffer->second->samples().decodeOrder(), [](auto& entry) {
-            return toString(entry.second.get());
+            return String { toString(entry.second.get()) };
         }));
     });
 }
@@ -992,8 +992,9 @@ bool SourceBufferPrivate::validateInitializationSegment(const SourceBufferPrivat
     return true;
 }
 
-void SourceBufferPrivate::didReceiveSample(Ref<MediaSample>&& sample)
+void SourceBufferPrivate::didReceiveSample(Ref<MediaSample>&& sampleMoveIn)
 {
+    Ref sample = WTF::move(sampleMoveIn);
     assertIsCurrent(m_dispatcher.get());
     DEBUG_LOG(LOGIDENTIFIER, sample.get());
 
@@ -1192,8 +1193,9 @@ void SourceBufferPrivate::processPendingMediaSamples()
     });
 }
 
-bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, Ref<MediaSample>&& sample, bool isPresentationTail)
+bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, Ref<MediaSample>&& sampleMoveIn, bool isPresentationTail)
 {
+    Ref sample = WTF::move(sampleMoveIn);
     assertIsCurrent(m_dispatcher.get());
 
     // 3.5.1 Segment Parser Loop

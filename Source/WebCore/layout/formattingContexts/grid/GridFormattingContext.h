@@ -26,8 +26,9 @@
 #pragma once
 
 #include "ExplicitGridTrackSizes.h"
+#include "GridContainerBaselines.h"
 #include "GridTypeAliases.h"
-#include "UsedTrackSizes.h"
+#include "TrackPositions.h"
 #include <WebCore/LayoutIntegrationUtils.h>
 #include <WebCore/LayoutState.h>
 #include <WebCore/StyleGapGutter.h>
@@ -36,14 +37,14 @@
 #include <WebCore/StyleZoomPrimitives.h>
 #include <wtf/CheckedRef.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class ElementBox;
 class PlacedGridItem;
 class UnplacedGridItem;
 
 struct AutoRepeatConstraint;
+struct AxisConstraint;
 struct GridAreaLines;
 struct GridLayoutConstraints;
 
@@ -63,7 +64,7 @@ struct GridAutoFlowOptions {
 };
 
 struct GridLayoutResult {
-    UsedTrackSizes usedTrackSizes;
+    UsedTrackPositions usedTrackPositions;
     GridItemRects gridItemRects;
     LayoutUnit usedBlockContentSize;
     // The number of explicit grid tracks that came from an auto-repeat.
@@ -72,6 +73,11 @@ struct GridLayoutResult {
 
     size_t leadingImplicitColumnsCount { 0 };
     size_t leadingImplicitRowsCount { 0 };
+
+    BitVector collapsedColumnTracks;
+    BitVector collapsedRowTracks;
+
+    GridContainerBaselines baselines;
 };
 
 // The number of implicit tracks generated before the start of the explicit grid, per axis, because
@@ -94,11 +100,10 @@ struct GridDefinition {
 };
 
 // Static classification of how much grid-sizing work is required to compute
-// the grid's intrinsic widths. Set once per GridFormattingContext before
-// either the min-content or max-content scenario runs.
+// the grid's intrinsic widths.
 enum class IntrinsicWidthSizingPath : uint8_t {
-    ColumnsOnly, // No item's inline contribution depends on the item's own block size.
-    NeedsFullSizing, // At least one item's inline contribution depends on the item's own block size.
+    ColumnsOnly,
+    NeedsFullSizing,
 };
 
 class GridFormattingContext {
@@ -109,17 +114,18 @@ public:
 
     GridLayoutResult layout(GridLayoutConstraints);
 
+    static LayoutUnit usedAutoBlockContentSize(LayoutUnit blockContentSize, const AxisConstraint& blockAxisConstraint);
+
     struct IntrinsicWidths {
         LayoutUnit minimum;
         LayoutUnit maximum;
     };
 
     IntrinsicWidths computeIntrinsicWidths(const AutoRepeatConstraint& inlineAxisAutoRepeatConstraint, const AutoRepeatConstraint& blockAxisAutoRepeatConstraint);
-    IntrinsicWidthSizingPath intrinsicWidthSizingPath() const { return m_intrinsicWidthSizingPath; }
 
     PlacedGridItems constructPlacedGridItems(const GridAreas&) const;
 
-    const ElementBox& root() const { return m_gridBox; }
+    const ElementBox& root() const LIFETIME_BOUND { return m_gridBox; }
 
     const IntegrationUtils& integrationUtils() const LIFETIME_BOUND { return m_integrationUtils; }
 
@@ -127,36 +133,19 @@ public:
 
     const WritingMode writingMode() const { return m_gridBox->style().writingMode(); }
 
-    // FIXME: This is only here because the integration code needs to know the
-    // row gap to update RenderGrid. We should figure out a way to do that and remove
-    // this from the public API.
-    static LayoutUnit usedGapValue(const Style::GapGutter& gap, const Style::ComputedStyle& style)
-    {
-        if (gap.isNormal())
-            return { };
-
-        // Only handle fixed length gaps for now
-        if (auto fixedGap = gap.tryFixed())
-            return Style::evaluate<LayoutUnit>(*fixedGap, 0_lu, style.usedZoomForLength());
-
-        ASSERT_NOT_REACHED();
-        return { };
-    }
-
 private:
-    IntrinsicWidthSizingPath classifyIntrinsicWidthSizingPath() const;
+    IntrinsicWidthSizingPath classifyIntrinsicWidthSizingPath(const LogicalGridItems&) const;
 
     const LayoutState& layoutState() const LIFETIME_BOUND { return m_globalLayoutState; }
     BoxGeometry& geometryForGridItem(const ElementBox&) LIFETIME_BOUND;
     void setGridItemGeometries(const GridItemRects&);
+    GridContainerBaselines computeGridContainerBaselines(const PlacedGridItems&, const GridItemRects&) const;
 
     const Style::ComputedStyle& gridContainerStyle() const LIFETIME_BOUND { return m_gridBox->style(); }
 
     const CheckedRef<const ElementBox> m_gridBox;
     const CheckedRef<LayoutState> m_globalLayoutState;
     const IntegrationUtils m_integrationUtils;
-    const IntrinsicWidthSizingPath m_intrinsicWidthSizingPath;
 };
 
-} // namespace Layout
-} // namespace WebCore
+} // namespace WebCore::Layout

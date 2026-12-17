@@ -41,8 +41,6 @@
 #include "HTMLParserIdioms.h"
 #include "HWndDC.h"
 #include "HitTestResult.h"
-#include "Image.h"
-#include "ImageAdapter.h"
 #include "LocalFrameInlines.h"
 #include "NotImplemented.h"
 #include "PasteboardStrategy.h"
@@ -416,13 +414,14 @@ void Pasteboard::read(PasteboardFileReader& reader, std::optional<size_t>)
         reader.readFilename(filename);
 }
 
-static bool writeURL(WCDataObject *data, const URL& url, String title, bool withPlainText, bool withHTML)
+static bool writeURL(WCDataObject *data, const URL& url, const String& passedTitle, bool withPlainText, bool withHTML)
 {
     ASSERT(data);
 
     if (url.isEmpty())
         return false;
 
+    String title = passedTitle;
     if (title.isEmpty()) {
         title = url.lastPathComponent().toString();
         if (title.isEmpty())
@@ -468,7 +467,7 @@ void Pasteboard::writeString(const String& type, const String& data)
     ClipboardDataType winType = clipboardTypeFromMIMEType(type);
 
     if (winType == ClipboardDataTypeURL) {
-        WebCore::writeURL(m_writableDataObject.get(), URL { data }, String(), false, true);
+        WebCore::writeURL(m_writableDataObject.get(), URL { data.impl() }, String(), false, true);
         return;
     }
 
@@ -485,7 +484,7 @@ void Pasteboard::writeString(const String& type, const String& data)
 }
 
 #if ENABLE(DRAG_SUPPORT)
-void Pasteboard::setDragImage(DragImage, const IntPoint&)
+void Pasteboard::setDragImage(DragImage&&, const IntPoint&)
 {
     // Do nothing in Windows.
 }
@@ -630,7 +629,7 @@ static String fileSystemPathFromURLOrTitle(const String& urlString, const String
     }
 
     if (!wcslen(wcharFrom(fsPathBuffer.data()))) {
-        URL url { urlString };
+        URL url { urlString.impl() };
         usedURL = true;
         // The filename for any content based drag or file url should be the last element of 
         // the path. If we can't find it, or we're coming up with the name for a link
@@ -713,7 +712,7 @@ void Pasteboard::writeURLToDataObject(const URL& kurl, const String& titleStr)
 
     String fsPath = fileSystemPathFromURLOrTitle(url, titleStr, ".URL"_s, true);
     auto contentString = makeString("[InternetShortcut]\r\nURL="_s, url, "\r\n"_s);
-    auto content = contentString.latin1();
+    auto content = makeLatin1CString(contentString);
 
     if (fsPath.length() <= 0)
         return;

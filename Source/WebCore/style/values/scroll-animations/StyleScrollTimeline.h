@@ -30,8 +30,7 @@
 #include <WebCore/StyleProgressTimelineName.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // macro(ownerType, property, type, lowercaseName, uppercaseName)
 
@@ -52,7 +51,7 @@ struct ScrollTimeline {
     ScrollTimeline();
     ScrollTimeline(ProgressTimelineName&&);
 
-    const ProgressTimelineName& name() const { return data().m_name; }
+    const ProgressTimelineName& name() const LIFETIME_BOUND { return data().m_name; }
     ProgressTimelineAxis axis() const { return data().m_axis; }
 
     static ProgressTimelineName initialName() { return CSS::Keyword::None { }; }
@@ -103,5 +102,4 @@ TextStream& operator<<(TextStream&, const ScrollTimeline&);
 #undef FOR_EACH_SCROLL_TIMELINE_VALUE
 #undef FOR_EACH_SCROLL_TIMELINE_PROPERTY
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -30,6 +30,7 @@
 #include "config.h"
 #include <wtf/darwin/LibraryPathDiagnostics.h>
 
+#include <Foundation/NSBundle.h>
 #include <dlfcn.h>
 #include <notify.h>
 #include <os/log.h>
@@ -40,8 +41,8 @@
 #include <wtf/UUID.h>
 #include <wtf/cf/TypeCastsCF.h>
 #include <wtf/darwin/DispatchExtras.h>
+#include <wtf/darwin/MachOExtras.h>
 #include <wtf/posix/POSIXExtras.h>
-#include <wtf/spi/cf/CFPrivSPI.h>
 #include <wtf/spi/darwin/dyldSPI.h>
 
 #if HAVE(CHIRP_SPI)
@@ -101,10 +102,7 @@ LibraryPathDiagnosticsLogger::LibraryPathDiagnosticsLogger()
 
 void LibraryPathDiagnosticsLogger::logJSONPayload(const JSON::Object &object)
 {
-    auto textRepresentation = object.toJSONString();
-    auto utf8 = textRepresentation.utf8();
-    auto span = byteCast<char>(utf8.span());
-    os_log(m_osLog, "%{public}.*s", static_cast<int>(span.size()), span.data());
+    SAFE_OS_LOG(m_osLog, "%{public}s", object.toJSONString());
 }
 
 void LibraryPathDiagnosticsLogger::logString(std::span<const String> path, const String& string)
@@ -150,7 +148,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 void LibraryPathDiagnosticsLogger::logExecutablePath(void)
 {
-    logString(std::initializer_list<String> { "Path"_s }, FileSystem::realPath(String::fromUTF8(_CFProcessPath())));
+    logString(std::initializer_list<String> { "Path"_s }, FileSystem::realPath(StringImpl::create(NSBundle.mainBundle.executablePath).get()));
 }
 
 void LibraryPathDiagnosticsLogger::logDYLDSharedCacheInfo(void)
@@ -159,14 +157,14 @@ void LibraryPathDiagnosticsLogger::logDYLDSharedCacheInfo(void)
     _dyld_get_shared_cache_uuid(uuid);
 
     auto sharedCacheInfo = JSON::Object::create();
-    sharedCacheInfo->setString("Path"_s, FileSystem::realPath(String::fromUTF8(dyld_shared_cache_file_path())));
+    sharedCacheInfo->setString("Path"_s, FileSystem::realPath(String::fromUTF8(dyld_shared_cache_file_path()).impl()));
     sharedCacheInfo->setString("UUID"_s, uuidToString(uuid));
 
     logObject(std::initializer_list<String> { "SharedCache"_s }, WTF::move(sharedCacheInfo));
 }
 
 #if HAVE(SHARED_REGION_SPI)
-static bool LEGACY_NODELETE isAddressInSharedRegion(const void* addr)
+NODELETE static bool isAddressInSharedRegion(const void* addr)
 {
     return std::bit_cast<uintptr_t>(addr) >= SHARED_REGION_BASE && std::bit_cast<uintptr_t>(addr) < (SHARED_REGION_BASE + SHARED_REGION_SIZE);
 }
@@ -174,13 +172,13 @@ static bool LEGACY_NODELETE isAddressInSharedRegion(const void* addr)
 
 void LibraryPathDiagnosticsLogger::logDynamicLibraryInfo(const String& installName)
 {
-    void *handle = posixDlopen(installName.utf8(), RTLD_NOLOAD);
+    void *handle = posixDlopen(makeUTF8CString(installName), RTLD_NOLOAD);
     if (!handle)
         return;
 
     const struct mach_header *header = _dyld_get_dlopen_image_header(handle);
     if (!header) {
-        auto utf8 = installName.utf8();
+        auto utf8 = makeUTF8CString(installName);
         auto span = byteCast<char>(utf8.span());
         logError("Unable to locate mach header for %.*s", static_cast<int>(span.size()), span.data());
         return;
@@ -189,15 +187,15 @@ void LibraryPathDiagnosticsLogger::logDynamicLibraryInfo(const String& installNa
     Dl_info info = { };
     int dladdr_ret = dladdr(header, &info);
     if (!dladdr_ret) {
-        auto utf8 = installName.utf8();
+        auto utf8 = makeUTF8CString(installName);
         auto span = byteCast<char>(utf8.span());
         logError("No info returned from dladdr() for %.*s", static_cast<int>(span.size()), span.data());
         return;
     }
 
     uuid_t uuid = { 0 };
-    if (!_dyld_get_image_uuid(header, uuid)) {
-        auto utf8 = installName.utf8();
+    if (!machOImageUUID(header, uuid)) {
+        auto utf8 = makeUTF8CString(installName);
         auto span = byteCast<char>(utf8.span());
         logError("No UUID found for %.*s", static_cast<int>(span.size()), span.data());
         return;
@@ -205,7 +203,7 @@ void LibraryPathDiagnosticsLogger::logDynamicLibraryInfo(const String& installNa
 
     auto libraryObject = JSON::Object::create();
 
-    libraryObject->setString("Path"_s, FileSystem::realPath(String::fromUTF8(info.dli_fname)));
+    libraryObject->setString("Path"_s, FileSystem::realPath(String::fromUTF8(info.dli_fname).impl()));
     libraryObject->setString("UUID"_s, uuidToString(uuid));
 
 #if HAVE(SHARED_REGION_SPI)
@@ -236,7 +234,7 @@ void LibraryPathDiagnosticsLogger::logBundleInfo(const String& bundleIdentifier)
 
     auto bundleCFURL = adoptCF(CFBundleCopyBundleURL(bundle.get()));
     auto bundleURL = URL(bundleCFURL.get());
-    bundleInfo->setString("Path"_s, FileSystem::realPath(bundleURL.fileSystemPath()));
+    bundleInfo->setString("Path"_s, FileSystem::realPath(bundleURL.fileSystemPath().get()));
 
     if (RetainPtr version = dynamic_cf_cast<CFStringRef>(CFBundleGetValueForInfoDictionaryKey(bundle.get(), kCFBundleVersionKey)))
         bundleInfo->setString("Version"_s, String(version.get()));
@@ -263,7 +261,7 @@ void LibraryPathDiagnosticsLogger::logCryptexCanaryInfo(canary_cryptex_t which, 
     const canary_meta_t *metadata = canary_metadata(which);
 
     if (!metadata) {
-        auto utf8 = description.utf8();
+        auto utf8 = makeUTF8CString(description);
         auto span = byteCast<char>(utf8.span());
         logError("Unable to load canary metadata for '%.*s' cryptex", static_cast<int>(span.size()), span.data());
         return;

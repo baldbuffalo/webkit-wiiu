@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<script>
+// Runs as soon as the cross-origin navigation commits.
+window.firstScriptDidRun = true;
+</script>
+<script src="../../../inspector/resources/inspector-test.js"></script>
+<script src="resources/frame-timeline-test-utilities.js"></script>
+<script src="resources/timeline-events.js"></script>
+<script>
+function test() {
+    let suite = InspectorTest.createAsyncSuite("SiteIsolation.Timeline.AutoCaptureCrossOriginNavigation");
+
+    suite.addTestCase({
+        name: "SiteIsolation.Timeline.AutoCaptureCrossOriginNavigation.NewMainFrameTarget",
+        description: "An auto-capture started by a cross-origin main frame navigation should start the main frame target of the new process along with its page target, so that it records every script of the new document.",
+        async test() {
+            // Script starts ScriptProfiler, and Layout starts Timeline.
+            WI.timelineManager.enabledTimelineTypes = [WI.TimelineRecord.Type.Script, WI.TimelineRecord.Type.Layout];
+            WI.timelineManager.autoCaptureOnPageLoad = true;
+
+            // Otherwise the auto-capture can stop on its own while the test waits for records.
+            WI.settings.timelinesAutoStop.value = false;
+
+            let previousPageTarget = WI.mainTarget;
+            let previousMainFrameTarget = InspectorTest.mainFrameTarget;
+
+            let autoCaptureTargets = [];
+            let originalAutoCaptureStarted = WI.timelineManager.autoCaptureStarted;
+            WI.timelineManager.autoCaptureStarted = function(target, ...rest) {
+                autoCaptureTargets.push(target);
+                return originalAutoCaptureStarted.call(this, target, ...rest);
+            };
+
+            let evaluatedScripts = [];
+            let originalEventRecorded = WI.timelineManager.eventRecorded;
+            WI.timelineManager.eventRecorded = function(target, recordPayload) {
+                let payloads = [recordPayload];
+                while (payloads.length) {
+                    let payload = payloads.shift();
+                    if (payload.type === InspectorBackend.Enum.Timeline.EventType.EvaluateScript)
+                        evaluatedScripts.push({target, url: payload.data.url});
+                    if (payload.children)
+                        payloads.push(...payload.children);
+                }
+                return originalEventRecorded.call(this, target, recordPayload);
+            };
+
+            FrameTimelineTest.clearTrackingEvents();
+
+            let activePromise = FrameTimelineTest.awaitCapturingState(WI.TimelineManager.CapturingState.Active);
+            let loadPromise = InspectorTest.awaitEvent(FrontendTestHarness.Event.TestPageDidLoad);
+            // Don't wait for the reply, since the target that would send it is being replaced.
+            previousPageTarget.RuntimeAgent.evaluate("location.hostname = 'localhost'");
+            await Promise.all([activePromise, loadPromise]);
+            InspectorTest.pass("The navigation started an auto-capture.");
+
+            WI.timelineManager.autoCaptureStarted = originalAutoCaptureStarted;
+
+            InspectorTest.expectNotEqual(WI.mainTarget, previousPageTarget, "The navigation should create a new page target.");
+            InspectorTest.expectThat(autoCaptureTargets.length === 1 && autoCaptureTargets[0] === WI.mainTarget, "The page target created by the navigation should start the auto-capture.");
+
+            let mainFrameTarget = await InspectorTest.awaitMainFrameTarget();
+            InspectorTest.expectNotEqual(mainFrameTarget, previousMainFrameTarget, "The navigation should create a new main frame target.");
+
+            for (let domain of ["Timeline", "ScriptProfiler"]) {
+                await FrameTimelineTest.awaitTrackingEvent("capturingStarted", mainFrameTarget, domain);
+                InspectorTest.pass(`The new main frame target started ${domain}.`);
+            }
+
+            let recordPromise = FrameTimelineTest.awaitScriptRecord(mainFrameTarget, WI.ScriptTimelineRecord.EventType.TimerFired);
+            await FrameTimelineTest.evaluateInTarget(mainFrameTarget, "fireTimer()");
+            await recordPromise;
+            InspectorTest.pass("Recorded a timer from the new main frame target.");
+
+            WI.timelineManager.eventRecorded = originalEventRecorded;
+            let evaluatedScriptNames = evaluatedScripts.filter((script) => script.target === mainFrameTarget && !script.url.startsWith("user-script:")).map((script) => script.url.substring(script.url.lastIndexOf("/") + 1));
+            InspectorTest.expectShallowEqual(evaluatedScriptNames, ["auto-capture-cross-origin-navigation.html", "inspector-test.js", "frame-timeline-test-utilities.js", "timeline-events.js", "auto-capture-cross-origin-navigation.html"], "The new main frame target should record every script of the new document, from the first one.");
+
+            await FrameTimelineTest.stopCapturing();
+            InspectorTest.pass("Capturing stopped.");
+            InspectorTest.expectThat(FrameTimelineTest.didReportTrackingEvent("capturingStopped", mainFrameTarget), "The new main frame target should report that Timeline stopped.");
+
+            WI.timelineManager.autoCaptureOnPageLoad = false;
+            WI.settings.timelinesAutoStop.reset();
+        }
+    });
+
+    suite.runTestCasesAndFinish();
+}
+</script>
+
+<body onload="runTest()">
+<p>Test that under Site Isolation, an auto-capture started by a cross-origin main frame navigation records every script of the new document from the main frame target of the new process.</p>
+</body>

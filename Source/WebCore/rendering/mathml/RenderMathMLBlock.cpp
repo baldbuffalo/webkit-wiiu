@@ -53,14 +53,14 @@ using namespace MathMLNames;
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLBlock);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLTable);
 
-RenderMathMLBlock::RenderMathMLBlock(Type type, MathMLPresentationElement& container, Style::ComputedStyle&& style)
+RenderMathMLBlock::RenderMathMLBlock(Type type, MathMLPresentationElement& container, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlock(type, container, WTF::move(style), { })
     , m_mathMLStyle(MathMLStyle::create())
 {
     setChildrenInline(false); // All of our children must be block-level.
 }
 
-RenderMathMLBlock::RenderMathMLBlock(Type type, Document& document, Style::ComputedStyle&& style)
+RenderMathMLBlock::RenderMathMLBlock(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlock(type, document, WTF::move(style), { })
     , m_mathMLStyle(MathMLStyle::create())
 {
@@ -82,7 +82,7 @@ bool RenderMathMLBlock::isChildAllowed(const RenderObject& child, const Style::C
 static LayoutUnit axisHeight(const Style::ComputedStyle& style)
 {
     // If we have a MATH table we just return the AxisHeight constant.
-    Ref primaryFont = protect(style.fontCascade())->primaryFont();
+    Ref primaryFont = style.fontCascade().primaryFont();
     if (RefPtr mathData = primaryFont->mathData())
         return LayoutUnit(mathData->getMathConstant(primaryFont, OpenTypeMathData::MathConstant::AxisHeight));
 
@@ -175,7 +175,7 @@ void RenderMathMLBlock::layoutItems(RelayoutChildren relayoutChildren)
         LayoutUnit childPreferredSize = childSize + child->horizontalBorderAndPaddingExtent();
 
         if (childPreferredSize != child->borderBoxWidth())
-            child->setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
+            child->setChildNeedsLayout(MarkingBehavior::OnlyThis);
 
         updateBlockChildDirtyBitsBeforeLayout(relayoutChildren, *child);
         child->layoutIfNeeded();
@@ -209,6 +209,8 @@ void RenderMathMLBlock::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     LayoutRepainter repainter(*this);
 
     if (recomputeLogicalWidth())
@@ -220,7 +222,7 @@ void RenderMathMLBlock::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 
     repainter.repaintAfterLayout();
 
@@ -230,15 +232,6 @@ void RenderMathMLBlock::computeAndSetBlockDirectionMarginsOfChildren()
 {
     for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox())
         child->computeAndSetBlockDirectionMargins(*this);
-}
-
-void RenderMathMLBlock::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlock::styleDidChange(diff, oldStyle);
-
-    // MathML displaystyle changes can affect layout.
-    if (oldStyle && style().mathStyle() != oldStyle->mathStyle())
-        setNeedsLayoutAndInvalidateContentLogicalWidths();
 }
 
 void RenderMathMLBlock::insertPositionedChildrenIntoContainingBlock()
@@ -270,13 +263,6 @@ void RenderMathMLBlock::shiftInFlowChildren(LayoutUnit left, LayoutUnit top)
         child->setLocation(child->location() + shift);
 }
 
-void RenderMathMLBlock::adjustContentLogicalWidthsForBorderAndPadding()
-{
-    ASSERT(hasInvalidContentLogicalWidths());
-    m_minContentLogicalWidthContribution += borderAndPaddingLogicalWidth();
-    m_maxContentLogicalWidthContribution += borderAndPaddingLogicalWidth();
-}
-
 void RenderMathMLBlock::adjustLayoutForBorderAndPadding()
 {
     setLogicalWidth(logicalWidth() + borderAndPaddingLogicalWidth());
@@ -289,6 +275,28 @@ RenderMathMLBlock::SizeAppliedToMathContent RenderMathMLBlock::sizeAppliedToMath
     SizeAppliedToMathContent sizes;
     CheckedRef style = this->style();
     auto usedZoom = style->usedZoomForLength();
+
+    // The used width of an absolutely positioned box comes from https://drafts.csswg.org/css-position/#abspos-auto-size,
+    // which already resolves percentages, insets and min/max-width against the containing block.
+    if (phase == LayoutPhase::Layout && isOutOfFlowPositioned()) {
+        LogicalExtentComputedValues computedValues;
+        computeLogicalWidth(computedValues);
+        sizes.logicalWidth = std::max(0_lu, computedValues.extent - borderAndPaddingLogicalWidth());
+        if (shouldApplySizeContainment()) {
+            if (auto intrinsicHeight = explicitIntrinsicInnerLogicalHeight())
+                sizes.logicalHeight = intrinsicHeight.value();
+        }
+        return sizes;
+    }
+
+    // The intrinsic width contributions apply min-width and max-width when they are read (see constrainIntrinsicLogicalWidthContributionsByMinMax()).
+    if (phase == LayoutPhase::Layout) {
+        // FIXME: Resolve percentages and sizing keywords.
+        if (auto fixedLogicalMinWidth = style->logicalMinWidth().tryFixed())
+            sizes.logicalMinWidth = adjustContentBoxLogicalWidthForBoxSizing(style->logicalMinWidth(), LayoutUnit { fixedLogicalMinWidth->resolveZoom(usedZoom) }, containingBlockLogicalWidthForBoxSizing(style->logicalMinWidth()));
+        if (auto fixedLogicalMaxWidth = style->logicalMaxWidth().tryFixed())
+            sizes.logicalMaxWidth = adjustContentBoxLogicalWidthForBoxSizing(style->logicalMaxWidth(), LayoutUnit { fixedLogicalMaxWidth->resolveZoom(usedZoom) }, containingBlockLogicalWidthForBoxSizing(style->logicalMaxWidth()));
+    }
 
     // Handle size containment with contain-intrinsic-inline-size
     if (shouldApplySizeOrInlineSizeContainment()) {
@@ -316,27 +324,32 @@ RenderMathMLBlock::SizeAppliedToMathContent RenderMathMLBlock::sizeAppliedToMath
     return sizes;
 }
 
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLBlock::intrinsicLogicalWidthContributionsForMathContent(LayoutUnit mathContentLogicalWidth)
+{
+    ASSERT(hasInvalidContentLogicalWidths());
+    auto logicalWidth = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth).logicalWidth.value_or(mathContentLogicalWidth);
+    return { logicalWidth, logicalWidth };
+}
+
 LayoutUnit RenderMathMLBlock::applySizeToMathContent(LayoutPhase phase, const SizeAppliedToMathContent& sizes)
 {
-    if (phase == LayoutPhase::CalculatePreferredLogicalWidth) {
-        ASSERT(hasInvalidContentLogicalWidths());
-        if (sizes.logicalWidth) {
-            m_minContentLogicalWidthContribution = *sizes.logicalWidth;
-            m_maxContentLogicalWidthContribution = *sizes.logicalWidth;
-        }
-        return LayoutUnit();
-    }
+    ASSERT_UNUSED(phase, phase == LayoutPhase::Layout);
 
-    ASSERT(phase == LayoutPhase::Layout);
+    auto oldWidth = logicalWidth();
+    auto newWidth = sizes.logicalWidth.value_or(oldWidth);
+    // Clamp by max-width before min-width so that min-width wins when min > max (CSS 2.1 section 10.4).
+    if (sizes.logicalMaxWidth)
+        newWidth = std::min(newWidth, *sizes.logicalMaxWidth);
+    if (sizes.logicalMinWidth)
+        newWidth = std::max(newWidth, *sizes.logicalMinWidth);
 
     LayoutUnit inlineShift;
-    if (sizes.logicalWidth) {
-        auto oldWidth = logicalWidth();
+    if (newWidth != oldWidth) {
         if (isMathContentCentered()) {
-            inlineShift = (*sizes.logicalWidth - oldWidth) / 2;
+            inlineShift = (newWidth - oldWidth) / 2;
         } else if (!style().writingMode().deprecatedIsLeftToRightDirection())
-            inlineShift = *sizes.logicalWidth - oldWidth;
-        setLogicalWidth(*sizes.logicalWidth);
+            inlineShift = newWidth - oldWidth;
+        setLogicalWidth(newWidth);
     }
 
     if (sizes.logicalHeight)

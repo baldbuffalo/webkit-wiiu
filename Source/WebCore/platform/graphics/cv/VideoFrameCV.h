@@ -27,7 +27,6 @@
 
 #if ENABLE(VIDEO) && USE(AVFOUNDATION)
 
-#include <WebCore/ImageOrientation.h>
 #include <WebCore/VideoFrame.h>
 #include <wtf/ArgumentCoder.h>
 #include <wtf/RetainPtr.h>
@@ -51,8 +50,7 @@ public:
     WEBCORE_EXPORT static Ref<VideoFrameCV> create(CMSampleBufferRef, bool isMirrored, Rotation);
     WEBCORE_EXPORT ~VideoFrameCV();
 
-    CVPixelBufferRef pixelBuffer() const final { return m_pixelBuffer.get(); }
-    ImageOrientation LEGACY_NODELETE orientation() const;
+    CVPixelBufferRef pixelBuffer() const LIFETIME_BOUND final { return m_pixelBuffer.get(); }
 
     // VideoFrame overrides.
     WEBCORE_EXPORT WebCore::IntSize presentationSize() const final;
@@ -60,6 +58,7 @@ public:
     WEBCORE_EXPORT void setOwnershipIdentity(const ProcessIdentity&) final;
     bool isCV() const final { return true; }
     bool shouldIgnoreAlpha() const final { return m_shouldIgnoreAlpha; }
+    WEBCORE_EXPORT bool hasPremultipliedAlpha() const final;
 
 private:
     friend struct IPC::ArgumentCoder<VideoFrameCV>;

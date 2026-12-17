@@ -28,8 +28,7 @@
 #include <WebCore/CSSGridTrackSize.h>
 #include <WebCore/CSSPrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <track-repeat>        = repeat( [ <integer [1,∞]> ] , [ <line-names>? <track-size> ]+ <line-names>? )
 // <auto-repeat>         = repeat( [ auto-fill | auto-fit ] , [ <line-names>? <fixed-size> ]+ <line-names>? )
@@ -46,7 +45,7 @@ struct GridTrackRepeatFunctionParameters {
 };
 using GridTrackRepeatFunction = FunctionNotation<CSSValueID::Repeat, GridTrackRepeatFunctionParameters>;
 
-template<size_t I> const auto& get(const GridTrackRepeatFunctionParameters& value)
+template<size_t I> const auto& get(const GridTrackRepeatFunctionParameters& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.repetitions;
@@ -87,8 +86,7 @@ struct GridTrackList {
 };
 DEFINE_TYPE_WRAPPER_GET(GridTrackList, value);
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_COMMA_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::GridTrackRepeatFunctionParameters, 2)
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::CSS::GridTrackList)

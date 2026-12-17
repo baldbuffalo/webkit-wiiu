@@ -33,7 +33,6 @@
 #include <JavaScriptCore/MemoryMode.h>
 #include <JavaScriptCore/WasmCallee.h>
 #include <JavaScriptCore/WasmJS.h>
-#include <wtf/CrossThreadCopier.h>
 #include <wtf/FixedBitVector.h>
 #include <wtf/FixedVector.h>
 #include <wtf/Lock.h>
@@ -126,18 +125,16 @@ public:
     void waitUntilFinished();
     void compileAsync(VM&, AsyncCompilationCallback&&);
 
-    bool compilationFinished()
+    bool compilationFinished() const
     {
         return m_compilationFinished.load();
     }
-    bool runnable() { return compilationFinished() && !m_errorMessage; }
+    bool runnable() const { return compilationFinished() && !m_errorMessage; }
 
-    // Note, we do this copy to ensure it's thread safe to have this
-    // called from multiple threads simultaneously.
-    String errorMessage()
+    String errorMessage() const
     {
         ASSERT(!runnable());
-        return crossThreadCopy(m_errorMessage);
+        return m_errorMessage;
     }
 
     unsigned functionImportCount() const { return m_wasmToWasmExitStubs.size(); }
@@ -153,7 +150,7 @@ public:
         return FunctionCodeIndex(spaceIndex - functionImportCount());
     }
 
-    JSToWasmCallee& ensureJSToWasmCallee(const ModuleInformation&, FunctionSpaceIndex functionIndexSpace);
+    JSToWasmCallee& ensureJSToWasmCallee(FunctionSpaceIndex functionIndexSpace);
 
     RefPtr<JITCallee> replacement(const AbstractLocker& locker, FunctionSpaceIndex functionIndexSpace) WTF_REQUIRES_LOCK(m_lock)
     {
@@ -177,12 +174,14 @@ public:
     }
 
 #if ENABLE(WEBASSEMBLY_BBQJIT)
-    // Tier-up peeks that run on execution threads and deliberately skip m_lock, whose critical
+    // Tier-up lookups that run on execution threads and deliberately skip m_lock, whose critical
     // section they would otherwise contend with every compiler thread for. They are sound because a
     // callee is only reachable through m_optimizedCallees once its code is linked, flushed, and
     // published; m_bbqCalleeLock covers the pointer itself. Thread safety analysis cannot express
     // this, hence WTF_IGNORES_THREAD_SAFETY_ANALYSIS.
     RefPtr<BBQCallee> tryGetBBQCalleeForLoopOSRConcurrently(VM&, FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    // True if a BBQCallee is still alive in the slot, active or retired.
+    bool hasLiveBBQCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
 #endif
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     RefPtr<OMGCallee> tryGetOMGCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
@@ -238,11 +237,24 @@ public:
     void releaseBBQCallee(const AbstractLocker&, FunctionCodeIndex) WTF_REQUIRES_LOCK(m_lock);
 #endif
 
-    CodePtr<WasmEntryPtrTag>* entrypointLoadLocationFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace)
+    // False when the group runs only in the interpreter, either because no JIT tier is enabled or because
+    // there was not enough executable memory for its entry gates.
+    bool canTierUp() const
+    {
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+        return !m_entryGates.isEmpty();
+#else
+        return false;
+#endif
+    }
+
+    // Entering a function here reaches whichever tier is current, so callers may cache it, or call it directly,
+    // for as long as this group is alive.
+    CodePtr<WasmEntryPtrTag> entrypointFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace) const
     {
         RELEASE_ASSERT(functionIndexSpace >= functionImportCount());
         unsigned calleeIndex = functionIndexSpace - functionImportCount();
-        return &m_wasmIndirectCallEntrypoints[calleeIndex];
+        return m_wasmIndirectCallEntrypoints[calleeIndex];
     }
 
     RefPtr<Wasm::IPIntCallee> wasmCalleeFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace)
@@ -257,7 +269,7 @@ public:
         return m_wasmToWasmExitStubs[functionIndex].code();
     }
 
-    bool LEGACY_NODELETE isSafeToRun(MemoryMode);
+    NODELETE bool isSafeToRun(MemoryMode);
 
     MemoryMode mode() const { return m_mode; }
 
@@ -277,6 +289,10 @@ private:
     CalleeGroup(VM&, MemoryMode, ModuleInformation&, Ref<IPIntCallees>&&);
     CalleeGroup(MemoryMode, const CalleeGroup&);
     void setCompilationFinished() WTF_REQUIRES_LOCK(m_lock);
+    [[nodiscard]] bool initializeEntrypoints();
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+    bool tryCreateEntryGates();
+#endif
 
     OptimizedCallees* optimizedCalleesTuple(const AbstractLocker&, FunctionCodeIndex index) WTF_REQUIRES_LOCK(m_lock)
     {
@@ -328,21 +344,27 @@ private:
     Vector<Ref<OptimizingJITCallee>, 4> m_pendingPublishCallees WTF_GUARDED_BY_LOCK(m_lock);
 #endif
     const Ref<IPIntCallees> m_ipintCallees;
-    UncheckedKeyHashMap<uint32_t, RefPtr<JSToWasmCallee>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_jsToWasmCallees WTF_GUARDED_BY_LOCK(m_jsToWasmCalleesLock);
+    HashMap<uint32_t, RefPtr<JSToWasmCallee>> m_jsToWasmCallees WTF_GUARDED_BY_LOCK(m_jsToWasmCalleesLock);
     mutable Lock m_jsToWasmCalleesLock;
 #if ENABLE(WEBASSEMBLY_BBQJIT) || ENABLE(WEBASSEMBLY_OMGJIT)
     // FIXME: We should probably find some way to prune dead entries periodically.
-    UncheckedKeyHashMap<uint32_t, ThreadSafeWeakPtr<OMGOSREntryCallee>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_osrEntryCallees WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<uint32_t, ThreadSafeWeakPtr<OMGOSREntryCallee>> m_osrEntryCallees WTF_GUARDED_BY_LOCK(m_lock);
 #endif
 
     // functionCodeIndex -> functionCodeIndex of internal functions that have direct JIT callsites to the lhs.
     // Note, this can grow over time since OMG inlining can add to the set of callers and we'll tranisition from
     // a sparse adjacency matrix to a bit vector based one if that's more space efficient.
     // FIXME: This should be a WTF class and we should use it in the JIT Plans.
-    using SparseCallers = UncheckedKeyHashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using SparseCallers = HashSet<uint32_t>;
     using DenseCallers = BitVector;
     FixedVector<Variant<SparseCallers, DenseCallers>> m_callers WTF_GUARDED_BY_LOCK(m_lock);
+    // Never changes once initialized. When functions can tier up, each entry is the function's gate.
     FixedVector<CodePtr<WasmEntryPtrTag>> m_wasmIndirectCallEntrypoints;
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+    // One patchable jump per function to its current tier, see tryCreateEntryGates().
+    MacroAssemblerCodeRef<WasmEntryPtrTag> m_entryGatesCode;
+    FixedVector<CodeLocationNearCall<WasmEntryPtrTag>> m_entryGates;
+#endif
     FixedVector<RefPtr<Wasm::IPIntCallee>> m_wasmIndirectCallWasmCallees;
     FixedVector<MacroAssemblerCodeRef<WasmEntryPtrTag>> m_wasmToWasmExitStubs;
     RefPtr<EntryPlan> m_plan WTF_GUARDED_BY_LOCK(m_lock);

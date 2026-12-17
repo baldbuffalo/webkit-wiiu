@@ -48,6 +48,12 @@
 #include <wtf/OSObjectPtr.h>
 #endif
 
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+#include <wtf/RetainPtr.h>
+
+OBJC_CLASS BEMediaEnvironment;
+#endif
+
 namespace WebCore {
 
 class CaptureDevice;
@@ -74,6 +80,9 @@ public:
     struct ValidDevices {
         Vector<CaptureDevice> audioDevices;
         Vector<CaptureDevice> videoDevices;
+
+        unsigned bestMatchingAudioDeviceCount { 0 };
+        unsigned bestMatchingVideoDeviceCount { 0 };
     };
     using ValidateHandler = CompletionHandler<void(std::expected<ValidDevices, MediaConstraintType>&&)>;
     WEBCORE_EXPORT void validateRequestConstraints(ValidateHandler&&, const MediaStreamRequest&, MediaDeviceHashSalts&&);
@@ -85,16 +94,16 @@ public:
     WEBCORE_EXPORT std::optional<RealtimeMediaSourceCapabilities> getCapabilities(const CaptureDevice&);
 
     WEBCORE_EXPORT AudioCaptureFactory& audioCaptureFactory();
-    WEBCORE_EXPORT void LEGACY_NODELETE setAudioCaptureFactory(AudioCaptureFactory&);
-    WEBCORE_EXPORT void LEGACY_NODELETE unsetAudioCaptureFactory(AudioCaptureFactory&);
+    NODELETE WEBCORE_EXPORT void setAudioCaptureFactory(AudioCaptureFactory&);
+    NODELETE WEBCORE_EXPORT void unsetAudioCaptureFactory(AudioCaptureFactory&);
 
-    WEBCORE_EXPORT VideoCaptureFactory& LEGACY_NODELETE videoCaptureFactory();
-    WEBCORE_EXPORT void LEGACY_NODELETE setVideoCaptureFactory(VideoCaptureFactory&);
-    WEBCORE_EXPORT void LEGACY_NODELETE unsetVideoCaptureFactory(VideoCaptureFactory&);
+    NODELETE WEBCORE_EXPORT VideoCaptureFactory& videoCaptureFactory();
+    NODELETE WEBCORE_EXPORT void setVideoCaptureFactory(VideoCaptureFactory&);
+    NODELETE WEBCORE_EXPORT void unsetVideoCaptureFactory(VideoCaptureFactory&);
 
-    WEBCORE_EXPORT DisplayCaptureFactory& LEGACY_NODELETE displayCaptureFactory();
-    WEBCORE_EXPORT void LEGACY_NODELETE setDisplayCaptureFactory(DisplayCaptureFactory&);
-    WEBCORE_EXPORT void LEGACY_NODELETE unsetDisplayCaptureFactory(DisplayCaptureFactory&);
+    NODELETE WEBCORE_EXPORT DisplayCaptureFactory& displayCaptureFactory();
+    NODELETE WEBCORE_EXPORT void setDisplayCaptureFactory(DisplayCaptureFactory&);
+    NODELETE WEBCORE_EXPORT void unsetDisplayCaptureFactory(DisplayCaptureFactory&);
 
     WEBCORE_EXPORT static String hashStringWithSalt(const String& id, const String& hashSalt);
 
@@ -112,9 +121,9 @@ public:
     bool hasIdentity() const { return !!m_identity; }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    const String& currentMediaEnvironment() const;
-    void setCurrentMediaEnvironment(String&&);
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    BEMediaEnvironment *currentMediaEnvironment() const;
+    void setCurrentMediaEnvironment(RetainPtr<BEMediaEnvironment>&&);
 #endif
 
     std::expected<ValidDevices, MediaConstraintType> validateRequestConstraintsAfterEnumeration(const MediaStreamRequest&, const MediaDeviceHashSalts&);
@@ -124,8 +133,8 @@ private:
     friend class NeverDestroyed<RealtimeMediaSourceCenter>;
 
     AudioCaptureFactory& defaultAudioCaptureFactory();
-    VideoCaptureFactory& LEGACY_NODELETE defaultVideoCaptureFactory();
-    DisplayCaptureFactory& LEGACY_NODELETE defaultDisplayCaptureFactory();
+    NODELETE VideoCaptureFactory& defaultVideoCaptureFactory();
+    NODELETE DisplayCaptureFactory& defaultDisplayCaptureFactory();
 
     struct DeviceInfo {
         double fitnessScore;
@@ -150,8 +159,8 @@ private:
     OSObjectPtr<tcc_identity_t> m_identity;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    String m_currentMediaEnvironment;
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    RetainPtr<BEMediaEnvironment> m_currentMediaEnvironment;
 #endif
 
     bool m_useMockCaptureDevices { false };

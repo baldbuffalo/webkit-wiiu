@@ -27,6 +27,9 @@
 #include "config.h"
 #include "LocalizedStrings.h"
 
+#if ENABLE(MEDIA_SESSION) && ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+#include "CallToActionLabel.h"
+#endif
 #include "DateComponents.h"
 #include "IntSize.h"
 #include "NotImplemented.h"
@@ -39,98 +42,10 @@
 #include <wtf/RetainPtr.h>
 #endif
 
-#if USE(GLIB)
-#include <wtf/glib/GUniquePtr.h>
-#endif
+// WebCore's named localized strings. The lookup they use, localizedString() and formatLocalizedString(), is in
+// LocalizedStringsBase.cpp.
 
 namespace WebCore {
-
-#if PLATFORM(COCOA)
-String formatLocalizedString(CFStringRef format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-
-    auto localizedFormat = copyLocalizedString(format);
-ALLOW_NONLITERAL_FORMAT_BEGIN
-    // The 'format' parameter is already checked for correct placeholders and parameters.
-    auto result = adoptCF(CFStringCreateWithFormatAndArguments(0, 0, localizedFormat.get(), arguments));
-ALLOW_NONLITERAL_FORMAT_END
-
-    va_end(arguments);
-    return result.get();
-}
-#elif PLATFORM(WIN)
-String formatLocalizedString(const wchar_t* format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    int len = _vscwprintf(format, arguments);
-    Vector<wchar_t> buffer(len + 1);
-    _vsnwprintf(buffer.mutableSpan().data(), len + 1, format, arguments);
-    va_end(arguments);
-    return { buffer.span().data() };
-}
-#else
-// Because |format| is used as the second parameter to va_start, it cannot be a reference
-// type according to section 18.7/3 of the C++ N1905 standard.
-String formatLocalizedString(const char* format, ...)
-{
-#if USE(GLIB)
-    va_list arguments;
-    va_start(arguments, format);
-    GUniquePtr<gchar> result(g_strdup_vprintf(format, arguments));
-    va_end(arguments);
-    return String::fromUTF8(result.get());
-#else
-    notImplemented();
-    return String::fromUTF8(format);
-#endif
-}
-#endif
-
-#if PLATFORM(COCOA)
-static CFBundleRef webCoreBundleSingleton()
-{
-    static NeverDestroyed<RetainPtr<CFBundleRef>> bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.WebCore"));
-    ASSERT(bundle.get());
-    return bundle.get().get();
-}
-
-RetainPtr<CFStringRef> copyLocalizedString(CFStringRef key)
-{
-    static CFStringRef notFound = CFSTR("localized string not found");
-
-    auto result = adoptCF(CFBundleCopyLocalizedString(webCoreBundleSingleton(), key, notFound, nullptr));
-
-#if ASSERT_ENABLED
-    if (result.get() == notFound) {
-        char keyCString[256];
-        CFStringGetCString(key, keyCString, sizeof(keyCString), kCFStringEncodingUTF8);
-        ASSERT_WITH_MESSAGE(result.get() != notFound, "Could not find localizable string '%s' in bundle", keyCString);
-    }
-#endif
-
-    return result;
-}
-#endif
-
-#if PLATFORM(COCOA)
-String localizedString(CFStringRef key)
-{
-    return copyLocalizedString(key).get();
-}
-#elif PLATFORM(WIN)
-String localizedString(const wchar_t* key)
-{
-    return key;
-}
-#else
-String localizedString(const char* key)
-{
-    return String::fromUTF8(key);
-}
-#endif
 
 #if PLATFORM(COCOA)
 
@@ -702,14 +617,14 @@ String AXFileUploadButtonText()
     return WEB_UI_STRING("file upload button", "accessibility role description for a file upload button");
 }
 
-String AXOutputText()
-{
-    return WEB_UI_STRING("output", "accessibility role description for an output element");
-}
-
 String AXAttachmentRoleText()
 {
     return WEB_UI_STRING("attachment", "accessibility role description for an attachment element");
+}
+
+String AXProgressIndicatorRoleDescriptionText()
+{
+    return WEB_UI_STRING("progress indicator", "accessibility role description for a progress indicator");
 }
 
 String AXSearchFieldCancelButtonText()
@@ -820,7 +735,7 @@ String AXARIAContentGroupText(StringView ariaType)
     if (ariaType == "ARIAApplicationMarquee"_s)
         return WEB_UI_STRING("marquee", "An ARIA accessibility group that acts as a marquee.");
     if (ariaType == "ARIAApplicationStatus"_s)
-        return WEB_UI_STRING("application status", "An ARIA accessibility group that acts as a status update.");
+        return WEB_UI_STRING_KEY("status", "status (accessibility role description)", "An accessibility group that acts as a status update.");
     if (ariaType == "ARIAApplicationTimer"_s)
         return WEB_UI_STRING("timer", "An ARIA accessibility group that acts as an updating timer.");
     if (ariaType == "ARIADocument"_s)
@@ -1065,6 +980,13 @@ String unknownFileSizeText()
     return WEB_UI_STRING_KEY("Unknown", "Unknown (filesize)", "Unknown filesize FTP directory listing item");
 }
 
+#if ENABLE(ATTACHMENT_ELEMENT)
+String attachmentDownloadingText()
+{
+    return WEB_UI_STRING_KEY("Downloading", "Downloading (attachment)", "Label shown in an attachment while its file is downloading");
+}
+#endif
+
 String htmlSelectMultipleItems(size_t count)
 {
     switch (count) {
@@ -1095,7 +1017,7 @@ String imageTitle(const String& filename, const IntSize& size)
 #elif PLATFORM(WIN)
     return WEB_UI_FORMAT_STRING("%s %d×%d pixels", "window title for a standalone image (uses multiplication symbol, not x)", filename.wideCharacters().span().data(), size.width(), size.height());
 #elif USE(GLIB)
-    return WEB_UI_FORMAT_STRING("%s %d×%d pixels", "window title for a standalone image (uses multiplication symbol, not x)", filename.utf8(), size.width(), size.height());
+    return WEB_UI_FORMAT_STRING("%s %d×%d pixels", "window title for a standalone image (uses multiplication symbol, not x)", makeUTF8CString(filename), size.width(), size.height());
 #else
     return makeStringByReplacingAll(WEB_UI_FORMAT_STRING("<filename> %d×%d pixels", "window title for a standalone image (uses multiplication symbol, not x)", size.width(), size.height()), "<filename>"_s, filename);
 #endif
@@ -1292,7 +1214,7 @@ String validationMessagePatternMismatchText(const String& title)
 #if PLATFORM(COCOA)
     return WEB_UI_FORMAT_CFSTRING("Match the requested format: %@", "Validation message for input form controls requiring a constrained value according to pattern followed by a website-provided description of the pattern", title.createCFString().get());
 #elif USE(GLIB)
-    return WEB_UI_FORMAT_STRING("Match the requested format: %s", "Validation message for input form controls requiring a constrained value according to pattern followed by a website-provided description of the pattern", title.utf8());
+    return WEB_UI_FORMAT_STRING("Match the requested format: %s", "Validation message for input form controls requiring a constrained value according to pattern followed by a website-provided description of the pattern", makeUTF8CString(title));
 #else
     UNUSED_PARAM(title);
     return validationMessagePatternMismatchText();
@@ -1318,7 +1240,7 @@ String validationMessageRangeUnderflowText(const String& minimum)
 #if PLATFORM(COCOA)
     return WEB_UI_FORMAT_CFSTRING("Value must be greater than or equal to %@", "Validation message for input form controls with value lower than allowed minimum", minimum.createCFString().get());
 #elif USE(GLIB)
-    return WEB_UI_FORMAT_STRING("Value must be greater than or equal to %s", "Validation message for input form controls with value lower than allowed minimum", minimum.utf8());
+    return WEB_UI_FORMAT_STRING("Value must be greater than or equal to %s", "Validation message for input form controls with value lower than allowed minimum", makeUTF8CString(minimum));
 #else
     UNUSED_PARAM(minimum);
     return WEB_UI_STRING("range underflow", "Validation message for input form controls with value lower than allowed minimum");
@@ -1330,7 +1252,7 @@ String validationMessageRangeOverflowText(const String& maximum)
 #if PLATFORM(COCOA)
     return WEB_UI_FORMAT_CFSTRING("Value must be less than or equal to %@", "Validation message for input form controls with value higher than allowed maximum", maximum.createCFString().get());
 #elif USE(GLIB)
-    return WEB_UI_FORMAT_STRING("Value must be less than or equal to %s", "Validation message for input form controls with value higher than allowed maximum", maximum.utf8());
+    return WEB_UI_FORMAT_STRING("Value must be less than or equal to %s", "Validation message for input form controls with value higher than allowed maximum", makeUTF8CString(maximum));
 #else
     UNUSED_PARAM(maximum);
     return WEB_UI_STRING("range overflow", "Validation message for input form controls with value higher than allowed maximum");
@@ -1376,7 +1298,7 @@ String textTrackAutomaticMenuItemText()
 
 String captionStylePreviewWithProfileName(const String& profileName)
 {
-    return WEB_UI_FORMAT_STRING("This is the %s subtitle style", "This is the %s subtitle style (Caption User Preferences)", profileName.utf8());
+    return WEB_UI_FORMAT_STRING("This is the %s subtitle style", "This is the %s subtitle style (Caption User Preferences)", makeUTF8CString(profileName));
 }
 
 String captionStylePreview()
@@ -1613,7 +1535,7 @@ String unacceptableTLSCertificate()
 }
 #endif
 
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
 // On macOS, Touch ID prompt is not guaranteed to show on top of the UI client, and therefore additional
 // information is provided to help users to make decisions.
 String makeCredentialTouchIDPromptTitle(const String& bundleName, const String& domain)
@@ -1630,7 +1552,7 @@ String genericTouchIDPromptTitle()
 {
     return WEB_UI_STRING("Continue with Touch ID.", "Continue with Touch ID.");
 }
-#endif // ENABLE(WEB_AUTHN)
+#endif // ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
 
 String pdfPasswordFormTitle()
 {
@@ -1651,6 +1573,22 @@ String contextMenuItemTagCopyLinkWithHighlight()
 {
     return WEB_UI_STRING("Copy Link with Highlight", "Copy link with highlight context menu item");
 }
+
+#if ENABLE(MEDIA_SESSION) && ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+String callToActionLabelTitle(CallToActionLabel label)
+{
+    switch (label) {
+    case CallToActionLabel::VisitWebsite:
+        return WEB_UI_STRING("Visit Website", "Title for the call to action button in Picture in Picture that visits a website");
+    case CallToActionLabel::Download:
+        return WEB_UI_STRING("Download", "Title for the call to action button in Picture in Picture that starts a download");
+    case CallToActionLabel::VisitAppStore:
+        return WEB_UI_STRING("Visit App Store", "Title for the call to action button in Picture in Picture that visits the App Store");
+    }
+    ASSERT_NOT_REACHED();
+    return { };
+}
+#endif
 
 #if ENABLE(LINEAR_MEDIA_PLAYER)
 String fullscreenControllerViewSpatial()

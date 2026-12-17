@@ -37,6 +37,7 @@
 #include "ScriptExecutionContext.h"
 #include "SecurityOrigin.h"
 #include "TestReportBody.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringParsingBuffer.h>
 
@@ -96,7 +97,7 @@ void ReportingScope::notifyReportObservers(Ref<Report>&& report)
 
     // Step 4.2.1
     auto possibleReportObservers = copyToVector(m_reportingObservers);
-    for (auto& observer : possibleReportObservers)
+    for (auto& observer : borrow(possibleReportObservers))
         observer->appendQueuedReportIfCorrectType(report);
 
     auto currentReportType = protect(report->body())->reportBodyType();
@@ -136,14 +137,14 @@ MemoryCompactRobinHoodHashMap<String, String> ReportingScope::parseReportingEndp
     if (!parsedHeader)
         return reportingEndpoints;
 
-    for (auto& [name, valueAndParameters] : *parsedHeader) {
+    for (auto& [name, valueAndParameters] : borrow(*parsedHeader)) {
         auto* bareItem = std::get_if<RFC8941::BareItem>(&valueAndParameters.first);
         if (!bareItem)
             continue;
         auto* endpointURLString = std::get_if<String>(bareItem);
         if (!endpointURLString)
             continue;
-        URL endpointURL(baseURL, *endpointURLString);
+        URL endpointURL(baseURL, endpointURLString->impl());
         if (!endpointURL.isValid())
             continue;
         if (!shouldTreatAsPotentiallyTrustworthy(endpointURL))

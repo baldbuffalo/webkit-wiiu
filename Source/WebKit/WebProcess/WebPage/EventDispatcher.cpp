@@ -196,8 +196,9 @@ void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEv
 #endif
 }
 
-void EventDispatcher::wheelEvent(PageIdentifier pageID, Ref<WebWheelEvent>&& wheelEvent, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, CompletionHandler<void(bool)>&& completionHandler)
+void EventDispatcher::wheelEvent(PageIdentifier pageID, Ref<WebWheelEvent>&& wheelEventMoveIn, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, CompletionHandler<void(bool)>&& completionHandler)
 {
+    const Ref wheelEvent = WTF::move(wheelEventMoveIn);
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
     if (m_momentumEventDispatcher->handleWheelEvent(pageID, wheelEvent, rubberBandableEdges)) {
         completionHandler(true);
@@ -301,19 +302,19 @@ void EventDispatcher::dispatchTouchEvents()
     }
 }
 #elif ENABLE(COORDINATED_TOUCH_EVENTS)
-void EventDispatcher::dispatchTouchEventViaMainThread(WebCore::PageIdentifier pageID, Ref<WebTouchEvent>&& touchEvent, CompletionHandler<void(WebEventType, bool)>&& completionHandler)
+void EventDispatcher::dispatchTouchEventViaMainThread(WebCore::PageIdentifier pageID, Ref<WebTouchEvent>&& touchEvent, OptionSet<TouchAction> touchActions, CompletionHandler<void(WebEventType, bool, OptionSet<TouchAction>)>&& completionHandler)
 {
-    RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, pageID, touchEvent = WTF::move(touchEvent), completionHandler = WTF::move(completionHandler)] mutable {
+    RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, pageID, touchEvent = WTF::move(touchEvent), touchActions, completionHandler = WTF::move(completionHandler)] mutable {
         RefPtr webPage = WebProcess::singleton().webPage(pageID);
         bool handled = false;
         if (webPage)
             handled = webPage->dispatchTouchEvent(touchEvent.copyRef());
         if (completionHandler)
-            completionHandler(touchEvent->type(), handled);
+            completionHandler(touchEvent->type(), handled, touchActions);
     });
 }
 
-void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID, Ref<WebTouchEvent>&& touchEvent, CompletionHandler<void(WebEventType, bool)>&& completionHandler)
+void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID, Ref<WebTouchEvent>&& touchEvent, CompletionHandler<void(WebEventType, bool, OptionSet<TouchAction>)>&& completionHandler)
 {
     RefPtr<WebCore::ThreadedScrollingTree> scrollingTree;
     {
@@ -321,23 +322,22 @@ void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID,
         scrollingTree = m_scrollingTrees.get(pageID);
     }
 
-    if (!scrollingTree) {
-        dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), WTF::move(completionHandler));
-        return;
-    }
-
-    auto trackingType = scrollingTree->eventTrackingTypeForTouchEvent(platform(touchEvent));
+    // Without a scrolling tree, the touch event regions aren't known, so handle the event as if the page listened to it.
+    // The touch action regions aren't known either, so touch-action is ignored.
+    auto [trackingType, touchActions] = scrollingTree ? scrollingTree->trackTouchEvent(platform(touchEvent)) : ThreadedScrollingTree::TouchEventTrackingResult { TrackingType::Synchronous, TouchAction::Auto };
+    if (trackingType == TrackingType::Synchronous && !touchEvent->canPreventNativeGestures())
+        trackingType = TrackingType::Asynchronous;
 
     if (trackingType == TrackingType::NotTracking) {
-        completionHandler(touchEvent->type(), false);
+        completionHandler(touchEvent->type(), false, touchActions);
         return;
     }
     if (trackingType == TrackingType::Asynchronous) {
-        completionHandler(touchEvent->type(), false);
-        dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), nullptr);
+        completionHandler(touchEvent->type(), false, touchActions);
+        dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), touchActions, nullptr);
         return;
     }
-    dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), WTF::move(completionHandler));
+    dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), touchActions, WTF::move(completionHandler));
 }
 #endif
 
@@ -351,7 +351,7 @@ void EventDispatcher::dispatchWheelEventViaMainThread(WebCore::PageIdentifier pa
 
 void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, CompletionHandler<void(bool)>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webPage = WebProcess::singleton().webPage(pageID);
 
@@ -367,7 +367,7 @@ void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEv
 #if ENABLE(MAC_GESTURE_EVENTS)
 void EventDispatcher::dispatchGestureEvent(FrameIdentifier frameID, PageIdentifier pageID, const WebGestureEvent& gestureEvent, CompletionHandler<void(std::optional<WebEventType>, bool, std::optional<RemoteUserInputEventData>)>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webPage = WebProcess::singleton().webPage(pageID);
     if (!webPage)
@@ -391,7 +391,7 @@ void EventDispatcher::displayDidRefresh(PlatformDisplayID displayID, const Displ
 {
     tracePoint(DisplayRefreshDispatchingToMainThread, displayID, sendToMainThread);
 
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(queue());
 
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
     m_momentumEventDispatcher->displayDidRefresh(displayID);

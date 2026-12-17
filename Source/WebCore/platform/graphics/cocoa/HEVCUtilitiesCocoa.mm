@@ -36,6 +36,7 @@
 #import "PlatformMediaCapabilitiesInfo.h"
 #import "TrackInfo.h"
 #import <algorithm>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -73,19 +74,14 @@ std::optional<PlatformMediaCapabilitiesInfo> validateHEVCParameters(const HEVCPa
     if (status != noErr)
         return std::nullopt;
 
-    if (!canLoad_VideoToolbox_VTCopyHEVCDecoderCapabilitiesDictionary()
-        || !canLoad_VideoToolbox_kVTHEVCDecoderCapability_SupportedProfiles()
-        || !canLoad_VideoToolbox_kVTHEVCDecoderCapability_PerProfileSupport()
-        || !canLoad_VideoToolbox_kVTHEVCDecoderProfileCapability_IsHardwareAccelerated()
-        || !canLoad_VideoToolbox_kVTHEVCDecoderProfileCapability_MaxDecodeLevel()
-        || !canLoad_VideoToolbox_kVTHEVCDecoderProfileCapability_MaxPlaybackLevel())
+    if (!canLoad_VideoToolbox_VTCopyHEVCDecoderCapabilitiesDictionary())
         return std::nullopt;
 
     auto capabilities = adoptCF(VTCopyHEVCDecoderCapabilitiesDictionary());
     if (!capabilities)
         return std::nullopt;
 
-    RetainPtr supportedProfiles = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(capabilities.get(), kVTHEVCDecoderCapability_SupportedProfiles));
+    RetainPtr supportedProfiles = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(capabilities.get(), PAL::kVTHEVCDecoderCapability_SupportedProfiles));
     if (!supportedProfiles)
         return std::nullopt;
 
@@ -95,7 +91,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateHEVCParameters(const HEVCPa
     if (!CFArrayContainsValue(supportedProfiles.get(), searchRange, cfGeneralProfileIDC.get()))
         return std::nullopt;
 
-    RetainPtr perProfileSupport = dynamic_cf_cast<CFDictionaryRef>(CFDictionaryGetValue(capabilities.get(), kVTHEVCDecoderCapability_PerProfileSupport));
+    RetainPtr perProfileSupport = dynamic_cf_cast<CFDictionaryRef>(CFDictionaryGetValue(capabilities.get(), PAL::kVTHEVCDecoderCapability_PerProfileSupport));
     if (!perProfileSupport)
         return std::nullopt;
 
@@ -108,9 +104,9 @@ std::optional<PlatformMediaCapabilitiesInfo> validateHEVCParameters(const HEVCPa
 
     info.supported = true;
 
-    info.powerEfficient = CFDictionaryGetValue(profileSupport.get(), kVTHEVCDecoderProfileCapability_IsHardwareAccelerated) == kCFBooleanTrue;
+    info.powerEfficient = CFDictionaryGetValue(profileSupport.get(), PAL::kVTHEVCDecoderProfileCapability_IsHardwareAccelerated) == kCFBooleanTrue;
 
-    if (RetainPtr cfMaxDecodeLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), kVTHEVCDecoderProfileCapability_MaxDecodeLevel))) {
+    if (RetainPtr cfMaxDecodeLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTHEVCDecoderProfileCapability_MaxDecodeLevel))) {
         int16_t maxDecodeLevel = 0;
         if (!CFNumberGetValue(cfMaxDecodeLevel.get(), kCFNumberSInt16Type, &maxDecodeLevel))
             return std::nullopt;
@@ -119,7 +115,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateHEVCParameters(const HEVCPa
             return std::nullopt;
     }
 
-    if (RetainPtr cfMaxPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), kVTHEVCDecoderProfileCapability_MaxPlaybackLevel))) {
+    if (RetainPtr cfMaxPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTHEVCDecoderProfileCapability_MaxPlaybackLevel))) {
         int16_t maxPlaybackLevel = 0;
         if (!CFNumberGetValue(cfMaxPlaybackLevel.get(), kCFNumberSInt16Type, &maxPlaybackLevel))
             return std::nullopt;
@@ -130,7 +126,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateHEVCParameters(const HEVCPa
     return info;
 }
 
-static CMVideoCodecType LEGACY_NODELETE codecType(DoViParameters::Codec codec)
+NODELETE static CMVideoCodecType codecType(DoViParameters::Codec codec)
 {
     switch (codec) {
     case DoViParameters::Codec::AVC1:
@@ -180,25 +176,22 @@ std::optional<PlatformMediaCapabilitiesInfo> validateDoViParameters(const DoViPa
     if (status != noErr)
         return std::nullopt;
 
-    if (!canLoad_VideoToolbox_VTCopyHEVCDecoderCapabilitiesDictionary()
-        || !canLoad_VideoToolbox_kVTDolbyVisionDecoderCapability_SupportedProfiles()
-        || !canLoad_VideoToolbox_kVTDolbyVisionDecoderCapability_SupportedLevels()
-        || !canLoad_VideoToolbox_kVTDolbyVisionDecoderCapability_IsHardwareAccelerated())
+    if (!canLoad_VideoToolbox_VTCopyHEVCDecoderCapabilitiesDictionary())
         return std::nullopt;
 
     auto capabilities = adoptCF(VTCopyHEVCDecoderCapabilitiesDictionary());
     if (!capabilities)
         return std::nullopt;
 
-    auto supportedProfiles = parseStringArrayFromDictionaryToUInt16Vector(capabilities.get(), kVTDolbyVisionDecoderCapability_SupportedProfiles);
+    auto supportedProfiles = parseStringArrayFromDictionaryToUInt16Vector(capabilities.get(), PAL::kVTDolbyVisionDecoderCapability_SupportedProfiles);
     if (!supportedProfiles)
         return std::nullopt;
 
-    auto supportedLevels = parseStringArrayFromDictionaryToUInt16Vector(capabilities.get(), kVTDolbyVisionDecoderCapability_SupportedLevels);
+    auto supportedLevels = parseStringArrayFromDictionaryToUInt16Vector(capabilities.get(), PAL::kVTDolbyVisionDecoderCapability_SupportedLevels);
     if (!supportedLevels)
         return std::nullopt;
 
-    bool isHardwareAccelerated = CFDictionaryGetValue(capabilities.get(), kVTDolbyVisionDecoderCapability_IsHardwareAccelerated) == kCFBooleanTrue;
+    bool isHardwareAccelerated = CFDictionaryGetValue(capabilities.get(), PAL::kVTDolbyVisionDecoderCapability_IsHardwareAccelerated) == kCFBooleanTrue;
 
     if (!supportedProfiles.value().contains(parameters.bitstreamProfileID) || !supportedLevels.value().contains(parameters.bitstreamLevelID))
         return std::nullopt;
@@ -219,37 +212,73 @@ static RetainPtr<CMFormatDescriptionRef> createHEVCFormatDescriptionFromParamete
     return adoptCF(rawDescription);
 }
 
-static bool LEGACY_NODELETE hevcAnnexBVpsIsFollowedBySpsAndPps(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices, size_t vpsIndex)
-{
-    if (vpsIndex + 2 >= naluIndices.size())
-        return false;
+// ITU-T H.265: vps_video_parameter_set_id is u(4) (7.3.2.1), "The value of sps_seq_parameter_set_id shall be in the range
+// of 0 to 15, inclusive." (7.4.3.2.1) and "The value of pps_pic_parameter_set_id shall be in the range of 0 to 63, inclusive."
+// (7.4.3.3.1).
+static constexpr size_t maximumHEVCVpsCount = 16;
+static constexpr size_t maximumHEVCSpsCount = 16;
+static constexpr size_t maximumHEVCPpsCount = 64;
 
-    auto& spsIndex = naluIndices[vpsIndex + 1];
-    auto& ppsIndex = naluIndices[vpsIndex + 2];
-    return spsIndex.payloadSize && hevcNaluType(data[spsIndex.payloadStartOffset]) == HEVCNaluType::Sps
-        && ppsIndex.payloadSize && hevcNaluType(data[ppsIndex.payloadStartOffset]) == HEVCNaluType::Pps;
+// Indices, in stream order, of the VPS, SPS and PPS NAL units before the first slice, or none unless there is at least one
+// of each and no more than those limits.
+// A stream with an alpha layer carries an SPS and a PPS per layer.
+static Vector<size_t> hevcAnnexBParameterSetIndices(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices)
+{
+    Vector<size_t> indices;
+    size_t vpsCount = 0;
+    size_t spsCount = 0;
+    size_t ppsCount = 0;
+    for (size_t i = 0; i < naluIndices.size(); ++i) {
+        auto index = naluIndices[i];
+        if (!index.payloadSize)
+            continue;
+        auto type = hevcNaluType(data[index.payloadStartOffset]);
+        if (type <= HEVCNaluType::RsvVcl31)
+            break;
+        switch (type) {
+        case HEVCNaluType::Vps:
+            if (++vpsCount > maximumHEVCVpsCount)
+                return { };
+            break;
+        case HEVCNaluType::Sps:
+            if (++spsCount > maximumHEVCSpsCount)
+                return { };
+            break;
+        case HEVCNaluType::Pps:
+            if (++ppsCount > maximumHEVCPpsCount)
+                return { };
+            break;
+        default:
+            continue;
+        }
+        indices.append(i);
+    }
+    if (!vpsCount || !spsCount || !ppsCount)
+        return { };
+    return indices;
 }
 
 RefPtr<VideoInfo> createVideoInfoFromHEVCAnnexBStream(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices)
 {
-    auto vpsIndex = findHEVCAnnexBVpsIndex(data, naluIndices);
-    if (vpsIndex == notFound)
-        return nullptr;
-
-    if (!hevcAnnexBVpsIsFollowedBySpsAndPps(data, naluIndices, vpsIndex)) {
-        RELEASE_LOG_ERROR(WebRTC, "createVideoInfoFromHEVCAnnexBStream NAL units following VPS are not SPS/PPS");
+    auto parameterSetIndices = hevcAnnexBParameterSetIndices(data, naluIndices);
+    if (parameterSetIndices.isEmpty()) {
+        if (findHEVCAnnexBVpsIndex(data, naluIndices) != notFound)
+            RELEASE_LOG_ERROR(WebRTC, "createVideoInfoFromHEVCAnnexBStream found no valid VPS, SPS and PPS before the first slice");
         return nullptr;
     }
 
-    std::array<std::span<const uint8_t>, 3> paramSets;
-    for (size_t i = 0; i < paramSets.size(); ++i) {
-        auto& index = naluIndices[vpsIndex + i];
-        paramSets[i] = data.subspan(index.payloadStartOffset, index.payloadSize);
-    }
-    std::array<const uint8_t*, 3> paramSetPointers { paramSets[0].data(), paramSets[1].data(), paramSets[2].data() };
-    std::array<size_t, 3> paramSetSizes { paramSets[0].size(), paramSets[1].size(), paramSets[2].size() };
+    Vector<std::span<const uint8_t>> paramSets { parameterSetIndices.size(), [&](auto i) {
+        auto index = naluIndices[parameterSetIndices[i]];
+        return data.subspan(index.payloadStartOffset, index.payloadSize);
+    } };
+    Vector<const uint8_t*> paramSetPointers { paramSets.size(), [&](auto i) {
+        return paramSets[i].data();
+    } };
+    Vector<size_t> paramSetSizes { paramSets.size(), [&](auto i) {
+        return paramSets[i].size();
+    } };
 
-    RetainPtr description = createHEVCFormatDescriptionFromParameterSets(paramSetPointers, paramSetSizes, 4);
+    RetainPtr description = createHEVCFormatDescriptionFromParameterSets(paramSetPointers.span(), paramSetSizes.span(), 4);
     if (!description)
         return nullptr;
 
@@ -258,19 +287,22 @@ RefPtr<VideoInfo> createVideoInfoFromHEVCAnnexBStream(std::span<const uint8_t> d
 
 Vector<uint8_t> convertHEVCAnnexBToLengthPrefixed(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices)
 {
-    // FIXME: We basically assume that VPS is first, SPS is second and  PPS is thitd. But there may be nalus between them, and VPS/SPS/PPS order is not guaranteed.
-    // We also need to validate what to do for a frame with a VPS, or a SPS or a PPS but not all three of them.
-    // For now, we skip all NAL units up to and including the VPS/SPS/PPS triplet, if present, as parameter sets belong in the format description, not in the per-sample data.
-    size_t startIndex = 0;
-    auto vpsIndex = findHEVCAnnexBVpsIndex(data, naluIndices);
-    if (vpsIndex != notFound) {
-        if (hevcAnnexBVpsIsFollowedBySpsAndPps(data, naluIndices, vpsIndex))
-            startIndex = vpsIndex + 3;
-        else
-            RELEASE_LOG_ERROR(WebRTC, "convertHEVCAnnexBToLengthPrefixed NAL units following VPS are not SPS/PPS");
-    }
+    // Parameter sets belong in the format description, not in the sample.
+    auto parameterSetIndices = hevcAnnexBParameterSetIndices(data, naluIndices);
+    if (parameterSetIndices.isEmpty())
+        return annexBToLengthPrefixed(data, naluIndices.span());
 
-    return annexBToLengthPrefixed(data, naluIndices.subspan(startIndex));
+    Vector<NaluIndex> sampleNaluIndices;
+    sampleNaluIndices.reserveInitialCapacity(naluIndices.size() - parameterSetIndices.size());
+    size_t nextParameterSet = 0;
+    for (size_t i = 0; i < naluIndices.size(); ++i) {
+        if (nextParameterSet < parameterSetIndices.size() && parameterSetIndices[nextParameterSet] == i) {
+            ++nextParameterSet;
+            continue;
+        }
+        sampleNaluIndices.append(naluIndices[i]);
+    }
+    return annexBToLengthPrefixed(data, sampleNaluIndices.span());
 }
 
 RefPtr<VideoInfo> createVideoInfoFromHVCC(const HVCCParameterSets& parameterSets)

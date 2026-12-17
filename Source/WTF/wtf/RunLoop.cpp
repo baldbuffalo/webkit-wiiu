@@ -54,7 +54,7 @@ public:
         m_runLoop->threadWillExit();
     }
 
-    RunLoop& LEGACY_NODELETE runLoop() { return m_runLoop; }
+    NODELETE RunLoop& runLoop() { return m_runLoop; }
 
 private:
     const Ref<RunLoop> m_runLoop;
@@ -75,7 +75,7 @@ auto RunLoop::runLoopHolder() -> ThreadSpecific<Holder>&
     return runLoopHolder;
 }
 
-RunLoop& RunLoop::currentSingleton()
+SUPPRESS_NODELETE RunLoop& RunLoop::currentSingleton()
 {
     return runLoopHolder()->runLoop();
 }
@@ -119,7 +119,7 @@ Ref<RunLoop> RunLoop::create(ASCIILiteral threadName, ThreadType threadType, Thr
     return runLoop.releaseNonNull();
 }
 
-bool RunLoop::isCurrent() const
+SUPPRESS_NODELETE bool RunLoop::isCurrent() const
 {
     // Avoid constructing the RunLoop for the current thread if it has not been created yet.
     return runLoopHolder().isSet() && this == &RunLoop::currentSingleton();
@@ -217,7 +217,7 @@ void RunLoop::unregisterTimer(TimerBase& timer)
     m_registeredTimers.remove(&timer);
 }
 
-String RunLoop::listActiveTimersForLogging() const
+RefPtr<StringImpl> RunLoop::listActiveTimersForLogging() const
 {
     Vector<ASCIILiteral> timers;
     {
@@ -227,7 +227,7 @@ String RunLoop::listActiveTimersForLogging() const
     }
 
     if (timers.isEmpty())
-        return "{ }"_s;
+        return "{ }"_si;
 
     StringBuilder builder;
     builder.append("{ "_s);
@@ -237,7 +237,7 @@ String RunLoop::listActiveTimersForLogging() const
     }
     builder.append(timers.last());
     builder.append(" }"_s);
-    return builder.toString();
+    return builder.toString().impl();
 }
 
 void callOnRunLoop(RunLoop& runLoop, Function<void()>&& function)

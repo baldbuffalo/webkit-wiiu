@@ -43,13 +43,6 @@
 
 #if ENABLE(BACK_FORWARD_LIST_SWIFT)
 
-// Workaround for rdar://162358154
-using SpanConstChar = std::span<const char>;
-
-// These can't be inline due to rdar://162531519
-void doLog(const WTF::String& msg); // rdar://168139823
-void doLoadingReleaseLog(const WTF::String& msg); // rdar://168139823
-
 // Workaround for rdar://162357139
 template<typename T>
 inline bool contentsMatch(const T& lhs, const T& rhs)
@@ -80,7 +73,14 @@ inline WebKit::FrameState* getFrameState(WebKit::WebBackForwardListFrameItem& it
     return &item.frameState();
 }
 
+// Swift cannot call WebFrameProxy::process() because it returns a reference to a foreign reference type (rdar://168057355).
+inline WebKit::EnhancedSecurity frameProcessEnhancedSecurity(const WebKit::WebFrameProxy& frame)
+{
+    return frame.process().enhancedSecurity();
+}
+
 void setFrameStateBackForwardItemIdentifier(WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
+bool mergeFrameStateForSameDocumentNavigation(WebKit::FrameState& targetTree, WebKit::FrameState& updatedState, WebKit::WebProcessProxy&, WebKit::WebPageProxy&);
 
 // Workarounds for rdar://171011011
 void appendToBackForwardStateItems(Vector<WebKit::BackForwardListItemState>& items, const WebKit::WebBackForwardListItem& entry);
@@ -92,5 +92,8 @@ WebKit::FrameState* frameStateChildAtIndex(const WebKit::FrameState&, size_t ind
 
 // WebCore::Page is not visible to Swift.
 unsigned maxFrameStateDepthForMessageCheck();
+
+// Message types are not visible to Swift.
+void sendDidAddHistoryItemToBackForwardItem(WebKit::WebProcessProxy&, WebCore::FrameIdentifier, const WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
 
 #endif // ENABLE(BACK_FORWARD_LIST_SWIFT)

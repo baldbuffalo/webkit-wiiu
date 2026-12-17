@@ -53,7 +53,7 @@ struct SymbolsParameters {
 };
 using SymbolsFunction = FunctionNotation<CSSValueID::Symbols, SymbolsParameters>;
 
-template<size_t I> const auto& get(const SymbolsParameters& value)
+template<size_t I> const auto& get(const SymbolsParameters& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.system;
@@ -104,7 +104,7 @@ private:
     Variant<CustomIdent, SymbolsFunction> m_value;
 };
 
-WEBCORE_EXPORT std::optional<CSS::SymbolsType> LEGACY_NODELETE keywordFromSymbolsSystemForSerialization(CSSCounterStyleDescriptors::System);
+NODELETE WEBCORE_EXPORT std::optional<CSS::SymbolsType> keywordFromSymbolsSystemForSerialization(CSSCounterStyleDescriptors::System);
 WEBCORE_EXPORT CSSCounterStyleDescriptors::System symbolsSystemFromKeyword(std::optional<CSS::SymbolsType>);
 
 // MARK: - Conversion

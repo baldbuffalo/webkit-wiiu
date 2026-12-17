@@ -28,6 +28,8 @@
 
 #if PLATFORM(IOS_FAMILY) && HAVE(AVKIT)
 
+#import "CallToActionLabel.h"
+#import "LocalizedStrings.h"
 #import "Logging.h"
 #import "PictureInPictureSupport.h"
 #import "PlaybackSessionInterfaceAVKitLegacy.h"
@@ -44,11 +46,16 @@
 #import <pal/spi/ios/UIKitSPI.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/TZoneMallocInlines.h>
+#import <wtf/UUID.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/darwin/DispatchExtras.h>
 
 #if HAVE(PIP_CONTROLLER)
 #import <AVKit/AVPictureInPictureController.h>
+#endif
+
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+#import <AVKit/AVPictureInPictureInterstitial.h>
 #endif
 
 #import <pal/cf/CoreMediaSoftLink.h>
@@ -60,6 +67,23 @@
 static const NSTimeInterval playbackControlsVisibleDurationAfterResettingVideoSource = 1.0;
 #endif
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+// AVKit shows only the symbol, and only when the controls condense; otherwise it shows the title.
+static NSString *callToActionSymbolName(WebCore::CallToActionLabel label)
+{
+    switch (label) {
+    case WebCore::CallToActionLabel::VisitWebsite:
+        return @"arrow.up.right.square";
+    case WebCore::CallToActionLabel::Download:
+        return @"arrow.down.circle";
+    case WebCore::CallToActionLabel::VisitAppStore:
+        return @"arrow.down.app";
+    }
+    ASSERT_NOT_REACHED();
+    return nil;
+}
+#endif
+
 @interface AVPlayerViewController (Details)
 @property (nonatomic) BOOL showsPlaybackControls;
 @property (nonatomic) UIView* view;
@@ -68,7 +92,11 @@ static const NSTimeInterval playbackControlsVisibleDurationAfterResettingVideoSo
 @class WebAVMediaSelectionOption;
 
 @interface WebAVPlayerViewControllerDelegate : NSObject <
+#if !PLATFORM(APPLETV)
+    AVPlayerViewControllerDelegate_WebKitOnly
+#else
     AVPlayerViewControllerDelegate
+#endif
 #if HAVE(PIP_CONTROLLER)
     , AVPictureInPictureControllerDelegate
 #endif
@@ -114,8 +142,13 @@ IGNORE_WARNINGS_BEGIN("deprecated-implementations")
 - (void)playerViewControllerDidStartPictureInPicture:(AVPlayerViewController *)playerViewController
 {
     UNUSED_PARAM(playerViewController);
-    if (auto fullscreenInterface = self.fullscreenInterface)
+    if (auto fullscreenInterface = self.fullscreenInterface) {
         fullscreenInterface->didStartPictureInPicture();
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+        if (!fullscreenInterface->callToActionInterstitialIdentifier().isEmpty())
+            [playerViewController invalidatePictureInPictureInterstitials];
+#endif
+    }
 }
 
 - (void)playerViewController:(AVPlayerViewController *)playerViewController failedToStartPictureInPictureWithError:(NSError *)error
@@ -245,6 +278,40 @@ IGNORE_WARNINGS_END
 
 #endif // HAVE(PIP_CONTROLLER)
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+- (void)playerViewController:(AVPlayerViewController *)playerViewController didStartPictureInPictureInterstitial:(NSString *)identifier configuration:(AVPictureInPictureInterstitialPresentationConfiguration *)configuration API_AVAILABLE(ios(27.5))
+{
+    auto fullscreenInterface = self.fullscreenInterface;
+    auto label = fullscreenInterface ? fullscreenInterface->callToActionLabel() : std::nullopt;
+    if (!label || String(identifier) != fullscreenInterface->callToActionInterstitialIdentifier())
+        return;
+
+    RetainPtr title = WebCore::callToActionLabelTitle(*label).createNSString();
+    RetainPtr image = [PAL::getUIImageClassSingleton() systemImageNamed:callToActionSymbolName(*label)];
+    WeakObjCPtr<WebAVPlayerViewControllerDelegate> weakSelf { self };
+    RetainPtr action = [PAL::getUIActionClassSingleton() actionWithTitle:title.get() image:image.get() identifier:nil handler:^(__kindof UIAction *) {
+        if (RetainPtr strongSelf = weakSelf.get()) {
+            if (auto interface = [strongSelf fullscreenInterface])
+                interface->didTapCallToAction();
+        }
+    }];
+    [configuration setCategory:AVPictureInPictureInterstitialCategoryAdvertisement];
+    [configuration setCallToAction:action.get()];
+}
+
+- (NSArray<AVPictureInPictureInterstitial *> *)playerViewControllerInterstitialsForPictureInPicture:(AVPlayerViewController *)playerViewController API_AVAILABLE(ios(27.5))
+{
+    auto fullscreenInterface = self.fullscreenInterface;
+    if (!fullscreenInterface || fullscreenInterface->callToActionInterstitialIdentifier().isEmpty())
+        return @[];
+
+    double startTime = fullscreenInterface->callToActionInterstitialStartTime();
+    RetainPtr identifier = fullscreenInterface->callToActionInterstitialIdentifier().createNSString();
+    RetainPtr interstitial = adoptNS([PAL::allocAVPictureInPictureInterstitialInstance() initWithIdentifier:identifier.get() category:AVPictureInPictureInterstitialCategoryAdvertisement time:PAL::CMTimeMakeWithSeconds(startTime, 1000) duration:PAL::kCMTimeIndefinite skipControlTimeRange:PAL::kCMTimeRangeInvalid]);
+    return @[ interstitial.get() ];
+}
+#endif
+
 @end
 
 #if HAVE(PIP_CONTROLLER)
@@ -354,6 +421,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)playerViewControllerShouldHandleDoneButtonTap:(AVPlayerViewController *)playerViewController;
 #endif
 - (void)setWebKitOverrideRouteSharingPolicy:(NSUInteger)routeSharingPolicy routingContextUID:(NSString *)routingContextUID;
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+- (void)invalidatePictureInPictureInterstitials;
+#endif
 #if !RELEASE_LOG_DISABLED
 @property (readonly, nonatomic) uint64_t logIdentifier;
 @property (readonly, nonatomic) const Logger* loggerPtr;
@@ -628,6 +698,14 @@ static const NSTimeInterval startPictureInPictureTimeInterval = 5.0;
 #endif
 }
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION) && HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+- (void)invalidatePictureInPictureInterstitials
+{
+    if (@available(iOS 27.5, *))
+        [_avPlayerViewController invalidatePictureInPictureInterstitials];
+}
+#endif
+
 - (BOOL)isPictureInPicturePossible
 {
 #if PLATFORM(WATCHOS) || PLATFORM(APPLETV)
@@ -859,6 +937,9 @@ void VideoPresentationInterfaceAVKitLegacy::setupPlayerViewController()
     [playerController setAllowsPictureInPicture:m_allowsPictureInPicturePlayback];
     if (!m_routingContextUID.isEmpty())
         [m_playerViewController setWebKitOverrideRouteSharingPolicy:(NSUInteger)m_routeSharingPolicy routingContextUID:m_routingContextUID.createNSString().get()];
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    callToActionChanged(m_callToActionLabel);
+#endif
 
     if (!m_currentMode.hasPictureInPicture() && !m_changingStandbyOnly) {
         ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "Moving videoView to fullscreen WebAVPlayerLayerView");
@@ -878,6 +959,49 @@ void VideoPresentationInterfaceAVKitLegacy::invalidatePlayerViewController()
     [m_playerViewController setPlayerController:nil];
     m_playerViewController = nil;
 }
+
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void VideoPresentationInterfaceAVKitLegacy::callToActionChanged(std::optional<CallToActionLabel> label)
+{
+    auto previousLabel = std::exchange(m_callToActionLabel, label);
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "label: ", label, ", previous label: ", previousLabel);
+    if (previousLabel == label)
+        return;
+
+    if (previousLabel)
+        endCallToActionInterstitial();
+    if (label)
+        startCallToActionInterstitial();
+}
+
+void VideoPresentationInterfaceAVKitLegacy::startCallToActionInterstitial()
+{
+    ASSERT(m_callToActionInterstitialIdentifier.isEmpty());
+    m_callToActionInterstitialIdentifier = createVersion4UUIDString();
+    m_callToActionInterstitialStartTime = 0;
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "starting interstitial ", m_callToActionInterstitialIdentifier);
+#if HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+    [m_playerViewController invalidatePictureInPictureInterstitials];
+#endif
+}
+
+void VideoPresentationInterfaceAVKitLegacy::endCallToActionInterstitial()
+{
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "ending interstitial ", m_callToActionInterstitialIdentifier);
+    m_callToActionInterstitialIdentifier = { };
+    m_callToActionInterstitialStartTime = 0;
+#if HAVE(AVKIT_PIP_INTERSTITIAL_CALL_TO_ACTION)
+    [m_playerViewController invalidatePictureInPictureInterstitials];
+#endif
+}
+
+void VideoPresentationInterfaceAVKitLegacy::didTapCallToAction()
+{
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
+    if (CheckedPtr model = playbackSessionModel())
+        model->triggerCallToAction();
+}
+#endif
 
 void VideoPresentationInterfaceAVKitLegacy::presentFullscreen(bool animated, Function<void(BOOL, NSError *)>&& completionHandler)
 {

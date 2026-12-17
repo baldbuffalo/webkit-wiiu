@@ -47,6 +47,7 @@ list(APPEND WebCore_SOURCES
 
     platform/Cursor.cpp
     platform/LocalizedStrings.cpp
+    platform/LocalizedStringsBase.cpp
     platform/StaticPasteboard.cpp
 
     platform/audio/PlatformMediaSessionManager.cpp
@@ -78,11 +79,11 @@ list(APPEND WebCore_SOURCES
     platform/graphics/win/FullScreenWindow.cpp
     platform/graphics/win/GraphicsContextWin.cpp
     platform/graphics/win/IconWin.cpp
-    platform/graphics/win/ImageAdapterWin.cpp
     platform/graphics/win/IntPointWin.cpp
     platform/graphics/win/IntRectWin.cpp
     platform/graphics/win/IntSizeWin.cpp
     platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
+    platform/graphics/win/NativeImageWin.cpp
     platform/graphics/win/PlatformDisplayWin.cpp
     platform/graphics/win/SystemFontDatabaseWin.cpp
     platform/graphics/win/TransformationMatrixWin.cpp
@@ -106,6 +107,7 @@ list(APPEND WebCore_SOURCES
     platform/win/PasteboardWin.cpp
     platform/win/PlatformMouseEventWin.cpp
     platform/win/PlatformPasteboardWin.cpp
+    platform/win/PlatformResourceWin.cpp
     platform/win/PlatformScreenWin.cpp
     platform/win/SearchPopupMenuDB.cpp
     platform/win/SharedMemoryWin.cpp
@@ -114,7 +116,6 @@ list(APPEND WebCore_SOURCES
     platform/win/WCDataObject.cpp
     platform/win/WebCoreBundleWin.cpp
     platform/win/WebCoreInstanceHandle.cpp
-    platform/win/WebCoreTextRenderer.cpp
     platform/win/WheelEventWin.cpp
     platform/win/WindowMessageBroadcaster.cpp
     platform/win/WindowsKeyNames.cpp
@@ -143,7 +144,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/win/SystemInfo.h
     platform/win/WCDataObject.h
     platform/win/WebCoreBundleWin.h
-    platform/win/WebCoreTextRenderer.h
     platform/win/WindowMessageBroadcaster.h
     platform/win/WindowMessageListener.h
     platform/win/WindowsKeyNames.h
@@ -152,6 +152,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 list(APPEND WebCore_LIBRARIES
     crypt32
     iphlpapi
+    ole32
     usp10
     ws2_32
 )
@@ -208,20 +209,18 @@ endif ()
 
 if (USE_CAIRO)
     list(APPEND WebCore_SOURCES
-        platform/graphics/win/ComplexTextControllerUniscribe.cpp
         platform/graphics/win/FontCacheWin.cpp
         platform/graphics/win/FontCustomPlatformDataWin.cpp
         platform/graphics/win/FontDescriptionWin.cpp
         platform/graphics/win/FontPlatformDataWin.cpp
-        platform/graphics/win/FontWin.cpp
         platform/graphics/win/GlyphPageTreeNodeWin.cpp
         platform/graphics/win/SimpleFontDataWin.cpp
+        platform/graphics/win/TextShaperUniscribe.cpp
 
         platform/graphics/win/cairo/FontCacheWinCairo.cpp
         platform/graphics/win/cairo/FontCustomPlatformDataWinCairo.cpp
         platform/graphics/win/cairo/FontPlatformDataWinCairo.cpp
         platform/graphics/win/cairo/GraphicsContextWinCairo.cpp
-        platform/graphics/win/cairo/ImageAdapterWinCairo.cpp
         platform/graphics/win/cairo/MediaPlayerPrivateMediaFoundationCairo.cpp
 
         platform/win/cairo/DragImageWinCairo.cpp

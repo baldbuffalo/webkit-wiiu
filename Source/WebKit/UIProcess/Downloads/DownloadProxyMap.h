@@ -39,6 +39,7 @@
 
 namespace API {
 class DownloadClient;
+class FrameInfo;
 }
 
 namespace WebCore {
@@ -60,20 +61,20 @@ public:
     explicit DownloadProxyMap(NetworkProcessProxy&);
     ~DownloadProxyMap();
 
-    Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, WebPageProxy* originatingPage);
+    Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, RefPtr<API::FrameInfo>&&, WebPageProxy* originatingPage);
     void downloadFinished(DownloadProxy&);
 
     bool isEmpty() const { return m_downloads.isEmpty(); }
     void invalidate();
 
-    void LEGACY_NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:
     NetworkProcessProxy& process() const { return m_process; }
 
-    void LEGACY_NODELETE platformCreate();
-    void LEGACY_NODELETE platformDestroy();
+    NODELETE void platformCreate();
+    NODELETE void platformDestroy();
 
     WeakRef<NetworkProcessProxy> m_process;
     HashMap<DownloadID, Ref<DownloadProxy>> m_downloads;

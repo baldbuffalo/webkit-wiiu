@@ -69,8 +69,9 @@ void RemoteLegacyCDMSessionProxy::invalidate()
     m_factory = nullptr;
 }
 
-static RefPtr<Uint8Array> convertToUint8Array(RefPtr<SharedBuffer>&& buffer)
+static RefPtr<Uint8Array> convertToUint8Array(RefPtr<SharedBuffer>&& bufferMoveIn)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     if (!buffer)
         return nullptr;
 
@@ -147,12 +148,12 @@ RefPtr<ArrayBuffer> RemoteLegacyCDMSessionProxy::getCachedKeyForKeyId(const Stri
     return m_session->cachedKeyForKeyID(keyId);
 }
 
-void RemoteLegacyCDMSessionProxy::cachedKeyForKeyID(String keyId, CachedKeyForKeyIDCallback&& completion)
+void RemoteLegacyCDMSessionProxy::cachedKeyForKeyID(const String& keyId, CachedKeyForKeyIDCallback&& completion)
 {
     completion(convertToOptionalSharedBuffer(getCachedKeyForKeyId(keyId)));
 }
 
-void RemoteLegacyCDMSessionProxy::sendMessage(Uint8Array* message, String destinationURL)
+void RemoteLegacyCDMSessionProxy::sendMessage(Uint8Array* message, const String& destinationURL)
 {
     RefPtr factory = m_factory.get();
     if (!factory)

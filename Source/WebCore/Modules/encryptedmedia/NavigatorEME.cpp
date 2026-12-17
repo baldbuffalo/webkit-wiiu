@@ -40,6 +40,7 @@
 #include "Logging.h"
 #include "MediaKeySystemRequest.h"
 #include <JavaScriptCore/HeapCellInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace WTF {
@@ -49,14 +50,14 @@ struct LogArgument;
 
 template<typename T>
 struct LogArgument<Vector<T>> {
-    static String toString(const Vector<T>& value)
+    static RefPtr<StringImpl> toString(const Vector<T>& value)
     {
         StringBuilder builder;
         builder.append('[');
         for (auto item : value)
             builder.append(LogArgument<T>::toString(item));
         builder.append(']');
-        return builder.toString();
+        return builder.releaseStringImpl();
     }
 };
 
@@ -79,8 +80,9 @@ inline void infoLog(Logger&, const Arguments&...)
 
 static void tryNextSupportedConfiguration(Document&, RefPtr<CDM>&&, Vector<MediaKeySystemConfiguration>&&, RefPtr<DeferredPromise>&&, Ref<Logger>&&, Logger::LogSiteIdentifier&&);
 
-void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& document, const String& keySystem, Vector<MediaKeySystemConfiguration>&& supportedConfigurations, Ref<DeferredPromise>&& promise)
+void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& document, const String& keySystem, Vector<MediaKeySystemConfiguration>&& supportedConfigurations, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-navigator-requestmediakeysystemaccess
     // W3C Editor's Draft 09 November 2016
     auto identifier = Logger::LogSiteIdentifier("NavigatorEME"_s, __func__, reinterpret_cast<uint64_t>(&navigator));
@@ -97,8 +99,21 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
         return;
     }
 
+    // 3. Let document be the calling context's Document.
+    // 4. Let origin be the origin of document.
+    // 5. Let promise be a new promise.
+    // 6. Run the following steps in parallel:
+    // 6.1. If keySystem is not one of the Key Systems supported by the user agent, reject promise with a NotSupportedError.
+    //      String comparison is case-sensitive.
+    if (!CDM::supportsKeySystem(keySystem)) {
+        infoLog(logger, identifier, "Rejected: keySystem(", keySystem, ") not supported");
+        promise->reject(ExceptionCode::NotSupportedError);
+        return;
+    }
+
     auto request = MediaKeySystemRequest::create(document, keySystem, WTF::move(promise));
-    request->setAllowCallback([keySystem, supportedConfigurations = WTF::move(supportedConfigurations), weakDocument = WeakPtr { document }, logger = WTF::move(logger), identifier = WTF::move(identifier)](String&& mediaKeysHashSalt, RefPtr<DeferredPromise>&& promise) mutable {
+    request->setAllowCallback([keySystem, supportedConfigurations = WTF::move(supportedConfigurations), weakDocument = WeakPtr { document }, logger = WTF::move(logger), identifier = WTF::move(identifier)](String&& mediaKeysHashSalt, RefPtr<DeferredPromise>&& promiseMoveIn) mutable {
+        RefPtr promise = WTF::move(promiseMoveIn);
         RefPtr document = weakDocument.get();
         if (!document) {
             if (promise)
@@ -107,19 +122,6 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
         }
 
         document->postTask([promise = WTF::move(promise), keySystem, logger = WTF::move(logger), identifier = WTF::move(identifier), supportedConfigurations = WTF::move(supportedConfigurations), mediaKeysHashSalt = WTF::move(mediaKeysHashSalt)] (ScriptExecutionContext& context) mutable {
-            // 3. Let document be the calling context's Document.
-            // 4. Let origin be the origin of document.
-            // 5. Let promise be a new promise.
-            // 6. Run the following steps in parallel:
-            // 6.1. If keySystem is not one of the Key Systems supported by the user agent, reject promise with a NotSupportedError.
-            //      String comparison is case-sensitive.
-            if (!CDM::supportsKeySystem(keySystem)) {
-                infoLog(logger, identifier, "Rejected: keySystem(", keySystem, ") not supported");
-                if (promise)
-                    promise->reject(ExceptionCode::NotSupportedError);
-                return;
-            }
-
             // 6.2. Let implementation be the implementation of keySystem.
             auto& document = downcast<Document>(context);
             auto implementation = CDM::create(document, keySystem, mediaKeysHashSalt);
@@ -129,14 +131,17 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
     request->start();
 }
 
-static void tryNextSupportedConfiguration(Document& document, RefPtr<CDM>&& implementation, Vector<MediaKeySystemConfiguration>&& supportedConfigurations, RefPtr<DeferredPromise>&& promise, Ref<Logger>&& logger, Logger::LogSiteIdentifier&& identifier)
+static void tryNextSupportedConfiguration(Document& document, RefPtr<CDM>&& implementationMoveIn, Vector<MediaKeySystemConfiguration>&& supportedConfigurations, RefPtr<DeferredPromise>&& promiseMoveIn, Ref<Logger>&& loggerMoveIn, Logger::LogSiteIdentifier&& identifier)
 {
+    const RefPtr implementation = WTF::move(implementationMoveIn);
+    RefPtr promise = WTF::move(promiseMoveIn);
+    Ref logger = WTF::move(loggerMoveIn);
     // 6.3. For each value in supportedConfigurations:
     if (!supportedConfigurations.isEmpty()) {
         // 6.3.1. Let candidate configuration be the value.
         // 6.3.2. Let supported configuration be the result of executing the Get Supported Configuration
         //        algorithm on implementation, candidate configuration, and origin.
-        MediaKeySystemConfiguration candidateConfiguration = WTF::move(supportedConfigurations.first());
+        MediaKeySystemConfiguration candidateConfiguration = WTF::move(borrow(supportedConfigurations)->first());
         supportedConfigurations.removeAt(0);
 
         CDM::SupportedConfigurationCallback callback = [weakDocument = WeakPtr { document }, implementation = implementation, supportedConfigurations = WTF::move(supportedConfigurations), promise, logger = WTF::move(logger), identifier = WTF::move(identifier)] (std::optional<MediaKeySystemConfiguration> supportedConfiguration) mutable {

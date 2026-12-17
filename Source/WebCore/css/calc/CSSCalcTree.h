@@ -277,21 +277,21 @@ struct Children {
     Children(Vector<Child>&&);
     Children& operator=(Vector<Child>&&);
 
-    iterator LEGACY_NODELETE begin() LIFETIME_BOUND;
-    iterator LEGACY_NODELETE end() LIFETIME_BOUND;
-    reverse_iterator LEGACY_NODELETE rbegin() LIFETIME_BOUND;
-    reverse_iterator LEGACY_NODELETE rend() LIFETIME_BOUND;
+    NODELETE iterator begin() LIFETIME_BOUND;
+    NODELETE iterator end() LIFETIME_BOUND;
+    NODELETE reverse_iterator rbegin() LIFETIME_BOUND;
+    NODELETE reverse_iterator rend() LIFETIME_BOUND;
 
-    const_iterator LEGACY_NODELETE begin() const LIFETIME_BOUND;
-    const_iterator LEGACY_NODELETE end() const LIFETIME_BOUND;
-    const_reverse_iterator LEGACY_NODELETE rbegin() const LIFETIME_BOUND;
-    const_reverse_iterator LEGACY_NODELETE rend() const LIFETIME_BOUND;
+    NODELETE const_iterator begin() const LIFETIME_BOUND;
+    NODELETE const_iterator end() const LIFETIME_BOUND;
+    NODELETE const_reverse_iterator rbegin() const LIFETIME_BOUND;
+    NODELETE const_reverse_iterator rend() const LIFETIME_BOUND;
 
-    bool LEGACY_NODELETE isEmpty() const;
-    size_t LEGACY_NODELETE size() const;
+    NODELETE bool isEmpty() const;
+    NODELETE size_t size() const;
 
-    Child& LEGACY_NODELETE operator[](size_t i) LIFETIME_BOUND;
-    const Child& LEGACY_NODELETE operator[](size_t i) const LIFETIME_BOUND;
+    NODELETE Child& operator[](size_t i) LIFETIME_BOUND;
+    NODELETE const Child& operator[](size_t i) const LIFETIME_BOUND;
 
     bool operator==(const Children&) const = default;
 };
@@ -938,16 +938,16 @@ template<typename T> inline Type getType(const IndirectNode<T>& root)
 }
 
 // Gets the Type representing a CanonicalDimension::Dimension.
-Type LEGACY_NODELETE getType(CanonicalDimension::Dimension);
+NODELETE Type getType(CanonicalDimension::Dimension);
 
 // Gets the Type of the leaf node.
-Type LEGACY_NODELETE getType(const Number&);
-Type LEGACY_NODELETE getType(const Percentage&);
-Type LEGACY_NODELETE getType(const NonCanonicalDimension&);
-Type LEGACY_NODELETE getType(const CanonicalDimension&);
-Type LEGACY_NODELETE getType(const Symbol&);
-Type LEGACY_NODELETE getType(const SiblingCount&);
-Type LEGACY_NODELETE getType(const SiblingIndex&);
+NODELETE Type getType(const Number&);
+NODELETE Type getType(const Percentage&);
+NODELETE Type getType(const NonCanonicalDimension&);
+NODELETE Type getType(const CanonicalDimension&);
+NODELETE Type getType(const Symbol&);
+NODELETE Type getType(const SiblingCount&);
+NODELETE Type getType(const SiblingIndex&);
 
 // Gets the Type of the child node.
 Type getType(const Child&);
@@ -957,7 +957,7 @@ std::optional<Type> toType(const Sum&);
 std::optional<Type> toType(const Product&);
 std::optional<Type> toType(const Negate&);
 std::optional<Type> toType(const Invert&);
-std::optional<Type> LEGACY_NODELETE toType(const Deg2Rad&);
+NODELETE std::optional<Type> toType(const Deg2Rad&);
 std::optional<Type> toType(const Min&);
 std::optional<Type> toType(const Max&);
 std::optional<Type> toType(const Clamp&);
@@ -1017,64 +1017,64 @@ bool isNumeric(const Child& root);
 // Convenience constructors
 
 // Makes the appropriate child type (number, percentage, canonical-dimensions, non-canonical-dimension) based on the CSSUnitType.
-Child LEGACY_NODELETE makeNumeric(double, CSSUnitType);
+NODELETE Child makeNumeric(double, CSSUnitType);
 
 Sum add(Child&& a, Child&& b);
 Product multiply(Child&& a, Child&& b);
 Sum subtract(Child&& a, Child&& b);
 
-Child LEGACY_NODELETE makeChildWithValueBasedOn(double value, const Number&);
-Child LEGACY_NODELETE makeChildWithValueBasedOn(double value, const Percentage&);
-Child LEGACY_NODELETE makeChildWithValueBasedOn(double value, const CanonicalDimension&);
-Child LEGACY_NODELETE makeChildWithValueBasedOn(double value, const NonCanonicalDimension&);
+NODELETE Child makeChildWithValueBasedOn(double value, const Number&);
+NODELETE Child makeChildWithValueBasedOn(double value, const Percentage&);
+NODELETE Child makeChildWithValueBasedOn(double value, const CanonicalDimension&);
+NODELETE Child makeChildWithValueBasedOn(double value, const NonCanonicalDimension&);
 
 // MARK: Tuple Conformance
 
 // get<> overload (along with std::tuple_size and std::tuple_element below) to support destructuring of operation nodes.
 
-template<size_t I> const auto& get(const Sum& root)
+template<size_t I> const auto& get(const Sum& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;
 }
 
-template<size_t I> const auto& get(const Product& root)
+template<size_t I> const auto& get(const Product& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;
 }
 
-template<size_t I> const auto& get(const Negate& root)
+template<size_t I> const auto& get(const Negate& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Invert& root)
+template<size_t I> const auto& get(const Invert& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Deg2Rad& root)
+template<size_t I> const auto& get(const Deg2Rad& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.angle;
 }
 
-template<size_t I> const auto& get(const Min& root)
+template<size_t I> const auto& get(const Min& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;
 }
 
-template<size_t I> const auto& get(const Max& root)
+template<size_t I> const auto& get(const Max& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;
 }
 
-template<size_t I> const auto& get(const Clamp& root)
+template<size_t I> const auto& get(const Clamp& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.min;
@@ -1084,7 +1084,7 @@ template<size_t I> const auto& get(const Clamp& root)
         return root.max;
 }
 
-template<size_t I> const auto& get(const RoundNearest& root)
+template<size_t I> const auto& get(const RoundNearest& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1092,7 +1092,7 @@ template<size_t I> const auto& get(const RoundNearest& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const RoundUp& root)
+template<size_t I> const auto& get(const RoundUp& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1100,7 +1100,7 @@ template<size_t I> const auto& get(const RoundUp& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const RoundDown& root)
+template<size_t I> const auto& get(const RoundDown& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1108,7 +1108,7 @@ template<size_t I> const auto& get(const RoundDown& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const RoundToZero& root)
+template<size_t I> const auto& get(const RoundToZero& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1116,7 +1116,7 @@ template<size_t I> const auto& get(const RoundToZero& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Mod& root)
+template<size_t I> const auto& get(const Mod& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1124,7 +1124,7 @@ template<size_t I> const auto& get(const Mod& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Rem& root)
+template<size_t I> const auto& get(const Rem& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1132,43 +1132,43 @@ template<size_t I> const auto& get(const Rem& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Sin& root)
+template<size_t I> const auto& get(const Sin& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Cos& root)
+template<size_t I> const auto& get(const Cos& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Tan& root)
+template<size_t I> const auto& get(const Tan& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Asin& root)
+template<size_t I> const auto& get(const Asin& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Acos& root)
+template<size_t I> const auto& get(const Acos& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Atan& root)
+template<size_t I> const auto& get(const Atan& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Atan2& root)
+template<size_t I> const auto& get(const Atan2& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1176,7 +1176,7 @@ template<size_t I> const auto& get(const Atan2& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Pow& root)
+template<size_t I> const auto& get(const Pow& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1184,19 +1184,19 @@ template<size_t I> const auto& get(const Pow& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Sqrt& root)
+template<size_t I> const auto& get(const Sqrt& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Hypot& root)
+template<size_t I> const auto& get(const Hypot& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;
 }
 
-template<size_t I> const auto& get(const Log& root)
+template<size_t I> const auto& get(const Log& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.a;
@@ -1204,25 +1204,25 @@ template<size_t I> const auto& get(const Log& root)
         return root.b;
 }
 
-template<size_t I> const auto& get(const Exp& root)
+template<size_t I> const auto& get(const Exp& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Abs& root)
+template<size_t I> const auto& get(const Abs& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Sign& root)
+template<size_t I> const auto& get(const Sign& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.a;
 }
 
-template<size_t I> const auto& get(const Random& root)
+template<size_t I> const auto& get(const Random& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.sharing;
@@ -1234,7 +1234,7 @@ template<size_t I> const auto& get(const Random& root)
         return root.step;
 }
 
-template<size_t I> const auto& get(const Progress& root)
+template<size_t I> const auto& get(const Progress& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.value;
@@ -1244,7 +1244,7 @@ template<size_t I> const auto& get(const Progress& root)
         return root.end;
 }
 
-template<size_t I> const auto& get(const ProgressNoClamp& root)
+template<size_t I> const auto& get(const ProgressNoClamp& root LIFETIME_BOUND)
 {
     if constexpr (!I)
         return root.value;
@@ -1254,7 +1254,7 @@ template<size_t I> const auto& get(const ProgressNoClamp& root)
         return root.end;
 }
 
-template<size_t I> const auto& get(const CalcMix& root)
+template<size_t I> const auto& get(const CalcMix& root LIFETIME_BOUND)
 {
     static_assert(!I);
     return root.children;

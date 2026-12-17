@@ -25,13 +25,23 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include <WebCore/ImageBuffer.h>
 #include <WebCore/WebGPUCppAPI.h>
 #include <WebCore/WebGPUExternalTextureDescriptor.h>
+#include <cstddef>
 #include <optional>
 #include <wtf/RefPtr.h>
 
 namespace WebCore {
+
+// Maximum byte size for inline cross-process WebGPU resource copies (buffer/texture writes and
+// direct external image pixel-data uploads).
+inline constexpr size_t maxWebGPUCrossProcessResourceCopySize = 16 * 1024 * 1024;
+// Maximum source width/height for direct external image pixel-data uploads (matching Metal's
+// 2D texture dimension limit). Larger sources fall back to the existing copy path.
+inline constexpr uint32_t maxWebGPUExternalImageDataDimension = 16384;
 
 // An image or a video frame to copy to a texture: a WebCore source, which the WebGPU implementations
 // cannot see.
@@ -49,6 +59,7 @@ struct WebGPUExternalImageSource {
     // decoded frame already lives in the GPU process, so it is named rather than read back, the
     // same way importExternalTexture() names one.
     std::optional<WebGPUVideoSourceIdentifier> videoSource;
+    IntSize videoSourceSize;
 #if ENABLE(VIDEO)
     // How that frame has to be transformed to be presented, which its pixels are not stored with:
     // a horizontal mirror if videoSourceIsMirrored, then a clockwise rotation. A frame a media
@@ -57,6 +68,14 @@ struct WebGPUExternalImageSource {
     VideoFrameRotation videoSourceRotation { VideoFrameRotation::None };
     bool videoSourceIsMirrored { false };
 #endif
+    std::span<const uint8_t> pixelData { };
+    uint32_t pixelDataBytesPerRow { 0 };
+    ::WebGPU::Extent2D pixelDataSize { };
+    std::optional<::WebGPU::TextureFormat> pixelDataFormat { };
+    bool pixelDataHasAlpha { true };
+    ::WebGPU::PredefinedColorSpace pixelDataColorSpace { ::WebGPU::PredefinedColorSpace::SRGB };
 };
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

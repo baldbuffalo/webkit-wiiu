@@ -39,6 +39,7 @@
 #include "MediaPlayerEnums.h"
 #include "RotateTransformOperation.h"
 #include <wtf/FileHandle.h>
+#include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -124,7 +125,7 @@ String animatedPropertyIDAsString(AnimatedProperty property)
 }
 
 using RepaintMap = HashMap<const GraphicsLayer*, Vector<FloatRect>>;
-static RepaintMap& LEGACY_NODELETE repaintRectMap()
+NODELETE static RepaintMap& repaintRectMap()
 {
     static NeverDestroyed<RepaintMap> map;
     return map;
@@ -142,6 +143,7 @@ bool GraphicsLayer::supportsLayerType(Type type)
     case Type::TiledBacking:
         return true;
     case Type::Shape:
+    case Type::LayerPortal:
         return false;
     }
     ASSERT_NOT_REACHED();
@@ -166,7 +168,7 @@ public:
     static EmptyGraphicsLayerClient& singleton();
 };
 
-EmptyGraphicsLayerClient& LEGACY_NODELETE EmptyGraphicsLayerClient::singleton()
+NODELETE EmptyGraphicsLayerClient& EmptyGraphicsLayerClient::singleton()
 {
     static NeverDestroyed<EmptyGraphicsLayerClient> client;
     return client;
@@ -193,6 +195,8 @@ GraphicsLayer::GraphicsLayer(Type type, GraphicsLayerClient& layerClient)
     , m_showFrameProcessBorders(false)
     , m_isMaskLayer(false)
     , m_isBackdropRoot(false)
+    , m_hidesFromScreenCapture(false)
+    , m_isPortalSourceLayer(false)
     , m_isTrackingDisplayListReplay(false)
     , m_userInteractionEnabled(true)
     , m_canDetachBackingStore(true)
@@ -301,8 +305,9 @@ bool GraphicsLayer::setChildren(Vector<Ref<GraphicsLayer>>&& newChildren)
     return true;
 }
 
-void GraphicsLayer::addChild(Ref<GraphicsLayer>&& childLayer)
+void GraphicsLayer::addChild(Ref<GraphicsLayer>&& childLayerMoveIn)
 {
+    Ref childLayer = WTF::move(childLayerMoveIn);
     ASSERT(childLayer.ptr() != this);
     
     childLayer->removeFromParent();
@@ -310,8 +315,9 @@ void GraphicsLayer::addChild(Ref<GraphicsLayer>&& childLayer)
     m_children.append(WTF::move(childLayer));
 }
 
-void GraphicsLayer::addChildAtIndex(Ref<GraphicsLayer>&& childLayer, int index)
+void GraphicsLayer::addChildAtIndex(Ref<GraphicsLayer>&& childLayerMoveIn, int index)
 {
+    Ref childLayer = WTF::move(childLayerMoveIn);
     ASSERT(childLayer.ptr() != this);
 
     childLayer->removeFromParent();
@@ -319,8 +325,9 @@ void GraphicsLayer::addChildAtIndex(Ref<GraphicsLayer>&& childLayer, int index)
     m_children.insert(index, WTF::move(childLayer));
 }
 
-void GraphicsLayer::addChildBelow(Ref<GraphicsLayer>&& childLayer, GraphicsLayer* sibling)
+void GraphicsLayer::addChildBelow(Ref<GraphicsLayer>&& childLayerMoveIn, GraphicsLayer* sibling)
 {
+    Ref childLayer = WTF::move(childLayerMoveIn);
     ASSERT(childLayer.ptr() != this);
     childLayer->removeFromParent();
 
@@ -336,8 +343,9 @@ void GraphicsLayer::addChildBelow(Ref<GraphicsLayer>&& childLayer, GraphicsLayer
     m_children.append(WTF::move(childLayer));
 }
 
-void GraphicsLayer::addChildAbove(Ref<GraphicsLayer>&& childLayer, GraphicsLayer* sibling)
+void GraphicsLayer::addChildAbove(Ref<GraphicsLayer>&& childLayerMoveIn, GraphicsLayer* sibling)
 {
+    Ref childLayer = WTF::move(childLayerMoveIn);
     childLayer->removeFromParent();
     ASSERT(childLayer.ptr() != this);
 
@@ -495,8 +503,9 @@ void GraphicsLayer::removeFromParent()
     removeFromParentInternal();
 }
 
-void GraphicsLayer::setMaskLayer(RefPtr<GraphicsLayer>&& layer)
+void GraphicsLayer::setMaskLayer(RefPtr<GraphicsLayer>&& layerMoveIn)
 {
+    RefPtr layer = WTF::move(layerMoveIn);
     if (layer == m_maskLayer)
         return;
 
@@ -591,8 +600,9 @@ void GraphicsLayer::setIsInWindow(bool inWindow)
         tiledBacking->setIsInWindow(inWindow);
 }
 
-void GraphicsLayer::setReplicatedByLayer(RefPtr<GraphicsLayer>&& layer)
+void GraphicsLayer::setReplicatedByLayer(RefPtr<GraphicsLayer>&& layerMoveIn)
 {
+    RefPtr layer = WTF::move(layerMoveIn);
     if (m_replicaLayer == layer)
         return;
 
@@ -799,7 +809,7 @@ void GraphicsLayer::setZPosition(float position)
     m_zPosition = position;
 }
 
-static inline const FilterOperations& LEGACY_NODELETE filterOperationsAt(const GraphicsLayerKeyframeValueList& valueList, size_t index)
+NODELETE static inline const FilterOperations& filterOperationsAt(const GraphicsLayerKeyframeValueList& valueList, size_t index)
 {
     return downcast<GraphicsLayerFilterAnimationValue>(valueList.at(index)).value();
 }
@@ -991,6 +1001,20 @@ void GraphicsLayer::dumpProperties(TextStream& ts, OptionSet<LayerTreeAsTextOpti
     if (m_isBackdropRoot)
         ts << indent << "(backdropRoot "_s << m_isBackdropRoot << ")\n"_s;
 
+    if (m_hidesFromScreenCapture)
+        ts << indent << "(hidesFromScreenCapture "_s << m_hidesFromScreenCapture << ")\n"_s;
+
+    if (type() == Type::LayerPortal)
+        ts << indent << "(layerPortal 1)\n"_s;
+
+    if (m_isPortalSourceLayer)
+        ts << indent << "(layerPortalSource 1)\n"_s;
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (m_isHostedInSpatialPortalScene)
+        ts << indent << "(hostedInSpatialPortalScene "_s << m_isHostedInSpatialPortalScene << ")\n"_s;
+#endif
+
     if (options & LayerTreeAsTextOptions::Debug)
         ts << indent << "(primary-layer-id "_s << primaryLayerID() << ")\n"_s;
 
@@ -1166,14 +1190,14 @@ void showGraphicsLayerTree(const WebCore::GraphicsLayer* layer)
         return;
 
     String output = layer->layerTreeAsText(WebCore::AllLayerTreeAsTextOptions);
-    SAFE_WTFLOGALWAYS("%s\n", output.utf8());
+    SAFE_WTFLOGALWAYS("%s\n", output);
 
     // The tree is too large to print to the os log so save the tree output
     // to a file in case we don't have easy access to stderr.
     auto [tempFilePath, fileHandle] = FileSystem::openTemporaryFile("GraphicsLayerTree"_s);
     if (fileHandle) {
-        fileHandle.write(byteCast<uint8_t>(output.utf8().span()));
-        SAFE_WTFLOGALWAYS("Saved GraphicsLayer Tree to %s", tempFilePath.utf8());
+        fileHandle.write(utf8Bytes(output));
+        SAFE_WTFLOGALWAYS("Saved GraphicsLayer Tree to %s", tempFilePath);
     } else
         WTFLogAlways("Failed to open temporary file for saving the GraphicsLayer Tree.");
 }

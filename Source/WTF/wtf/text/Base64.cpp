@@ -97,7 +97,7 @@ static constexpr std::array<char, decodeMapSize> base64URLDecMap {
     0x31, 0x32, 0x33, nonAlphabet, nonAlphabet, nonAlphabet, nonAlphabet, nonAlphabet
 };
 
-static inline simdutf::base64_options LEGACY_NODELETE toSIMDUTFEncodeOptions(OptionSet<Base64EncodeOption> options)
+NODELETE static inline simdutf::base64_options toSIMDUTFEncodeOptions(OptionSet<Base64EncodeOption> options)
 {
     if (options.contains(Base64EncodeOption::URL)) {
         if (options.contains(Base64EncodeOption::OmitPadding))
@@ -112,7 +112,7 @@ static inline simdutf::base64_options LEGACY_NODELETE toSIMDUTFEncodeOptions(Opt
 template<typename CharacterType> static void base64EncodeInternal(std::span<const uint8_t> inputDataBuffer, std::span<CharacterType> destinationDataBuffer, OptionSet<Base64EncodeOption> options)
 {
     ASSERT(destinationDataBuffer.size() > 0);
-    ASSERT(calculateBase64EncodedSize(inputDataBuffer.size(), options) == destinationDataBuffer.size());
+    RELEASE_ASSERT(calculateBase64EncodedSize(inputDataBuffer.size(), options) == destinationDataBuffer.size());
 
     if constexpr (sizeof(CharacterType) == 1) {
         size_t bytesWritten = simdutf::binary_to_base64(inputDataBuffer, byteCast<char>(destinationDataBuffer), toSIMDUTFEncodeOptions(options));
@@ -187,14 +187,14 @@ Vector<uint8_t> base64EncodeToVector(std::span<const std::byte> input, OptionSet
     return base64EncodeInternal(input, options);
 }
 
-String base64EncodeToString(std::span<const std::byte> input, OptionSet<Base64EncodeOption> options)
+RefPtr<StringImpl> base64EncodeToString(std::span<const std::byte> input, OptionSet<Base64EncodeOption> options)
 {
-    return makeString(base64Encoded(input, options));
+    return makeString(base64Encoded(input, options)).releaseImpl();
 }
 
-String base64EncodeToStringReturnNullIfOverflow(std::span<const std::byte> input, OptionSet<Base64EncodeOption> options)
+RefPtr<StringImpl> base64EncodeToStringReturnNullIfOverflow(std::span<const std::byte> input, OptionSet<Base64EncodeOption> options)
 {
-    return tryMakeString(base64Encoded(input, options));
+    return tryMakeString(base64Encoded(input, options)).releaseImpl();
 }
 
 unsigned calculateBase64EncodedSize(size_t inputLength, OptionSet<Base64EncodeOption> options)
@@ -300,18 +300,18 @@ std::optional<Vector<uint8_t>> base64Decode(StringView input, OptionSet<Base64De
     return base64DecodeInternal(input.span16(), options);
 }
 
-String base64DecodeToString(StringView input, OptionSet<Base64DecodeOption> options)
+RefPtr<StringImpl> base64DecodeToString(StringView input, OptionSet<Base64DecodeOption> options)
 {
     using VectorType = Vector<Latin1Character, 0, CrashOnOverflow, 16, StringImplMalloc>;
     auto result = input.is8Bit()
         ? base64DecodeInternal<Latin1Character, VectorType>(input.span8(), options)
         : base64DecodeInternal<char16_t, VectorType>(input.span16(), options);
     if (!result)
-        return nullString();
-    return String::adopt(WTF::move(*result));
+        return nullptr;
+    return StringImpl::adopt(WTF::move(*result));
 }
 
-static inline simdutf::base64_options LEGACY_NODELETE toSIMDUTFDecodeOptions(Alphabet alphabet)
+NODELETE static inline simdutf::base64_options toSIMDUTFDecodeOptions(Alphabet alphabet)
 {
     switch (alphabet) {
     case Alphabet::Base64:
@@ -322,7 +322,7 @@ static inline simdutf::base64_options LEGACY_NODELETE toSIMDUTFDecodeOptions(Alp
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static inline simdutf::last_chunk_handling_options LEGACY_NODELETE toSIMDUTFLastChunkHandling(LastChunkHandling lastChunkHandling)
+NODELETE static inline simdutf::last_chunk_handling_options toSIMDUTFLastChunkHandling(LastChunkHandling lastChunkHandling)
 {
     switch (lastChunkHandling) {
     case LastChunkHandling::Loose:

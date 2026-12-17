@@ -1,0 +1,8 @@
+
+PASS Property color value 'var(--missing, {rgb(1, 2, 3)})'
+PASS Property color value 'var(--missing, { rgb(1, 2, 3) })'
+PASS Property color value 'var(--missing, {rgb(1, 2, 3)} )'
+PASS Property font-family value 'var(--missing, {Arial, sans-serif})'
+PASS e.style['color'] = "var(--missing, {rgb(1, 2, 3)} rgb(4, 5, 6))" should not set the property value
+PASS e.style['font-family'] = "var(--missing, {Arial}, sans-serif)" should not set the property value
+

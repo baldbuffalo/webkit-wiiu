@@ -55,6 +55,7 @@ OBJC_CLASS NSDictionary;
 
 namespace IPC {
 class SharedBufferReference;
+struct MessageTable;
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 class Semaphore;
 struct StreamServerConnectionHandle;
@@ -76,7 +77,7 @@ public:
 
     // disable and enable termination of the process. when disableTermination is called, the
     // process won't terminate unless a corresponding enableTermination call is made.
-    void LEGACY_NODELETE disableTermination();
+    NODELETE void disableTermination();
     void enableTermination();
 
     void addMessageReceiver(IPC::ReceiverName, IPC::MessageReceiver&);
@@ -97,6 +98,7 @@ public:
 
     void mainThreadPing(CompletionHandler<void()>&&);
     void setProcessSuppressionEnabled(bool);
+    void enableIPCSendOnCallingThread();
 
 #if PLATFORM(COCOA)
     void setApplicationIsDaemon();
@@ -106,7 +108,7 @@ public:
 
     static void applySandboxProfileForDaemon(const String& profilePath, const String& userDirectorySuffix);
 
-    IPC::Connection* parentProcessConnection() const { return m_connection.get(); }
+    IPC::Connection* parentProcessConnection() const LIFETIME_BOUND { return m_connection.get(); }
 
     IPC::MessageReceiverMap& messageReceiverMap() LIFETIME_BOUND { return m_messageReceiverMap; }
 
@@ -135,6 +137,9 @@ protected:
     // Should match the QoS this process gives its main thread, so that the IPC receive queue is
     // not demoted below the thread it delivers messages to.
     virtual Thread::QOS connectionReceiveQueueQOS() const { return Thread::QOS::UserInitiated; }
+
+    // The IPC messages that this process sends or receives.
+    virtual const IPC::MessageTable& messageTable() const = 0;
 
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
     void initializeLogForwarding(bool isDebugLoggingEnabled);
@@ -168,6 +173,7 @@ protected:
 #if OS(LINUX) && !OS(ANDROID)
     void didReceiveMemoryPressureEvent(bool isCritical);
 #endif
+    void setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
 
 #if ENABLE(CFPREFS_DIRECT_MODE)
     static RetainPtr<id> decodePreferenceValue(const std::optional<String>& encodedValue);

@@ -67,6 +67,9 @@ enum class CSSPropertyID : uint16_t;
 enum class AlignmentBaseline : uint8_t;
 enum class ApplePayButtonStyle : uint8_t;
 enum class ApplePayButtonType : uint8_t;
+#if ENABLE(ADAPTIVE_DARK_MODE)
+enum class AppleColorFilterOverride : uint8_t;
+#endif
 enum class AppleVisualEffect : uint8_t;
 enum class BackfaceVisibility : uint8_t;
 enum class BaselineSource : uint8_t;
@@ -76,6 +79,7 @@ enum class BlockStepAlign : uint8_t;
 enum class BlockStepInsert : uint8_t;
 enum class BlockStepRound : uint8_t;
 enum class BorderCollapse : bool;
+enum class BorderRadiusPercentageBasis : bool;
 enum class BorderStyle : uint8_t;
 enum class BoxAlignment : uint8_t;
 enum class BoxDecorationBreak : bool;
@@ -103,6 +107,8 @@ enum class DominantBaseline : uint8_t;
 enum class EmptyCell : bool;
 enum class EventListenerRegionType : uint64_t;
 enum class FieldSizing : bool;
+enum class DisplayVisibility : bool;
+enum class ViewTransitionScope : bool;
 enum class FillAttachment : uint8_t;
 enum class FillBox : uint8_t;
 enum class FillSizeType : uint8_t;
@@ -149,7 +155,6 @@ enum class OverscrollBehavior : uint8_t;
 enum class PaginationMode : uint8_t;
 enum class PaintBehavior : uint32_t;
 enum class PointerEvents : uint8_t;
-enum class PositionType : uint8_t;
 enum class PrintColorAdjust : bool;
 enum class PseudoId : uint8_t;
 enum class RubyPosition : uint8_t;
@@ -236,6 +241,7 @@ struct BorderImageSlice;
 struct BorderImageSource;
 struct BorderImageWidth;
 struct BorderRadius;
+struct BorderShape;
 struct BoxShadow;
 struct CaretColor;
 struct Clip;
@@ -263,7 +269,6 @@ struct FitTolerance;
 struct FlexBasis;
 struct FlexWrap;
 struct FontFamilies;
-struct FontFamiliesView;
 struct FontFeatureSettings;
 struct FontPalette;
 struct FontSizeAdjust;
@@ -320,6 +325,7 @@ struct ObjectViewBox;
 struct OutlineOffset;
 struct OverflowClipMargin;
 struct PaddingEdge;
+struct PageName;
 struct PageSize;
 struct Perspective;
 struct PortalTransform;
@@ -390,7 +396,6 @@ struct ViewTransitionName;
 struct WebkitBoxReflect;
 struct WebkitInitialLetter;
 struct WebkitLineBoxContain;
-struct WebkitLineClamp;
 struct WebkitLineGrid;
 struct WebkitLocale;
 struct WebkitMarqueeIncrement;
@@ -410,6 +415,7 @@ enum class DisplayType : uint8_t;
 enum class GridTrackSizingDirection : bool;
 enum class ImageOrientation : bool;
 enum class PositionTryOrder : uint8_t;
+enum class PositionType : uint8_t;
 enum class Resize : uint8_t;
 enum class SVGGlyphOrientationVertical : uint8_t;
 enum class ScrollBehavior : bool;
@@ -460,7 +466,7 @@ using WebkitBoxOrdinalGroup = Integer<CSS::Positive>;
 using PseudoElementStyles = HashMap<PseudoElementIdentifier, std::unique_ptr<ComputedStyle>>;
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(ComputedStyleBase);
-class ComputedStyleBase : public CanMakeCheckedPtr<ComputedStyleBase, WTF::DefaultedOperatorEqual::No, WTF::CheckedPtrDeleteCheckException::Yes> {
+class ComputedStyleBase : public CanMakeCheckedPtr<ComputedStyleBase> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(ComputedStyleBase, ComputedStyleBase);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ComputedStyleBase);
 public:
@@ -469,18 +475,12 @@ public:
 
     WEBCORE_EXPORT ~ComputedStyleBase();
 
+    ComputedStyleBase(const ComputedStyleBase&) = delete;
+    ComputedStyleBase& operator=(const ComputedStyleBase&) = delete;
+
 #if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     bool deletionHasBegun() const { return m_deletionHasBegun; }
 #endif
-
-    inline bool usesViewportUnits() const;
-    inline void setUsesViewportUnits();
-
-    inline bool isContainerDependent() const;
-    inline void setIsContainerDependent();
-
-    inline bool useTreeCountingFunctions() const;
-    inline void setUsesTreeCountingFunctions();
 
     inline InsideLink insideLink() const;
     inline void setInsideLink(InsideLink);
@@ -488,23 +488,11 @@ public:
     inline const Color& colorForHighlight() const;
     inline void setColorForHighlight(Color&&);
 
+    inline bool hasAuthorHighlightColors() const;
+    inline void setHasAuthorHighlightColors();
+
     inline bool isLink() const;
     inline void setIsLink(bool);
-
-    inline bool firstChildState() const;
-    inline void setFirstChildState();
-
-    inline bool lastChildState() const;
-    inline void setLastChildState();
-
-    inline bool hasExplicitlyInheritedProperties() const;
-    inline void setHasExplicitlyInheritedProperties();
-
-    inline bool disallowsFastPathInheritance() const;
-    inline void setDisallowsFastPathInheritance();
-
-    inline bool hasDisplayAffectedByAnimations() const;
-    inline void setHasDisplayAffectedByAnimations();
 
     inline bool transformStyleForcedToFlat() const;
     inline void setTransformStyleForcedToFlat(bool);
@@ -535,27 +523,33 @@ public:
     // No setter. Set via `ComputedStyleProperties::setBlendMode()`.
     inline bool isInSubtreeWithBlendMode() const;
 
+    // Hidden together with all descendants, regardless of their 'visibility'.
     inline bool isForceHidden() const;
-    inline void setIsForceHidden();
+    // 'position-visibility' makes 'visibility' compute to 'force-hidden'.
+    inline bool isForceHiddenByPositionVisibility() const;
+    inline void setIsForceHiddenByPositionVisibility();
+    // Hidden by the user. This must not be observable by the page.
+    inline bool isHiddenByVisibilityAdjustment() const;
+    inline void setIsHiddenByVisibilityAdjustment();
 
     inline bool autoRevealsWhenFound() const;
     inline void setAutoRevealsWhenFound();
-
-    inline bool hasAttrContent() const;
-    inline void setHasAttrContent();
 
     inline std::optional<size_t> usedPositionOptionIndex() const;
     inline void setUsedPositionOptionIndex(std::optional<size_t>);
 
     inline void setOverrideBlendMode(std::optional<BlendMode>);
 
-    inline bool LEGACY_NODELETE effectiveInert() const;
-    bool LEGACY_NODELETE effectiveInertOutOfLine() const;
+    NODELETE inline bool effectiveInert() const;
+    NODELETE bool effectiveInertOutOfLine() const;
     inline void setEffectiveInert(bool);
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     inline bool isAffectedBySmartImageResizer() const;
     inline void setIsAffectedBySmartImageResizer(bool);
+
+    inline AppleColorFilterOverride appleColorFilterOverride() const;
+    inline void setAppleColorFilterOverride(AppleColorFilterOverride);
 #endif
 
     inline bool isEffectivelyTransparent() const; // This or any ancestor has opacity 0.
@@ -563,6 +557,13 @@ public:
 
     inline bool effectiveWrapInsideAvoid() const; // This box or any ancestor has wrap-inside: avoid.
     inline void setEffectiveWrapInsideAvoid(bool);
+
+#if ENABLE(SPATIAL_PORTAL)
+    inline bool isInSpatialPortalScope() const;
+    inline void setIsInSpatialPortalScope(bool);
+    inline bool hasSpatialPortalAncestor() const;
+    inline void setHasSpatialPortalAncestor(bool);
+#endif
 
     // No setter. Set via `ComputedStyleProperties::setDisplay()`.
     inline constexpr Display originalDisplay() const;
@@ -599,8 +600,8 @@ public:
 
     // MARK: - Text Autosizing
 
-    AutosizeStatus LEGACY_NODELETE autosizeStatus() const;
-    void LEGACY_NODELETE setAutosizeStatus(AutosizeStatus);
+    NODELETE AutosizeStatus autosizeStatus() const;
+    NODELETE void setAutosizeStatus(AutosizeStatus);
 
     // MARK: - Pseudo element/style
 
@@ -609,7 +610,7 @@ public:
     inline bool isListMarkerStyle() const;
     const AtomString& pseudoElementNameArgument() const LIFETIME_BOUND;
 
-    std::optional<PseudoElementIdentifier> LEGACY_NODELETE pseudoElementIdentifier() const;
+    NODELETE std::optional<PseudoElementIdentifier> pseudoElementIdentifier() const;
     void setPseudoElementIdentifier(std::optional<PseudoElementIdentifier>&&);
 
     inline bool hasAnyPublicPseudoStyles() const;
@@ -618,7 +619,7 @@ public:
     inline void setHasPseudoStyles(EnumSet<PseudoElementType>, PseudoElementBoxGeneration);
     inline PseudoElementBoxGeneration pseudoElementBoxGeneration() const;
 
-    Style::ComputedStyle* LEGACY_NODELETE pseudoElementStyle(const PseudoElementIdentifier&) const;
+    NODELETE Style::ComputedStyle* pseudoElementStyle(const PseudoElementIdentifier&) const;
     Style::ComputedStyle* addPseudoElementStyle(std::unique_ptr<Style::ComputedStyle>);
 
     bool hasPseudoElementStyles() const { return !m_pseudoElementStyles.isEmpty(); }
@@ -641,13 +642,15 @@ public:
     // MARK: - Zoom
 
     inline bool useSVGZoomRulesForLength() const;
+
+    // All effective border widths are zero, or all padding edges are known zeros. These hold for any zoom
+    // and device scale factor, so UsedStyle can skip evaluating them.
+    inline bool hasZeroEffectiveBorderWidths() const;
+    inline bool hasZeroPadding() const;
     inline void setUseSVGZoomRulesForLength(bool);
 
     inline float usedZoom() const;
     inline bool setUsedZoom(float);
-
-    inline float deviceScaleFactor() const;
-    inline void setDeviceScaleFactor(float);
 
     void setZoomFromAnimation(Zoom);
 
@@ -656,22 +659,22 @@ public:
     // MARK: - Fonts
 
     inline const FontCascade& fontCascade() const;
-    const FontCascade& LEGACY_NODELETE fontCascadeOutOfLine() const;
+    NODELETE const FontCascade& fontCascadeOutOfLine() const;
     WEBCORE_EXPORT FontCascade& mutableFontCascadeWithoutUpdate();
     void setFontCascade(FontCascade&&);
 
-    WEBCORE_EXPORT const FontCascadeDescription& LEGACY_NODELETE fontDescription() const;
+    NODELETE WEBCORE_EXPORT const FontCascadeDescription& fontDescription() const;
     WEBCORE_EXPORT FontCascadeDescription& mutableFontDescriptionWithoutUpdate();
     WEBCORE_EXPORT void setFontDescription(FontCascadeDescription&&);
     bool setFontDescriptionWithoutUpdate(FontCascadeDescription&&);
 
     WEBCORE_EXPORT const Font& primaryFont() const LIFETIME_BOUND;
     WEBCORE_EXPORT const FontMetrics& metricsOfPrimaryFont() const LIFETIME_BOUND;
-    std::pair<FontOrientation, NonCJKGlyphOrientation> LEGACY_NODELETE fontAndGlyphOrientation();
-    float LEGACY_NODELETE usedFontSize() const;
+    NODELETE std::pair<FontOrientation, NonCJKGlyphOrientation> fontAndGlyphOrientation() const;
+    NODELETE float usedFontSize() const;
     inline WebkitLocale usedLocale() const;
 
-    const LineHeight& LEGACY_NODELETE textAutosizingAdjustedLineHeight() const;
+    NODELETE const LineHeight& textAutosizingAdjustedLineHeight() const;
     void setTextAutosizingAdjustedLineHeight(LineHeight&&);
     void setLineHeightFromAnimation(LineHeight&&);
 
@@ -688,7 +691,7 @@ public:
 
     // MARK: - Used Counter Directives
 
-    const CounterDirectiveMap& LEGACY_NODELETE usedCounterDirectives() const;
+    NODELETE const CounterDirectiveMap& usedCounterDirectives() const;
     void updateUsedCounterIncrementDirectives();
     void updateUsedCounterResetDirectives();
     void updateUsedCounterSetDirectives();
@@ -799,15 +802,12 @@ public:
         PREFERRED_TYPE(UnicodeBidi) unsigned unicodeBidi : 3;
         unsigned textDecorationLine : TextDecorationLineBits; // Text decorations defined *only* by this element. PREFERRED_TYPE elided to avoid header inclusion.
 
-        PREFERRED_TYPE(bool) unsigned usesViewportUnits : 1;
-        PREFERRED_TYPE(bool) unsigned isContainerDependent : 1;
-        PREFERRED_TYPE(bool) unsigned useTreeCountingFunctions : 1;
-        PREFERRED_TYPE(bool) unsigned hasExplicitlyInheritedProperties : 1; // Explicitly inherits a non-inherited property.
-        PREFERRED_TYPE(bool) unsigned disallowsFastPathInheritance : 1;
+        PREFERRED_TYPE(bool) unsigned hasAuthorHighlightColors : 1; // Highlight pseudo-element color or background-color comes from the author origin.
+        PREFERRED_TYPE(bool) unsigned hasZeroEffectiveBorderWidths : 1; // Maintained by the border setters.
+        PREFERRED_TYPE(bool) unsigned hasZeroPadding : 1; // Maintained by the padding setters.
+        PREFERRED_TYPE(BorderRadiusPercentageBasis) unsigned borderRadiusPercentageBasis : 1;
 
         // Non-property related state bits. These do not get copied by copyNonInheritedFrom().
-        PREFERRED_TYPE(bool) unsigned firstChildState : 1;
-        PREFERRED_TYPE(bool) unsigned lastChildState : 1;
         PREFERRED_TYPE(bool) unsigned isLink : 1;
         PREFERRED_TYPE(PseudoElementType) unsigned pseudoElementType : PseudoElementTypeBits;
         unsigned pseudoBits : PublicPseudoIDBits;
@@ -867,17 +867,22 @@ public:
     };
 
 protected:
+    WEBCORE_EXPORT bool computeHasZeroEffectiveBorderWidths() const;
+    bool computeHasZeroPadding() const;
+    void updateHasZeroEffectiveBorderWidths();
+    void updateHasZeroPadding();
+
     friend class Adjuster;
     friend class ChangedAnimatablePropertiesFunctions;
     friend class DifferenceFunctions;
 
     ComputedStyleBase(ComputedStyleBase&&);
-    ComputedStyleBase& operator=(ComputedStyleBase&&);
 
     ComputedStyleBase(CreateDefaultStyleTag);
     ComputedStyleBase(const ComputedStyleBase&, CloneTag);
 
-    ComputedStyleBase(ComputedStyleBase&, ComputedStyleBase&&);
+    void swapData(ComputedStyleBase&);
+    void cloneDataFrom(const ComputedStyleBase&);
 
     const NonInheritedFlags& nonInheritedFlags() const LIFETIME_BOUND { return m_nonInheritedFlags; }
     const NonInheritedData& nonInheritedData() const LIFETIME_BOUND { return m_nonInheritedData; }

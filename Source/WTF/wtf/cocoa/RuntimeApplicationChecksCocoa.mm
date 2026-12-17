@@ -66,12 +66,12 @@ static bool linkedBefore(dyld_build_version_t version, uint32_t fallbackIOSVersi
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/RuntimeApplicationChecksCocoaAdditions.cpp>)
 #import <WebKitAdditions/RuntimeApplicationChecksCocoaAdditions.cpp>
 #else
-static void LEGACY_NODELETE disableAdditionalSDKAlignedBehaviors(SDKAlignedBehaviors&)
+NODELETE static void disableAdditionalSDKAlignedBehaviors(SDKAlignedBehaviors&)
 {
 }
 #endif
 
-static SDKAlignedBehaviors computeSDKAlignedBehaviors()
+NODELETE SUPPRESS_NODELETE static SDKAlignedBehaviors computeSDKAlignedBehaviors()
 {
     ASSERT(!isInAuxiliaryProcess());
 
@@ -259,12 +259,46 @@ static SDKAlignedBehaviors computeSDKAlignedBehaviors()
     if (linkedBefore(dyld_2025_SU_G_os_versions, DYLD_IOS_VERSION_26_6, DYLD_MACOSX_VERSION_26_6))
         disableBehavior(SDKAlignedBehavior::NetworkProcessInheritsNetworkAccessFromUIProcess);
 
+    if (linkedBefore(dyld_fall_2025_os_versions, DYLD_IOS_VERSION_19_0, DYLD_MACOSX_VERSION_16_0)) {
+        disableBehavior(SDKAlignedBehavior::ConvertsInvalidURLsToNull);
+        disableBehavior(SDKAlignedBehavior::MutationEventsDisabledByDefault);
+        disableBehavior(SDKAlignedBehavior::EnableTrustedTypesByDefault);
+        disableBehavior(SDKAlignedBehavior::BrowsingContextControllerMethodStubRemoved);
+        disableBehavior(SDKAlignedBehavior::AutoLayoutInWKWebView);
+        disableBehavior(SDKAlignedBehavior::DidFailProvisionalNavigationWithErrorForFileURLNavigation);
+    }
+
+    if (linkedBefore(dyld_2025_SU_C_os_versions, DYLD_IOS_VERSION_26_2, DYLD_MACOSX_VERSION_26_2)) {
+        disableBehavior(SDKAlignedBehavior::ExecutionTimingChangeOfModuleScripts);
+        disableBehavior(SDKAlignedBehavior::JavaScriptEvaluationResultWithoutSerializedScriptValue);
+    }
+
+    if (linkedBefore(dyld_2025_SU_E_os_versions, DYLD_IOS_VERSION_26_4, DYLD_MACOSX_VERSION_26_4)) {
+        disableBehavior(SDKAlignedBehavior::GetBoundingClientRectZoomed);
+        disableBehavior(SDKAlignedBehavior::NoFontFaceSetConstructor);
+    }
+
+    if (linkedBefore(dyld_fall_2026_os_versions, DYLD_IOS_VERSION_27_0, DYLD_MACOSX_VERSION_27_0)) {
+        disableBehavior(SDKAlignedBehavior::AdjustColorExtensionsForHorizontalBannerViewOverlays);
+        disableBehavior(SDKAlignedBehavior::CrashWhenPreconnectingFromBackgroundThread);
+        disableBehavior(SDKAlignedBehavior::CrashWhenMutatingProcessAssertionsFromBackgroundThread);
+        disableBehavior(SDKAlignedBehavior::NoHTMLEnhancedSelectParsingQuirk);
+        disableBehavior(SDKAlignedBehavior::SuppressKeypressForModifierShortcuts);
+        disableBehavior(SDKAlignedBehavior::ScrollColorExtensionGrowsDuringRubberBanding);
+        disableBehavior(SDKAlignedBehavior::ManagedRefreshControlAppearance);
+        disableBehavior(SDKAlignedBehavior::ExposePartitionFromWKHTTPCookieStoreAPI);
+        disableBehavior(SDKAlignedBehavior::NoMediaLayerTeardownOnPageVisibilityChangeQuirk);
+    }
+
+    if (linkedBefore(dyld_2026_SU_B_os_versions, DYLD_IOS_VERSION_27_2, DYLD_MACOSX_VERSION_27_2))
+        disableBehavior(SDKAlignedBehavior::ForbidCookieUseFromFileURLs);
+
     disableAdditionalSDKAlignedBehaviors(behaviors);
 
     return behaviors;
 }
 
-static std::optional<SDKAlignedBehaviors>& LEGACY_NODELETE sdkAlignedBehaviorsValue()
+NODELETE static std::optional<SDKAlignedBehaviors>& sdkAlignedBehaviorsValue()
 {
     static NeverDestroyed<std::optional<SDKAlignedBehaviors>> behaviors;
     return behaviors.get();
@@ -306,7 +340,7 @@ bool linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior behavior)
     return sdkAlignedBehaviors().get(static_cast<size_t>(behavior));
 }
 
-static bool& LEGACY_NODELETE processIsExtensionValue()
+NODELETE static bool& processIsExtensionValue()
 {
     static bool processIsExtension;
     return processIsExtension;
@@ -328,50 +362,50 @@ static bool applicationBundleIdentifierOverrideWasQueried;
 
 // The application bundle identifier gets set to the UIProcess bundle identifier by the WebProcess and
 // the Networking upon initialization. It is unset otherwise.
-static String& LEGACY_NODELETE bundleIdentifierOverride()
+NODELETE static RefPtr<StringImpl>& bundleIdentifierOverride()
 {
-    static NeverDestroyed<String> identifierOverride;
+    static NeverDestroyed<RefPtr<StringImpl>> identifierOverride;
 #if !ASSERT_MSG_DISABLED
     applicationBundleIdentifierOverrideWasQueried = true;
 #endif
     return identifierOverride;
 }
 
-static String& LEGACY_NODELETE bundleIdentifier()
+NODELETE static RefPtr<StringImpl>& bundleIdentifier()
 {
-    static NeverDestroyed<String> identifier;
+    static NeverDestroyed<RefPtr<StringImpl>> identifier;
     return identifier;
 }
 
-String applicationBundleIdentifier()
+RefPtr<StringImpl> applicationBundleIdentifier()
 {
     // The override only gets set in WebKitTestRunner. If unset, we use the bundle identifier set
     // in WebKit2's WebProcess and NetworkProcess. If that is also unset, we use the main bundle identifier.
     auto identifier = bundleIdentifierOverride();
-    ASSERT(identifier.isNull() || RunLoop::isMain());
-    if (identifier.isNull())
+    RELEASE_ASSERT(!identifier || RunLoop::isMain());
+    if (!identifier)
         identifier = bundleIdentifier();
     ASSERT_WITH_MESSAGE(!isInAuxiliaryProcess() || !!identifier, "applicationBundleIsEqualTo() and applicationBundleStartsWith() must not be called before setApplicationBundleIdentifier() in auxiliary processes");
-    return identifier.isNull() ? String([[NSBundle mainBundle] bundleIdentifier]) : identifier;
+    return !identifier ? StringImpl::create([[NSBundle mainBundle] bundleIdentifier]) : identifier;
 }
 
-void setApplicationBundleIdentifier(const String& identifier)
+void setApplicationBundleIdentifier(StringImpl* identifier)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     bundleIdentifier() = identifier;
 }
 
-void setApplicationBundleIdentifierOverride(const String& identifier)
+void setApplicationBundleIdentifierOverride(StringImpl* identifier)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT_WITH_MESSAGE(!applicationBundleIdentifierOverrideWasQueried, "applicationBundleIsEqualTo() and applicationBundleStartsWith() must not be called before setApplicationBundleIdentifierOverride()");
     bundleIdentifierOverride() = identifier;
 }
 
 void clearApplicationBundleIdentifierTestingOverride()
 {
-    ASSERT(RunLoop::isMain());
-    bundleIdentifierOverride() = String();
+    RELEASE_ASSERT(RunLoop::isMain());
+    bundleIdentifierOverride() = nullptr;
 #if !ASSERT_MSG_DISABLED
     applicationBundleIdentifierOverrideWasQueried = false;
 #endif
@@ -403,9 +437,9 @@ bool isInBaseSystem()
 #endif
 }
 
-static bool applicationBundleIsEqualTo(const String& bundleIdentifierString)
+static bool applicationBundleIsEqualTo(ASCIILiteral bundleIdentifier)
 {
-    return applicationBundleIdentifier() == bundleIdentifierString;
+    return applicationBundleIdentifier() == bundleIdentifier;
 }
 
 bool CocoaApplication::isAppleBooks()
@@ -422,7 +456,7 @@ bool CocoaApplication::isWebkitTestRunner()
 
 bool CocoaApplication::isAppleApplication()
 {
-    static bool isAppleApplication = applicationBundleIdentifier().startsWith("com.apple."_s);
+    static bool isAppleApplication = startsWith(applicationBundleIdentifier(), "com.apple."_s);
     return isAppleApplication;
 }
 
@@ -447,8 +481,8 @@ bool CocoaApplication::shouldOSFaultLogForAppleApplicationUsingWebKit1()
         if (!isAppleApplication())
             return false;
 
-        String bundleIdentifier = applicationBundleIdentifier();
-        if (bundleIdentifier.startsWith("com.apple.InstallerRemotePluginService."_s))
+        RefPtr<StringImpl> bundleIdentifier = applicationBundleIdentifier();
+        if (startsWith(bundleIdentifier, "com.apple.InstallerRemotePluginService."_s))
             return false;
         if (applicationBundleIsEqualTo("com.apple.WebKit.TestWebKitAPI"_s))
             return false;
@@ -473,7 +507,7 @@ bool MacApplication::isSafari()
 {
     static bool isSafari = applicationBundleIsEqualTo("com.apple.Safari"_s)
         || isSafariTechnologyPreview()
-        || applicationBundleIdentifier().startsWith("com.apple.Safari."_s);
+        || startsWith(applicationBundleIdentifier(), "com.apple.Safari."_s);
     return isSafari;
 }
 
@@ -499,6 +533,12 @@ bool MacApplication::isAdobeInstaller()
 {
     static bool isAdobeInstaller = applicationBundleIsEqualTo("com.adobe.Installers.Setup"_s);
     return isAdobeInstaller;
+}
+
+bool MacApplication::isCaptiveNetworkAssistant()
+{
+    static bool isCaptiveNetworkAssistant = applicationBundleIsEqualTo("com.apple.CaptiveNetworkAssistant"_s);
+    return isCaptiveNetworkAssistant;
 }
 
 bool MacApplication::isMiniBrowser()
@@ -527,7 +567,7 @@ bool MacApplication::isHRBlock()
 
 bool MacApplication::isTurboTax()
 {
-    static bool isTurboTax = applicationBundleIdentifier().startsWith("com.intuit.turbotax."_s);
+    static bool isTurboTax = startsWith(applicationBundleIdentifier(), "com.intuit.turbotax."_s);
     return isTurboTax;
 }
 
@@ -649,6 +689,12 @@ bool IOSApplication::isFeedly()
     return isFeedly;
 }
 
+bool IOSApplication::isGmail()
+{
+    static bool isGmail = applicationBundleIsEqualTo("com.google.Gmail"_s);
+    return isGmail;
+}
+
 bool IOSApplication::isEssentialSkeleton()
 {
     static bool isEssentialSkeleton = applicationBundleIsEqualTo("com.3d4medical.EssentialSkeleton"_s);
@@ -657,7 +703,7 @@ bool IOSApplication::isEssentialSkeleton()
 
 bool IOSApplication::isUNIQLOApp()
 {
-    static bool isUNIQLO = applicationBundleIdentifier().startsWith("com.uniqlo"_s);
+    static bool isUNIQLO = startsWith(applicationBundleIdentifier(), "com.uniqlo"_s);
     return isUNIQLO;
 }
 
@@ -687,13 +733,13 @@ bool IOSApplication::isHimalaya()
 
 bool IOSApplication::isTableau()
 {
-    static bool isTableau = applicationBundleIdentifier().startsWith("com.tableausoftware"_s);
+    static bool isTableau = startsWith(applicationBundleIdentifier(), "com.tableausoftware"_s);
     return isTableau;
 }
 
 bool IOSApplication::isTubular()
 {
-    static bool isTubular = applicationBundleIdentifier().startsWith("com.aaronbrannan.youtubeAVP"_s);
+    static bool isTubular = startsWith(applicationBundleIdentifier(), "com.aaronbrannan.youtubeAVP"_s);
     return isTubular;
 }
 

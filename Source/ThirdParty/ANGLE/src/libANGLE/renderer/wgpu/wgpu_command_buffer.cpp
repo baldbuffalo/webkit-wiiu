@@ -5,6 +5,8 @@
 //
 
 #include "libANGLE/renderer/wgpu/wgpu_command_buffer.h"
+
+#include <algorithm>
 #include "common/unsafe_buffers.h"
 
 namespace rx
@@ -40,6 +42,11 @@ const CommandType &GetCommandAndIterate(const uint8_t **commandData)
     return *command;
 }
 
+std::ostream &operator<<(std::ostream &os, const BeginOcclusionQueryCommand &cmd)
+{
+    return os << "{BeginOcclusionQuery: queryIndex=" << cmd.queryIndex << "}";
+}
+
 std::ostream &operator<<(std::ostream &os, const DrawCommand &cmd)
 {
     return os << "{Draw: vertexCount=" << cmd.vertexCount << ", instanceCount=" << cmd.instanceCount
@@ -60,7 +67,8 @@ std::ostream &operator<<(std::ostream &os, const SetBindGroupCommand &cmd)
     // Note: WGPUBindGroup is a pointer/handle, so printing it as a pointer address (void*) is
     // common.
     return os << "{SetBindGroup: groupIndex=" << cmd.groupIndex
-              << ", bindGroup=" << static_cast<const void *>(cmd.bindGroup) << "}";
+              << ", bindGroup=" << static_cast<const void *>(cmd.bindGroup)
+              << ", dynamicOffsetCount=" << cmd.dynamicOffsetCount << "}";
 }
 
 std::ostream &operator<<(std::ostream &os, const SetBlendConstantCommand &cmd)
@@ -112,6 +120,13 @@ std::ostream &operator<<(std::ostream &os, const SetViewportCommand &cmd)
 
 CommandBuffer::CommandBuffer() {}
 
+void CommandBuffer::beginOcclusionQuery(uint32_t queryIndex)
+{
+    BeginOcclusionQueryCommand *beginOcclusionQueryCommand =
+        initCommand<CommandID::BeginOcclusionQuery>();
+    beginOcclusionQueryCommand->queryIndex = queryIndex;
+}
+
 void CommandBuffer::draw(uint32_t vertexCount,
                          uint32_t instanceCount,
                          uint32_t firstVertex,
@@ -138,11 +153,21 @@ void CommandBuffer::drawIndexed(uint32_t indexCount,
     drawIndexedCommand->firstInstance      = firstInstance;
 }
 
-void CommandBuffer::setBindGroup(uint32_t groupIndex, BindGroupHandle bindGroup)
+void CommandBuffer::endOcclusionQuery()
+{
+    initCommand<CommandID::EndOcclusionQuery>();
+}
+
+void CommandBuffer::setBindGroup(uint32_t groupIndex,
+                                 BindGroupHandle bindGroup,
+                                 const BindGroupDynamicOffsets &dynamicOffsets)
 {
     SetBindGroupCommand *setBindGroupCommand = initCommand<CommandID::SetBindGroup>();
     setBindGroupCommand->groupIndex          = groupIndex;
     setBindGroupCommand->bindGroup = GetReferencedObject(mState.referencedBindGroups, bindGroup);
+    setBindGroupCommand->dynamicOffsetCount = static_cast<uint32_t>(dynamicOffsets.size());
+    setBindGroupCommand->dynamicOffsets     = {};
+    std::ranges::copy(dynamicOffsets, setBindGroupCommand->dynamicOffsets.begin());
 }
 
 void CommandBuffer::setBlendConstant(float r, float g, float b, float a)
@@ -200,28 +225,22 @@ void CommandBuffer::setViewport(float x,
     mState.hasSetViewportCommand = true;
 }
 
-void CommandBuffer::setIndexBuffer(BufferHandle buffer,
-                                   WGPUIndexFormat format,
-                                   uint64_t offset,
-                                   uint64_t size)
+void CommandBuffer::setIndexBuffer(const BufferSlice &buffer, WGPUIndexFormat format)
 {
     SetIndexBufferCommand *setIndexBufferCommand = initCommand<CommandID::SetIndexBuffer>();
-    setIndexBufferCommand->buffer = GetReferencedObject(mState.referencedBuffers, buffer);
-    setIndexBufferCommand->format                = format;
-    setIndexBufferCommand->offset                = offset;
-    setIndexBufferCommand->size                  = size;
+    setIndexBufferCommand->buffer = GetReferencedObject(mState.referencedBuffers, buffer.buffer());
+    setIndexBufferCommand->format = format;
+    setIndexBufferCommand->offset = buffer.offset();
+    setIndexBufferCommand->size   = buffer.size();
 }
 
-void CommandBuffer::setVertexBuffer(uint32_t slot,
-                                    BufferHandle buffer,
-                                    uint64_t offset,
-                                    uint64_t size)
+void CommandBuffer::setVertexBuffer(uint32_t slot, const BufferSlice &buffer)
 {
     SetVertexBufferCommand *setVertexBufferCommand = initCommand<CommandID::SetVertexBuffer>();
     setVertexBufferCommand->slot                   = slot;
-    setVertexBufferCommand->buffer = GetReferencedObject(mState.referencedBuffers, buffer);
-    setVertexBufferCommand->offset                 = offset;
-    setVertexBufferCommand->size                   = size;
+    setVertexBufferCommand->buffer = GetReferencedObject(mState.referencedBuffers, buffer.buffer());
+    setVertexBufferCommand->offset = buffer.offset();
+    setVertexBufferCommand->size   = buffer.size();
 }
 
 void CommandBuffer::clear()
@@ -258,6 +277,20 @@ void CommandBuffer::recordCommands(const DawnProcTable *wgpu, RenderPassEncoderH
                     UNREACHABLE();
                     return;
 
+                case CommandID::BeginOcclusionQuery:
+                {
+                    const BeginOcclusionQueryCommand &beginOcclusionQueryCommand =
+                        GetCommandAndIterate<CommandID::BeginOcclusionQuery>(&currentCommand);
+                    if (kLogCommandRecording)
+                    {
+                        ANGLE_LOG(INFO)
+                            << "Recording BeginOcclusionQuery: " << beginOcclusionQueryCommand;
+                    }
+                    wgpu->renderPassEncoderBeginOcclusionQuery(
+                        encoder.get(), beginOcclusionQueryCommand.queryIndex);
+                    break;
+                }
+
                 case CommandID::Draw:
                 {
                     const DrawCommand &drawCommand =
@@ -287,6 +320,17 @@ void CommandBuffer::recordCommands(const DawnProcTable *wgpu, RenderPassEncoderH
                     break;
                 }
 
+                case CommandID::EndOcclusionQuery:
+                {
+                    GetCommandAndIterate<CommandID::EndOcclusionQuery>(&currentCommand);
+                    if (kLogCommandRecording)
+                    {
+                        ANGLE_LOG(INFO) << "Recording EndOcclusionQuery";
+                    }
+                    wgpu->renderPassEncoderEndOcclusionQuery(encoder.get());
+                    break;
+                }
+
                 case CommandID::SetBindGroup:
                 {
                     const SetBindGroupCommand &setBindGroupCommand =
@@ -295,9 +339,10 @@ void CommandBuffer::recordCommands(const DawnProcTable *wgpu, RenderPassEncoderH
                     {
                         ANGLE_LOG(INFO) << "Recording SetBindGroup: " << setBindGroupCommand;
                     }
-                    wgpu->renderPassEncoderSetBindGroup(encoder.get(),
-                                                        setBindGroupCommand.groupIndex,
-                                                        setBindGroupCommand.bindGroup, 0, nullptr);
+                    wgpu->renderPassEncoderSetBindGroup(
+                        encoder.get(), setBindGroupCommand.groupIndex,
+                        setBindGroupCommand.bindGroup, setBindGroupCommand.dynamicOffsetCount,
+                        setBindGroupCommand.dynamicOffsets.data());
                     break;
                 }
 

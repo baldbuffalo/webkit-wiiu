@@ -39,15 +39,14 @@
 #include "StylePrimitiveNumericTypes+CSSValueCreation.h"
 #include "StylePrimitiveNumericTypes+Serialization.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 static constexpr auto defaultMetric = FontSizeAdjust::Metric::ExHeight;
 
 std::optional<float> FontSizeAdjust::resolvedMetricValue(const Style::ComputedStyle& style) const
 {
     if (m_platform.shouldResolveFromFont())
-        return m_platform.resolve(style.usedFontSize(), style.metricsOfPrimaryFont());
+        return m_platform.aspectValue(style.usedFontSize(), style.metricsOfPrimaryFont());
     return m_platform.value;
 }
 
@@ -170,5 +169,4 @@ TextStream& operator<<(TextStream& ts, const FontSizeAdjust& value)
     return ts << value.platform();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

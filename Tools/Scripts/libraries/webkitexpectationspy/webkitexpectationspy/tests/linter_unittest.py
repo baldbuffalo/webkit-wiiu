@@ -5,7 +5,9 @@
 
 import unittest
 
-from webkitexpectationspy.linter import ExpectationsLinter
+from webkitexpectationspy.linter import ExpectationsLinter, comment_groups
+from webkitexpectationspy.suites.api_tests import APITestSuite
+from webkitexpectationspy.suites.layout_tests import LayoutTestSuite
 
 
 class ExpectationsLinterTest(unittest.TestCase):
@@ -268,6 +270,95 @@ rdar://5 TestAaa [ Skip ]'''
         relinter = ExpectationsLinter(once, 'test.txt')
         relinter.lint()
         self.assertEqual(once, relinter.generate_sorted_content())
+
+
+class ExplicitResultsRuleTest(unittest.TestCase):
+
+    def lint(self, content, suite):
+        linter = ExpectationsLinter(content, 'TestExpectations', suite)
+        return linter, [w for w in linter.lint() if 'names no result' in w.message]
+
+    def test_layout_line_without_results_is_flagged(self):
+        _, warnings = self.lint('fast/a.html\n', LayoutTestSuite())
+        self.assertEqual([(w.line_number, w.fixable) for w in warnings], [(1, True)])
+
+    def test_fix_adds_skip_before_the_comment(self):
+        linter, _ = self.lint('webkit.org/b/1 [ Debug ] fast/a.html # flaky\nfast/b.html\n', LayoutTestSuite())
+        self.assertEqual(linter.apply_fixes(), 'webkit.org/b/1 [ Debug ] fast/a.html [ Skip ] # flaky\nfast/b.html [ Skip ]\n')
+
+    def test_layout_line_with_results_is_not_flagged(self):
+        self.assertEqual(self.lint('fast/a.html [ Pass ]\n[ Debug ] fast/b.html [ Slow ]\n', LayoutTestSuite())[1], [])
+
+    def test_api_line_without_results_is_not_flagged(self):
+        self.assertEqual(self.lint('TestWebKitAPI.A.b\n', APITestSuite())[1], [])
+
+
+class FlakeBudgetRuleTest(unittest.TestCase):
+
+    def lint(self, content, suite=None):
+        return [w.message for w in ExpectationsLinter(content, 'TestExpectations', suite).lint() if 'flake budget' in w.message]
+
+    def test_budget_without_bug_is_flagged(self):
+        self.assertEqual(self.lint('TestWebKitAPI.A.b [ Flaky:Failure:5% ]\n', APITestSuite()), [
+            'Test "TestWebKitAPI.A.b" declares a flake budget without a webkit.org/b/ or rdar:// bug',
+        ])
+
+    def test_bug_only_in_comment_is_flagged(self):
+        self.assertEqual(len(self.lint('TestWebKitAPI.A.b [ Flaky:Failure:5% ] # webkit.org/b/1\n', APITestSuite())), 1)
+
+    def test_bug_function_is_not_enough(self):
+        self.assertEqual(len(self.lint('Bug(user) TestWebKitAPI.A.b [ Flaky:Failure:5% ]\n', APITestSuite())), 1)
+
+    def test_webkit_bug_is_enough(self):
+        self.assertEqual(self.lint('webkit.org/b/1 [ mac ] TestWebKitAPI.A.b [ Flaky:Failure:5% ]\n', APITestSuite()), [])
+
+    def test_radar_is_enough(self):
+        self.assertEqual(self.lint('rdar://1 TestWebKitAPI.A.b [ Flaky:Failure:5% Flaky:Timeout:5% ]\n', APITestSuite()), [])
+
+    def test_result_also_expected_is_flagged(self):
+        self.assertEqual(self.lint('webkit.org/b/1 TestWebKitAPI.A.b [ Fail Flaky:Failure:5% Flaky:Timeout:5% ]\n', APITestSuite()), [
+            'Test "TestWebKitAPI.A.b" expects Failure and also declares a flake budget for it',
+        ])
+
+    def test_layout_result_also_expected_is_flagged(self):
+        self.assertEqual(len(self.lint('webkit.org/b/1 fast/a.html [ Image Flaky:ImageOnlyFailure:5% ]\n', LayoutTestSuite())), 1)
+
+    def test_skip_is_flagged(self):
+        self.assertEqual(self.lint('webkit.org/b/1 TestWebKitAPI.A.b [ Skip Flaky:Failure:5% ]\n', APITestSuite()), [
+            'Test "TestWebKitAPI.A.b" is skipped, so its flake budget never applies',
+        ])
+
+    def test_flagged_without_suite(self):
+        self.assertEqual(len(self.lint('TestWebKitAPI.A.b [ Flaky:Failure:5% ]\n')), 1)
+
+    def test_warnings_are_not_fixable(self):
+        warnings = ExpectationsLinter('TestWebKitAPI.A.b [ Skip Flaky:Failure:5% ]\n', 'TestExpectations', APITestSuite()).lint()
+        self.assertFalse(any(w.fixable for w in warnings if 'flake budget' in w.message))
+
+
+class CommentGroupsTest(unittest.TestCase):
+
+    def test_groups_header_with_contiguous_entries(self):
+        lines = ['# Reason', 'a [ Fail ]', 'b [ Fail ]', '', 'c [ Fail ]']
+        self.assertEqual(comment_groups(lines, {2, 3, 5}), [
+            {'comments': [1], 'entries': [2, 3]},
+            {'comments': [], 'entries': [5]},
+        ])
+
+    def test_blank_line_ends_header(self):
+        lines = ['# Banner', '', 'a [ Fail ]']
+        self.assertEqual(comment_groups(lines, {3}), [{'comments': [], 'entries': [3]}])
+
+    def test_comment_after_entries_starts_new_group(self):
+        lines = ['# One', 'a [ Fail ]', '# Two', 'b [ Fail ]']
+        self.assertEqual(comment_groups(lines, {2, 4}), [
+            {'comments': [1], 'entries': [2]},
+            {'comments': [3], 'entries': [4]},
+        ])
+
+    def test_starts_at_given_line(self):
+        lines = ['# License', 'a [ Fail ]', 'b [ Fail ]']
+        self.assertEqual(comment_groups(lines, {2, 3}, start=3), [{'comments': [], 'entries': [3]}])
 
 
 if __name__ == '__main__':

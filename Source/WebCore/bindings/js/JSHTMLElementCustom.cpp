@@ -72,15 +72,13 @@ EncodedJSValue constructJSHTMLElement(JSGlobalObject* lexicalGlobalObject, CallF
 
     Ref document = downcast<Document>(*context);
 
-    RefPtr registry = document->activeCustomElementConstructorRegistry(newTarget);
+    RefPtr registry = CustomElementRegistry::activeCustomElementConstructorRegistry(newTarget);
     if (!registry) {
         RefPtr window = document->window();
         if (!window)
             return throwVMTypeError(lexicalGlobalObject, scope, "new.target is not a valid custom element constructor"_s);
 
-        registry = window->customElementRegistry();
-        if (!registry)
-            return throwVMTypeError(lexicalGlobalObject, scope, "new.target is not a valid custom element constructor"_s);
+        registry = &window->customElementRegistry();
     }
 
     RefPtr elementInterface = registry->findInterface(newTarget);
@@ -110,7 +108,7 @@ EncodedJSValue constructJSHTMLElement(JSGlobalObject* lexicalGlobalObject, CallF
     JSValue elementWrapperValue = toJS(lexicalGlobalObject, jsConstructor->realm(), *elementToUpgrade);
     ASSERT(elementWrapperValue.isObject());
 
-    JSValue newPrototype = newTarget->get(lexicalGlobalObject, vm.propertyNames->prototype);
+    JSValue newPrototype = newTarget->get(lexicalGlobalObject, JSC::Identifiers::prototypeAtom());
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     JSObject* elementWrapperObject = asObject(elementWrapperValue);
@@ -152,8 +150,9 @@ JSValue toJS(JSGlobalObject*, JSDOMGlobalObject* globalObject, HTMLElement& elem
     return createJSHTMLWrapper(globalObjectForNode(element, globalObject), element);
 }
 
-JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<HTMLElement>&& element)
+JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<HTMLElement>&& elementMoveIn)
 {
+    Ref element = WTF::move(elementMoveIn);
     if (element->isDefinedCustomElement()) {
         JSValue result = getCachedWrapper(globalObject->world(), element);
         if (result)

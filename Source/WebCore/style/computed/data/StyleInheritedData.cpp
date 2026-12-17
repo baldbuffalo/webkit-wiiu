@@ -28,8 +28,7 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(InheritedData);
 
@@ -72,7 +71,7 @@ bool InheritedData::operator==(const InheritedData& other) const
 bool InheritedData::fastPathInheritedEqual(const InheritedData& other) const
 {
     // These properties also need to have "fast-path-inherited" codegen property set.
-    // Cases where other properties depend on these values need to disallow the fast path (via Style::ComputedStyle::setDisallowsFastPathInheritance).
+    // Cases where other properties depend on these values need to disallow the fast path (via Style::BuilderState::setDisallowsFastPathInheritance).
     return color == other.color
         && visitedLinkColor == other.visitedLinkColor;
 }
@@ -106,5 +105,4 @@ void InheritedData::dumpDifferences(TextStream& ts, const InheritedData& other) 
 }
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

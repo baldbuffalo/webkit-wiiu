@@ -30,8 +30,10 @@
 #include "config.h"
 #include "SystemFallbackFontCache.h"
 
+#include "Font.h"
 #include "FontCache.h"
-#include "FontCascade.h"
+#include "TextRenderingPolicies.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/unicode/CharacterNames.h>
 
@@ -56,9 +58,11 @@ RefPtr<Font> SystemFallbackFontCache::systemFallbackFontForCharacterCluster(cons
     auto fontAddResult = m_characterFallbackMaps.add(font, CharacterFallbackMap());
 
     auto key = CharacterFallbackMapKey { description.usedLocale(), characterCluster.toString(), isForPlatformFont != IsForPlatformFont::No, resolvedEmojiPolicy };
+    // Keeps a newly created fallback font alive until it is returned, since the map only holds raw pointers.
+    RefPtr<Font> fallbackFont;
     return fontAddResult.iterator->value.ensure(WTF::move(key), [&] {
         StringBuilder stringBuilder;
-        stringBuilder.append(FontCascade::normalizeSpaces(characterCluster));
+        stringBuilder.append(TextRenderingPolicies::normalizeSpaces(characterCluster));
 
         // FIXME: Is this the right place to add the variation selectors?
         // Should this be done in platform-specific code instead?
@@ -77,10 +81,10 @@ RefPtr<Font> SystemFallbackFontCache::systemFallbackFontForCharacterCluster(cons
             break;
         }
 
-        RefPtr fallbackFont = protect(FontCache::forCurrentThread())->systemFallbackForCharacterCluster(description, *font, isForPlatformFont, FontCache::PreferColoredFont::No, stringBuilder);
+        fallbackFont = protect(FontCache::forCurrentThread())->systemFallbackForCharacterCluster(description, *font, isForPlatformFont, FontCache::PreferColoredFont::No, stringBuilder);
         if (fallbackFont)
             fallbackFont->setIsUsedInSystemFallbackFontCache();
-        return fallbackFont.unsafeGet();
+        return fallbackFont.get();
     }).iterator->value;
 }
 
@@ -91,7 +95,7 @@ void SystemFallbackFontCache::remove(Font* font)
     if (!font->isUsedInSystemFallbackFontCache())
         return;
 
-    for (auto& characterMap : m_characterFallbackMaps.values()) {
+    for (auto& characterMap : borrow(m_characterFallbackMaps).values()) {
         characterMap.removeIf([&](auto& entry) {
             return entry.value == font;
         });

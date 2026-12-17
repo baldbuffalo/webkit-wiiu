@@ -30,6 +30,7 @@
 #import "config.h"
 #import "WebExtensionAPICookies.h"
 #import "WebExtensionAPIKeys.h"
+#import <wtf/Borrow.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -79,7 +80,7 @@ static inline NSString *toWebAPI(PAL::SessionID sessionID)
     return [NSString stringWithFormat:@"%@%llu", prefix, maskedValue];
 }
 
-static inline NSString *LEGACY_NODELETE toWebAPI(WebCore::Cookie::SameSitePolicy policy)
+NODELETE static inline NSString *toWebAPI(WebCore::Cookie::SameSitePolicy policy)
 {
     switch (policy) {
     case WebCore::Cookie::SameSitePolicy::None:
@@ -120,7 +121,7 @@ static inline NSArray *toWebAPI(const HashMap<PAL::SessionID, Vector<WebExtensio
 {
     auto *result = [NSMutableArray arrayWithCapacity:stores.size()];
 
-    for (const auto& entry : stores) {
+    for (const auto& entry : borrow(stores)) {
         auto *tabIdentifiers = createNSArray(entry.value, [](const auto& tabIdentifier) {
             return @(toWebAPI(tabIdentifier));
         }).get();
@@ -156,7 +157,7 @@ std::optional<WebExtensionAPICookies::ParsedDetails> WebExtensionAPICookies::par
             return std::nullopt;
         }
 
-        url = URL { urlString };
+        url = URL { StringImpl::create(urlString) };
         if (!url.isValid()) {
             *outExceptionString = toErrorString(nullString(), urlKey, makeString("'"_s, String(urlString), "' is not a valid URL"_s)).createNSString().autorelease();
             return std::nullopt;
@@ -178,6 +179,19 @@ std::optional<WebExtensionAPICookies::ParsedDetails> WebExtensionAPICookies::par
     }
 
     return { { sessionID, name, url } };
+}
+
+SUPPRESS_NODELETE NSDictionary *WebExtensionAPICookies::sameSiteStatus()
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/cookies/SameSiteStatus
+
+    static NSDictionary *statuses = @{
+        @"NO_RESTRICTION": noRestrictionKey,
+        @"LAX": laxKey,
+        @"STRICT": strictKey,
+    };
+
+    return statuses;
 }
 
 void WebExtensionAPICookies::get(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
@@ -360,7 +374,7 @@ void WebExtensionAPICookies::getAllCookieStores(Ref<WebExtensionCallbackHandler>
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIEvent& WebExtensionAPICookies::onChanged()
+WebExtensionAPIEvent& WebExtensionAPICookies::onChanged() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/cookies/onChanged
 

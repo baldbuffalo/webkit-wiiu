@@ -277,6 +277,9 @@ class StateManagerGL final : angle::NonCopyable
                           GLenum access,
                           GLenum format);
     void bindFramebuffer(GLenum type, GLuint framebuffer);
+    // Reports whether bindFramebuffer() will issue a pre-bind forcefullyFlush() via
+    // flushBeforeDrawFramebufferChange.
+    bool willFlushBeforeBindFramebuffer(GLenum type, GLuint framebuffer) const;
     void forcefullyFlush();
     void bindRenderbuffer(GLenum type, GLuint renderbuffer);
     void bindTransformFeedback(GLenum type, GLuint transformFeedback);
@@ -411,6 +414,12 @@ class StateManagerGL final : angle::NonCopyable
     VertexArrayStateGL *getOrCreateVAOState(GLuint vao);
     VertexArrayStateGL *getCurrentVAOState();
 
+    void onProgramTextureAndImageBindingsChanged()
+    {
+        mLocalDirtyBits.set(gl::state::DIRTY_BIT_TEXTURE_BINDINGS);
+        mLocalDirtyBits.set(gl::state::DIRTY_BIT_IMAGE_BINDINGS);
+    }
+
     void validateState();
 
     std::unique_ptr<ContextStateGL> createContextStateGL() const;
@@ -458,7 +467,8 @@ class StateManagerGL final : angle::NonCopyable
     void setDefaultVAOState(const VertexArrayStateGL &state, bool isHardenedContext);
     angle::Result setState(const gl::Context *context, const ContextStateGL &state);
 
-    void ensurePlaceholderFramebuffer();
+    GLuint ensurePlaceholderFramebuffer();
+    void bindFramebufferNative(GLenum type, GLuint framebuffer);
     void maybeDrainDeferredBuffers();
 
     const FunctionsGL *mFunctions;

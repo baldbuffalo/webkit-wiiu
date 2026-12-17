@@ -105,6 +105,8 @@ namespace WTF {
             return equal(a.impl(), b.impl());
         }
 
+        static unsigned hash(ASCIILiteral key) { return StringHasher::computeHashAndMaskTop8Bits(key.span8()); }
+
         static constexpr bool safeToCompareToEmptyOrDeleted = false;
         static constexpr bool hasHashInValue = true;
     };
@@ -230,10 +232,21 @@ namespace WTF {
             return a == b;
         }
 
-        static void translate(String& location, StringView view, unsigned hash)
+        static void translate(String* location, StringView view, unsigned hash)
         {
-            location = view.toString();
-            location.impl()->setHash(hash);
+            std::construct_at(location, view.toString());
+            location->impl()->setHash(hash);
+        }
+
+        static bool equal(const RefPtr<StringImpl>& a, StringView b)
+        {
+            return WTF::equal(StringView { a.get() }, b);
+        }
+
+        static void translate(RefPtr<StringImpl>* location, StringView view, unsigned hash)
+        {
+            std::construct_at(location, view.toString().releaseImpl());
+            (*location)->setHash(hash);
         }
     };
 
@@ -252,9 +265,19 @@ namespace WTF {
             return equalIgnoringASCIICaseCommon(a, b);
         }
 
-        static void translate(String& location, StringView view, unsigned)
+        static void translate(String* location, StringView view, unsigned)
         {
-            location = view.toString();
+            std::construct_at(location, view.toString());
+        }
+
+        static bool equal(const RefPtr<StringImpl>& a, StringView b)
+        {
+            return equalIgnoringASCIICaseCommon(StringView { a.get() }, b);
+        }
+
+        static void translate(RefPtr<StringImpl>* location, StringView view, unsigned)
+        {
+            std::construct_at(location, view.toString().releaseImpl());
         }
     };
 
@@ -269,10 +292,21 @@ namespace WTF {
             return a == b;
         }
 
-        static void translate(String& location, ASCIILiteral literal, unsigned hash)
+        static void translate(String* location, ASCIILiteral literal, unsigned hash)
         {
-            location = literal;
-            location.impl()->setHash(hash);
+            std::construct_at(location, literal);
+            location->impl()->setHash(hash);
+        }
+
+        static bool equal(const RefPtr<StringImpl>& a, ASCIILiteral b)
+        {
+            return WTF::equal(static_cast<const StringImpl*>(a.get()), b);
+        }
+
+        static void translate(RefPtr<StringImpl>* location, ASCIILiteral literal, unsigned hash)
+        {
+            std::construct_at(location, literal);
+            (*location)->setHash(hash);
         }
     };
 
@@ -285,6 +319,11 @@ namespace WTF {
         static bool equal(const String& a, ASCIILiteral b)
         {
             return equalIgnoringASCIICase(a, b);
+        }
+
+        static bool equal(const RefPtr<StringImpl>& a, ASCIILiteral b)
+        {
+            return equalIgnoringASCIICase(static_cast<const StringImpl*>(a.get()), b);
         }
     };
 

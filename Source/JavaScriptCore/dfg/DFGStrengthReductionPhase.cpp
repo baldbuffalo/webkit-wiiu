@@ -48,7 +48,7 @@
 #include <cstdlib>
 #include <wtf/text/StringBuilder.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StrengthReductionPhase : public Phase {
     static constexpr bool verbose = false;
@@ -81,7 +81,7 @@ public:
     }
 
 private:
-    static bool LEGACY_NODELETE foldPurifyNaN(Edge& edge)
+    NODELETE static bool foldPurifyNaN(Edge& edge)
     {
         if (edge->op() == PurifyNaN) {
             edge = edge->child1();
@@ -90,7 +90,7 @@ private:
         return false;
     }
 
-    static bool LEGACY_NODELETE foldPurifyNaNOnBinary(Node* node)
+    NODELETE static bool foldPurifyNaNOnBinary(Node* node)
     {
         bool result = false;
         if (node->isBinaryUseKind(DoubleRepUse)) {
@@ -100,7 +100,7 @@ private:
         return result;
     }
 
-    static bool LEGACY_NODELETE foldPurifyNaNOnUnary(Node* node)
+    NODELETE static bool foldPurifyNaNOnUnary(Node* node)
     {
         if (node->child1().useKind() == DoubleRepUse)
             return foldPurifyNaN(node->child1());
@@ -164,6 +164,7 @@ private:
         case ArithFloor:
         case ArithCeil:
         case ArithTrunc:
+        case ArithSign:
         case ArithSqrt:
         case ArithUnary: {
             if (foldPurifyNaNOnUnary(m_node))
@@ -594,9 +595,9 @@ private:
         case ValueAdd: {
             if (m_node->child1()->isConstant()
                 && m_node->child2()->isConstant()
-                && (!!m_node->child1()->tryGetString(m_graph) || !!m_node->child2()->tryGetString(m_graph))) {
+                && (!!m_node->child1()->tryGetString() || !!m_node->child2()->tryGetString())) {
                 auto tryGetConstantString = [&] (Node* node) -> String {
-                    String string = node->tryGetString(m_graph);
+                    String string = node->tryGetString();
                     if (!string.isEmpty())
                         return string;
                     JSValue value = node->constant()->value();
@@ -640,13 +641,13 @@ private:
         case MakeAtomString:
         case StrCat: {
             // Constant folding.
-            String string0 = m_node->child1()->tryGetString(m_graph);
+            String string0 = m_node->child1()->tryGetString();
             if (!string0) {
                 if (m_node->child2() && m_node->child3()) {
-                    String string1 = m_node->child2()->tryGetString(m_graph);
+                    String string1 = m_node->child2()->tryGetString();
                     if (!string1)
                         break;
-                    String string2 = m_node->child3()->tryGetString(m_graph);
+                    String string2 = m_node->child3()->tryGetString();
                     if (!string2)
                         break;
 
@@ -671,7 +672,7 @@ private:
                 break;
             }
 
-            String string1 = m_node->child2()->tryGetString(m_graph);
+            String string1 = m_node->child2()->tryGetString();
             if (!string1)
                 break;
 
@@ -686,7 +687,7 @@ private:
                 break;
             }
 
-            String string2 = m_node->child3()->tryGetString(m_graph);
+            String string2 = m_node->child3()->tryGetString();
             if (!string2) {
                 if (!builder.hasOverflowed()) [[likely]] {
                     LazyJSValue value = LazyJSValue::newString(m_graph, builder.toString());
@@ -782,7 +783,7 @@ private:
 
         case GetArrayLength: {
             if (m_node->arrayMode().type() == Array::Generic || m_node->arrayMode().type() == Array::String) {
-                String string = m_node->child1()->tryGetString(m_graph);
+                String string = m_node->child1()->tryGetString();
                 if (!!string) {
                     m_graph.convertToConstant(m_node, jsNumber(string.length()));
                     m_changed = true;
@@ -796,12 +797,10 @@ private:
                 }
             }
             if (m_node->arrayMode().type() == Array::String) {
-                bool changed = false;
                 while (m_node->child1()->op() == ResolveRope) {
-                    m_node->child1() = m_node->child1()->child1();
-                    changed = true;
+                    m_node->child1().setNode(m_node->child1()->child1().node());
+                    m_changed = true;
                 }
-                m_changed = changed;
                 break;
             }
             break;
@@ -822,11 +821,11 @@ private:
             if (m_node->child1().useKind() != StringUse || m_node->child2().useKind() != StringUse)
                 break;
 
-            String pattern = m_node->child1()->tryGetString(m_graph);
+            String pattern = m_node->child1()->tryGetString();
             if (!pattern)
                 break;
 
-            String flagsString = m_node->child2()->tryGetString(m_graph);
+            String flagsString = m_node->child2()->tryGetString();
             if (!flagsString)
                 break;
 
@@ -1019,7 +1018,7 @@ private:
                 // NOTE: This mostly already protects us from having the compiler execute a regexp
                 // operation on a ginormous string by preventing us from getting our hands on ginormous
                 // strings in the first place.
-                String string = stringNode->tryGetString(m_graph);
+                String string = stringNode->tryGetString();
                 if (!string) {
                     dataLogLnIf(verbose, "Giving up because the string is unknown.");
                     return false;
@@ -1113,9 +1112,9 @@ private:
                         unsigned vectorLength =
                             Butterfly::optimalContiguousVectorLength(structure, publicLength);
 
-                        UniquedStringImpl* indexUID = vm().propertyNames->index.impl();
-                        UniquedStringImpl* inputUID = vm().propertyNames->input.impl();
-                        UniquedStringImpl* groupsUID = vm().propertyNames->groups.impl();
+                        UniquedStringImpl* indexUID = Identifiers::indexAtom().impl();
+                        UniquedStringImpl* inputUID = Identifiers::inputAtom().impl();
+                        UniquedStringImpl* groupsUID = Identifiers::groupsAtom().impl();
                         unsigned indexIndex = m_graph.identifiers().ensure(indexUID);
                         unsigned inputIndex = m_graph.identifiers().ensure(inputUID);
                         unsigned groupsIndex = m_graph.identifiers().ensure(groupsUID);
@@ -1342,11 +1341,11 @@ private:
         case StringReplaceAll:
         case StringReplaceRegExp: {
             Node* stringNode = m_node->child1().node();
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
-            String replace = m_node->child3()->tryGetString(m_graph);
+            String replace = m_node->child3()->tryGetString();
             if (!replace)
                 break;
 
@@ -1471,15 +1470,15 @@ private:
 
         case StringReplaceString: {
             Node* stringNode = m_node->child1().node();
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
-            String searchString = m_node->child2()->tryGetString(m_graph);
+            String searchString = m_node->child2()->tryGetString();
             if (!searchString)
                 break;
 
-            String replace = m_node->child3()->tryGetString(m_graph);
+            String replace = m_node->child3()->tryGetString();
             if (!replace)
                 break;
 
@@ -1525,7 +1524,7 @@ private:
                 }
             }
 
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
@@ -1568,7 +1567,7 @@ private:
                 }
             }
 
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
@@ -1585,6 +1584,27 @@ private:
             break;
         }
 
+        case ToLowerCase:
+        case ToUpperCase: {
+            Node* stringNode = m_node->child1().node();
+            String string = stringNode->tryGetString();
+            // We only fold ASCII strings. Converting a non-ASCII string can change its length (e.g. "\u00df".toUpperCase()
+            // is "SS"), so allocating the result has a chance of OOM, and that would crash in the compiler.
+            if (!string || !string.containsOnlyASCII())
+                break;
+
+            String result = m_node->op() == ToLowerCase ? string.convertToASCIILowercase() : string.convertToASCIIUppercase();
+
+            m_changed = true;
+            m_insertionSet.insertNode(m_nodeIndex, SpecNone, Check, m_node->origin, m_node->children.justChecks());
+            if (result.impl() == string.impl()) {
+                m_node->convertToIdentityOn(stringNode);
+                break;
+            }
+            m_node->convertToLazyJSConstant(m_graph, LazyJSValue::newString(m_graph, WTF::move(result)));
+            break;
+        }
+
         case ArrayJoin: {
             Edge& separatorEdge = m_graph.varArgChild(m_node, 1);
             Node* separator = separatorEdge.node();
@@ -1598,11 +1618,11 @@ private:
 
         case StringIndexOf: {
             Node* stringNode = m_node->child1().node();
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
-            String searchString = m_node->child2()->tryGetString(m_graph);
+            String searchString = m_node->child2()->tryGetString();
             if (!searchString)
                 break;
 
@@ -1628,11 +1648,11 @@ private:
 
         case StringLastIndexOf: {
             Node* stringNode = m_node->child1().node();
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
-            String searchString = m_node->child2()->tryGetString(m_graph);
+            String searchString = m_node->child2()->tryGetString();
             if (!searchString)
                 break;
 
@@ -1668,11 +1688,11 @@ private:
             bool isStartsWith = m_node->op() == StringStartsWith;
 
             Node* stringNode = m_node->child1().node();
-            String string = stringNode->tryGetString(m_graph);
+            String string = stringNode->tryGetString();
             if (!string)
                 break;
 
-            String searchString = m_node->child2()->tryGetString(m_graph);
+            String searchString = m_node->child2()->tryGetString();
             if (!searchString)
                 break;
 
@@ -1710,7 +1730,7 @@ private:
         case GetByValMegamorphic: {
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (baseEdge.useKind() == ObjectUse && m_node->arrayMode().type() == Array::Generic) {
+            if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
                 if (keyEdge->op() == MakeRope) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
@@ -1829,6 +1849,8 @@ private:
             if (key->op() == EnumeratorNextUpdatePropertyName && key->child3()->op() == GetPropertyEnumerator && key->child3()->child1().node() == object) {
                 Node* indexNode = key->child1().node();
                 if (indexNode->op() == ExtractFromTuple && indexNode->child1()->op() == EnumeratorNextUpdateIndexAndMode) {
+                    // Keep the original check, as CFA may have already relied on HasOwnProperty's ObjectUse check.
+                    m_insertionSet.insertCheck(m_graph, m_nodeIndex, m_node);
                     m_node->convertToEnumeratorHasOwnProperty(
                         m_graph, Edge(object, CellUse), Edge(key, UntypedUse),
                         key->child1(), key->child2(), key->child3(),
@@ -1917,6 +1939,17 @@ private:
         case Construct:
         case TailCallInlinedCaller:
         case TailCall: {
+            if (m_node->op() != Construct) {
+                while (true) {
+                    Node* boundFunction = m_graph.varArgChild(m_node, 0).node();
+                    if (!boundFunction->hasNumberOfBoundArguments() || boundFunction->numberOfBoundArguments())
+                        break;
+                    m_graph.varArgChild(m_node, 0) = Edge(m_graph.child(boundFunction, 0).node());
+                    m_graph.varArgChild(m_node, 1) = Edge(m_graph.child(boundFunction, 1).node());
+                    m_changed = true;
+                }
+            }
+
             ExecutableBase* executable = nullptr;
             Edge callee = m_graph.varArgChild(m_node, 0);
             CallVariant callVariant;
@@ -1934,11 +1967,6 @@ private:
 
             if (m_graph.m_plan.isUnlinked())
                 break;
-
-            if (m_graph.m_plan.isFTL()) {
-                if (Options::useHandlerICInFTL())
-                    break;
-            }
 
 #if ENABLE(WEBASSEMBLY)
             // FIXME: Support wasm IC.
@@ -2251,6 +2279,6 @@ bool performStrengthReduction(Graph& graph)
     return runPhase<StrengthReductionPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

@@ -85,6 +85,7 @@
 - (void)_doAfterReceivingEditDragSnapshotForTesting:(dispatch_block_t)action;
 
 - (void)_triggerSystemPreviewActionOnElement:(uint64_t)elementID document:(NSString*)documentID page:(uint64_t)pageID;
+- (void)_triggerSystemPreviewActionForTesting;
 
 - (void)_setDeviceOrientationUserPermissionHandlerForTesting:(BOOL (^)(void))handler;
 
@@ -108,6 +109,10 @@
 // exercising the site-isolation conversion used to anchor Look Up / Translate / Share popovers.
 - (void)_selectionBoundingRectInMainFrameCoordinatesForTesting:(void (^)(CGRect))completionHandler;
 
+- (void)_linkIndicatorBoundingRectAtPointForTesting:(CGPoint)point completionHandler:(void (^)(CGRect))completionHandler;
+
+- (void)_setQuickLookPasswordForTesting:(NSString *)password;
+
 // Returns the rect that -[WKContentView _zoomToRevealFocusedElement] reveals: the selection's bounding
 // rect intersected with the focused element's interaction rect, both in main-frame coordinates.
 @property (nonatomic, readonly) CGRect _rectToRevealWhenZoomingToFocusedElementForTesting;
@@ -116,6 +121,12 @@
 @property (nonatomic, readonly) CGRect _fixedClippingViewBoundsForTesting;
 
 - (void)_screenIsBeingCapturedForFrame:(_WKFrameHandle *)frameHandle completionHandler:(void (^)(BOOL))completionHandler;
+
+- (void)_hasActiveContextMenuInteractionInFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler;
+
+@property (nonatomic, readonly) NSArray<NSNumber *> *_processIdentifiersWithVisibilityPropagationForTesting;
+
+@property (nonatomic, readonly) NSString *_quickLookPasswordForTesting;
 
 @end
 

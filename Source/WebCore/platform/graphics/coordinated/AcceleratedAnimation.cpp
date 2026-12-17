@@ -51,8 +51,7 @@ static FilterOperations applyFilterAnimation(const FilterOperations& from, const
     size_t toSize = to.size();
     size_t size = std::max(fromSize, toSize);
 
-    Vector<Ref<FilterOperation>> operations;
-    operations.reserveInitialCapacity(size);
+    Vector<Ref<FilterOperation>> operations(ReserveCapacityTag { }, size);
 
     for (size_t i = 0; i < size; i++) {
         RefPtr<FilterOperation> fromOp = i < fromSize ? from[i].ptr() : nullptr;
@@ -139,7 +138,7 @@ static double normalizedAnimationValueForFillsForwards(double iterationCount, Gr
 }
 
 AcceleratedAnimation::AcceleratedAnimation(const String& name, const GraphicsLayerKeyframeValueList& keyframes, const GraphicsLayerAnimation& animation)
-    : m_name(name.isSafeToSendToAnotherThread() ? name : name.isolatedCopy())
+    : m_name(name)
     , m_keyframes(keyframes)
     , m_timingFunction(animation.timingFunction()->clone())
     , m_defaultTimingFunctionForKeyframes(animation.defaultTimingFunctionForKeyframes() ? animation.defaultTimingFunctionForKeyframes()->clone() : RefPtr<TimingFunction> { })

@@ -38,7 +38,6 @@
 #include "ElementChildIteratorInlines.h"
 #include "ElementRareData.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "FloatRect.h"
 #include "FloatSize.h"
 #include "FrameDestructionObserverInlines.h"
@@ -58,6 +57,7 @@
 #include "SharedBuffer.h"
 #include "SimpleRange.h"
 #include "StyleZoomPrimitivesInlines.h"
+#include "TaskSource.h"
 #include "Text.h"
 #include "TextIterator.h"
 #include "TextRecognitionResult.h"
@@ -77,8 +77,7 @@
 #include "DataDetection.h"
 #endif
 
-namespace WebCore {
-namespace ImageOverlay {
+namespace WebCore::ImageOverlay {
 
 static const AtomString& imageOverlayElementIdentifier()
 {
@@ -203,7 +202,7 @@ void removeOverlaySoonIfNeeded(HTMLElement& element)
     if (!hasOverlay(element))
         return;
 
-    protect(protect(element.document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
+    protect(element.document())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
         RefPtr element = weakElement.get();
         if (!element)
             return;
@@ -701,5 +700,4 @@ void updateWithTextRecognitionResult(HTMLElement& element, const TextRecognition
 
 #endif // ENABLE(IMAGE_ANALYSIS)
 
-} // namespace ImageOverlay
-} // namespace WebCore
+} // namespace WebCore::ImageOverlay

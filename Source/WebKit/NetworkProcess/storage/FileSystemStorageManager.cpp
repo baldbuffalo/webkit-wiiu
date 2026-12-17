@@ -37,23 +37,24 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FileSystemStorageManager);
 
-Ref<FileSystemStorageManager> FileSystemStorageManager::create(String&& path, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, QuotaCheckFunction&& quotaCheckFunction)
+Ref<FileSystemStorageManager> FileSystemStorageManager::create(WorkQueue& queue, String&& path, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, QuotaCheckFunction&& quotaCheckFunction)
 {
-    return adoptRef(*new FileSystemStorageManager(WTF::move(path), registry, origin, WTF::move(quotaCheckFunction)));
+    return adoptRef(*new FileSystemStorageManager(queue, WTF::move(path), registry, origin, WTF::move(quotaCheckFunction)));
 }
 
-FileSystemStorageManager::FileSystemStorageManager(String&& path, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, QuotaCheckFunction&& quotaCheckFunction)
+FileSystemStorageManager::FileSystemStorageManager(WorkQueue& queue, String&& path, FileSystemStorageHandleRegistry& registry, const WebCore::ClientOrigin& origin, QuotaCheckFunction&& quotaCheckFunction)
     : m_path(WTF::move(path))
     , m_origin(origin)
     , m_registry(registry)
     , m_quotaCheckFunction(WTF::move(quotaCheckFunction))
+    , m_queue(queue)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 }
 
 FileSystemStorageManager::~FileSystemStorageManager()
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 
     close();
 }
@@ -66,7 +67,7 @@ bool FileSystemStorageManager::isActive() const
 uint64_t FileSystemStorageManager::allocatedUnusedCapacity() const
 {
     CheckedUint64 result = 0;
-    for (auto& handle : m_handles.values())
+    for (auto& handle : borrow(m_handles).values())
         result += handle->allocatedUnusedCapacity();
 
     if (result.hasOverflowed())
@@ -77,17 +78,17 @@ uint64_t FileSystemStorageManager::allocatedUnusedCapacity() const
 
 std::expected<std::pair<WebCore::FileSystemHandleGlobalIdentifier, WebCore::FileSystemHandleIdentifier>, FileSystemStorageError> FileSystemStorageManager::createHandle(IPC::Connection::UniqueID connection, FileSystemStorageHandle::Type type, String&& path, String&& name, bool createIfNecessary)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
     if (path.isEmpty())
         return makeUnexpected(FileSystemStorageError::Unknown);
 
-    auto fileExists = FileSystem::fileExists(path);
+    auto fileExists = FileSystem::fileExists(path.impl());
     if (!createIfNecessary && !fileExists)
         return makeUnexpected(FileSystemStorageError::FileNotFound);
 
     if (fileExists) {
-        auto existingFileType = FileSystem::fileType(path);
+        auto existingFileType = FileSystem::fileType(path.impl());
         if (!existingFileType)
             return makeUnexpected(FileSystemStorageError::Unknown);
 
@@ -122,7 +123,7 @@ std::expected<std::pair<WebCore::FileSystemHandleGlobalIdentifier, WebCore::File
     return std::pair { globalIdentifier, newHandleIdentifier };
 }
 
-const String& FileSystemStorageManager::getPath(WebCore::FileSystemHandleIdentifier identifier)
+const String& FileSystemStorageManager::getPath(WebCore::FileSystemHandleIdentifier identifier) LIFETIME_BOUND
 {
     auto handle = m_handles.find(identifier);
     return handle == m_handles.end() ? emptyString() : handle->value->path();
@@ -141,7 +142,7 @@ void FileSystemStorageManager::closeHandle(FileSystemStorageHandle& handle)
         removeGlobalIdentifierReference(*globalIdentifier);
     auto takenHandle = m_handles.take(identifier);
     ASSERT(takenHandle.get() == &handle);
-    for (auto& handles : m_handlesByConnection.values()) {
+    for (auto& handles : borrow(m_handlesByConnection).values()) {
         if (handles.remove(identifier))
             break;
     }
@@ -151,7 +152,7 @@ void FileSystemStorageManager::closeHandle(FileSystemStorageHandle& handle)
 
 void FileSystemStorageManager::connectionClosed(IPC::Connection::UniqueID connection)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
     auto connectionHandles = m_handlesByConnection.find(connection);
     if (connectionHandles == m_handlesByConnection.end())
@@ -168,7 +169,7 @@ void FileSystemStorageManager::connectionClosed(IPC::Connection::UniqueID connec
 
 std::expected<std::pair<WebCore::FileSystemHandleGlobalIdentifier, WebCore::FileSystemHandleIdentifier>, FileSystemStorageError> FileSystemStorageManager::getDirectory(IPC::Connection::UniqueID connection)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 
     return createHandle(connection, FileSystemStorageHandle::Type::Directory, String { m_path }, { }, true);
 }
@@ -231,9 +232,9 @@ bool FileSystemStorageManager::hasActiveLock(const String& path) const
 
 void FileSystemStorageManager::close()
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
-    for (auto& [connectionID, identifiers] : m_handlesByConnection) {
+    for (auto& [connectionID, identifiers] : borrow(m_handlesByConnection)) {
         for (auto identifier : identifiers) {
             auto takenHandle = m_handles.take(identifier);
             if (RefPtr registry = m_registry.get())
@@ -260,16 +261,17 @@ void FileSystemStorageManager::requestSpace(uint64_t size, CompletionHandler<voi
 
 void FileSystemStorageManager::addGlobalIdentifierReference(WebCore::FileSystemHandleGlobalIdentifier globalIdentifier)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
-    auto it = m_globalIdentifierRegistry.find(globalIdentifier);
-    if (it != m_globalIdentifierRegistry.end() && !it->value.refcount.hasOverflowed())
+    Borrow globalIdentifierRegistry { m_globalIdentifierRegistry };
+    auto it = globalIdentifierRegistry->find(globalIdentifier);
+    if (it != globalIdentifierRegistry->end() && !it->value.refcount.hasOverflowed())
         it->value.refcount++;
 }
 
 void FileSystemStorageManager::removeGlobalIdentifierReference(WebCore::FileSystemHandleGlobalIdentifier globalIdentifier)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
     auto it = m_globalIdentifierRegistry.find(globalIdentifier);
     if (it == m_globalIdentifierRegistry.end())
@@ -284,7 +286,7 @@ void FileSystemStorageManager::removeGlobalIdentifierReference(WebCore::FileSyst
 
 void FileSystemStorageManager::removeGlobalIdentifierReferences(std::span<const WebCore::FileSystemHandleGlobalIdentifier> identifiers)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 
     for (auto& identifier : identifiers)
         removeGlobalIdentifierReference(identifier);
@@ -292,15 +294,14 @@ void FileSystemStorageManager::removeGlobalIdentifierReferences(std::span<const 
 
 std::expected<WebCore::FileSystemHandleIdentifier, FileSystemStorageError> FileSystemStorageManager::resolveGlobalIdentifier(IPC::Connection::UniqueID connection, WebCore::FileSystemHandleGlobalIdentifier globalIdentifier)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
-    auto it = m_globalIdentifierRegistry.find(globalIdentifier);
-    if (it == m_globalIdentifierRegistry.end())
+    auto entry = m_globalIdentifierRegistry.getOptional(globalIdentifier);
+    if (!entry)
         return makeUnexpected(FileSystemStorageError::Unknown);
 
-    auto& entry = it->value;
-    auto handleType = entry.kind == WebCore::FileSystemHandleKind::Directory ? FileSystemStorageHandle::Type::Directory : FileSystemStorageHandle::Type::File;
-    auto result = createHandle(connection, handleType, String { entry.path }, String { entry.name }, false);
+    auto handleType = entry->kind == WebCore::FileSystemHandleKind::Directory ? FileSystemStorageHandle::Type::Directory : FileSystemStorageHandle::Type::File;
+    auto result = createHandle(connection, handleType, WTF::move(entry->path), WTF::move(entry->name), false);
     if (!result)
         return makeUnexpected(result.error());
 
@@ -315,22 +316,20 @@ std::expected<WebCore::FileSystemHandleIdentifier, FileSystemStorageError> FileS
 
 std::optional<WebCore::FileSystemHandleRecord> FileSystemStorageManager::lookupHandle(WebCore::FileSystemHandleGlobalIdentifier globalIdentifier)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
-    auto it = m_globalIdentifierRegistry.find(globalIdentifier);
-    if (it == m_globalIdentifierRegistry.end())
+    auto entry = m_globalIdentifierRegistry.getOptional(globalIdentifier);
+    if (!entry)
         return std::nullopt;
 
-    auto& entry = it->value;
-    return WebCore::FileSystemHandleRecord { globalIdentifier, entry.kind, entry.path, entry.name };
+    return WebCore::FileSystemHandleRecord { globalIdentifier, entry->kind, WTF::move(entry->path), WTF::move(entry->name) };
 }
 
 std::optional<Vector<WebCore::FileSystemHandleRecord>> FileSystemStorageManager::lookupHandles(std::span<const WebCore::FileSystemHandleGlobalIdentifier> identifiers)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 
-    Vector<WebCore::FileSystemHandleRecord> records;
-    records.reserveInitialCapacity(identifiers.size());
+    Vector<WebCore::FileSystemHandleRecord> records(ReserveCapacityTag { }, identifiers.size());
     for (auto& identifier : identifiers) {
         auto record = lookupHandle(identifier);
         if (!record)
@@ -342,7 +341,7 @@ std::optional<Vector<WebCore::FileSystemHandleRecord>> FileSystemStorageManager:
 
 void FileSystemStorageManager::registerPersistedHandle(WebCore::FileSystemHandleGlobalIdentifier globalIdentifier, WebCore::FileSystemHandleKind kind, String&& path, String&& name)
 {
-    ASSERT(!RunLoop::isMain());
+    releaseAssertIsCurrent(m_queue);
 
     m_globalIdentifierRegistry.ensure(globalIdentifier, [&] {
         return GlobalIdentifierEntry { kind, WTF::move(path), WTF::move(name), CheckedUint32 { 0 } };
@@ -351,7 +350,7 @@ void FileSystemStorageManager::registerPersistedHandle(WebCore::FileSystemHandle
 
 void FileSystemStorageManager::registerPersistedHandlesAndAddReferences(const Vector<WebCore::FileSystemHandleRecord>& records)
 {
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(m_queue);
 
     for (auto& record : borrow(records)) {
         registerPersistedHandle(record.identifier, record.kind, String { record.path }, String { record.name });

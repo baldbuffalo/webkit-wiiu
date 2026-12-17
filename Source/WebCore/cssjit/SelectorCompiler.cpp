@@ -84,8 +84,7 @@
 namespace WebCore {
 namespace SelectorCompiler {
 
-// Using UncheckedKeyHashSet instead of HashSet improves performance on Speedometer 3.
-using PseudoClassesSet = UncheckedKeyHashSet<CSSSelector::PseudoClass, IntHash<CSSSelector::PseudoClass>, WTF::StrongEnumHashTraits<CSSSelector::PseudoClass>>;
+using PseudoClassesSet = HashSet<CSSSelector::PseudoClass, IntHash<CSSSelector::PseudoClass>>;
 
 #if ENABLE(SELECTOR_OPERATION_STATS)
 
@@ -232,7 +231,7 @@ void dumpSelectorOperationStats()
 
 extern "C" {
 
-static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationAddStyleRelationFunction, void, (SelectorChecker::CheckingContext*, const Element*));
+static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationAddStyleRelationFunction, void, (SelectorChecker::CheckingContext*, const ContainerNode*));
 static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationElementIsActive, bool, (const Element*));
 static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationElementIsHovered, bool, (const Element*));
 static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationIsPlaceholderShown, bool, (const Element*));
@@ -321,7 +320,7 @@ static JSC_DECLARE_NOEXCEPT_JIT_OPERATION_WITHOUT_WTF_INTERNAL(operationAttribut
 
 } // extern "C"
 
-static bool LEGACY_NODELETE shouldDumpCSSJITDisassembly()
+NODELETE static bool shouldDumpCSSJITDisassembly()
 {
     return JSC::Options::dumpDisassembly() || JSC::Options::dumpCSSJITDisassembly();
 }
@@ -414,8 +413,8 @@ public:
         ASSERT(!(selector.match() == CSSSelector::Match::Set && m_attributeCaseSensitivity != AttributeCaseSensitivity::CaseSensitive));
     }
 
-    AttributeCaseSensitivity LEGACY_NODELETE attributeCaseSensitivity() const { return m_attributeCaseSensitivity; }
-    const CSSSelector& LEGACY_NODELETE selector() const { return *m_selector; }
+    NODELETE AttributeCaseSensitivity attributeCaseSensitivity() const { return m_attributeCaseSensitivity; }
+    NODELETE const CSSSelector& selector() const { return *m_selector; }
 
 private:
     const CSSSelector* m_selector;
@@ -544,6 +543,7 @@ private:
     void generateRightmostTreeWalker(Assembler::JumpList& failureCases, const SelectorFragment&);
     void generateWalkToParentNode(Assembler::RegisterID targetRegister);
     void generateWalkToParentElement(Assembler::JumpList& failureCases, Assembler::RegisterID targetRegister);
+    void generateWalkToParentElementOrShadowRoot(Assembler::JumpList& failureCases, Assembler::RegisterID targetRegister);
     void generateParentElementTreeWalker(Assembler::JumpList& failureCases, const SelectorFragment&);
     void generateAncestorTreeWalker(Assembler::JumpList& failureCases, const SelectorFragment&);
 
@@ -670,7 +670,7 @@ void compileSelector(CompiledSelector& compiledSelector, const CSSSelector& sele
 {
     ASSERT(compiledSelector.status == SelectorCompilationStatus::NotCompiled);
 
-    if (!JSC::Options::useJIT()) {
+    if (!JSC::Options::useCSSJIT()) {
         compiledSelector.status = SelectorCompilationStatus::CannotCompile;
         return;
     }
@@ -685,7 +685,7 @@ void compileSelector(CompiledSelector& compiledSelector, const CSSSelector& sele
     ASSERT(compiledSelector.status != SelectorCompilationStatus::NotCompiled);
 }
 
-static inline FragmentRelation LEGACY_NODELETE fragmentRelationForSelectorRelation(CSSSelector::Relation relation)
+NODELETE static inline FragmentRelation fragmentRelationForSelectorRelation(CSSSelector::Relation relation)
 {
     switch (relation) {
     case CSSSelector::Relation::DescendantSpace:
@@ -706,22 +706,22 @@ static inline FragmentRelation LEGACY_NODELETE fragmentRelationForSelectorRelati
     return FragmentRelation::Descendant;
 }
 
-static inline FunctionType LEGACY_NODELETE mostRestrictiveFunctionType(FunctionType a, FunctionType b)
+NODELETE static inline FunctionType mostRestrictiveFunctionType(FunctionType a, FunctionType b)
 {
     return std::max(a, b);
 }
 
-static inline bool LEGACY_NODELETE fragmentMatchesTheRightmostElement(const SelectorFragment& fragment)
+NODELETE static inline bool fragmentMatchesTheRightmostElement(const SelectorFragment& fragment)
 {
     return fragment.relationToRightFragment == FragmentRelation::Rightmost && fragment.positionInRootFragments == FragmentPositionInRootFragments::Rightmost;
 }
 
-static inline bool LEGACY_NODELETE fragmentMatchesRightmostOrAdjacentElement(const SelectorFragment& fragment)
+NODELETE static inline bool fragmentMatchesRightmostOrAdjacentElement(const SelectorFragment& fragment)
 {
     return fragment.isRightmostOrAdjacent && fragment.positionInRootFragments != FragmentPositionInRootFragments::Other;
 }
 
-static inline FunctionType LEGACY_NODELETE addPseudoElementPseudoClassType(const CSSSelector&, SelectorFragment&)
+NODELETE static inline FunctionType addPseudoElementPseudoClassType(const CSSSelector&, SelectorFragment&)
 {
     // FIXME: scrollbar pseudoclass interaction with :not doesn't behave correctly.
     // Compile them when they are fixed and tested.
@@ -780,7 +780,7 @@ static FunctionType addNthChildType(const CSSSelector& selector, SelectorContext
         if (nthChildOfSelectorInfo.selectorList.isEmpty())
             return FunctionType::CannotMatchAnything;
 
-        filteredCases.append(nthChildOfSelectorInfo);
+        filteredCases.append(WTF::move(nthChildOfSelectorInfo));
         return globalFunctionType;
     }
 
@@ -1462,7 +1462,7 @@ static inline FunctionType addPseudoClassType(const CSSSelector& selector, Selec
                     selectorFragments = &matchesList.last();
                 }
 
-                if (subselector.matchesPseudoElement())
+                if (complexSelectorCanMatchPseudoElement(subselector))
                     return FunctionType::CannotCompile;
 
                 VisitedMode ignoreVisitedMode = VisitedMode::None;
@@ -1472,6 +1472,10 @@ static inline FunctionType addPseudoClassType(const CSSSelector& selector, Selec
                 if (localFunctionType == FunctionType::CannotCompile)
                     return FunctionType::CannotCompile;
 
+                // Since this fragment never matches against the element, don't insert it to matchesList.
+                if (localFunctionType == FunctionType::CannotMatchAnything)
+                    continue;
+
                 // Standalone pseudo-element (like ::before) are invalid, fallback to SelectorChecker.
                 if (selectorFragments->isEmpty())
                     return FunctionType::CannotCompile;
@@ -1479,10 +1483,6 @@ static inline FunctionType addPseudoClassType(const CSSSelector& selector, Selec
                 // Pseudo-element in functional pseudo-classes are invalid, fallback to SelectorChecker.
                 if (selectorFragments->first().pseudoElementSelector)
                     return FunctionType::CannotCompile;
-
-                // Since this fragment never matches against the element, don't insert it to matchesList.
-                if (localFunctionType == FunctionType::CannotMatchAnything)
-                    continue;
 
                 functionType = mostRestrictiveFunctionType(functionType, localFunctionType);
                 selectorFragments = nullptr;
@@ -1497,7 +1497,7 @@ static inline FunctionType addPseudoClassType(const CSSSelector& selector, Selec
             if (matchesList.isEmpty())
                 return FunctionType::CannotMatchAnything;
 
-            fragment.matchesFilters.append(matchesList);
+            fragment.matchesFilters.append(WTF::move(matchesList));
 
             return functionType;
         }
@@ -1518,11 +1518,8 @@ inline SelectorCodeGenerator::SelectorCodeGenerator(const CSSSelector& rootSelec
     , m_purpose(purpose)
     , m_originalSelector(rootSelector)
 {
-    if (shouldDumpCSSJITDisassembly()) [[unlikely]] {
-        auto selectorTextUTF8 = m_originalSelector.selectorText().utf8();
-        auto selectorTextSpan = byteCast<char>(selectorTextUTF8.span());
-        dataLogF("Compiling \"%.*s\"\n", static_cast<int>(selectorTextSpan.size()), selectorTextSpan.data());
-    }
+    if (shouldDumpCSSJITDisassembly()) [[unlikely]]
+        SAFE_DATALOGF("Compiling \"%s\"\n", m_originalSelector.selectorText());
 
     // In QuerySelector context, :visited always has no effect due to security issues.
     // :has() argument selectors also disable visited matching (see SelectorChecker::matchHasPseudoClass).
@@ -1533,7 +1530,7 @@ inline SelectorCodeGenerator::SelectorCodeGenerator(const CSSSelector& rootSelec
         computeBacktrackingInformation(m_selectorFragments);
 }
 
-static bool LEGACY_NODELETE pseudoClassOnlyMatchesLinksInQuirksMode(const CSSSelector& selector)
+NODELETE static bool pseudoClassOnlyMatchesLinksInQuirksMode(const CSSSelector& selector)
 {
     auto pseudoClass = selector.pseudoClass();
     return pseudoClass == CSSSelector::PseudoClass::Hover || pseudoClass == CSSSelector::PseudoClass::Active;
@@ -1740,12 +1737,12 @@ static FunctionType constructFragments(const CSSSelector& rootSelector, Selector
     return functionType;
 }
 
-static inline unsigned LEGACY_NODELETE extraRegistersForAttributeNameTesting(const CSSSelector& attributeSelector)
+NODELETE static inline unsigned extraRegistersForAttributeNameTesting(const CSSSelector& attributeSelector)
 {
     return attributeSelector.attribute().prefix() == starAtom() || attributeSelector.attribute().namespaceURI().isNull() ? 0 : 1;
 }
 
-static inline unsigned LEGACY_NODELETE extraRegistersForAttributeValueTesting(const AttributeMatchingInfo& attributeInfo)
+NODELETE static inline unsigned extraRegistersForAttributeValueTesting(const AttributeMatchingInfo& attributeInfo)
 {
     switch (attributeInfo.attributeCaseSensitivity()) {
     case AttributeCaseSensitivity::CaseSensitive:
@@ -1768,7 +1765,7 @@ static const unsigned minimumRequiredRegisterCountForAttributeFilter = 6;
 //     Element + elementCounter + previousSibling + checkingContext + lastRelation + nextSiblingElement.
 static const unsigned minimumRequiredRegisterCountForNthChildFilter = 6;
 
-static unsigned LEGACY_NODELETE minimumRegisterRequirements(const SelectorFragment& selectorFragment)
+NODELETE static unsigned minimumRegisterRequirements(const SelectorFragment& selectorFragment)
 {
     unsigned minimum = minimumRequiredRegisterCount;
     const auto& attributes = selectorFragment.attributes;
@@ -1805,9 +1802,9 @@ static unsigned LEGACY_NODELETE minimumRegisterRequirements(const SelectorFragme
 
 bool hasAnyCombinators(const Vector<SelectorFragmentList>& selectorList);
 template <size_t inlineCapacity>
-bool LEGACY_NODELETE hasAnyCombinators(const Vector<SelectorFragment, inlineCapacity>& selectorFragmentList);
+NODELETE bool hasAnyCombinators(const Vector<SelectorFragment, inlineCapacity>& selectorFragmentList);
 
-bool LEGACY_NODELETE hasAnyCombinators(const Vector<SelectorFragmentList>& selectorList)
+NODELETE bool hasAnyCombinators(const Vector<SelectorFragmentList>& selectorList)
 {
     for (const SelectorFragmentList& selectorFragmentList : selectorList) {
         if (hasAnyCombinators(selectorFragmentList))
@@ -1817,7 +1814,7 @@ bool LEGACY_NODELETE hasAnyCombinators(const Vector<SelectorFragmentList>& selec
 }
 
 template <size_t inlineCapacity>
-bool LEGACY_NODELETE hasAnyCombinators(const Vector<SelectorFragment, inlineCapacity>& selectorFragmentList)
+NODELETE bool hasAnyCombinators(const Vector<SelectorFragment, inlineCapacity>& selectorFragmentList)
 {
     if (selectorFragmentList.isEmpty())
         return false;
@@ -1843,9 +1840,9 @@ bool LEGACY_NODELETE hasAnyCombinators(const Vector<SelectorFragment, inlineCapa
 // The CSS JIT has only been validated with a strict minimum of 6 allocated registers.
 const unsigned minimumRegisterRequirement = 6;
 
-void LEGACY_NODELETE computeBacktrackingMemoryRequirements(SelectorFragmentList& selectorFragments, bool backtrackingRegisterReserved = false);
+NODELETE void computeBacktrackingMemoryRequirements(SelectorFragmentList& selectorFragments, bool backtrackingRegisterReserved = false);
 
-static void LEGACY_NODELETE computeBacktrackingMemoryRequirements(SelectorList& selectorList, unsigned& totalRegisterRequirements, unsigned& totalStackRequirements, bool backtrackingRegisterReservedForFragment = false)
+NODELETE static void computeBacktrackingMemoryRequirements(SelectorList& selectorList, unsigned& totalRegisterRequirements, unsigned& totalStackRequirements, bool backtrackingRegisterReservedForFragment = false)
 {
     unsigned selectorListRegisterRequirements = 0;
     unsigned selectorListStackRequirements = 0;
@@ -1908,9 +1905,15 @@ inline SelectorCompilationStatus SelectorCodeGenerator::compile(JSC::MacroAssemb
 {
     switch (m_functionType) {
     case FunctionType::SimpleSelectorChecker:
-    case FunctionType::SelectorCheckerWithCheckingContext:
+    case FunctionType::SelectorCheckerWithCheckingContext: {
+        computeBacktrackingMemoryRequirements(m_selectorFragments);
+        // We do not want unbounded stack allocation for backtracking. Going down 8 entry points would already be incredibly inefficient.
+        constexpr unsigned maximumBacktrackingAllocations = 8;
+        if (m_selectorFragments.stackRequirements > maximumBacktrackingAllocations)
+            return SelectorCompilationStatus::CannotCompile;
         generateSelectorChecker();
         break;
+    }
     case FunctionType::CannotMatchAnything:
         if (!JSC::Options::useJITCage())
             m_assembler.tagReturnAddress();
@@ -1933,7 +1936,7 @@ inline SelectorCompilationStatus SelectorCodeGenerator::compile(JSC::MacroAssemb
     for (unsigned i = 0; i < m_functionCalls.size(); i++)
         linkBuffer.link(m_functionCalls[i].first, m_functionCalls[i].second);
 
-    codeRef = FINALIZE_CSSJIT_CODE(linkBuffer, JSC::CSSSelectorPtrTag, nullptr, "CSS Selector JIT for \"%s\"", m_originalSelector.selectorText().utf8());
+    codeRef = FINALIZE_CSSJIT_CODE(linkBuffer, JSC::CSSSelectorPtrTag, nullptr, "CSS Selector JIT for \"%s\"", makeUTF8CString(m_originalSelector.selectorText()));
 
     if (m_functionType == FunctionType::SimpleSelectorChecker || m_functionType == FunctionType::CannotMatchAnything)
         return SelectorCompilationStatus::SimpleSelectorChecker;
@@ -1941,7 +1944,7 @@ inline SelectorCompilationStatus SelectorCodeGenerator::compile(JSC::MacroAssemb
 }
 
 
-static inline void LEGACY_NODELETE updateChainStates(const SelectorFragment& fragment, bool& hasDescendantRelationOnTheRight, unsigned& ancestorPositionSinceDescendantRelation, bool& hasIndirectAdjacentRelationOnTheRightOfDirectAdjacentChain, unsigned& adjacentPositionSinceIndirectAdjacentTreeWalk)
+NODELETE static inline void updateChainStates(const SelectorFragment& fragment, bool& hasDescendantRelationOnTheRight, unsigned& ancestorPositionSinceDescendantRelation, bool& hasIndirectAdjacentRelationOnTheRightOfDirectAdjacentChain, unsigned& adjacentPositionSinceIndirectAdjacentTreeWalk)
 {
     switch (fragment.relationToRightFragment) {
     case FragmentRelation::Rightmost:
@@ -1967,17 +1970,17 @@ static inline void LEGACY_NODELETE updateChainStates(const SelectorFragment& fra
     }
 }
 
-static inline bool LEGACY_NODELETE isFirstAncestor(unsigned ancestorPositionSinceDescendantRelation)
+NODELETE static inline bool isFirstAncestor(unsigned ancestorPositionSinceDescendantRelation)
 {
     return ancestorPositionSinceDescendantRelation == 1;
 }
 
-static inline bool LEGACY_NODELETE isFirstAdjacent(unsigned adjacentPositionSinceIndirectAdjacentTreeWalk)
+NODELETE static inline bool isFirstAdjacent(unsigned adjacentPositionSinceIndirectAdjacentTreeWalk)
 {
     return adjacentPositionSinceIndirectAdjacentTreeWalk == 1;
 }
 
-static inline BacktrackingAction LEGACY_NODELETE solveDescendantBacktrackingActionForChild(const SelectorFragment& fragment, unsigned backtrackingStartHeightFromDescendant)
+NODELETE static inline BacktrackingAction solveDescendantBacktrackingActionForChild(const SelectorFragment& fragment, unsigned backtrackingStartHeightFromDescendant)
 {
     // If height is invalid (e.g. There's no tag name).
     if (backtrackingStartHeightFromDescendant == invalidHeight)
@@ -1994,7 +1997,7 @@ static inline BacktrackingAction LEGACY_NODELETE solveDescendantBacktrackingActi
     return BacktrackingAction::JumpToDescendantTail;
 }
 
-static inline BacktrackingAction LEGACY_NODELETE solveAdjacentBacktrackingActionForDirectAdjacent(const SelectorFragment& fragment, unsigned backtrackingStartWidthFromIndirectAdjacent)
+NODELETE static inline BacktrackingAction solveAdjacentBacktrackingActionForDirectAdjacent(const SelectorFragment& fragment, unsigned backtrackingStartWidthFromIndirectAdjacent)
 {
     // If width is invalid (e.g. There's no tag name).
     if (backtrackingStartWidthFromIndirectAdjacent == invalidWidth)
@@ -2011,7 +2014,7 @@ static inline BacktrackingAction LEGACY_NODELETE solveAdjacentBacktrackingAction
     return BacktrackingAction::JumpToDirectAdjacentTail;
 }
 
-static inline BacktrackingAction LEGACY_NODELETE solveAdjacentTraversalBacktrackingAction(const SelectorFragment& fragment, bool hasDescendantRelationOnTheRight)
+NODELETE static inline BacktrackingAction solveAdjacentTraversalBacktrackingAction(const SelectorFragment& fragment, bool hasDescendantRelationOnTheRight)
 {
     if (!hasDescendantRelationOnTheRight)
         return BacktrackingAction::NoBacktracking;
@@ -2022,7 +2025,7 @@ static inline BacktrackingAction LEGACY_NODELETE solveAdjacentTraversalBacktrack
     return BacktrackingAction::JumpToDescendantTail;
 }
 
-static inline void LEGACY_NODELETE solveBacktrackingAction(SelectorFragment& fragment, bool hasDescendantRelationOnTheRight, bool hasIndirectAdjacentRelationOnTheRightOfDirectAdjacentChain)
+NODELETE static inline void solveBacktrackingAction(SelectorFragment& fragment, bool hasDescendantRelationOnTheRight, bool hasIndirectAdjacentRelationOnTheRightOfDirectAdjacentChain)
 {
     switch (fragment.relationToRightFragment) {
     case FragmentRelation::Rightmost:
@@ -2065,7 +2068,7 @@ enum class TagNameEquality {
     StrictlyEqual
 };
 
-static inline TagNameEquality LEGACY_NODELETE equalTagNames(const CSSSelector* lhs, const CSSSelector* rhs)
+NODELETE static inline TagNameEquality equalTagNames(const CSSSelector* lhs, const CSSSelector* rhs)
 {
     if (!lhs || !rhs)
         return TagNameEquality::MaybeEqual;
@@ -2103,7 +2106,7 @@ static inline TagNameEquality LEGACY_NODELETE equalTagNames(const CSSSelector* l
     return TagNameEquality::MaybeEqual;
 }
 
-static inline bool LEGACY_NODELETE equalTagNamePatterns(const TagNamePattern& lhs, const TagNamePattern& rhs)
+NODELETE static inline bool equalTagNamePatterns(const TagNamePattern& lhs, const TagNamePattern& rhs)
 {
     TagNameEquality result = equalTagNames(lhs.tagNameSelector, rhs.tagNameSelector);
     if (result == TagNameEquality::MaybeEqual)
@@ -2119,7 +2122,7 @@ static inline bool LEGACY_NODELETE equalTagNamePatterns(const TagNamePattern& lh
 
 // Find the largest matching prefix from already known tagNames.
 // And by using this, compute an appropriate height of backtracking start element from the closest base element in the chain.
-static inline unsigned LEGACY_NODELETE computeBacktrackingStartOffsetInChain(const TagNameList& tagNames, unsigned maxPrefixSize)
+NODELETE static inline unsigned computeBacktrackingStartOffsetInChain(const TagNameList& tagNames, unsigned maxPrefixSize)
 {
     RELEASE_ASSERT(!tagNames.isEmpty());
     RELEASE_ASSERT(maxPrefixSize < tagNames.size());
@@ -2228,13 +2231,13 @@ static inline void computeBacktrackingWidthFromIndirectAdjacent(SelectorFragment
     }
 }
 
-static bool LEGACY_NODELETE requiresAdjacentTail(const SelectorFragment& fragment)
+NODELETE static bool requiresAdjacentTail(const SelectorFragment& fragment)
 {
     ASSERT(fragment.traversalBacktrackingAction != BacktrackingAction::JumpToDirectAdjacentTail);
     return fragment.matchingTagNameBacktrackingAction == BacktrackingAction::JumpToDirectAdjacentTail || fragment.matchingPostTagNameBacktrackingAction == BacktrackingAction::JumpToDirectAdjacentTail;
 }
 
-static bool LEGACY_NODELETE requiresDescendantTail(const SelectorFragment& fragment)
+NODELETE static bool requiresDescendantTail(const SelectorFragment& fragment)
 {
     return fragment.matchingTagNameBacktrackingAction == BacktrackingAction::JumpToDescendantTail || fragment.matchingPostTagNameBacktrackingAction == BacktrackingAction::JumpToDescendantTail || fragment.traversalBacktrackingAction == BacktrackingAction::JumpToDescendantTail;
 }
@@ -2343,11 +2346,11 @@ void computeBacktrackingInformation(SelectorFragmentList& selectorFragments, uns
     }
 }
 
-inline void LEGACY_NODELETE SelectorCodeGenerator::pushMacroAssemblerRegisters()
+NODELETE inline void SelectorCodeGenerator::pushMacroAssemblerRegisters()
 {
 }
 
-inline void LEGACY_NODELETE SelectorCodeGenerator::popMacroAssemblerRegisters(StackAllocator&)
+NODELETE inline void SelectorCodeGenerator::popMacroAssemblerRegisters(StackAllocator&)
 {
 }
 
@@ -2396,12 +2399,12 @@ inline void SelectorCodeGenerator::generateReturn()
     m_assembler.ret();
 }
 
-static bool LEGACY_NODELETE isAdjacentRelation(FragmentRelation relation)
+NODELETE static bool isAdjacentRelation(FragmentRelation relation)
 {
     return relation == FragmentRelation::DirectAdjacent || relation == FragmentRelation::IndirectAdjacent;
 }
 
-static bool LEGACY_NODELETE shouldMarkStyleIsAffectedByPreviousSibling(const SelectorFragment& fragment)
+NODELETE static bool shouldMarkStyleIsAffectedByPreviousSibling(const SelectorFragment& fragment)
 {
     return isAdjacentRelation(fragment.relationToLeftFragment) && !isAdjacentRelation(fragment.relationToRightFragment);
 }
@@ -2428,19 +2431,9 @@ void SelectorCodeGenerator::generateSelectorChecker()
             m_assembler.store32(Assembler::TrustedImm32(specificity), Assembler::Address(JSC::GPRInfo::argumentGPR1));
     }
 
-    computeBacktrackingMemoryRequirements(m_selectorFragments);
     unsigned availableRegisterCount = m_registerAllocator.reserveCallerSavedRegisters(m_selectorFragments.registerRequirements);
 
     dataLogFIf(shouldDumpCSSJITDisassembly(), "Compiling with minimum required register count %u, minimum stack space %u\n", m_selectorFragments.registerRequirements, m_selectorFragments.stackRequirements);
-
-    // We do not want unbounded stack allocation for backtracking. Going down 8 enry points would already be incredibly inefficient.
-    unsigned maximumBacktrackingAllocations = 8;
-    if (m_selectorFragments.stackRequirements > maximumBacktrackingAllocations) {
-        m_assembler.move(Assembler::TrustedImm32(0), returnRegister);
-        popMacroAssemblerRegisters(m_stackAllocator);
-        generateReturn();
-        return;
-    }
 
     bool needsEpilogue = generatePrologue();
 
@@ -2474,7 +2467,7 @@ void SelectorCodeGenerator::generateSelectorChecker()
         m_assembler.storePtr(Assembler::TrustedImmPtr(nullptr), m_stackAllocator.addressOf(m_lastVisitedElement));
     }
 
-    m_backtrackingStack = temporaryStack;
+    m_backtrackingStack = WTF::move(temporaryStack);
 
     Assembler::JumpList failureCases;
     generateSelectorCheckerExcludingPseudoElements(failureCases, m_selectorFragments);
@@ -2657,7 +2650,7 @@ void SelectorCodeGenerator::generateElementMatchesSelectorList(Assembler::JumpLi
 
         unsigned selectorListSize = selectorList.size();
         unsigned selectorListLastIndex = selectorListSize - 1;
-        for (unsigned i = 0; i < selectorList.size(); ++i) {
+        for (unsigned i = 0; i < selectorListSize; ++i) {
             const SelectorFragmentList& nestedSelectorFragmentList = selectorList[i];
             Assembler::JumpList localSelectorFailureCases;
             generateSelectorCheckerExcludingPseudoElements(localSelectorFailureCases, nestedSelectorFragmentList);
@@ -2723,6 +2716,16 @@ void SelectorCodeGenerator::generateWalkToParentElement(Assembler::JumpList& fai
     generateWalkToParentNode(targetRegister);
     failureCases.append(m_assembler.branchTestPtr(Assembler::Zero, targetRegister));
     failureCases.append(DOMJIT::branchTestIsElementFlagOnNode(m_assembler, Assembler::Zero, targetRegister));
+}
+
+void SelectorCodeGenerator::generateWalkToParentElementOrShadowRoot(Assembler::JumpList& failureCases, Assembler::RegisterID targetRegister)
+{
+    //    ContainerNode* parent = parentNode()
+    //    if (!parent || !parent->isElementOrShadowRoot())
+    //         failure
+    generateWalkToParentNode(targetRegister);
+    failureCases.append(m_assembler.branchTestPtr(Assembler::Zero, targetRegister));
+    failureCases.append(DOMJIT::branchTestIsElementOrShadowRootFlagOnNode(m_assembler, Assembler::Zero, targetRegister));
 }
 
 void SelectorCodeGenerator::generateParentElementTreeWalker(Assembler::JumpList& failureCases, const SelectorFragment& fragment)
@@ -2867,10 +2870,10 @@ void SelectorCodeGenerator::generateAddStyleRelationIfResolvingStyle(Assembler::
     notResolvingStyle.link(&m_assembler);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAddStyleRelationFunction, void, (SelectorChecker::CheckingContext* checkingContext, const Element* element))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAddStyleRelationFunction, void, (SelectorChecker::CheckingContext* checkingContext, const ContainerNode* node))
 {
     COUNT_SELECTOR_OPERATION(operationAddStyleRelationFunction);
-    checkingContext->styleRelations.append({ *element, { }, 1 });
+    checkingContext->styleRelations.append({ *node, { }, 1 });
 }
 
 void SelectorCodeGenerator::generateAddStyleRelation(Assembler::RegisterID checkingContext, Assembler::RegisterID element, Style::Relation::Type relationType, std::optional<Assembler::RegisterID> value)
@@ -2911,21 +2914,21 @@ void SelectorCodeGenerator::generateAddStyleRelation(Assembler::RegisterID check
         Assembler::Address typeAddress(lastRelation, OBJECT_OFFSETOF(Style::Relation, type));
         mergeFailure.append(m_assembler.branch32(Assembler::NotEqual, typeAddress, Assembler::TrustedImm32(Style::Relation::AffectsNextSibling)));
 
-        Assembler::Address elementAddress(lastRelation, OBJECT_OFFSETOF(Style::Relation, element));
+        Assembler::Address nodeAddress(lastRelation, OBJECT_OFFSETOF(Style::Relation, node));
         {
-            // if (element.nextSiblingElement() == lastRelation.element)
+            // if (element.nextSiblingElement() == lastRelation.node)
             LocalRegister nextSiblingElement(m_registerAllocator);
             m_assembler.move(element, nextSiblingElement);
             generateWalkToNextAdjacentElement(mergeFailure, nextSiblingElement);
-            mergeFailure.append(m_assembler.branchPtr(Assembler::NotEqual, nextSiblingElement, elementAddress));
+            mergeFailure.append(m_assembler.branchPtr(Assembler::NotEqual, nextSiblingElement, nodeAddress));
         }
 
         // ++lastRelation.value;
         Assembler::Address valueAddress(lastRelation, OBJECT_OFFSETOF(Style::Relation, value));
         m_assembler.add32(Assembler::TrustedImm32(1), valueAddress);
 
-        // lastRelation.element = &element;
-        m_assembler.storePtr(element, elementAddress);
+        // lastRelation.node = &element;
+        m_assembler.storePtr(element, nodeAddress);
 
         mergeSuccess.append(m_assembler.jump());
         mergeFailure.link(&m_assembler);
@@ -3103,7 +3106,7 @@ Assembler::Jump SelectorCodeGenerator::modulo(Assembler::ResultCondition conditi
         LocalRegister divisorRegister(m_registerAllocator);
         m_assembler.move(Assembler::TrustedImm64(divisor), divisorRegister);
         m_assembler.m_assembler.idivl_r(divisorRegister);
-        m_assembler.test32(remainder);
+        m_assembler.test32(condition, remainder);
     }
 
     // 3) Return RAX and RDX.
@@ -3325,7 +3328,7 @@ void SelectorCodeGenerator::generateElementLinkMatching(Assembler::JumpList& fai
         generateElementIsLink(failureCases);
 }
 
-static inline bool LEGACY_NODELETE canMatchStyleAttribute(const SelectorFragment& fragment)
+NODELETE static inline bool canMatchStyleAttribute(const SelectorFragment& fragment)
 {
     for (unsigned i = 0; i < fragment.attributes.size(); ++i) {
         const CSSSelector& attributeSelector = fragment.attributes[i].selector();
@@ -3359,13 +3362,6 @@ static inline bool canMatchAnimatableSVGAttribute(const SelectorFragment& fragme
         const QualifiedName& candidateForLocalName = SVGElement::animatableAttributeForName(selectorAttributeName.localName());
         if (Attribute::nameMatchesFilter(candidateForLocalName, selectorAttributeName.prefix(), selectorAttributeName.localName(), selectorAttributeName.namespaceURI()))
             return true;
-
-        const AtomString& canonicalLocalName = attributeSelector.attribute().localNameLowercase();
-        if (selectorAttributeName.localName() != canonicalLocalName) {
-            const QualifiedName& candidateForCanonicalLocalName = SVGElement::animatableAttributeForName(selectorAttributeName.localName());
-            if (Attribute::nameMatchesFilter(candidateForCanonicalLocalName, selectorAttributeName.prefix(), selectorAttributeName.localName(), selectorAttributeName.namespaceURI()))
-                return true;
-        }
     }
     return false;
 }
@@ -3539,7 +3535,7 @@ enum CaseSensitivity {
 };
 
 template<CaseSensitivity caseSensitivity>
-static bool LEGACY_NODELETE attributeValueBeginsWith(const Attribute* attribute, AtomStringImpl* expectedString)
+NODELETE static bool attributeValueBeginsWith(const Attribute* attribute, AtomStringImpl* expectedString)
 {
     ASSERT(expectedString);
 
@@ -3559,7 +3555,7 @@ static bool attributeValueContains(const Attribute* attribute, AtomStringImpl* e
 }
 
 template<CaseSensitivity caseSensitivity>
-static bool LEGACY_NODELETE attributeValueEndsWith(const Attribute* attribute, AtomStringImpl* expectedString)
+NODELETE static bool attributeValueEndsWith(const Attribute* attribute, AtomStringImpl* expectedString)
 {
     ASSERT(expectedString);
 
@@ -3570,7 +3566,7 @@ static bool LEGACY_NODELETE attributeValueEndsWith(const Attribute* attribute, A
 }
 
 template<CaseSensitivity caseSensitivity>
-static bool LEGACY_NODELETE attributeValueMatchHyphenRule(const Attribute* attribute, AtomStringImpl* expectedString)
+NODELETE static bool attributeValueMatchHyphenRule(const Attribute* attribute, AtomStringImpl* expectedString)
 {
     ASSERT(expectedString);
 
@@ -3894,20 +3890,12 @@ void SelectorCodeGenerator::generateElementIsFirstChild(Assembler::JumpList& fai
     LocalRegister checkingContext(m_registerAllocator);
     Assembler::Jump notResolvingStyle = jumpIfNotResolvingStyle(checkingContext);
 
-    Assembler::Jump notElementCase = DOMJIT::branchTestIsElementFlagOnNode(m_assembler, Assembler::Zero, parentNode);
+    Assembler::Jump notElementOrShadowRootCase = DOMJIT::branchTestIsElementOrShadowRootFlagOnNode(m_assembler, Assembler::Zero, parentNode);
     generateAddStyleRelation(checkingContext, parentNode, Style::Relation::ChildrenAffectedByFirstChildRules);
-    notElementCase.link(&m_assembler);
-
-    // The parent marking is unconditional. If the matching is not a success, we can now fail.
-    // Otherwise we need to apply setFirstChildState() on the StyleComputedStyle.
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isFirstChildRegister));
-    generateAddStyleRelation(checkingContext, elementAddressRegister, Style::Relation::FirstChild);
-    Assembler::Jump successCase = m_assembler.jump();
-
+    notElementOrShadowRootCase.link(&m_assembler);
     notResolvingStyle.link(&m_assembler);
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isFirstChildRegister));
 
-    successCase.link(&m_assembler);
+    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isFirstChildRegister));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationElementIsHovered, bool, (const Element* element))
@@ -4037,20 +4025,12 @@ void SelectorCodeGenerator::generateElementIsLastChild(Assembler::JumpList& fail
     LocalRegister checkingContext(m_registerAllocator);
     Assembler::Jump notResolvingStyle = jumpIfNotResolvingStyle(checkingContext);
 
-    Assembler::Jump notElement = DOMJIT::branchTestIsElementFlagOnNode(m_assembler, Assembler::Zero, parentNode);
+    Assembler::Jump notElementOrShadowRoot = DOMJIT::branchTestIsElementOrShadowRootFlagOnNode(m_assembler, Assembler::Zero, parentNode);
     generateAddStyleRelation(checkingContext, parentNode, Style::Relation::ChildrenAffectedByLastChildRules);
-    notElement.link(&m_assembler);
-
-    // The parent marking is unconditional. If the matching is not a success, we can now fail.
-    // Otherwise we need to apply setLastChildState() on the StyleComputedStyle.
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isLastChildRegister));
-    generateAddStyleRelation(checkingContext, elementAddressRegister, Style::Relation::LastChild);
-    Assembler::Jump successCase = m_assembler.jump();
-
+    notElementOrShadowRoot.link(&m_assembler);
     notResolvingStyle.link(&m_assembler);
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isLastChildRegister));
 
-    successCase.link(&m_assembler);
+    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isLastChildRegister));
 }
 
 void SelectorCodeGenerator::generateElementIsOnlyChild(Assembler::JumpList& failureCases)
@@ -4094,22 +4074,13 @@ void SelectorCodeGenerator::generateElementIsOnlyChild(Assembler::JumpList& fail
     LocalRegister checkingContext(m_registerAllocator);
     Assembler::Jump notResolvingStyle = jumpIfNotResolvingStyle(checkingContext);
 
-    Assembler::Jump notElement = DOMJIT::branchTestIsElementFlagOnNode(m_assembler, Assembler::Zero, parentNode);
+    Assembler::Jump notElementOrShadowRoot = DOMJIT::branchTestIsElementOrShadowRootFlagOnNode(m_assembler, Assembler::Zero, parentNode);
     generateAddStyleRelation(checkingContext, parentNode, Style::Relation::ChildrenAffectedByFirstChildRules);
     generateAddStyleRelation(checkingContext, parentNode, Style::Relation::ChildrenAffectedByLastChildRules);
-    notElement.link(&m_assembler);
-
-    // The parent marking is unconditional. If the matching is not a success, we can now fail.
-    // Otherwise we need to apply setLastChildState() on the StyleComputedStyle.
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isOnlyChildRegister));
-    generateAddStyleRelation(checkingContext, elementAddressRegister, Style::Relation::FirstChild);
-    generateAddStyleRelation(checkingContext, elementAddressRegister, Style::Relation::LastChild);
-    Assembler::Jump successCase = m_assembler.jump();
-
+    notElementOrShadowRoot.link(&m_assembler);
     notResolvingStyle.link(&m_assembler);
-    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isOnlyChildRegister));
 
-    successCase.link(&m_assembler);
+    failureCases.append(m_assembler.branchTest32(Assembler::NonZero, isOnlyChildRegister));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationIsPlaceholderShown, bool, (const Element* element))
@@ -4242,7 +4213,7 @@ void SelectorCodeGenerator::generateElementIsLink(Assembler::JumpList& failureCa
     failureCases.append(m_assembler.branchTest16(Assembler::Zero, Assembler::Address(elementAddressRegister, Node::stateFlagsMemoryOffset()), Assembler::TrustedImm32(Node::flagIsLink())));
 }
 
-static bool LEGACY_NODELETE nthFilterIsAlwaysSatisified(int a, int b)
+NODELETE static bool nthFilterIsAlwaysSatisified(int a, int b)
 {
     // Anything modulo 1 is zero. Unless b restricts the range, this does not filter anything out.
     if (a == 1 && (!b || (b == 1)))
@@ -4252,16 +4223,16 @@ static bool LEGACY_NODELETE nthFilterIsAlwaysSatisified(int a, int b)
 
 void SelectorCodeGenerator::generateNthChildRelationUpdate(const SelectorFragment& fragment)
 {
-    Assembler::JumpList notElementCases;
-    LocalRegister parentElement(m_registerAllocator);
-    generateWalkToParentElement(notElementCases, parentElement);
+    Assembler::JumpList notElementOrShadowRootCases;
+    LocalRegister parentNode(m_registerAllocator);
+    generateWalkToParentElementOrShadowRoot(notElementOrShadowRootCases, parentNode);
 
     auto relation = fragmentMatchesRightmostOrAdjacentElement(fragment)
         ? Style::Relation::ChildrenAffectedByForwardPositionalRules
         : Style::Relation::DescendantsAffectedByForwardPositionalRules;
-    generateAddStyleRelationIfResolvingStyle(parentElement, relation);
+    generateAddStyleRelationIfResolvingStyle(parentNode, relation);
 
-    notElementCases.link(&m_assembler);
+    notElementOrShadowRootCases.link(&m_assembler);
 }
 
 void SelectorCodeGenerator::generateElementIsNthChild(Assembler::JumpList& failureCases, const SelectorFragment& fragment)
@@ -4374,12 +4345,12 @@ void SelectorCodeGenerator::generateNthLastChildParentCheckAndRelationUpdate(Ass
 
     auto noParentCase = m_assembler.branchTestPtr(Assembler::Zero, parentNode);
 
-    auto notElementCase = DOMJIT::branchTestIsElementFlagOnNode(m_assembler, Assembler::Zero, parentNode);
+    auto notElementOrShadowRootCase = DOMJIT::branchTestIsElementOrShadowRootFlagOnNode(m_assembler, Assembler::Zero, parentNode);
     auto relation = fragmentMatchesRightmostOrAdjacentElement(fragment)
         ? Style::Relation::ChildrenAffectedByBackwardPositionalRules
         : Style::Relation::DescendantsAffectedByBackwardPositionalRules;
     generateAddStyleRelationIfResolvingStyle(parentNode, relation);
-    notElementCase.link(&m_assembler);
+    notElementOrShadowRootCase.link(&m_assembler);
 
     if (m_selectorContext != SelectorContext::QuerySelector) {
         failureCases.append(m_assembler.branchTest16(Assembler::NonZero, Assembler::Address(parentNode, Node::stateFlagsMemoryOffset()),
@@ -4504,7 +4475,7 @@ void SelectorCodeGenerator::generateElementMatchesMatchesPseudoClass(Assembler::
         generateElementMatchesSelectorList(failureCases, elementAddressRegister, matchesList);
 }
 
-void LEGACY_NODELETE SelectorCodeGenerator::generateElementHasPseudoElement(Assembler::JumpList&, const SelectorFragment& fragment)
+NODELETE void SelectorCodeGenerator::generateElementHasPseudoElement(Assembler::JumpList&, const SelectorFragment& fragment)
 {
     ASSERT_UNUSED(fragment, fragment.pseudoElementSelector);
     ASSERT_WITH_MESSAGE(m_selectorContext != SelectorContext::QuerySelector, "When the fragment has pseudo element, the selector becomes CannotMatchAnything for QuerySelector and this test function is not called.");
@@ -4649,6 +4620,12 @@ void SelectorCodeGenerator::generateNthFilterTest(Assembler::JumpList& failureCa
     if (!a)
         failureCases.append(m_assembler.branch32(Assembler::NotEqual, Assembler::TrustedImm32(b), counter));
     else if (a > 0) {
+        // Normalize a negative b to [0, a) so counter - b cannot overflow.
+        if (b < 0) {
+            b %= a;
+            if (b)
+                b += a;
+        }
         if (a == 2 && b == 1) {
             // This is the common case 2n+1 (or "odd"), we can test for odd values without doing the arithmetic.
             failureCases.append(m_assembler.branchTest32(Assembler::Zero, counter, Assembler::TrustedImm32(1)));

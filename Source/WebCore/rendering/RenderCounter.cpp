@@ -37,6 +37,7 @@
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "StyleComputedStyle.h"
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -53,9 +54,9 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderCounter);
 using CounterMap = HashMap<AtomString, Ref<CounterNode>>;
 using CounterMaps = SingleThreadWeakHashMap<RenderElement, std::unique_ptr<CounterMap>>;
 
-static CounterNode* makeCounterNode(RenderElement&, const AtomString& identifier, bool alwaysCreateCounter);
+static RefPtr<CounterNode> makeCounterNode(RenderElement&, const AtomString& identifier, bool alwaysCreateCounter);
 
-static CounterMaps& LEGACY_NODELETE counterMaps()
+NODELETE static CounterMaps& counterMaps()
 {
     static NeverDestroyed<CounterMaps> staticCounterMaps;
     return staticCounterMaps;
@@ -91,7 +92,7 @@ static RenderElement* previousInPreOrderRespectingContainment(const RenderElemen
 }
 
 // Unwrap anonymous block to find the real element it contains.
-static RenderElement* LEGACY_NODELETE lastDescendantInAnonymousBlock(RenderElement& anonymousBlock)
+NODELETE static RenderElement* lastDescendantInAnonymousBlock(RenderElement& anonymousBlock)
 {
     ASSERT(anonymousBlock.isAnonymous());
     RenderElement* current = &anonymousBlock;
@@ -101,7 +102,7 @@ static RenderElement* LEGACY_NODELETE lastDescendantInAnonymousBlock(RenderEleme
     return current;
 }
 
-static RenderElement* LEGACY_NODELETE previousSiblingUnwrappingAnonymous(const RenderElement& renderer)
+NODELETE static RenderElement* previousSiblingUnwrappingAnonymous(const RenderElement& renderer)
 {
     for (auto* previous = renderer.previousSibling(); previous; previous = previous->previousSibling()) {
         if (auto* previousElement = dynamicDowncast<RenderElement>(previous))
@@ -132,18 +133,18 @@ static RenderElement* previousSiblingOrParent(const RenderElement& renderer)
     return previousSiblingOrParentSkippingAnonymous(renderer);
 }
 
-static inline bool LEGACY_NODELETE areRenderersElementsSiblings(const RenderElement& first, const RenderElement& second)
+NODELETE static inline bool areRenderersElementsSiblings(const RenderElement& first, const RenderElement& second)
 {
     return first.firstNonAnonymousAncestor() == second.firstNonAnonymousAncestor();
 }
 
-static RenderElement* nextInPreOrder(const RenderElement& renderer, const RenderElement* stayWithin, bool skipDescendants = false)
+static CheckedPtr<RenderElement> nextInPreOrder(const RenderElement& renderer, const RenderElement* stayWithin, bool skipDescendants = false)
 {
-    auto* next = skipDescendants
+    CheckedPtr next = skipDescendants
         ? renderer.nextInPreOrderAfterChildren(stayWithin)
         : renderer.nextInPreOrder(stayWithin);
     for (; next; next = next->nextInPreOrder(stayWithin)) {
-        if (auto* nextElement = dynamicDowncast<RenderElement>(next))
+        if (CheckedPtr nextElement = dynamicDowncast<RenderElement>(next))
             return nextElement;
     }
     return nullptr;
@@ -189,15 +190,15 @@ static std::optional<CounterPlan> planCounter(RenderElement& renderer, const Ato
     if (!generatingElement)
         return std::nullopt;
 
-    auto& style = renderer.style();
-    if (!style.pseudoElementType()) {
+    CheckedRef style = renderer.style();
+    if (!style->pseudoElementType()) {
         // Sometimes elements have more than one renderer. Only the first one gets the counter
         // LayoutTests/http/tests/css/counter-crash.html
         if (generatingElement->renderer() != &renderer)
             return std::nullopt;
     }
 
-    auto directives = style.usedCounterDirectives().map.get(identifier);
+    auto directives = style->usedCounterDirectives().map.get(identifier);
 
     if (identifier == "list-item"_s) {
         auto itemDirectives = listItemCounterDirectives(renderer);
@@ -252,25 +253,25 @@ static CounterInsertionPoint findPlaceForCounter(RenderElement& counterOwner, co
 {
     // We cannot stop searching for counters with the same identifier before we also
     // check this renderer, because it may affect the positioning in the tree of our counter.
-    auto* searchEndRenderer = previousSiblingOrParent(counterOwner);
+    CheckedPtr searchEndRenderer = previousSiblingOrParent(counterOwner);
     // We check renderers in preOrder from the renderer that our counter is attached to
     // towards the beginning of the document for counters with the same identifier as the one
     // we are trying to find a place for. This is the next renderer to be checked.
-    auto* currentRenderer = previousInPreOrderRespectingContainment(counterOwner);
+    CheckedPtr currentRenderer = previousInPreOrderRespectingContainment(counterOwner);
     RefPtr<CounterNode> previousSibling;
 
     // Establish counter nodes previous to currentRenderer in order that calling
     // makeCounterNode on currentRenderer does not recurse into this function.
     if (currentRenderer && !currentRenderer->hasCounterNodeMap()) {
-        Vector<RenderElement*> previousRenderers;
-        RenderElement* current = currentRenderer;
+        Vector<CheckedRef<RenderElement>> previousRenderers;
+        CheckedPtr current = currentRenderer;
         while (current && !current->hasCounterNodeMap()) {
             if (!current->style().usedCounterDirectives().map.isEmpty())
-                previousRenderers.append(current);
+                previousRenderers.append(*current);
             current = previousInPreOrderRespectingContainment(*current);
         }
         while (!previousRenderers.isEmpty())
-            makeCounterNode(*previousRenderers.takeLast(), identifier, false);
+            makeCounterNode(previousRenderers.takeLast(), identifier, false);
     }
 
     bool isReset = type.contains(CounterNode::Type::Reset);
@@ -288,7 +289,7 @@ static CounterInsertionPoint findPlaceForCounter(RenderElement& counterOwner, co
                             // We are also a reset counter and the previous reset was on a sibling renderer
                             // hence we are the next sibling of that counter if that reset is not a root or
                             // we are a root node if that reset is a root.
-                            auto* parent = currentCounter->parent();
+                            RefPtr parent = currentCounter->parent();
                             return { parent, parent ? currentCounter : nullptr };
                         }
                         // We are not a reset node or the previous reset must be on an ancestor of our owner renderer
@@ -361,7 +362,7 @@ static CounterInsertionPoint findPlaceForCounter(RenderElement& counterOwner, co
     return { };
 }
 
-static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& identifier, bool alwaysCreateCounter)
+static RefPtr<CounterNode> makeCounterNode(RenderElement& renderer, const AtomString& identifier, bool alwaysCreateCounter)
 {
     if (renderer.hasCounterNodeMap()) {
         ASSERT(counterMaps().contains(renderer));
@@ -383,14 +384,17 @@ static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& i
         protect(place.parent)->insertAfter(newNode, place.previousSibling.get(), identifier);
 
     maps.add(renderer, makeUnique<CounterMap>()).iterator->value->add(identifier, newNode.copyRef());
-    renderer.setHasCounterNodeMap(true);
+    if (!renderer.hasCounterNodeMap()) {
+        renderer.setHasCounterNodeMap(true);
+        renderer.view().incrementRenderersWithCounterNodes();
+    }
 
     if (newNode->parent() || renderer.shouldApplyStyleContainment())
-        return newNode.unsafePtr();
+        return newNode;
 
     // Check if some nodes that were previously root nodes should become children of this node now.
-    auto* currentRenderer = &renderer;
-    auto* stayWithin = renderer.firstNonAnonymousAncestor();
+    CheckedPtr currentRenderer = &renderer;
+    CheckedPtr stayWithin = renderer.firstNonAnonymousAncestor();
     bool skipDescendants = false;
     while ((currentRenderer = nextInPreOrder(*currentRenderer, stayWithin, skipDescendants))) {
         skipDescendants = currentRenderer->shouldApplyStyleContainment();
@@ -407,7 +411,7 @@ static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& i
         newNode->insertAfter(*currentCounter, protect(newNode->lastChild()), identifier);
     }
 
-    return newNode.unsafePtr();
+    return newNode;
 }
 
 RenderCounter::RenderCounter(Document& document, const Style::Content::Counter& counter)
@@ -415,7 +419,7 @@ RenderCounter::RenderCounter(Document& document, const Style::Content::Counter& 
     , m_counter(counter)
 {
     ASSERT(isRenderCounter());
-    view().addCounterNeedingUpdate(*this);
+    protect(view())->addCounterNeedingUpdate(*this);
 }
 
 // Do not add any code in below destructor. Add it to willBeDestroyed() instead.
@@ -444,7 +448,7 @@ String RenderCounter::originalText() const
     RefPtr counterNode = m_counterNode.get();
     int value = counterNode->actsAsReset() ? counterNode->value() : counterNode->countInParent();
 
-    auto counterText = [&](int value) {
+    auto counterText = [&](int value) -> String {
         return counterStyle()->text(value, writingMode());
     };
     auto text = counterText(value);
@@ -463,7 +467,7 @@ String RenderCounter::originalText() const
 void RenderCounter::updateCounter()
 {
     if (!m_counterNode) {
-        auto* container = parent();
+        CheckedPtr container = parent();
         while (true) {
             if (!container)
                 return;
@@ -494,6 +498,12 @@ static void destroyCounterNodeWithoutMapRemoval(const AtomString& identifier, Co
         parent->removeChild(node);
 }
 
+void RenderCounter::createCounterNodes(RenderElement& owner)
+{
+    for (auto& identifier : borrow(owner.style().usedCounterDirectives().map).keys())
+        makeCounterNode(owner, identifier, false);
+}
+
 void RenderCounter::destroyCounterNodes(RenderElement& owner)
 {
     ASSERT(owner.hasCounterNodeMap());
@@ -503,6 +513,7 @@ void RenderCounter::destroyCounterNodes(RenderElement& owner)
     for (auto& counterMapEntry : *counterMap)
         destroyCounterNodeWithoutMapRemoval(counterMapEntry.key, counterMapEntry.value);
     owner.setHasCounterNodeMap(false);
+    owner.view().decrementRenderersWithCounterNodes();
 }
 
 void RenderCounter::destroyCounterNode(RenderElement& owner, const AtomString& identifier)
@@ -521,6 +532,14 @@ void RenderCounter::destroyCounterNode(RenderElement& owner, const AtomString& i
     // will be called.
 }
 
+void RenderCounter::rendererStyleChanged(RenderElement& renderer, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    if (oldStyle.usedCounterDirectives().map.isEmpty() && newStyle.usedCounterDirectives().map.isEmpty())
+        return;
+
+    rendererStyleChangedSlowCase(renderer, &oldStyle, newStyle);
+}
+
 void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle)
 {
     RefPtr element = renderer.generatingElement();
@@ -530,10 +549,9 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
     if (oldStyle && !oldStyle->usedCounterDirectives().map.isEmpty()) {
         auto& oldCounterDirectives = oldStyle->usedCounterDirectives();
         if (auto& newCounterDirectives = newStyle.usedCounterDirectives().map; !newCounterDirectives.isEmpty()) {
-            for (auto& keyValue : newCounterDirectives) {
-                auto existingEntry = oldCounterDirectives.map.find(keyValue.key);
-                if (existingEntry != oldCounterDirectives.map.end()) {
-                    if (existingEntry->value == keyValue.value)
+            for (auto& keyValue : borrow(newCounterDirectives)) {
+                if (auto existingValue = oldCounterDirectives.map.getOptional(keyValue.key)) {
+                    if (*existingValue == keyValue.value)
                         continue;
                     RenderCounter::destroyCounterNode(renderer, keyValue.key);
                 }
@@ -543,7 +561,7 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
                 makeCounterNode(renderer, keyValue.key, false);
             }
             // Destroying old counters that do not exist in the new counterDirective map.
-            for (auto& key : oldCounterDirectives.map.keys()) {
+            for (auto& key : borrow(oldCounterDirectives.map).keys()) {
                 if (!newCounterDirectives.contains(key))
                     RenderCounter::destroyCounterNode(renderer, key);
             }
@@ -555,12 +573,10 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
         if (renderer.hasCounterNodeMap())
             RenderCounter::destroyCounterNodes(renderer);
 
-        for (auto& key : newStyle.usedCounterDirectives().map.keys()) {
-            // We must create this node here, because the added node may be a node with no display such as
-            // as those created by the increment or reset directives and the re-layout that will happen will
-            // not catch the change if the node had no children.
-            makeCounterNode(renderer, key, false);
-        }
+        // We must create these nodes here, because the added node may be a node with no display such as
+        // as those created by the increment or reset directives and the re-layout that will happen will
+        // not catch the change if the node had no children.
+        createCounterNodes(renderer);
     }
 }
 

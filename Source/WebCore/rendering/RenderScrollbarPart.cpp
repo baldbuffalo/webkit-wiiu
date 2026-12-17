@@ -26,11 +26,15 @@
 #include "config.h"
 #include "RenderScrollbarPart.h"
 
+#include "DisplayIteratorBox.h"
 #include "LocalFrameViewInlines.h"
+#include "Page.h"
+#include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderElementInlines.h"
+#include "RenderObjectInlines.h"
 #include "RenderScrollbar.h"
 #include "RenderScrollbarTheme.h"
 #include "RenderView.h"
@@ -44,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderScrollbarPart);
 
-RenderScrollbarPart::RenderScrollbarPart(Document& document, Style::ComputedStyle&& style, RenderScrollbar* scrollbar, ScrollbarPart part)
+RenderScrollbarPart::RenderScrollbarPart(Document& document, UniqueRef<Style::ComputedStyle>&& style, RenderScrollbar* scrollbar, ScrollbarPart part)
     : RenderBlock(Type::ScrollbarPart, document, WTF::move(style), { })
     , m_scrollbar(scrollbar)
     , m_part(part)
@@ -88,25 +92,25 @@ void RenderScrollbarPart::layoutVerticalPart()
     }
 }
 
-static int calcScrollbarThicknessUsing(const Style::PreferredSize& preferredSize, Style::ZoomFactor zoomFactor)
+static int calcScrollbarThicknessUsing(ScrollbarStyle scrollbarStyle, const Style::PreferredSize& preferredSize, Style::ZoomFactor zoomFactor)
 {
     if (preferredSize.isFixed())
         return Style::evaluateMinimum<LayoutUnit>(preferredSize, 0_lu, zoomFactor);
-    return ScrollbarTheme::theme().scrollbarThickness();
+    return ScrollbarTheme::theme().scrollbarThickness(scrollbarStyle);
 }
 
-static int calcScrollbarThicknessUsing(const Style::MinimumSize& minimumSize, Style::ZoomFactor zoomFactor)
+static int calcScrollbarThicknessUsing(ScrollbarStyle scrollbarStyle, const Style::MinimumSize& minimumSize, Style::ZoomFactor zoomFactor)
 {
     if (minimumSize.isFixed() || minimumSize.isAuto())
         return Style::evaluateMinimum<LayoutUnit>(minimumSize, 0_lu, zoomFactor);
-    return ScrollbarTheme::theme().scrollbarThickness();
+    return ScrollbarTheme::theme().scrollbarThickness(scrollbarStyle);
 }
 
-static int calcScrollbarThicknessUsing(const Style::MaximumSize& maximumSize, Style::ZoomFactor zoomFactor)
+static int calcScrollbarThicknessUsing(ScrollbarStyle scrollbarStyle, const Style::MaximumSize& maximumSize, Style::ZoomFactor zoomFactor)
 {
     if (maximumSize.isFixed())
         return Style::evaluateMinimum<LayoutUnit>(maximumSize, 0_lu, zoomFactor);
-    return ScrollbarTheme::theme().scrollbarThickness();
+    return ScrollbarTheme::theme().scrollbarThickness(scrollbarStyle);
 }
 
 void RenderScrollbarPart::computeScrollbarWidth()
@@ -114,14 +118,15 @@ void RenderScrollbarPart::computeScrollbarWidth()
     if (!protect(m_scrollbar.get())->owningRenderer())
         return;
     auto zoomFactor = style().usedZoomForLength();
-    auto width = calcScrollbarThicknessUsing(style().width(), zoomFactor);
-    auto minWidth = calcScrollbarThicknessUsing(style().minWidth(), zoomFactor);
-    auto maxWidth = style().maxWidth().isNone() ? width : calcScrollbarThicknessUsing(style().maxWidth(), zoomFactor);
+    auto scrollbarStyle = protect(page())->scrollbarStyle();
+    auto width = calcScrollbarThicknessUsing(scrollbarStyle, style().width(), zoomFactor);
+    auto minWidth = calcScrollbarThicknessUsing(scrollbarStyle, style().minWidth(), zoomFactor);
+    auto maxWidth = style().maxWidth().isNone() ? width : calcScrollbarThicknessUsing(scrollbarStyle, style().maxWidth(), zoomFactor);
     setBorderBoxWidth(std::max(minWidth, std::min(maxWidth, width)));
     
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).value_or(0_lu));
-    m_marginBox.setRight(usedStyle().marginRight(0_lu).value_or(0_lu));
+    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).valueOrZero());
+    m_marginBox.setRight(usedStyle().marginRight(0_lu).valueOrZero());
 }
 
 void RenderScrollbarPart::computeScrollbarHeight()
@@ -129,28 +134,32 @@ void RenderScrollbarPart::computeScrollbarHeight()
     if (!protect(m_scrollbar.get())->owningRenderer())
         return;
     auto zoomFactor = style().usedZoomForLength();
-    auto height = calcScrollbarThicknessUsing(style().height(), zoomFactor);
-    auto minHeight = calcScrollbarThicknessUsing(style().minHeight(), zoomFactor);
-    auto maxHeight = style().maxHeight().isNone() ? height : calcScrollbarThicknessUsing(style().maxHeight(), zoomFactor);
+    auto scrollbarStyle = protect(page())->scrollbarStyle();
+    auto height = calcScrollbarThicknessUsing(scrollbarStyle, style().height(), zoomFactor);
+    auto minHeight = calcScrollbarThicknessUsing(scrollbarStyle, style().minHeight(), zoomFactor);
+    auto maxHeight = style().maxHeight().isNone() ? height : calcScrollbarThicknessUsing(scrollbarStyle, style().maxHeight(), zoomFactor);
     setBorderBoxHeight(std::max(minHeight, std::min(maxHeight, height)));
 
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setTop(usedStyle().marginTop(0_lu).value_or(0_lu));
-    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).value_or(0_lu));
+    m_marginBox.setTop(usedStyle().marginTop(0_lu).valueOrZero());
+    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).valueOrZero());
 }
 
-void RenderScrollbarPart::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+RenderScrollbar* RenderScrollbarPart::scrollbar() const
 {
-    RenderBlock::styleDidChange(diff, oldStyle);
+    return m_scrollbar.get();
+}
+
+void RenderScrollbarPart::updateFromStyle()
+{
+    RenderBlock::updateFromStyle();
+    // Scrollbar parts are laid out and painted by their scrollbar, so they are never inline, floating or positioned.
     setInline(false);
     clearPositionedState();
     setFloating(false);
-    setHasNonVisibleOverflow(false);
-    if (oldStyle && m_scrollbar && m_part != NoPart && diff >= Style::DifferenceResult::Repaint)
-        m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
 }
 
-void RenderScrollbarPart::imageChanged(WrappedImagePtr image, const IntRect* rect)
+void RenderScrollbarPart::imageChanged(const Style::Image& image, const IntRect* rect)
 {
     if (m_scrollbar && m_part != NoPart)
         m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
@@ -185,16 +194,12 @@ void RenderScrollbarPart::paintIntoRect(GraphicsContext& graphicsContext, const 
     }
     
     // Now do the paint.
+    auto box = DisplayIterator::rootBoxFor(*this);
     PaintInfo paintInfo(graphicsContext, snappedIntRect(rect), PaintPhase::BlockBackground, PaintBehavior::Normal);
-    paint(paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::ChildBlockBackgrounds;
-    paint(paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Float;
-    paint(paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Foreground;
-    paint(paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Outline;
-    paint(paintInfo, paintOffset);
+    for (auto phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
+        paintInfo.phase = phase;
+        Paint::paint(*box, paintInfo, rect.location());
+    }
 
     if (needsTransparencyLayer) {
         graphicsContext.endTransparencyLayer();

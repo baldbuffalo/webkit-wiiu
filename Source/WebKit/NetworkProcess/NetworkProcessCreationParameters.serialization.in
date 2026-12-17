@@ -22,10 +22,11 @@
 
 headers: "NetworkProcessCreationParameters.h" "AuxiliaryProcessCreationParameters.h" "CacheModel.h" "WebsiteDataStoreParameters.h"
 
+header: <WebCore/OrganizationStorageAccessPromptQuirk.h>
 [RValue] struct WebKit::NetworkProcessCreationParameters {
     WebKit::AuxiliaryProcessCreationParameters auxiliaryProcessParameters
 
-    WebKit::SecurityFlags securityFlags
+    WebKit::SecurityFlags::Storage securityFlags
 
     WebKit::CacheModel cacheModel
 
@@ -65,6 +66,9 @@ headers: "NetworkProcessCreationParameters.h" "AuxiliaryProcessCreationParameter
 #if HAVE(ENHANCED_SECURITY_LINKS)
     bool enableEnhancedSecurityLinks
 #endif
+#if HAVE(SECURITY_OVERRIDES)
+    bool enableSecurityOverrides
+#endif
 
     Vector<WebKit::WebsiteDataStoreParameters> websiteDataStoreParameters
     HashMap<WebCore::ProcessIdentifier, Vector<String>> allowedFilePaths;
@@ -78,7 +82,6 @@ enum class WebKit::LoadedWebArchive : bool
 enum class WebKit::DidFilterKnownLinkDecoration : bool
 enum class WebKit::ShouldGrandfatherStatistics : bool
 enum class WebKit::PrivateRelayed : bool
-enum class WebKit::ContentAsStringIncludesChildFrames : bool
 enum class WebKit::CallDownloadDidStart : bool
 enum class WebKit::AllowOverwrite : bool
 enum class WebKit::UseDownloadPlaceholder : bool

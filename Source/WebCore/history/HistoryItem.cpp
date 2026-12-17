@@ -35,6 +35,7 @@
 #include "SerializedScriptValue.h"
 #include "SharedBuffer.h"
 #include <stdio.h>
+#include <wtf/Borrow.h>
 #include <wtf/DateMath.h>
 #include <wtf/DebugUtilities.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -162,12 +163,12 @@ bool HistoryItem::hasCachedPageExpired() const
 
 URL HistoryItem::url() const
 {
-    return URL({ }, m_urlString);
+    return URL({ }, m_urlString.impl());
 }
 
 URL HistoryItem::originalURL() const
 {
-    return URL({ }, m_originalURLString);
+    return URL({ }, m_originalURLString.impl());
 }
 
 const String& HistoryItem::referrer() const
@@ -297,6 +298,12 @@ void HistoryItem::setStateObject(RefPtr<SerializedScriptValue>&& object)
     notifyChanged();
 }
 
+void HistoryItem::setPolicyContainer(const PolicyContainer& policyContainer)
+{
+    m_policyContainer = policyContainer;
+    notifyChanged();
+}
+
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-navigation-api-state
 void HistoryItem::setNavigationAPIStateObject(RefPtr<SerializedScriptValue>&& object)
 {
@@ -316,7 +323,7 @@ void HistoryItem::setChildItem(Ref<HistoryItem>&& child)
     for (unsigned i = 0; i < size; ++i)  {
         if (m_children[i]->target() == child->target()) {
             child->setIsTargetItem(m_children[i]->isTargetItem());
-            m_children[i] = WTF::move(child);
+            borrow(m_children)[i] = WTF::move(child);
             return;
         }
     }
@@ -431,7 +438,7 @@ int HistoryItem::showTreeWithIndent(unsigned indentLevel) const
     for (unsigned i = 0; i < indentLevel; ++i)
         prefix.append("  "_s);
 
-    SAFE_FPRINTF(stderr, "%s+-%s (%p)\n", prefix.toString().utf8(), m_urlString.utf8(), this);
+    SAFE_FPRINTF(stderr, "%s+-%s (%p)\n", prefix.toString(), m_urlString, this);
     
     int totalSubItems = 0;
     for (unsigned i = 0; i < m_children.size(); ++i)

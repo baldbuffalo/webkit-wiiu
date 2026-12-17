@@ -35,7 +35,9 @@
 #import <UIKit/UIKit.h>
 #import <WebCore/TextGranularity.h>
 #import <WebKit/WKBundleFrame.h>
+#import <pal/spi/ios/AXRuntimeSPI.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/SoftLinking.h>
 #import <wtf/Vector.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -120,6 +122,7 @@ typedef void (*AXPostedNotificationCallback)(id element, NSString* notification,
 - (NSArray<NSString *> *)accessibilitySpeechHint;
 - (BOOL)_accessibilityIsStrongPasswordField;
 - (CGRect)accessibilityVisibleContentRect;
+- (BOOL)_accessibilityScrollToVisible;
 - (NSString *)accessibilityTextualContext;
 - (NSString *)accessibilityRoleDescription;
 - (BOOL)accessibilityHasPopup;
@@ -159,6 +162,10 @@ typedef void (*AXPostedNotificationCallback)(id element, NSString* notification,
 - (id)accessibilityObjectForTextMarker:(id)marker;
 - (id)lineStartMarkerForMarker:(id)marker;
 - (id)lineEndMarkerForMarker:(id)marker;
+- (id)paragraphStartMarkerForMarker:(id)marker;
+- (id)paragraphEndMarkerForMarker:(id)marker;
+- (id)sentenceStartMarkerForMarker:(id)marker;
+- (id)sentenceEndMarkerForMarker:(id)marker;
 - (NSArray *)misspellingTextMarkerRange:(NSArray *)startTextMarkerRange forward:(BOOL)forward;
 - (NSArray *)textMarkerRangeFromMarkers:(NSArray *)markers withText:(NSString *)text;
 - (NSAttributedString *)_attributedStringForTextMarkerRangeForTesting:(NSArray *)markers;
@@ -170,7 +177,13 @@ typedef void (*AXPostedNotificationCallback)(id element, NSString* notification,
 - (NSString *)accessibilityDOMIdentifier;
 - (CGPathRef)_accessibilityPath;
 - (CGPoint)_accessibilityPageRelativeLocation;
+- (CGRect)accessibilityElementRect;
 @end
+
+#if !PLATFORM(MACCATALYST)
+SOFT_LINK_PRIVATE_FRAMEWORK_OPTIONAL(AXRuntime)
+SOFT_LINK_CLASS_OPTIONAL(AXRuntime, AXRemoteElement)
+#endif
 
 namespace WTR {
 
@@ -507,6 +520,8 @@ double AccessibilityUIElementIOS::numberAttributeValue(JSStringRef attribute)
         return [m_element accessibilityARIARowIndex];
     if (JSStringIsEqualToUTF8CString(attribute, "AXBlockquoteLevel"))
         return [m_element accessibilityBlockquoteLevel];
+    if (JSStringIsEqualToUTF8CString(attribute, "AXElementCount"))
+        return [m_element accessibilityElementCount];
 
     return 0;
 }
@@ -900,6 +915,29 @@ bool AccessibilityUIElementIOS::isRemotePlatformElement() const
     return [m_element isKindOfClass:NSClassFromString(@"AXRemoteElement")];
 }
 
+void AccessibilityUIElementIOS::readFrameDuringRemoteElementLookup()
+{
+#if !PLATFORM(MACCATALYST)
+    // This mirrors the application element callback that WebProcess.axbundle installs in AXRuntime, which
+    // runs every time AXRuntime vends an element (e.g. for each element of an XCTest snapshot) and reads the
+    // root's frame for each registered remote element. In a real web process the registry always contains the
+    // element that connects the page to the UI process, so register a stand-in for it.
+    RetainPtr pageRemoteElement = adoptNS([allocAXRemoteElementInstance() initWithUUID:[NSUUID UUID].UUIDString andRemotePid:getpid() andContextId:0]);
+
+    __block bool didReadFrame = false;
+    RetainPtr<id> element = m_element.get();
+    [getAXRemoteElementClassSingleton() remoteElementsForBlock:^BOOL(AXRemoteElement *) {
+        if (!didReadFrame) {
+            [element accessibilityElementRect];
+            didReadFrame = true;
+        }
+        return NO;
+    }];
+
+    [pageRemoteElement unregister];
+#endif
+}
+
 unsigned AccessibilityUIElementIOS::uiElementCountForSearchPredicate(JSContextRef context, AccessibilityUIElement *startElement, bool isDirectionNext, JSValueRef searchKey, JSStringRef searchText, bool visibleOnly, bool immediateDescendantsOnly)
 {
     return 0;
@@ -1105,6 +1143,7 @@ RefPtr<AccessibilityUIElement> AccessibilityUIElementIOS::verticalScrollbar() co
 
 void AccessibilityUIElementIOS::scrollToMakeVisible()
 {
+    [m_element _accessibilityScrollToVisible];
 }
 
 void AccessibilityUIElementIOS::scrollToGlobalPoint(int x, int y)
@@ -1666,32 +1705,82 @@ RefPtr<AccessibilityTextMarker> AccessibilityUIElementIOS::nextWordEndTextMarker
 
 RefPtr<AccessibilityTextMarkerRange> AccessibilityUIElementIOS::paragraphTextMarkerRangeForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    // The start method moves off a paragraph start, so step in first to keep a marker at the start of a paragraph in that paragraph.
+    id marker = textMarker->platformTextMarker();
+    id startTextMarker = [m_element paragraphStartMarkerForMarker:[m_element nextMarkerForMarker:marker] ?: marker];
+    if (!startTextMarker)
+        return nullptr;
+    id endTextMarker = [m_element paragraphEndMarkerForMarker:startTextMarker];
+    if (!endTextMarker)
+        return nullptr;
+
+    id textMarkerRange = [m_element textMarkerRangeForMarkers:@[startTextMarker, endTextMarker]];
+    return AccessibilityTextMarkerRange::create(textMarkerRange);
 }
 
 RefPtr<AccessibilityTextMarker> AccessibilityUIElementIOS::nextParagraphEndTextMarkerForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    id endTextMarker = [m_element paragraphEndMarkerForMarker:textMarker->platformTextMarker()];
+    if (!endTextMarker)
+        return nullptr;
+    return AccessibilityTextMarker::create(endTextMarker);
 }
 
 RefPtr<AccessibilityTextMarker> AccessibilityUIElementIOS::previousParagraphStartTextMarkerForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    id startTextMarker = [m_element paragraphStartMarkerForMarker:textMarker->platformTextMarker()];
+    if (!startTextMarker)
+        return nullptr;
+    return AccessibilityTextMarker::create(startTextMarker);
 }
 
 RefPtr<AccessibilityTextMarkerRange> AccessibilityUIElementIOS::sentenceTextMarkerRangeForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    // The start method moves off a sentence start, so step in first to keep a marker at the start of a sentence in that sentence.
+    id marker = textMarker->platformTextMarker();
+    id startTextMarker = [m_element sentenceStartMarkerForMarker:[m_element nextMarkerForMarker:marker] ?: marker];
+    if (!startTextMarker)
+        return nullptr;
+    id endTextMarker = [m_element sentenceEndMarkerForMarker:startTextMarker];
+    if (!endTextMarker)
+        return nullptr;
+
+    id textMarkerRange = [m_element textMarkerRangeForMarkers:@[startTextMarker, endTextMarker]];
+    return AccessibilityTextMarkerRange::create(textMarkerRange);
 }
 
 RefPtr<AccessibilityTextMarker> AccessibilityUIElementIOS::nextSentenceEndTextMarkerForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    id endTextMarker = [m_element sentenceEndMarkerForMarker:textMarker->platformTextMarker()];
+    if (!endTextMarker)
+        return nullptr;
+    return AccessibilityTextMarker::create(endTextMarker);
 }
 
 RefPtr<AccessibilityTextMarker> AccessibilityUIElementIOS::previousSentenceStartTextMarkerForTextMarker(AccessibilityTextMarker* textMarker)
 {
-    return nullptr;
+    if (!textMarker)
+        return nullptr;
+
+    id startTextMarker = [m_element sentenceStartMarkerForMarker:textMarker->platformTextMarker()];
+    if (!startTextMarker)
+        return nullptr;
+    return AccessibilityTextMarker::create(startTextMarker);
 }
 
 RefPtr<AccessibilityTextMarkerRange> AccessibilityUIElementIOS::textMarkerRangeMatchesTextNearMarkers(JSStringRef text, AccessibilityTextMarker* startMarker, AccessibilityTextMarker* endMarker)

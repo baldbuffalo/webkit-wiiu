@@ -61,6 +61,7 @@
 #include "StyleSheetList.h"
 #include "markup.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/OrderedHashSet.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/URLHash.h>
@@ -85,7 +86,7 @@ static const CFStringRef LegacyWebArchiveResourceTextEncodingNameKey = CFSTR("We
 static const CFStringRef LegacyWebArchiveResourceResponseKey = CFSTR("WebResourceResponse");
 static const CFStringRef LegacyWebArchiveResourceResponseVersionKey = CFSTR("WebResourceResponseVersion");
 
-static bool LEGACY_NODELETE isUnreservedURICharacter(char16_t character)
+NODELETE static bool isUnreservedURICharacter(char16_t character)
 {
     return isASCIIAlphanumeric(character) || character == '-' || character == '.' || character == '_' || character == '~';
 }
@@ -96,14 +97,14 @@ static String getFileNameFromURIComponent(StringView input)
     if (!decodedInput)
         return { };
 
-    unsigned length = decodedInput->length();
+    unsigned length = WTF::length(*decodedInput);
     if (!length)
         return { };
 
     StringBuilder result;
     result.reserveCapacity(length);
     for (unsigned index = 0; index < length; ++index) {
-        char16_t character = decodedInput->codeUnitAt(index);
+        char16_t character = codeUnitAt(*decodedInput, index);
         if (isUnreservedURICharacter(character)) {
             result.append(character);
             continue;
@@ -112,6 +113,23 @@ static String getFileNameFromURIComponent(StringView input)
     }
 
     return result.toString();
+}
+
+static String htmlFileExtension()
+{
+    auto extension = MIMETypeRegistry::preferredExtensionForMIMEType(textHTMLContentTypeAtom());
+    return extension.isEmpty() ? extension : makeString('.', extension);
+}
+
+static String subframeMainResourceFilePath(const String& subresourcesDirectoryName, FrameIdentifier frameID)
+{
+    return makeString(subresourcesDirectoryName, "/frame_"_s, frameID.toUInt64(), htmlFileExtension());
+}
+
+static bool hasResponseURLForSaving(LocalFrame& frame)
+{
+    RefPtr documentLoader = frame.loader().documentLoader();
+    return documentLoader && !documentLoader->response().url().isEmpty();
 }
 
 static String generateValidFileName(const URL& url, const HashSet<String>& existingFileNames, const String& extension = { })
@@ -161,7 +179,7 @@ RetainPtr<CFDictionaryRef> LegacyWebArchive::createPropertyListRepresentation(Ar
     CFDictionarySetValue(propertyList.get(), LegacyWebArchiveResourceDataKey, data->makeContiguous()->createCFData().get());
 
     // Resource URL cannot be null
-    if (auto cfURL = resource->url().string().createCFString())
+    if (auto cfURL = createCFString(resource->url().string()))
         CFDictionarySetValue(propertyList.get(), LegacyWebArchiveResourceURLKey, cfURL.get());
     else {
         LOG(Archives, "LegacyWebArchive - NULL resource URL is invalid - returning null property list");
@@ -304,7 +322,7 @@ RefPtr<ArchiveResource> LegacyWebArchive::createResource(CFDictionaryRef diction
         return nullptr;
     }
 
-    return ArchiveResource::create(SharedBuffer::create(resourceData.get()), URL { url.get() }, mimeType.get(), textEncoding.get(), frameName.get(), response, filePath.get());
+    return ArchiveResource::create(SharedBuffer::create(resourceData.get()), URL { StringImpl::create(url.get()) }, mimeType.get(), textEncoding.get(), frameName.get(), response, filePath.get());
 }
 
 LegacyWebArchive::LegacyWebArchive(std::optional<FrameIdentifier> frameIdentifier, Vector<FrameIdentifier>&& subframeIdentifiers)
@@ -318,7 +336,7 @@ Ref<LegacyWebArchive> LegacyWebArchive::create(Ref<ArchiveResource>&& mainResour
     auto archive = adoptRef(*new LegacyWebArchive(mainFrameIdentifier, WTF::move(subframeIdentifiers)));
     archive->setMainResource(WTF::move(mainResource));
 
-    for (auto& subresource : subresources)
+    for (auto& subresource : borrow(subresources))
         archive->addSubresource(WTF::move(subresource));
 
     return archive;
@@ -329,10 +347,10 @@ Ref<LegacyWebArchive> LegacyWebArchive::create(Ref<ArchiveResource>&& mainResour
     auto archive = adoptRef(*new LegacyWebArchive(mainFrameIdentifier, { }));
     archive->setMainResource(WTF::move(mainResource));
 
-    for (auto& subresource : subresources)
+    for (auto& subresource : borrow(subresources))
         archive->addSubresource(WTF::move(subresource));
 
-    for (auto& subframeArchive : subframeArchives)
+    for (auto& subframeArchive : borrow(subframeArchives))
         archive->addSubframeArchive(WTF::move(subframeArchive));
 
     return archive;
@@ -643,38 +661,37 @@ static HashMap<Ref<CSSStyleSheet>, String> addSubresourcesForCSSStyleSheetsIfNec
             if (url.isNull() || url.isEmpty())
                 continue;
 
-            auto addResult = uniqueCSSStyleSheets.add(currentCSSStyleSheet.copyRef(), emptyString());
-            if (!addResult.isNewEntry)
-                continue;
+            uniqueCSSStyleSheets.ensure(currentCSSStyleSheet.copyRef(), [&] {
+                // Delete cached resource for this style sheet.
+                auto index = subresources.findIf([&](auto& subresource) {
+                    return subresource->url() == url;
+                });
+                if (index != notFound) {
+                    String fileName = FileSystem::lastComponentOfPathIgnoringTrailingSlash(borrow(subresources)[index]->relativeFilePath().impl());
+                    uniqueFileNames.remove(fileName);
+                    uniqueSubresources.remove(url.string());
+                    subresources.removeAt(index);
+                }
 
-            // Delete cached resource for this style sheet.
-            auto index = subresources.findIf([&](auto& subresource) {
-                return subresource->url() == url;
+                auto extension = MIMETypeRegistry::preferredExtensionForMIMEType(cssContentTypeAtom());
+                String subresourceFileName = generateValidFileName(url, uniqueFileNames, extension);
+                uniqueFileNames.add(subresourceFileName);
+                auto path = FileSystem::pathByAppendingComponent(subresourcesDirectoryName, subresourceFileName);
+                serializationContext.replacementURLStringsForCSSStyleSheet.add(currentCSSStyleSheet.copyRef(), WTF::move(subresourceFileName));
+                return path;
             });
-            if (index != notFound) {
-                auto fileName = FileSystem::lastComponentOfPathIgnoringTrailingSlash(subresources[index]->relativeFilePath());
-                uniqueFileNames.remove(fileName);
-                uniqueSubresources.remove(url.string());
-                subresources.removeAt(index);
-            }
-
-            auto extension = MIMETypeRegistry::preferredExtensionForMIMEType(cssContentTypeAtom());
-            String subresourceFileName = generateValidFileName(url, uniqueFileNames, extension);
-            uniqueFileNames.add(subresourceFileName);
-            addResult.iterator->value = FileSystem::pathByAppendingComponent(subresourcesDirectoryName, subresourceFileName);
-            serializationContext.replacementURLStringsForCSSStyleSheet.add(currentCSSStyleSheet.copyRef(), subresourceFileName);
         }
     }
 
     auto frameName = frame.tree().uniqueName();
-    for (auto& [urlString, path] : uniqueSubresources) {
+    for (auto& [urlString, path] : borrow(uniqueSubresources)) {
         // The style sheet files are stored in the same directory as other subresources.
-        serializationContext.replacementURLStrings.add(urlString, FileSystem::lastComponentOfPathIgnoringTrailingSlash(path));
+        serializationContext.replacementURLStrings.add(urlString, FileSystem::lastComponentOfPathIgnoringTrailingSlash(path.impl()));
     }
 
-    for (auto& [cssStyleSheet, path]  : uniqueCSSStyleSheets) {
+    for (auto& [cssStyleSheet, path]  : borrow(uniqueCSSStyleSheets)) {
         auto contentString = protect(cssStyleSheet)->cssText(serializationContext);
-        if (auto newResource = ArchiveResource::create(utf8Buffer(contentString), URL { cssStyleSheet->href() }, "text/css"_s, "UTF-8"_s, frameName, ResourceResponse(), path))
+        if (auto newResource = ArchiveResource::create(utf8Buffer(contentString), URL { cssStyleSheet->href().impl() }, "text/css"_s, "UTF-8"_s, frameName, ResourceResponse(), path))
             subresources.append(newResource.releaseNonNull());
     }
 
@@ -696,15 +713,16 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(Node& node, const Arch
     return createInternal(markupString, options, *frame, WTF::move(nodeList), frameFilter);
 }
 
-RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupString, const ArchiveOptions& options, LocalFrame& frame, Vector<Ref<Node>>&& nodes, NOESCAPE const Function<bool(LocalFrame&)>& frameFilter)
+RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupString, const ArchiveOptions& options, LocalFrame& frame, Vector<Ref<Node>>&& nodesMoveIn, NOESCAPE const Function<bool(LocalFrame&)>& frameFilter)
 {
+    const auto nodes = WTF::move(nodesMoveIn);
     auto& response = frame.loader().documentLoader()->response();
     URL responseURL = response.url();
 
     // it's possible to have a response without a URL here
     // <rdar://problem/5454935>
     if (responseURL.isNull())
-        responseURL = URL({ }, emptyString());
+        responseURL = URL({ }, emptyString().impl());
 
     auto mainResource = ArchiveResource::create(utf8Buffer(markupString), responseURL, response.mimeType(), "UTF-8"_s, frame.tree().uniqueName());
     if (!mainResource)
@@ -726,6 +744,10 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupSt
                 continue;
 
             if (options.shouldArchiveSubframes == ShouldArchiveSubframes::No) {
+                if (!subresourcesDirectoryName.isNull() && (!localChildFrame || hasResponseURLForSaving(*localChildFrame))) {
+                    auto subframeMainResourceRelativePath = subframeMainResourceFilePath(subresourcesDirectoryName, childFrame->frameID());
+                    uniqueSubresources.add(makeString(childFrame->frameID().toUInt64()), frame.isMainFrame() ? subframeMainResourceRelativePath : FileSystem::lastComponentOfPathIgnoringTrailingSlash(subframeMainResourceRelativePath.impl()));
+                }
                 subframeIdentifiers.append(childFrame->frameID());
                 continue;
             }
@@ -737,12 +759,12 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupSt
                 RefPtr subframeMainResource = subframeArchive->mainResource();
                 auto subframeMainResourceURL = subframeMainResource ? subframeMainResource->url() : URL { };
                 if (!subframeMainResourceURL.isEmpty()) {
-                    auto subframeMainResourceRelativePath = frame.isMainFrame() ? subframeMainResource->relativeFilePath() : FileSystem::lastComponentOfPathIgnoringTrailingSlash(subframeMainResource->relativeFilePath());
+                    auto subframeMainResourceRelativePath = frame.isMainFrame() ? subframeMainResource->relativeFilePath() : FileSystem::lastComponentOfPathIgnoringTrailingSlash(subframeMainResource->relativeFilePath().impl());
                     uniqueSubresources.add(makeString(childFrame->frameID().toUInt64()), subframeMainResourceRelativePath);
                 }
                 subframeArchives.append(subframeArchive.releaseNonNull());
             } else
-                LOG_ERROR("Unabled to archive subframe %s", childFrame->tree().uniqueName().string().utf8());
+                LOG_ERROR("Unabled to archive subframe %s", childFrame->tree().uniqueName());
 
         } else {
             OrderedHashSet<URL> subresourceURLs;
@@ -761,40 +783,40 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupSt
             Ref documentLoader = *frame.loader().documentLoader();
 
             for (auto& subresourceURL : subresourceURLs) {
-                if (uniqueSubresources.contains(subresourceURL.string()))
-                    continue;
-
                 // WebArchive is created for saving, and we don't need to store resources for data URLs.
                 if (!subresourcesDirectoryName.isNull() && subresourceURL.protocolIsData())
                     continue;
 
-                auto addResult = uniqueSubresources.add(subresourceURL.string(), emptyString());
-                auto resource = documentLoader->subresource(subresourceURL);
-                if (!resource) {
-                    ResourceRequest request(URL { subresourceURL });
-                    if (RefPtr document = frame.document()) {
-                        request.setShouldBlockThirdPartyStorage(document->shouldBlockThirdPartyStorage());
-                        request.setFirstPartyForCookies(document->firstPartyForCookies());
+                uniqueSubresources.ensure(subresourceURL.string(), [&] -> String {
+                    auto resource = documentLoader->subresource(subresourceURL);
+                    if (!resource) {
+                        ResourceRequest request(URL { subresourceURL });
+                        if (RefPtr document = frame.document()) {
+                            request.setShouldBlockThirdPartyStorage(document->shouldBlockThirdPartyStorage());
+                            request.setFirstPartyForCookies(document->firstPartyForCookies());
+                        }
+                        if (RefPtr cachedResource = MemoryCache::singleton().resourceForRequest(request, frame.page()->sessionID()))
+                            resource = ArchiveResource::create(cachedResource->resourceBuffer(), subresourceURL, cachedResource->response());
                     }
-                    if (RefPtr cachedResource = MemoryCache::singleton().resourceForRequest(request, frame.page()->sessionID()))
-                        resource = ArchiveResource::create(cachedResource->resourceBuffer(), subresourceURL, cachedResource->response());
-                }
 
-                if (!resource) {
-                    // FIXME: should do something better than spew to console here
-                    LOG_ERROR("Failed to archive subresource for %s", subresourceURL.string().utf8());
-                    continue;
-                }
+                    if (!resource) {
+                        // FIXME: should do something better than spew to console here
+                        LOG_ERROR("Failed to archive subresource for %s", subresourceURL);
+                        return emptyString();
+                    }
 
-                if (!subresourcesDirectoryName.isNull()) {
-                    String subresourceFileName = generateValidFileName(subresourceURL, uniqueFileNames);
-                    uniqueFileNames.add(subresourceFileName);
-                    String subresourceFilePath = FileSystem::pathByAppendingComponent(subresourcesDirectoryName, subresourceFileName);
-                    resource->setRelativeFilePath(subresourceFilePath);
-                    addResult.iterator->value = frame.isMainFrame() ? subresourceFilePath : subresourceFileName;
-                }
+                    String uniqueSubresourcePath = emptyString();
+                    if (!subresourcesDirectoryName.isNull()) {
+                        String subresourceFileName = generateValidFileName(subresourceURL, uniqueFileNames);
+                        uniqueFileNames.add(subresourceFileName);
+                        String subresourceFilePath = FileSystem::pathByAppendingComponent(subresourcesDirectoryName, subresourceFileName);
+                        resource->setRelativeFilePath(subresourceFilePath);
+                        uniqueSubresourcePath = frame.isMainFrame() ? subresourceFilePath : subresourceFileName;
+                    }
 
-                subresources.append(resource.releaseNonNull());
+                    subresources.append(resource.releaseNonNull());
+                    return uniqueSubresourcePath;
+                });
             }
         }
     }
@@ -817,15 +839,15 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupSt
             if (!resource)
                 continue;
 
-            auto addResult = uniqueSubresources.add(icon.url.string(), emptyString());
-
+            String uniqueSubresourcePath = emptyString();
             if (!subresourcesDirectoryName.isNull()) {
                 String subresourceFileName = generateValidFileName(icon.url, uniqueFileNames);
                 uniqueFileNames.add(subresourceFileName);
                 String subresourceFilePath = FileSystem::pathByAppendingComponent(subresourcesDirectoryName, subresourceFileName);
                 resource->setRelativeFilePath(subresourceFilePath);
-                addResult.iterator->value = frame.isMainFrame() ? subresourceFilePath : subresourceFileName;
+                uniqueSubresourcePath = frame.isMainFrame() ? subresourceFilePath : subresourceFileName;
             }
+            uniqueSubresources.add(icon.url.string(), WTF::move(uniqueSubresourcePath));
 
             subresources.append(resource.releaseNonNull());
         }
@@ -836,14 +858,12 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createInternal(const String& markupSt
         if (!document)
             return nullptr;
 
-        if (responseURL.isEmpty())
+        if (!hasResponseURLForSaving(frame))
             return nullptr;
 
-        auto extension = MIMETypeRegistry::preferredExtensionForMIMEType(textHTMLContentTypeAtom());
-        if (!extension.isEmpty())
-            extension = makeString('.', extension);
+        auto extension = htmlFileExtension();
         auto mainFrameFileNameWithExtension = options.mainResourceFileName.endsWith(extension) ? options.mainResourceFileName : makeString(options.mainResourceFileName, extension);
-        auto fileNameWithExtension = frame.isMainFrame() ? mainFrameFileNameWithExtension : makeString(subresourcesDirectoryName, "/frame_"_s, frame.frameID().toUInt64(), extension);
+        auto fileNameWithExtension = frame.isMainFrame() ? mainFrameFileNameWithExtension : subframeMainResourceFilePath(subresourcesDirectoryName, frame.frameID());
 
         ResolveURLs resolveURLs = ResolveURLs::NoExcludingURLsForPrivacy;
         // Base element is excluded, so all URLs should be replaced with absolute URL.
@@ -894,7 +914,7 @@ RefPtr<LegacyWebArchive> LegacyWebArchive::createFromSelection(LocalFrame* frame
 
     // Wrap the frameset document in an iframe so it can be pasted into
     // another document (which will have a body or frameset of its own). 
-    auto iframeMarkup = makeString("<iframe frameborder=\"no\" marginwidth=\"0\" marginheight=\"0\" width=\"98%\" height=\"98%\" src=\""_s, frame->loader().documentLoader()->response().url().string(), "\"></iframe>"_s);
+    auto iframeMarkup = makeString("<iframe frameborder=\"no\" marginwidth=\"0\" marginheight=\"0\" width=\"98%\" height=\"98%\" src=\""_s, protect(frame->loader().documentLoader()->response().url().string()), "\"></iframe>"_s);
     auto iframeResource = ArchiveResource::create(utf8Buffer(iframeMarkup), aboutBlankURL(), textHTMLContentTypeAtom(), "UTF-8"_s, String());
 
     return create(iframeResource.releaseNonNull(), { }, { archive.releaseNonNull() }, frame->frameID());

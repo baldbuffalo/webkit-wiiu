@@ -62,9 +62,11 @@
 #include <WebCore/CredentialStorage.h>
 #include <WebCore/DatabaseTracker.h>
 #include <WebCore/HTMLMediaElement.h>
+#include <WebCore/IPAddressSpace.h>
 #include <WebCore/LocalNetworkAccess.h>
 #include <WebCore/NotificationResources.h>
 #include <WebCore/OriginLock.h>
+#include <WebCore/PublicSuffixStore.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SQLiteFileSystem.h>
@@ -105,9 +107,9 @@
 #include "WebPrivacyHelpers.h"
 #endif
 
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
 #include "VirtualAuthenticatorManager.h"
-#endif // ENABLE(WEB_AUTHN)
+#endif
 
 namespace WebKit {
 
@@ -117,13 +119,13 @@ void WebsiteDataStore::allowWebsiteDataRecordsForAllOrigins()
     allowsWebsiteDataRecordsForAllOrigins = true;
 }
 
-static HashMap<String, PAL::SessionID>& LEGACY_NODELETE activeGeneralStorageDirectories()
+NODELETE static HashMap<String, PAL::SessionID>& activeGeneralStorageDirectories()
 {
     static MainRunLoopNeverDestroyed<HashMap<String, PAL::SessionID>> directoryToSessionMap;
     return directoryToSessionMap;
 }
 
-static HashMap<PAL::SessionID, WeakRef<WebsiteDataStore>>& LEGACY_NODELETE allDataStores()
+NODELETE static HashMap<PAL::SessionID, WeakRef<WebsiteDataStore>>& allDataStores()
 {
     RELEASE_ASSERT(isUIThread());
     static NeverDestroyed<HashMap<PAL::SessionID, WeakRef<WebsiteDataStore>>> map;
@@ -143,7 +145,7 @@ WorkQueue& WebsiteDataStore::websiteDataStoreIOQueueSingleton()
 
 void WebsiteDataStore::forEachWebsiteDataStore(NOESCAPE const Function<void(WebsiteDataStore&)>& function)
 {
-    for (auto& dataStore : allDataStores().values())
+    for (auto& dataStore : borrow(allDataStores()).values())
         function(protect(dataStore));
 }
 
@@ -175,7 +177,7 @@ WebsiteDataStore::WebsiteDataStore(Ref<WebsiteDataStoreConfiguration>&& configur
     , m_client(makeUniqueRef<WebsiteDataStoreClient>())
     , m_webLockRegistry(WebCore::LocalWebLockRegistry::create())
 {
-    RELEASE_LOG(Storage, "%p - WebsiteDataStore::WebsiteDataStore sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, m_sessionID.toUInt64(), m_configuration->identifier() ? m_configuration->identifier()->toString().utf8() : "null"_s);
+    RELEASE_LOG(Storage, "%p - WebsiteDataStore::WebsiteDataStore sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, m_sessionID.toUInt64(), m_configuration->identifier() ? m_configuration->identifier()->toString() : "null"_si);
 
 #if PLATFORM(COCOA)
     determineTrackingPreventionState();
@@ -221,19 +223,19 @@ WebsiteDataStore::~WebsiteDataStore()
 }
 
 // FIXME: Remove this when rdar://95786441 is resolved.
-static RefPtr<WebsiteDataStore>& LEGACY_NODELETE protectedGlobalDefaultDataStore()
+NODELETE static RefPtr<WebsiteDataStore>& protectedGlobalDefaultDataStore()
 {
     static NeverDestroyed<RefPtr<WebsiteDataStore>> globalDefaultDataStore;
     return globalDefaultDataStore.get();
 }
 
-static WeakPtr<WebsiteDataStore>& LEGACY_NODELETE globalDefaultDataStore()
+NODELETE static WeakPtr<WebsiteDataStore>& globalDefaultDataStore()
 {
     static NeverDestroyed<WeakPtr<WebsiteDataStore>> globalDefaultDataStore;
     return globalDefaultDataStore.get();
 }
 
-static IsPersistent LEGACY_NODELETE defaultDataStoreIsPersistent()
+NODELETE static IsPersistent defaultDataStoreIsPersistent()
 {
 #if PLATFORM(GTK) || PLATFORM(WPE)
     // GTK and WPE ports require explicit configuration of a WebsiteDataStore. All default storage
@@ -298,8 +300,8 @@ Ref<WebsiteDataStore> WebsiteDataStore::dataStoreForIdentifier(const WTF::UUID& 
 
 void WebsiteDataStore::registerWithSessionIDMap()
 {
-    auto result = allDataStores().add(m_sessionID, *this);
-    ASSERT_UNUSED(result, result.isNewEntry);
+    bool isNewEntry = allDataStores().add(m_sessionID, *this).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 }
 
 WebsiteDataStore* WebsiteDataStore::existingDataStoreForSessionID(PAL::SessionID sessionID)
@@ -308,7 +310,7 @@ WebsiteDataStore* WebsiteDataStore::existingDataStoreForSessionID(PAL::SessionID
 }
 
 #if HAVE(APP_SSO)
-SOAuthorizationCoordinator& WebsiteDataStore::soAuthorizationCoordinator(const WebPageProxy& pageProxy)
+SOAuthorizationCoordinator& WebsiteDataStore::soAuthorizationCoordinator(const WebPageProxy& pageProxy) LIFETIME_BOUND
 {
     RELEASE_ASSERT(protect(pageProxy.preferences())->isExtensibleSSOEnabled());
     if (!m_soAuthorizationCoordinator)
@@ -341,7 +343,7 @@ void WebsiteDataStore::setNetworkProcess(NetworkProcessProxy& networkProcess)
     m_networkProcess = networkProcess;
 }
 
-NetworkProcessProxy& WebsiteDataStore::networkProcess()
+NetworkProcessProxy& WebsiteDataStore::networkProcess() LIFETIME_BOUND
 {
     if (!m_networkProcess) {
         Ref networkProcess = networkProcessForSession(m_sessionID);
@@ -376,11 +378,11 @@ static std::pair<String, FileSystem::Salt> migrateMediaKeysStorageIfNecessary(co
         return { emptyString(), { } };
 
     static constexpr ASCIILiteral versionName = "v1"_s;
-    auto versionDirectory = FileSystem::pathByAppendingComponent(directory, versionName);
+    String versionDirectory = FileSystem::pathByAppendingComponent(directory, versionName);
     auto saltPath = FileSystem::pathByAppendingComponent(versionDirectory, "salt"_s);
     auto mediaKeysStorageSalt = valueOrDefault(FileSystem::readOrMakeSalt(saltPath));
 
-    auto originDirectoryNames = FileSystem::listDirectory(directory);
+    auto originDirectoryNames = FileSystem::listDirectory(directory.impl());
     // Migrate existing data to new version directory.
     for (auto name : originDirectoryNames) {
         if (name == versionName)
@@ -390,16 +392,16 @@ static std::pair<String, FileSystem::Salt> migrateMediaKeysStorageIfNecessary(co
         if (!originData)
             continue;
 
-        auto originDirectory = FileSystem::pathByAppendingComponent(directory, name);
+        String originDirectory = FileSystem::pathByAppendingComponent(directory, name);
         auto mediaKeysStorageFile = computeMediaKeyFile(originDirectory);
-        if (!FileSystem::fileExists(mediaKeysStorageFile)) {
-            FileSystem::deleteEmptyDirectory(originDirectory);
+        if (!FileSystem::fileExists(mediaKeysStorageFile.impl())) {
+            FileSystem::deleteEmptyDirectory(originDirectory.impl());
             continue;
         }
 
         auto newOriginDirectoryName = WebCore::StorageUtilities::encodeSecurityOriginForFileName(mediaKeysStorageSalt, *originData);
         auto newOriginDirectory = FileSystem::pathByAppendingComponent(versionDirectory, newOriginDirectoryName);
-        if (FileSystem::moveFile(originDirectory, newOriginDirectory))
+        if (FileSystem::moveFile(originDirectory.impl(), newOriginDirectory))
             WebCore::StorageUtilities::writeOriginToFile(FileSystem::pathByAppendingComponent(newOriginDirectory, "origin"_s), WebCore::ClientOrigin { *originData, *originData });
     }
 
@@ -463,8 +465,8 @@ static void resolveDirectories(WebsiteDataStoreConfiguration::Directories& direc
 
 
     if (!directories.cookieStorageFile.isEmpty()) {
-        auto resolvedCookieDirectory = resolveAndCreateReadWriteDirectoryForSandboxExtension(FileSystem::parentPath(directories.cookieStorageFile));
-        directories.cookieStorageFile = FileSystem::pathByAppendingComponent(resolvedCookieDirectory, FileSystem::pathFileName(directories.cookieStorageFile));
+        auto resolvedCookieDirectory = resolveAndCreateReadWriteDirectoryForSandboxExtension(FileSystem::parentPath(directories.cookieStorageFile.impl()));
+        directories.cookieStorageFile = FileSystem::pathByAppendingComponent(resolvedCookieDirectory, FileSystem::pathFileName(directories.cookieStorageFile.impl()));
     }
 
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -479,7 +481,7 @@ static void resolveDirectories(WebsiteDataStoreConfiguration::Directories& direc
         directories.isolatedSitesDirectory = resolveAndCreateReadWriteDirectoryForSandboxExtension(directories.isolatedSitesDirectory);
 }
 
-const WebsiteDataStoreConfiguration::Directories& WebsiteDataStore::resolvedDirectories() const
+const WebsiteDataStoreConfiguration::Directories& WebsiteDataStore::resolvedDirectories() const LIFETIME_BOUND
 {
     ASSERT(RunLoop::isMain());
 
@@ -542,11 +544,11 @@ void WebsiteDataStore::handleResolvedDirectoriesAsynchronously(const WebsiteData
     m_queue->dispatch([webSQLDirectory = crossThreadCopy(directories.webSQLDatabaseDirectory), directoriesToExclude = WTF::move(allCacheDirectories)]() {
         if (!webSQLDirectory.isEmpty()) {
             WebCore::DatabaseTracker::trackerWithDatabasePath(webSQLDirectory)->deleteAllDatabasesImmediately();
-            FileSystem::deleteEmptyDirectory(webSQLDirectory);
+            FileSystem::deleteEmptyDirectory(webSQLDirectory.impl());
         }
 
         for (auto& directory : borrow(directoriesToExclude))
-            FileSystem::setExcludedFromBackup(directory, true);
+            FileSystem::setExcludedFromBackup(directory.impl(), true);
     });
 }
 
@@ -562,7 +564,7 @@ HashSet<WebCore::RegistrableDomain> WebsiteDataStore::platformAdditionalDomainsW
 }
 #endif
 
-static WebsiteDataStore::ProcessAccessType LEGACY_NODELETE computeNetworkProcessAccessTypeForDataFetch(OptionSet<WebsiteDataType> dataTypes, bool isNonPersistentStore)
+NODELETE static WebsiteDataStore::ProcessAccessType computeNetworkProcessAccessTypeForDataFetch(OptionSet<WebsiteDataType> dataTypes, bool isNonPersistentStore)
 {
     for (auto dataType : dataTypes) {
         if (WebsiteData::ownerProcess(dataType) == WebsiteDataProcessType::Network)
@@ -571,7 +573,7 @@ static WebsiteDataStore::ProcessAccessType LEGACY_NODELETE computeNetworkProcess
     return WebsiteDataStore::ProcessAccessType::None;
 }
 
-static WebsiteDataStore::ProcessAccessType LEGACY_NODELETE computeWebProcessAccessTypeForDataFetch(OptionSet<WebsiteDataType> dataTypes, bool /* isNonPersistentStore */)
+NODELETE static WebsiteDataStore::ProcessAccessType computeWebProcessAccessTypeForDataFetch(OptionSet<WebsiteDataType> dataTypes, bool /* isNonPersistentStore */)
 {
     if (dataTypes.contains(WebsiteDataType::MemoryCache))
         return WebsiteDataStore::ProcessAccessType::OnlyIfLaunched;
@@ -615,11 +617,11 @@ void WebsiteDataStore::fetchDataAndApply(OptionSet<WebsiteDataType> dataTypes, O
                 for (auto& record : records)
                     allTypes.add(record.types);
                 apply(WTF::move(records));
-                RELEASE_LOG(Storage, "WebsiteDataStore::fetchDataAndApply finished fetching data for session %" PRIu64 " ( fetched types: %" PUBLIC_LOG_STRING ")", sessionID.toUInt64(), loggingString(allTypes).utf8());
+                RELEASE_LOG(Storage, "WebsiteDataStore::fetchDataAndApply finished fetching data for session %" PRIu64 " ( fetched types: %" PUBLIC_LOG_STRING ")", sessionID.toUInt64(), loggingString(allTypes));
             });
         }
 
-        const OptionSet<WebsiteDataFetchOption>& LEGACY_NODELETE fetchOptions() const { return m_fetchOptions; }
+        NODELETE const OptionSet<WebsiteDataFetchOption>& fetchOptions() const { return m_fetchOptions; }
 
         void addWebsiteData(WebsiteData&& websiteData)
         {
@@ -821,8 +823,8 @@ private:
 
 void WebsiteDataStore::fetchDataForRegistrableDomains(OptionSet<WebsiteDataType> dataTypes, OptionSet<WebsiteDataFetchOption> fetchOptions, Vector<WebCore::RegistrableDomain>&& domains, CompletionHandler<void(Vector<WebsiteDataRecord>&&, HashSet<WebCore::RegistrableDomain>&&)>&& completionHandler)
 {
-    fetchDataAndApply(dataTypes, fetchOptions, protect(m_queue), [domains = crossThreadCopy(domains), completionHandler = WTF::move(completionHandler)] (auto&& existingDataRecords) mutable {
-        ASSERT(!RunLoop::isMain());
+    fetchDataAndApply(dataTypes, fetchOptions, protect(m_queue), [queue = m_queue, domains = crossThreadCopy(domains), completionHandler = WTF::move(completionHandler)](auto&& existingDataRecords) mutable {
+        assertIsCurrent(queue);
         
         Vector<WebsiteDataRecord> matchingDataRecords;
         HashSet<WebCore::RegistrableDomain> domainsWithMatchingDataRecords;
@@ -841,7 +843,7 @@ void WebsiteDataStore::fetchDataForRegistrableDomains(OptionSet<WebsiteDataType>
     });
 }
 
-static WebsiteDataStore::ProcessAccessType LEGACY_NODELETE computeNetworkProcessAccessTypeForDataRemoval(OptionSet<WebsiteDataType> dataTypes, bool isNonPersistentStore)
+NODELETE static WebsiteDataStore::ProcessAccessType computeNetworkProcessAccessTypeForDataRemoval(OptionSet<WebsiteDataType> dataTypes, bool isNonPersistentStore)
 {
     auto processAccessType = WebsiteDataStore::ProcessAccessType::None;
     for (auto dataType : dataTypes) {
@@ -867,7 +869,7 @@ auto WebsiteDataStore::computeWebProcessAccessTypeForDataRemoval(OptionSet<Websi
     return ProcessAccessType::None;
 }
 
-static WebsiteDataStore::ProcessAccessType LEGACY_NODELETE computeWebProcessAccessTypeForDataRemovalWithRecords(OptionSet<WebsiteDataType> dataTypes)
+NODELETE static WebsiteDataStore::ProcessAccessType computeWebProcessAccessTypeForDataRemovalWithRecords(OptionSet<WebsiteDataType> dataTypes)
 {
     // FIXME: We currently don't remove resource load statistics in web process for origin data removal as TestRunner might dead lock.
     if (dataTypes.contains(WebsiteDataType::MemoryCache))
@@ -885,7 +887,7 @@ HashSet<WebCore::ProcessIdentifier> WebsiteDataStore::activeWebProcesses() const
             if (process->isPrewarmed() || process->websiteDataStore() != this)
                 continue;
 
-            if (process->pageCount() || process->provisionalPageCount() || process->isRunningServiceWorkers())
+            if (process->pageCount() || process->provisionalPageCount() || process->isRunningServiceWorkers() || process->hasSharedWorkerClientProcessWithPages())
                 identifiers.add(process->coreProcessIdentifier());
         }
     }
@@ -1105,7 +1107,7 @@ void WebsiteDataStore::removeData(OptionSet<WebsiteDataType> dataTypes, const Ve
     }
 }
 
-DeviceIdHashSaltStorage& WebsiteDataStore::ensureDeviceIdHashSaltStorage()
+DeviceIdHashSaltStorage& WebsiteDataStore::ensureDeviceIdHashSaltStorage() LIFETIME_BOUND
 {
     if (!m_deviceIdHashSaltStorage)
         lazyInitialize(m_deviceIdHashSaltStorage, DeviceIdHashSaltStorage::create(isPersistent() ? m_configuration->deviceIdHashSaltsStorageDirectory() : String()));
@@ -1114,7 +1116,7 @@ DeviceIdHashSaltStorage& WebsiteDataStore::ensureDeviceIdHashSaltStorage()
 }
 
 #if ENABLE(ENCRYPTED_MEDIA)
-DeviceIdHashSaltStorage& WebsiteDataStore::ensureMediaKeysHashSaltStorage()
+DeviceIdHashSaltStorage& WebsiteDataStore::ensureMediaKeysHashSaltStorage() LIFETIME_BOUND
 {
     if (!m_mediaKeysHashSaltStorage)
         lazyInitialize(m_mediaKeysHashSaltStorage, DeviceIdHashSaltStorage::create(isPersistent() ? m_configuration->mediaKeysHashSaltsStorageDirectory() : String()));
@@ -1146,6 +1148,16 @@ bool WebsiteDataStore::hasServiceWorkerBackgroundActivityForTesting() const
 void WebsiteDataStore::runningOrTerminatingServiceWorkerCountForTesting(CompletionHandler<void(unsigned)>&& completionHandler)
 {
     protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::RunningOrTerminatingServiceWorkerCountForTesting(sessionID()), WTF::move(completionHandler));
+}
+
+void WebsiteDataStore::loadersAwaitingWebProcessTransferCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler)
+{
+    protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::LoadersAwaitingWebProcessTransferCountForTesting(sessionID()), WTF::move(completionHandler));
+}
+
+void WebsiteDataStore::webProcessConnectionCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler)
+{
+    protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::WebProcessConnectionCountForTesting(sessionID()), WTF::move(completionHandler));
 }
 
 void WebsiteDataStore::setMaxStatisticsEntries(size_t maximumEntryCount, CompletionHandler<void()>&& completionHandler)
@@ -1503,7 +1515,7 @@ void WebsiteDataStore::setStorageAccessPromptQuirkForTesting(String&& topFrameDo
                 subFrameDomains.map([](auto& domain) { return WebCore::RegistrableDomain::fromRawString(String { domain }); })
             },
         } }, {
-            triggerPages.map([](auto& page) { return URL { page }; })
+            triggerPages.map([](auto& page) { return URL { page.impl() }; })
         }
     } };
 
@@ -1543,11 +1555,16 @@ void WebsiteDataStore::setTimeToLiveUserInteraction(Seconds seconds, CompletionH
     protect(networkProcess())->setTimeToLiveUserInteraction(m_sessionID, seconds, WTF::move(completionHandler));
 }
 
-IsolatedSiteStore& WebsiteDataStore::isolatedSiteStore()
+IsolatedSiteStore& WebsiteDataStore::isolatedSiteStore() LIFETIME_BOUND
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (!m_isolatedSiteStore) {
+        if (!m_configuration->isolatedSiteStoreUserSignalsEnabled()) {
+            lazyInitialize(m_isolatedSiteStore, IsolatedSiteStore::create({ }, { }, false, computeSiteIsolationHighValueFraudTargetDomainsEnabled(), { }));
+            return *m_isolatedSiteStore;
+        }
+
         IsolatedSiteStore::UserInteractionDomainFetcher fetcher = [weakThis = WeakPtr { *this }](CompletionHandler<void(std::optional<HashMap<WebCore::RegistrableDomain, WallTime>>&&)>&& completionHandler) mutable {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || !protectedThis->trackingPreventionEnabled())
@@ -1556,16 +1573,56 @@ IsolatedSiteStore& WebsiteDataStore::isolatedSiteStore()
             protectedThis->fetchDomainsWithUserInteraction(WTF::move(completionHandler));
         };
 
-        lazyInitialize(m_isolatedSiteStore, IsolatedSiteStore::create(isPersistent() ? resolvedDirectories().isolatedSitesDirectory : String { }, WTF::move(fetcher), computeSiteIsolationHighValueFraudTargetDomainsEnabled(), platformAdditionalDomainsWithUserInteraction()));
+        lazyInitialize(m_isolatedSiteStore, IsolatedSiteStore::create(isPersistent() ? resolvedDirectories().isolatedSitesDirectory : String { }, WTF::move(fetcher), true, computeSiteIsolationHighValueFraudTargetDomainsEnabled(), platformAdditionalDomainsWithUserInteraction()));
     }
 
     return *m_isolatedSiteStore;
 }
 
+static IsolatedSiteStore::Signal toIsolatedSiteSignal(LoginDetectionMethod method)
+{
+    switch (method) {
+    case LoginDetectionMethod::Autofill:
+        return IsolatedSiteStore::Signal::Autofill;
+    case LoginDetectionMethod::Password:
+        return IsolatedSiteStore::Signal::PasswordInput;
+    case LoginDetectionMethod::OAuth:
+        return IsolatedSiteStore::Signal::OAuth;
+    case LoginDetectionMethod::Passkey:
+        return IsolatedSiteStore::Signal::Passkey;
+    case LoginDetectionMethod::LoginStatus:
+        return IsolatedSiteStore::Signal::LoginStatus;
+    }
+    ASSERT_NOT_REACHED();
+    return IsolatedSiteStore::Signal::Autofill;
+}
+
+void WebsiteDataStore::didDetectPossibleLogin(const WebCore::Site& site, LoginDetectionMethod method)
+{
+    ASSERT(RunLoop::isMain());
+
+    if (site.isEmpty())
+        return;
+
+    if (site.protocol() != "http"_s && site.protocol() != "https"_s)
+        return;
+
+    if (WebCore::determineIPAddressSpace(site) != WebCore::IPAddressSpace::Public)
+        return;
+
+    auto& domain = site.domain().string();
+    if (URL::hostIsIPAddress(domain) || WebCore::PublicSuffixStore::singleton().topPrivatelyControlledDomain(domain).isEmpty())
+        return;
+
+    protect(isolatedSiteStore())->addSite(site, toIsolatedSiteSignal(method));
+    m_client->didDetectPossibleLogin(site, method);
+}
+
 bool WebsiteDataStore::computeSiteIsolationHighValueFraudTargetDomainsEnabled() const
 {
     for (Ref page : m_pages) {
-        if (protect(page->preferences())->siteIsolationHighValueFraudTargetDomainsEnabled())
+        Ref preferences = page->preferences();
+        if (preferences->siteIsolationEnabled() && preferences->siteIsolationSharedProcessEnabled() && preferences->siteIsolationHighValueFraudTargetDomainsEnabled())
             return true;
     }
 
@@ -1766,6 +1823,13 @@ void WebsiteDataStore::setResourceLoadStatisticsFirstPartyWebsiteDataRemovalMode
     protect(networkProcess())->setFirstPartyWebsiteDataRemovalModeForTesting(m_sessionID, mode, WTF::move(completionHandler));
 }
 
+void WebsiteDataStore::setScriptWrittenStorageRemovalEnabledForTesting(bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    // Overrides the locked value so it also survives a network process relaunch.
+    m_lockedScriptWrittenStorageRemovalEnabled = enabled;
+    protect(networkProcess())->setScriptWrittenStorageRemovalEnabled(m_sessionID, enabled, WTF::move(completionHandler));
+}
+
 void WebsiteDataStore::setResourceLoadStatisticsToSameSiteStrictCookiesForTesting(const URL& url, CompletionHandler<void()>&& completionHandler)
 {
     protect(networkProcess())->setToSameSiteStrictCookiesForTesting(m_sessionID, WebCore::RegistrableDomain { url }, WTF::move(completionHandler));
@@ -1783,12 +1847,17 @@ void WebsiteDataStore::setResourceLoadStatisticsFirstPartyHostCNAMEDomainForTest
 
 void WebsiteDataStore::setResourceLoadStatisticsThirdPartyCNAMEDomainForTesting(const URL& cnameURL, CompletionHandler<void()>&& completionHandler)
 {
-    if (cnameURL.host() != "testwebkit.org"_s && cnameURL.host() != "3rdpartytestwebkit.org"_s) {
+    if (cnameURL.host() != "testwebkit.org"_s && cnameURL.host() != "3rdpartytestwebkit.org"_s && cnameURL.host() != "google.com"_s) {
         completionHandler();
         return;
     }
 
     protect(networkProcess())->setThirdPartyCNAMEDomainForTesting(m_sessionID, WebCore::RegistrableDomain { cnameURL }, WTF::move(completionHandler));
+}
+
+void WebsiteDataStore::setResolvedCNAMEChainForTesting(const String& host, const Vector<String>& chain, CompletionHandler<void()>&& completionHandler)
+{
+    protect(networkProcess())->setResolvedCNAMEChainForTesting(m_sessionID, host, chain, WTF::move(completionHandler));
 }
 
 void WebsiteDataStore::setCachedProcessSuspensionDelayForTesting(Seconds delay)
@@ -1865,13 +1934,13 @@ Vector<WebCore::SecurityOriginData> WebsiteDataStore::mediaKeysStorageOrigins(co
 
     Vector<WebCore::SecurityOriginData> origins;
 
-    for (const auto& originDirectoryName : FileSystem::listDirectory(mediaKeysStorageDirectory)) {
-        auto originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
+    for (const auto& originDirectoryName : FileSystem::listDirectory(mediaKeysStorageDirectory.impl())) {
+        String originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
         auto mediaKeysStorageFile = computeMediaKeyFile(originDirectory);
-        if (!FileSystem::fileExists(mediaKeysStorageFile))
+        if (!FileSystem::fileExists(mediaKeysStorageFile.impl()))
             continue;
 
-        auto originFile = FileSystem::pathByAppendingComponent(originDirectory, "origin"_s);
+        String originFile = FileSystem::pathByAppendingComponent(originDirectory, "origin"_s);
         if (auto origin = WebCore::StorageUtilities::readOriginFromFile(originFile))
             origins.append(origin->clientOrigin);
     }
@@ -1883,19 +1952,19 @@ void WebsiteDataStore::removeMediaKeysStorage(const String& mediaKeysStorageDire
 {
     ASSERT(!mediaKeysStorageDirectory.isEmpty());
 
-    for (const auto& originDirectoryName : FileSystem::listDirectory(mediaKeysStorageDirectory)) {
-        auto originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
+    for (const auto& originDirectoryName : FileSystem::listDirectory(mediaKeysStorageDirectory.impl())) {
+        String originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
         auto mediaKeysStorageFile = computeMediaKeyFile(originDirectory);
-        auto modificationTime = FileSystem::fileModificationTime(mediaKeysStorageFile);
+        auto modificationTime = FileSystem::fileModificationTime(mediaKeysStorageFile.impl());
         if (!modificationTime)
             continue;
 
         if (modificationTime.value() < modifiedSince)
             continue;
 
-        FileSystem::deleteFile(mediaKeysStorageFile);
+        FileSystem::deleteFile(mediaKeysStorageFile.impl());
         FileSystem::deleteFile(FileSystem::pathByAppendingComponent(originDirectory, "origin"_s));
-        FileSystem::deleteEmptyDirectory(originDirectory);
+        FileSystem::deleteEmptyDirectory(originDirectory.impl());
     }
 }
 
@@ -1905,11 +1974,11 @@ void WebsiteDataStore::removeMediaKeysStorage(const String& mediaKeysStorageDire
 
     for (const auto& origin : origins) {
         auto originDirectoryName = WebCore::StorageUtilities::encodeSecurityOriginForFileName(salt, origin);
-        auto originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
+        String originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
         auto mediaKeysStorageFile = computeMediaKeyFile(originDirectory);
-        FileSystem::deleteFile(mediaKeysStorageFile);
+        FileSystem::deleteFile(mediaKeysStorageFile.impl());
         FileSystem::deleteFile(FileSystem::pathByAppendingComponent(originDirectory, "origin"_s));
-        FileSystem::deleteEmptyDirectory(originDirectory);
+        FileSystem::deleteEmptyDirectory(originDirectory.impl());
     }
 }
 
@@ -2130,6 +2199,8 @@ void WebsiteDataStore::clearResourceLoadStatisticsInWebProcesses(CompletionHandl
     if (trackingPreventionEnabled()) {
         for (Ref processPool : processPools())
             processPool->sendToAllProcessesForSession(Messages::WebProcess::ClearResourceLoadStatistics(), m_sessionID);
+        for (Ref page : m_pages)
+            page->clearPageLevelStorageAccess();
     }
     callback();
 }
@@ -2147,11 +2218,44 @@ void WebsiteDataStore::setUserAgentStringQuirkForTesting(const String& domain, c
     completionHandler();
 }
 
+void WebsiteDataStore::setLinkDecorationFilteringDataForTesting(Vector<String>&& queryParameters, CompletionHandler<void()>&& completionHandler)
+{
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+    auto filteringData = WTF::map(WTF::move(queryParameters), [](String&& queryParameter) {
+        return WebCore::LinkDecorationFilteringData { WebCore::RegistrableDomain { }, { }, WTF::move(queryParameter) };
+    });
+    LinkDecorationFilteringController::sharedSingleton().setCachedListDataForTesting(WTF::move(filteringData));
+#else
+    UNUSED_PARAM(queryParameters);
+#endif
+    completionHandler();
+}
+
+void WebsiteDataStore::setDocumentURLMutationDataForTesting(const String& json, CompletionHandler<void()>&& completionHandler)
+{
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+    DocumentURLMutationController::sharedSingleton().setCachedListDataForTesting(parseDocumentURLMutationData(json));
+#else
+    UNUSED_PARAM(json);
+#endif
+    completionHandler();
+}
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+void WebsiteDataStore::setScriptSourceProfilingAlwaysProfileForTesting(bool alwaysProfile, CompletionHandler<void()>&& completionHandler)
+{
+    protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::SetScriptSourceProfilingAlwaysProfileForTesting(alwaysProfile), [completionHandler = WTF::move(completionHandler)](bool wantsScripts) mutable {
+        WebProcessPool::setScriptSourceProfilingAnswerForTesting(wantsScripts);
+        completionHandler();
+    });
+}
+#endif
+
 void WebsiteDataStore::requestLocalNetworkAccessPermission(WebPageProxyIdentifier pageID, WebCore::ClientOrigin&& origin, WebCore::IPAddressSpace addressSpace, CompletionHandler<void(WebCore::PermissionState)>&& completionHandler)
 {
     auto key = LocalNetworkAccessPermissionKey { WTF::move(origin), addressSpace };
-    auto iterator = m_localNetworkAccessPermissions.find(key);
-    auto hasRecordedDecision = iterator != m_localNetworkAccessPermissions.end();
+    auto recordedDecision = m_localNetworkAccessPermissions.getOptional(key);
+    auto hasRecordedDecision = recordedDecision.has_value();
 
     switch (WebCore::localNetworkAccessPermissionRequestOutcome(addressSpace, hasRecordedDecision)) {
     // FIXME: This leaves a connection whose peer address is unavailable unrecoverable for the user. It
@@ -2160,7 +2264,7 @@ void WebsiteDataStore::requestLocalNetworkAccessPermission(WebPageProxyIdentifie
     case WebCore::LocalNetworkAccessPermissionRequestOutcome::RefuseAsUndetermined:
         return completionHandler(WebCore::PermissionState::Denied);
     case WebCore::LocalNetworkAccessPermissionRequestOutcome::UseRecordedDecision:
-        return completionHandler(iterator->value);
+        return completionHandler(*recordedDecision);
     case WebCore::LocalNetworkAccessPermissionRequestOutcome::Prompt:
         break;
     }
@@ -2173,30 +2277,38 @@ void WebsiteDataStore::requestLocalNetworkAccessPermission(WebPageProxyIdentifie
 
 void WebsiteDataStore::askPageForLocalNetworkAccess(const LocalNetworkAccessPermissionKey& key)
 {
-    auto iterator = m_pendingLocalNetworkAccessPrompts.find(key);
-    if (iterator == m_pendingLocalNetworkAccessPrompts.end())
-        return;
-
     RefPtr<WebPageProxy> page;
-    for (auto& waiter : borrow(iterator->value.waiters)) {
-        page = WebProcessProxy::webPage(waiter.pageID);
-        if (page && page->canShowLocalNetworkAccessPrompt(key.first))
-            break;
-        page = nullptr;
+    std::optional<LocalNetworkAccessPromptIdentifier> promptIdentifier;
+    {
+        Borrow pendingLocalNetworkAccessPrompts { m_pendingLocalNetworkAccessPrompts };
+        auto iterator = pendingLocalNetworkAccessPrompts->find(key);
+        if (iterator == pendingLocalNetworkAccessPrompts->end())
+            return;
+
+        for (auto& waiter : borrow(iterator->value.waiters)) {
+            page = WebProcessProxy::webPage(waiter.pageID);
+            if (page && page->canShowLocalNetworkAccessPrompt(key.first))
+                break;
+            page = nullptr;
+        }
+        promptIdentifier = iterator->value.identifier;
     }
 
     if (!page)
         return finishLocalNetworkAccessPrompt(key, WebCore::PermissionState::Prompt, RecordLocalNetworkAccessDecision::No);
 
-    page->requestLocalNetworkAccessPermission(key.first, key.second, [weakThis = WeakPtr { *this }, key, identifier = iterator->value.identifier](bool granted) {
+    page->requestLocalNetworkAccessPermission(key.first, key.second, [weakThis = WeakPtr { *this }, key, identifier = *promptIdentifier](bool granted) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
 
         // Without the identifier check, a reply from a superseded round could record a decision after a revocation cleared it.
-        auto pendingIterator = protectedThis->m_pendingLocalNetworkAccessPrompts.find(key);
-        if (pendingIterator == protectedThis->m_pendingLocalNetworkAccessPrompts.end() || pendingIterator->value.identifier != identifier)
-            return;
+        {
+            Borrow pendingLocalNetworkAccessPrompts { protectedThis->m_pendingLocalNetworkAccessPrompts };
+            auto pendingIterator = pendingLocalNetworkAccessPrompts->find(key);
+            if (pendingIterator == pendingLocalNetworkAccessPrompts->end() || pendingIterator->value.identifier != identifier)
+                return;
+        }
 
         protectedThis->finishLocalNetworkAccessPrompt(key, granted ? WebCore::PermissionState::Granted : WebCore::PermissionState::Denied, RecordLocalNetworkAccessDecision::Yes);
     });
@@ -2213,8 +2325,8 @@ void WebsiteDataStore::finishLocalNetworkAccessPrompt(const LocalNetworkAccessPe
 
 void WebsiteDataStore::queryLocalNetworkAccessPermission(std::optional<WebPageProxyIdentifier> pageID, const WebCore::ClientOrigin& origin, WebCore::IPAddressSpace addressSpace, CompletionHandler<void(std::optional<WebCore::PermissionState>)>&& completionHandler)
 {
-    if (auto iterator = m_localNetworkAccessPermissions.find({ origin, addressSpace }); iterator != m_localNetworkAccessPermissions.end())
-        return completionHandler(iterator->value);
+    if (auto permission = m_localNetworkAccessPermissions.getOptional(LocalNetworkAccessPermissionKey { origin, addressSpace }))
+        return completionHandler(*permission);
 
     // The embedder only stores same-origin decisions, as with camera and microphone.
     RefPtr page = pageID ? WebProcessProxy::webPage(*pageID) : nullptr;
@@ -2228,7 +2340,7 @@ void WebsiteDataStore::cancelLocalNetworkAccessPrompts(const std::optional<WebCo
 {
     const Vector keys = [&] {
         Vector<LocalNetworkAccessPermissionKey> keys;
-        for (auto& key : m_pendingLocalNetworkAccessPrompts.keys()) {
+        for (auto& key : borrow(m_pendingLocalNetworkAccessPrompts).keys()) {
             if (!topOrigin || key.first.topOrigin == *topOrigin)
                 keys.append(key);
         }
@@ -2262,7 +2374,7 @@ bool WebsiteDataStore::computeIsOptInCookiePartitioningEnabled() const
 {
 #if !PLATFORM(COCOA) || (defined(CFN_COOKIE_ACCEPTS_POLICY_PARTITION) && CFN_COOKIE_ACCEPTS_POLICY_PARTITION)
     // Keep the flag unchanged when all pages are gone.
-    if (m_pages.isEmptyIgnoringNullReferences() && m_cachedIsOptInCookiePartitioningEnabled)
+    if (m_pages.computeIsEmpty() && m_cachedIsOptInCookiePartitioningEnabled)
         return *m_cachedIsOptInCookiePartitioningEnabled;
 
     for (Ref page : m_pages) {
@@ -2274,11 +2386,14 @@ bool WebsiteDataStore::computeIsOptInCookiePartitioningEnabled() const
 }
 #endif
 
-void WebsiteDataStore::propagateSettingUpdates()
+void WebsiteDataStore::propagateSettingUpdates(WebPageProxy* page)
 {
     // Intentionally above the guards below: this setting has nothing to do with the network process,
     // and is needed even on ports without OPT_IN_PARTITIONED_COOKIES.
     updateIsolatedSiteStoreSettings();
+
+    if (page)
+        lockScriptWrittenStorageRemovalEnabledIfNeeded(*page);
 
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     RefPtr networkProcess = networkProcessIfExists();
@@ -2395,6 +2510,7 @@ WebsiteDataStoreParameters WebsiteDataStore::parameters()
         WTF::move(persistedDomains),
         WTF::move(resourceLoadStatisticsManualPrevalentResource),
     };
+    resourceLoadStatisticsParameters.scriptWrittenStorageRemovalEnabled = m_lockedScriptWrittenStorageRemovalEnabled.value_or(true);
 
     NetworkSessionCreationParameters networkSessionParameters;
     networkSessionParameters.sessionID = m_sessionID;
@@ -2459,6 +2575,9 @@ WebsiteDataStoreParameters WebsiteDataStore::parameters()
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     networkSessionParameters.isDeclarativeWebPushEnabled = m_configuration->isDeclarativeWebPushEnabled();
 #endif
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    networkSessionParameters.isBuiltInNotificationsEnabled = m_configuration->isBuiltInNotificationsEnabled();
+#endif
 #if PLATFORM(COCOA)
     networkSessionParameters.proxyConfigData = m_proxyConfigData;
 #endif
@@ -2518,15 +2637,17 @@ void WebsiteDataStore::setMockWebAuthenticationConfiguration(WebCore::MockWebAut
         m_authenticatorManager = MockAuthenticatorManager::create(WTF::move(configuration));
 }
 
-VirtualAuthenticatorManager& WebsiteDataStore::virtualAuthenticatorManager()
+#if PLATFORM(COCOA)
+VirtualAuthenticatorManager& WebsiteDataStore::virtualAuthenticatorManager() LIFETIME_BOUND
 {
     if (!is<VirtualAuthenticatorManager>(m_authenticatorManager.get()))
         m_authenticatorManager = VirtualAuthenticatorManager::create();
     return downcast<VirtualAuthenticatorManager>(m_authenticatorManager.get());
 }
 #endif
+#endif
 
-API::HTTPCookieStore& WebsiteDataStore::cookieStore()
+API::HTTPCookieStore& WebsiteDataStore::cookieStore() LIFETIME_BOUND
 {
     if (!m_cookieStore)
         lazyInitialize(m_cookieStore, API::HTTPCookieStore::create(*this));
@@ -2812,7 +2933,7 @@ void WebsiteDataStore::forwardManagedDomainsToITPIfInitialized(CompletionHandler
 
     propagateManagedDomains(protectedGlobalDefaultDataStore().get(), *managedDomains);
 
-    for (auto& store : allDataStores().values())
+    for (auto& store : borrow(allDataStores()).values())
         propagateManagedDomains(protect(store).ptr(), *managedDomains);
 }
 
@@ -2929,9 +3050,9 @@ void WebsiteDataStore::setEmulatedConditions(std::optional<uint64_t> bandwidthBy
 
 #endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
-Ref<DownloadProxy> WebsiteDataStore::createDownloadProxy(Ref<API::DownloadClient>&& client, const WebCore::ResourceRequest& request, WebPageProxy* originatingPage, const std::optional<FrameInfoData>& frameInfo)
+Ref<DownloadProxy> WebsiteDataStore::createDownloadProxy(Ref<API::DownloadClient>&& client, const WebCore::ResourceRequest& request, WebPageProxy* originatingPage, RefPtr<API::FrameInfo>&& frameInfo)
 {
-    return protect(networkProcess())->createDownloadProxy(*this, WTF::move(client), request, frameInfo, originatingPage);
+    return protect(networkProcess())->createDownloadProxy(*this, WTF::move(client), request, WTF::move(frameInfo), originatingPage);
 }
 
 void WebsiteDataStore::download(const DownloadProxy& downloadProxy, const String& suggestedFilename)
@@ -2939,11 +3060,15 @@ void WebsiteDataStore::download(const DownloadProxy& downloadProxy, const String
     std::optional<NavigatingToAppBoundDomain> isAppBound = NavigatingToAppBoundDomain::No;
     WebCore::ResourceRequest updatedRequest(downloadProxy.request());
     std::optional<WebCore::SecurityOriginData> topOrigin;
+    OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections;
     // Request's firstPartyForCookies will be used as Original URL of the download request.
     // We set the value to top level document's URL.
     if (RefPtr initiatingPage = downloadProxy.originatingPage()) {
 #if ENABLE(APP_BOUND_DOMAINS)
         isAppBound = initiatingPage->isTopFrameNavigatingToAppBoundDomain();
+#endif
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+        advancedPrivacyProtections = initiatingPage->advancedPrivacyProtectionsPolicies();
 #endif
 
         auto& initiatingPageURL = initiatingPage->pageLoadState().url();
@@ -2959,7 +3084,7 @@ void WebsiteDataStore::download(const DownloadProxy& downloadProxy, const String
             updatedRequest.setHTTPUserAgent(WebPageProxy::standardUserAgent());
     }
     updatedRequest.setIsTopSite(false);
-    protect(networkProcess())->send(Messages::NetworkProcess::DownloadRequest(m_sessionID, downloadProxy.downloadID(), updatedRequest, topOrigin, isAppBound, suggestedFilename), 0);
+    protect(networkProcess())->send(Messages::NetworkProcess::DownloadRequest(m_sessionID, downloadProxy.downloadID(), updatedRequest, topOrigin, isAppBound, advancedPrivacyProtections, suggestedFilename), 0);
 }
 
 void WebsiteDataStore::resumeDownload(const DownloadProxy& downloadProxy, const API::Data& resumeData, const String& path, CallDownloadDidStart callDownloadDidStart)
@@ -3053,16 +3178,31 @@ void WebsiteDataStore::addPage(WebPageProxy& page)
 {
     m_pages.add(page);
 
-    propagateSettingUpdates();
+    propagateSettingUpdates(&page);
 
     updateServiceWorkerInspectability();
+}
+
+void WebsiteDataStore::lockScriptWrittenStorageRemovalEnabledIfNeeded(WebPageProxy& page)
+{
+    if (m_lockedScriptWrittenStorageRemovalEnabled)
+        return;
+
+    // The first page's preference decides for the lifetime of this data store. Later pages and preference changes
+    // are ignored so data removal and the cookie cap do not change while the session is in use.
+    bool enabled = !protect(page.preferences())->filterLinkDecorationByDefaultEnabled();
+    m_lockedScriptWrittenStorageRemovalEnabled = enabled;
+
+    // If the network session does not exist yet, it is created with this value (see parameters()).
+    if (RefPtr networkProcess = networkProcessIfExists())
+        networkProcess->setScriptWrittenStorageRemovalEnabled(m_sessionID, enabled, [] { });
 }
 
 void WebsiteDataStore::removePage(WebPageProxy& page)
 {
     m_pages.remove(page);
 
-    propagateSettingUpdates();
+    propagateSettingUpdates(&page);
 
     updateServiceWorkerInspectability();
 }
@@ -3080,6 +3220,18 @@ void WebsiteDataStore::processPushMessage(WebPushMessage&& pushMessage, Completi
         // There was a proposed payload going in, so we require there be one to display now.
         RELEASE_ASSERT(resultPayload);
         pushMessageCopy.notificationPayload = WTF::move(*resultPayload);
+
+#if PLATFORM(MAC) && ENABLE(WEB_PUSH_NOTIFICATIONS)
+        if (m_configuration->isBuiltInNotificationsEnabled() && m_configuration->webPushPartitionString().isEmpty()) {
+            // Even if webpushd is displaying the notification for this push, app badge updates remain with the client for now.
+            if (pushMessageCopy.notificationPayload->appBadge)
+                m_client->workerUpdatedAppBadge(WebCore::SecurityOriginData::fromURL(pushMessageCopy.registrationURL), *pushMessageCopy.notificationPayload->appBadge);
+            protect(networkProcess())->showDeclarativePushNotification(sessionID(), pushMessageCopy.notificationPayloadToCoreData(), [completionHandler = WTF::move(completionHandler)] mutable {
+                completionHandler(true);
+            });
+            return;
+        }
+#endif
 
         handled = showPersistentNotification(nullptr, pushMessageCopy.notificationPayloadToCoreData());
 
@@ -3148,7 +3300,7 @@ void WebsiteDataStore::setCookies(Vector<WebCore::Cookie>&& cookies, CompletionH
 
 void WebsiteDataStore::setStorageAccessPermissionForTesting(bool granted, WebPageProxyIdentifier webPageProxyID, const String& topFrame, const String& subFrame, CompletionHandler<void()>&& completionHandler)
 {
-    protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::SetStorageAccessPermissionForTesting(m_sessionID, granted, webPageProxyID, WebCore::RegistrableDomain(URL(topFrame)), WebCore::RegistrableDomain(URL(subFrame))), WTF::move(completionHandler));
+    protect(networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::SetStorageAccessPermissionForTesting(m_sessionID, granted, webPageProxyID, WebCore::RegistrableDomain(URL(topFrame.impl())), WebCore::RegistrableDomain(URL(subFrame.impl()))), WTF::move(completionHandler));
 }
 
 void WebsiteDataStore::clearStorageAccessForTesting(CompletionHandler<void()>&& completionHandler)
@@ -3159,6 +3311,16 @@ void WebsiteDataStore::clearStorageAccessForTesting(CompletionHandler<void()>&& 
 void WebsiteDataStore::isStorageSuspendedForTesting(CompletionHandler<void(bool)>&& completionHandler)
 {
     protect(networkProcess())->isStorageSuspendedForTesting(m_sessionID, WTF::move(completionHandler));
+}
+
+void WebsiteDataStore::canPrefetchDNSForTesting(CompletionHandler<void(bool)>&& completionHandler)
+{
+    protect(networkProcess())->canPrefetchDNSForTesting(m_sessionID, WTF::move(completionHandler));
+}
+
+void WebsiteDataStore::prefetchedDNSHostnameCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler)
+{
+    protect(networkProcess())->prefetchedDNSHostnameCountForTesting(WTF::move(completionHandler));
 }
 
 #if HAVE(WEBCONTENTRESTRICTIONS)

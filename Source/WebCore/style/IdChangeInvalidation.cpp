@@ -30,10 +30,9 @@
 #include "ElementRareData.h"
 #include "StyleInvalidationFunctions.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-void IdChangeInvalidation::invalidateStyle(const AtomString& changedId)
+void IdChangeInvalidation::invalidateStyle(const AtomString& changedId, Invalidator::MatchChange matchChange)
 {
     if (changedId.isEmpty())
         return;
@@ -74,7 +73,7 @@ void IdChangeInvalidation::invalidateStyle(const AtomString& changedId)
                 if (onlyRelation && invalidationRuleSet.matchElement.relation != onlyRelation)
                     continue;
 
-                Invalidator::addToMatchElementRuleSets(m_matchElementRuleSets, invalidationRuleSet);
+                Invalidator::addToMatchElementRuleSets(m_beforeChangeRuleSets, m_afterChangeRuleSets, invalidationRuleSet, matchChange);
             }
         }
     };
@@ -86,10 +85,14 @@ void IdChangeInvalidation::invalidateStyle(const AtomString& changedId)
 
 }
 
-void IdChangeInvalidation::invalidateStyleWithRuleSets()
+void IdChangeInvalidation::invalidateBeforeChange()
 {
-    Invalidator::invalidateWithMatchElementRuleSets(m_element, m_matchElementRuleSets);
+    Invalidator::invalidateWithMatchElementRuleSets(m_element, m_beforeChangeRuleSets);
 }
 
+void IdChangeInvalidation::invalidateAfterChange()
+{
+    Invalidator::invalidateWithMatchElementRuleSets(m_element, m_afterChangeRuleSets);
 }
+
 }

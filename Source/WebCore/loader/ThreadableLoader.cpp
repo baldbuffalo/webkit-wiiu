@@ -59,7 +59,7 @@ ThreadableLoaderOptions::ThreadableLoaderOptions(FetchOptions&& baseOptions)
 {
 }
 
-ThreadableLoaderOptions::ThreadableLoaderOptions(const ResourceLoaderOptions& baseOptions, ContentSecurityPolicyEnforcement contentSecurityPolicyEnforcement, String&& initiatorType, ResponseFilteringPolicy filteringPolicy)
+ThreadableLoaderOptions::ThreadableLoaderOptions(const ResourceLoaderOptions& baseOptions, ContentSecurityPolicyEnforcement contentSecurityPolicyEnforcement, AtomString&& initiatorType, ResponseFilteringPolicy filteringPolicy)
     : ResourceLoaderOptions(baseOptions)
     , contentSecurityPolicyEnforcement(contentSecurityPolicyEnforcement)
     , initiatorType(WTF::move(initiatorType))
@@ -98,15 +98,17 @@ ThreadableLoaderOptions ThreadableLoaderOptions::isolatedCopy() const
     copy.initiatorContext = this->initiatorContext;
     copy.initiator = this->initiator;
     copy.clientCredentialPolicy = this->clientCredentialPolicy;
-    copy.maxRedirectCount = this->maxRedirectCount;
+    copy.remainingRedirectCount = this->remainingRedirectCount;
     copy.preflightPolicy = this->preflightPolicy;
     copy.navigationPreloadIdentifier = this->navigationPreloadIdentifier;
-    copy.fetchPriority = this->fetchPriority;
+    copy.priority = this->priority;
     copy.shouldEnableContentExtensionsCheck = this->shouldEnableContentExtensionsCheck;
+    copy.workerIdentifier = this->workerIdentifier;
+    copy.workerURL = this->workerURL.isolatedCopy();
 
     // ThreadableLoaderOptions
     copy.contentSecurityPolicyEnforcement = this->contentSecurityPolicyEnforcement;
-    copy.initiatorType = this->initiatorType.isolatedCopy();
+    copy.initiatorType = this->initiatorType;
     copy.filteringPolicy = this->filteringPolicy;
 
     return copy;
@@ -140,7 +142,7 @@ void ThreadableLoader::loadResourceSynchronously(ScriptExecutionContext& context
     context.didLoadResourceSynchronously(resourceURL);
 }
 
-void ThreadableLoader::logError(ScriptExecutionContext& context, const ResourceError& error, const String& initiatorType)
+void ThreadableLoader::logError(ScriptExecutionContext& context, const ResourceError& error, const AtomString& initiatorType)
 {
     if (error.isCancellation())
         return;
@@ -165,7 +167,8 @@ void ThreadableLoader::logError(ScriptExecutionContext& context, const ResourceE
         messageStart = "Cannot load "_s;
 
     String messageEnd = error.isAccessControl() ? " due to access control checks."_s : "."_s;
-    context.addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
+    auto source = error.isAccessControl() ? MessageSource::Security : MessageSource::Network;
+    context.addConsoleMessage(source, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
 }
 
 } // namespace WebCore

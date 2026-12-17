@@ -17,6 +17,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/any-link-attribute-removal-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/any-link-attribute-removal.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/any-link-pseudo.html
+/LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/attribute-added-and-removed.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/attribute-or-elemental-selectors-in-has.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/attribute.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/child-indexed-pseudo-classes-in-has.html
@@ -27,6 +28,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/defined.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/dir-pseudo-class-in-has-expected.xht
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/dir-pseudo-class-in-has.html
+/LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/empty-pseudo-child-changes.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/empty-pseudo-in-has-display-none.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/empty-pseudo-in-has.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/enabled-disabled.html
@@ -70,6 +72,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/host-has-shadow-tree-element-at-nonsubject-position.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/host-has-shadow-tree-element-at-subject-position.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/host-pseudo-class-in-has.html
+/LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/id-added-and-removed.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/input-in-range-in-has-with-readonly.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/input-pseudo-classes-in-has.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/insert-sibling-001.html
@@ -153,6 +156,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-attr-largedom.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-attr-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-attr.html
+/LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-checked.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-class-expected.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-class-prefix-expected.html
 /LayoutTests/imported/w3c/web-platform-tests/css/selectors/invalidation/nth-child-of-class-prefix.html

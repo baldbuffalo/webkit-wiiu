@@ -75,7 +75,6 @@ NetworkDataTaskBlob::NetworkDataTaskBlob(NetworkSession& session, NetworkDataTas
     : NetworkDataTask(session, client, request, StoredCredentialsPolicy::DoNotUse, false, false, false)
     , BlobResourceHandleBase(true /* async */, blobDataFrom(session, request, topOrigin.get()))
     , m_fileReferences(fileReferences)
-    , m_networkProcess(session.networkProcess())
 {
     for (Ref fileReference : borrow(m_fileReferences).get())
         fileReference->prepareForFileAccess();
@@ -140,7 +139,7 @@ bool NetworkDataTaskBlob::erroredOrAborted() const
 void NetworkDataTaskBlob::didReceiveResponse(ResourceResponse&& response)
 {
     NetworkDataTask::didReceiveResponse(WTF::move(response), NegotiatedLegacyTLS::No, PrivateRelayed::No, std::nullopt, [this, protectedThis = Ref { *this }](PolicyAction policyAction) {
-        LOG(NetworkSession, "%p - NetworkDataTaskBlob::didReceiveResponse completionHandler (%s)", this, toString(policyAction).characters());
+        LOG(NetworkSession, "%p - NetworkDataTaskBlob::didReceiveResponse completionHandler (%s)", this, toString(policyAction));
 
         if (m_state == State::Canceling || m_state == State::Completed) {
             clearStream();
@@ -186,8 +185,8 @@ void NetworkDataTaskBlob::setPendingDownloadLocation(const String& filename, San
     if (RefPtr extension = m_sandboxExtension)
         extension->consume();
 
-    if (allowOverwrite && FileSystem::fileExists(m_pendingDownloadLocation))
-        FileSystem::deleteFile(m_pendingDownloadLocation);
+    if (allowOverwrite && FileSystem::fileExists(m_pendingDownloadLocation.impl()))
+        FileSystem::deleteFile(m_pendingDownloadLocation.impl());
 }
 
 String NetworkDataTaskBlob::suggestedFilename() const
@@ -203,13 +202,13 @@ void NetworkDataTaskBlob::download()
 
     LOG_WITH_STREAM(NetworkSession, stream << this << " - NetworkDataTaskBlob::download to "_s << m_pendingDownloadLocation);
 
-    m_downloadFile = FileSystem::openFile(m_pendingDownloadLocation, FileSystem::FileOpenMode::Truncate);
+    m_downloadFile = FileSystem::openFile(m_pendingDownloadLocation.impl(), FileSystem::FileOpenMode::Truncate);
     if (!m_downloadFile) {
         didFailDownload(cancelledError(m_firstRequest));
         return;
     }
 
-    CheckedRef downloadManager = m_networkProcess->downloadManager();
+    CheckedRef downloadManager = NetworkProcess::singleton().downloadManager();
     Ref download = Download::create(downloadManager, *m_pendingDownloadID, *this, *protect(networkSession()), suggestedFilename());
     downloadManager->dataTaskBecameDownloadTask(*m_pendingDownloadID, download.copyRef());
     download->didCreateDestination(m_pendingDownloadLocation);
@@ -230,7 +229,7 @@ bool NetworkDataTaskBlob::writeDownload(std::span<const uint8_t> data)
     }
 
     m_downloadBytesWritten += *bytesWritten;
-    RefPtr download = protect(m_networkProcess->downloadManager())->download(*m_pendingDownloadID);
+    RefPtr download = protect(NetworkProcess::singleton().downloadManager())->download(*m_pendingDownloadID);
     ASSERT(download);
     download->didReceiveData(*bytesWritten, m_downloadBytesWritten, totalSize());
     return true;
@@ -239,7 +238,7 @@ bool NetworkDataTaskBlob::writeDownload(std::span<const uint8_t> data)
 void NetworkDataTaskBlob::cleanDownloadFiles()
 {
     m_downloadFile = { };
-    FileSystem::deleteFile(m_pendingDownloadLocation);
+    FileSystem::deleteFile(m_pendingDownloadLocation.impl());
 }
 
 void NetworkDataTaskBlob::didFailDownload(const ResourceError& error)
@@ -255,7 +254,7 @@ void NetworkDataTaskBlob::didFailDownload(const ResourceError& error)
     if (RefPtr client = m_client.get())
         client->didCompleteWithError(error);
     else {
-        RefPtr download = protect(m_networkProcess->downloadManager())->download(*m_pendingDownloadID);
+        RefPtr download = protect(NetworkProcess::singleton().downloadManager())->download(*m_pendingDownloadID);
         ASSERT(download);
         download->didFail(error, { });
     }
@@ -274,7 +273,7 @@ void NetworkDataTaskBlob::didFinishDownload()
 #endif
 
     clearStream();
-    RefPtr download = protect(m_networkProcess->downloadManager())->download(*m_pendingDownloadID);
+    RefPtr download = protect(NetworkProcess::singleton().downloadManager())->download(*m_pendingDownloadID);
     ASSERT(download);
 
 #if HAVE(MODERN_DOWNLOADPROGRESS)

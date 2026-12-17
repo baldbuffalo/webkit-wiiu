@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "GPUError.h"
 #include "WebGPUValidationError.h"
 #include <wtf/Ref.h>
@@ -45,26 +47,23 @@ public:
         return adoptRef(*new GPUValidationError(WTF::move(backing)));
     }
 
-    Type type() const final { return Type::Validation; }
-    const String& LEGACY_NODELETE message() const LIFETIME_BOUND final;
+    ~GPUValidationError();
 
-    WebGPUValidationError* backing() { return m_backing.get(); }
-    const WebGPUValidationError* backing() const { return m_backing.get(); }
+    Type type() const final { return Type::Validation; }
+    NODELETE const String& message() const LIFETIME_BOUND final;
+
+    WebGPUValidationError* backing() LIFETIME_BOUND { return m_backing.get(); }
+    const WebGPUValidationError* backing() const LIFETIME_BOUND { return m_backing.get(); }
     String stack() const { return "_"_s; }
 
 private:
-    GPUValidationError(String&& message)
-        : m_message(WTF::move(message))
-    {
-    }
-
-    GPUValidationError(Ref<WebGPUValidationError>&& backing)
-        : m_backing(WTF::move(backing))
-    {
-    }
+    GPUValidationError(String&& message);
+    GPUValidationError(Ref<WebGPUValidationError>&&);
 
     String m_message;
     const RefPtr<WebGPUValidationError> m_backing;
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

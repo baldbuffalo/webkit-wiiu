@@ -739,6 +739,7 @@ Context::Context(egl::Display *display,
       mProgramPipelineObserverBinding(this, kProgramPipelineSubjectIndex),
       mFrameCapture(new angle::FrameCapture),
       mRefCount(0),
+      mIsCurrentOnAnyThread(false),
       mIsDestroyed(false),
       mDestroyedManagers(false)
 {
@@ -835,7 +836,7 @@ void Context::initializeDefaultResources()
             new Texture(mImplementation.get(), {0}, TextureType::_2DMultisample);
         mZeroTextures[TextureType::_2DMultisample].set(this, zeroTexture2DMultisample);
     }
-    if (getClientVersion() >= Version(3, 2) ||
+    if (getClientVersion() >= Version(3, 2) || mSupportedExtensions.textureMultisampleANGLE ||
         mSupportedExtensions.textureStorageMultisample2dArrayOES)
     {
         Texture *zeroTexture2DMultisampleArray =
@@ -932,7 +933,7 @@ void Context::initializeDefaultResources()
     mTilingDirtyObjects |= kTilingDirtyObjectsBase;
 }
 
-egl::Error Context::onDestroy(const egl::Display *display)
+egl::Error Context::onDestroy(const egl::ThreadSafeDisplay *display)
 {
     if (!mHasBeenCurrent)
     {
@@ -945,11 +946,13 @@ egl::Error Context::onDestroy(const egl::Display *display)
 
     mState.ensureNoPendingLink(this);
 
-    // eglDestoryContext() must have been called for this Context and there must not be any Threads
+    // eglDestroyContext() must have been called for this Context and there must not be any thread
     // that still have it current.
-    ASSERT(mIsDestroyed == true && mRefCount == 0);
+    ASSERT(mIsDestroyed == true && !isCurrentOnAnyThread());
+    // No other references should exist for this context.
+    ASSERT(mRefCount == 0);
 
-    ANGLE_TRY(unMakeCurrent(display));
+    ANGLE_TRY(unMakeCurrent());
 
     // Dump frame capture if enabled.
     getShareGroup()->getFrameCaptureShared()->onDestroyContext(this);
@@ -1073,11 +1076,12 @@ EGLLabelKHR Context::getLabel() const
     return mLabel;
 }
 
-egl::Error Context::makeCurrent(egl::Display *display,
+// Make sure this function only uses ThreadSafeDisplay since caller will not take display lock.
+egl::Error Context::makeCurrent(egl::ThreadSafeDisplay *display,
                                 egl::Surface *drawSurface,
                                 egl::Surface *readSurface)
 {
-    mDisplay = display;
+    mDisplay = static_cast<egl::Display *>(display);
 
     EGLint width  = 0;
     EGLint height = 0;
@@ -1127,8 +1131,10 @@ egl::Error Context::makeCurrent(egl::Display *display,
     return egl::NoError();
 }
 
-egl::Error Context::unMakeCurrent(const egl::Display *display)
+// Make sure this function only uses ThreadSafeDisplay since caller will not take display lock.
+egl::Error Context::unMakeCurrent()
 {
+    egl::ThreadSafeDisplay *display = mDisplay;
     ANGLE_TRY(angle::ResultToEGL(mImplementation->onUnMakeCurrent(this)));
 
     ANGLE_TRY(unsetDefaultFramebuffer());
@@ -1137,11 +1143,11 @@ egl::Error Context::unMakeCurrent(const egl::Display *display)
     // this one is not current.
     if (mScratchBuffer.valid())
     {
-        mDisplay->returnScratchBuffer(mScratchBuffer.release());
+        display->returnScratchBuffer(mScratchBuffer.release());
     }
     if (mZeroFilledBuffer.valid())
     {
-        mDisplay->returnZeroFilledBuffer(mZeroFilledBuffer.release());
+        display->returnZeroFilledBuffer(mZeroFilledBuffer.release());
     }
 
     return egl::NoError();
@@ -1767,6 +1773,17 @@ void Context::bindImageTexture(GLuint unit,
 void Context::useProgram(ShaderProgramID program)
 {
     Program *programObject = getProgramResolveLink(program);
+
+    // If an app continuously calls UseProgram on the currently bound program object,
+    // this will early out to save instructions consumed by the following state setting.
+    // Compare against mState.mProgram directly rather than mState.getProgram(): the
+    // latter asserts that the bound program isn't linking, which can be the case here
+    // if it was relinked and a different program is now being made current.
+    if (mState.mProgram == programObject)
+    {
+        return;
+    }
+
     ANGLE_CONTEXT_TRY(mState.setProgram(this, programObject));
     mStateCache.onProgramExecutableChange(this);
     mProgramObserverBinding.bind(programObject);
@@ -3668,40 +3685,7 @@ const char *Context::makeStaticString(const std::string &str)
 
 void Context::initRendererString()
 {
-    std::ostringstream frontendRendererString;
-
-    constexpr char kRendererString[]        = "ANGLE_GL_RENDERER";
-    constexpr char kAndroidRendererString[] = "debug.angle.gl_renderer";
-
-    std::string overrideRenderer =
-        angle::GetEnvironmentVarOrAndroidProperty(kRendererString, kAndroidRendererString);
-    if (!overrideRenderer.empty())
-    {
-        frontendRendererString << overrideRenderer;
-    }
-    else
-    {
-        std::string vendorString(mDisplay->getBackendVendorString());
-        std::string rendererString(mDisplay->getBackendRendererDescription());
-        std::string versionString(mDisplay->getBackendVersionString(!isWebGL()));
-        // Commas are used as a separator in ANGLE's renderer string, so remove commas from each
-        // element.
-        vendorString.erase(std::remove(vendorString.begin(), vendorString.end(), ','),
-                           vendorString.end());
-        rendererString.erase(std::remove(rendererString.begin(), rendererString.end(), ','),
-                             rendererString.end());
-        versionString.erase(std::remove(versionString.begin(), versionString.end(), ','),
-                            versionString.end());
-        frontendRendererString << "ANGLE (";
-        frontendRendererString << vendorString;
-        frontendRendererString << ", ";
-        frontendRendererString << rendererString;
-        frontendRendererString << ", ";
-        frontendRendererString << versionString;
-        frontendRendererString << ")";
-    }
-
-    mRendererString = makeStaticString(frontendRendererString.str());
+    mRendererString = makeStaticString(mDisplay->generateRendererString(!isWebGL()));
 }
 
 void Context::initVendorString()
@@ -3890,12 +3874,6 @@ void Context::requestExtension(const char *name)
             // OVR_multiview is implicitly enabled when OVR_multiview2 is enabled
             requestExtension("GL_OVR_multiview");
         }
-        else if (strcmp(name, "GL_OES_texture_storage_multisample_2d_array") == 0)
-        {
-            // This extension implies that the context supports multisample 2D textures
-            // so ANGLE_texture_multisample must be enabled implicitly here.
-            requestExtension("GL_ANGLE_texture_multisample");
-        }
         else if (strcmp(name, "GL_ANGLE_shader_pixel_local_storage") == 0 ||
                  strcmp(name, "GL_ANGLE_shader_pixel_local_storage_coherent") == 0)
         {
@@ -3997,6 +3975,7 @@ Extensions Context::generateSupportedExtensions() const
         supportedExtensions.clipDistanceAPPLE        = false;
         supportedExtensions.disjointTimerQueryEXT    = false;
         supportedExtensions.robustnessKHR            = false;
+        supportedExtensions.robustBufferAccessBehaviorKHR = false;
 
         supportedExtensions.blendEquationAdvancedKHR         = false;
         supportedExtensions.blendEquationAdvancedCoherentKHR = false;
@@ -4075,10 +4054,6 @@ Extensions Context::generateSupportedExtensions() const
         // ANGLE_shader_pixel_local_storage requires ES3
         supportedExtensions.shaderPixelLocalStorageANGLE         = false;
         supportedExtensions.shaderPixelLocalStorageCoherentANGLE = false;
-
-        // Multisample arrays could be supported on ES 3.0
-        // although the extension spec requires ES 3.1.
-        supportedExtensions.textureStorageMultisample2dArrayOES = false;
     }
 
     if (getClientVersion() < ES_3_1)
@@ -4100,6 +4075,8 @@ Extensions Context::generateSupportedExtensions() const
         supportedExtensions.textureBufferOES        = false;
         supportedExtensions.textureCubeMapArrayEXT  = false;
         supportedExtensions.textureCubeMapArrayOES  = false;
+
+        supportedExtensions.textureStorageMultisample2dArrayOES = false;
     }
 
     if (getClientVersion() > ES_2_0)
@@ -4193,6 +4170,15 @@ Extensions Context::generateSupportedExtensions() const
         supportedExtensions.baseVertexBaseInstanceANGLE = false;
     }
 
+    if (frontendFeatures.validateIndirectDrawParams.enabled)
+    {
+        // CPU indirect-draw validation relies on mBufferAccessValidationEnabled, which is disabled
+        // when GL_KHR_robust_buffer_access_behavior is supported. Forcing this off allows tests to
+        // explicitly enable the frontend feature and verify the CPU validation path even if the
+        // native driver supports robustBufferAccessBehaviorKHR.
+        supportedExtensions.robustBufferAccessBehaviorKHR = false;
+    }
+
     // Enable the no error extension if the context was created with the flag.
     supportedExtensions.noErrorKHR = skipValidation();
 
@@ -4210,11 +4196,6 @@ Extensions Context::generateSupportedExtensions() const
 
     // Determine robust resource init availability from EGL.
     supportedExtensions.robustResourceInitializationANGLE = mState.isRobustResourceInitEnabled();
-
-    // mState.getExtensions().robustBufferAccessBehaviorKHR is true only if robust access is true
-    // and the backend supports it.
-    supportedExtensions.robustBufferAccessBehaviorKHR =
-        mState.hasRobustAccess() && supportedExtensions.robustBufferAccessBehaviorKHR;
 
     // Enable the cache control query unconditionally.
     supportedExtensions.programCacheControlANGLE = true;
@@ -4921,11 +4902,15 @@ void Context::updateCaps()
         mTilingDirtyObjects.set(state::DIRTY_OBJECT_DRAW_ATTACHMENTS);
     }
 
-    // If we are in a WebGL or robust access context and the back-end does not support robust buffer
-    // access behaviour, we need to validate the buffer bounds manually.
+    // If we are in a WebGL or robust access context, buffer bounds must be validated manually
+    // unless the back-end provides robust buffer access behaviour.
+    // GL_KHR_robust_buffer_access_behavior is exposed regardless of context robustness, but
+    // back-ends only guarantee the behaviour in robust access contexts, so non-robust
+    // WebGL contexts still need validation.
     mRequiresRobustBehavior = mState.isWebGL() || mState.hasRobustAccess();
-    mBufferAccessValidationEnabled =
-        !mSupportedExtensions.robustBufferAccessBehaviorKHR && mRequiresRobustBehavior;
+    const bool contextSupportsRobustAccess =
+        mSupportedExtensions.robustBufferAccessBehaviorKHR && mState.hasRobustAccess();
+    mBufferAccessValidationEnabled = mRequiresRobustBehavior && !contextSupportsRobustAccess;
 
     // Cache this in the VertexArrays. They need to check it in state change notifications.
     // Note: vertex array objects are private to context and so the map doesn't need locking
@@ -4955,7 +4940,7 @@ angle::Result Context::prepareForClearBuffer(GLenum buffer, GLint drawbuffer)
     return syncStateForClear();
 }
 
-ANGLE_INLINE angle::Result Context::prepareForCopyImage()
+angle::Result Context::prepareForCopyImage()
 {
     ANGLE_TRY(syncDirtyObjects(mCopyImageDirtyObjects, Command::CopyImage));
     return syncDirtyBits(mCopyImageDirtyBits, kCopyImageExtendedDirtyBits, Command::CopyImage);
@@ -4992,7 +4977,13 @@ angle::Result Context::prepareForInvalidate(GLenum target)
     {
         effectiveTarget = GL_DRAW_FRAMEBUFFER;
     }
-    ANGLE_TRY(mState.syncDirtyObject(this, effectiveTarget, Command::Invalidate));
+    // Sync only the framebuffer, not its attachments: invalidation does not need initialized
+    // attachments. The attachments that still need initialization stay dirty, and the next command
+    // that uses them initializes them.
+    state::DirtyObjects dirtyObjects;
+    dirtyObjects.set(effectiveTarget == GL_READ_FRAMEBUFFER ? state::DIRTY_OBJECT_READ_FRAMEBUFFER
+                                                            : state::DIRTY_OBJECT_DRAW_FRAMEBUFFER);
+    ANGLE_TRY(syncDirtyObjects(dirtyObjects, Command::Invalidate));
     const state::DirtyBits dirtyBits                 = effectiveTarget == GL_READ_FRAMEBUFFER
                                                            ? kReadInvalidateDirtyBits
                                                            : kDrawInvalidateDirtyBits;
@@ -5998,6 +5989,12 @@ void Context::compressedTexSubImage2D(TextureTarget target,
                                       GLsizei imageSize,
                                       const void *data)
 {
+    // Zero sized uploads are valid but no-ops
+    if (width == 0 || height == 0)
+    {
+        return;
+    }
+
     ANGLE_CONTEXT_TRY(syncStateForTexImage());
 
     Box area(xoffset, yoffset, 0, width, height, 1);
@@ -6022,7 +6019,7 @@ void Context::compressedTexSubImage3D(TextureTarget target,
                                       const void *data)
 {
     // Zero sized uploads are valid but no-ops
-    if (width == 0 || height == 0)
+    if (width == 0 || height == 0 || depth == 0)
     {
         return;
     }
@@ -9358,26 +9355,26 @@ void Context::getFramebufferPixelLocalStorageParameteruivRobust(GLint plane,
     QueryFramebufferPixelLocalStorageParameteruiv(this, plane, pnamePacked, length, params);
 }
 
-void Context::eGLImageTargetTexStorage(GLenum target, egl::ImageID image, const GLint *attrib_list)
+void Context::eGLImageTargetTexStorage(GLenum target, egl::Image *image, const GLint *attrib_list)
 {
-    Texture *texture        = getTextureByType(FromGLenum<TextureType>(target));
-    egl::Image *imageObject = mDisplay->getImage(image);
+    Texture *texture = getTextureByType(FromGLenum<TextureType>(target));
+    ASSERT(image != nullptr);
     ANGLE_CONTEXT_TRY(texture->setStorageEGLImageTarget(this, FromGLenum<TextureType>(target),
-                                                        imageObject, attrib_list));
+                                                        image, attrib_list));
 }
 
-void Context::eGLImageTargetTexture2D(TextureType target, egl::ImageID image)
+void Context::eGLImageTargetTexture2D(TextureType target, egl::Image *image)
 {
-    Texture *texture        = getTextureByType(target);
-    egl::Image *imageObject = mDisplay->getImage(image);
-    ANGLE_CONTEXT_TRY(texture->setEGLImageTarget(this, target, imageObject));
+    Texture *texture = getTextureByType(target);
+    ASSERT(image != nullptr);
+    ANGLE_CONTEXT_TRY(texture->setEGLImageTarget(this, target, image));
 }
 
-void Context::eGLImageTargetRenderbufferStorage(GLenum target, egl::ImageID image)
+void Context::eGLImageTargetRenderbufferStorage(GLenum target, egl::Image *image)
 {
     Renderbuffer *renderbuffer = mState.getCurrentRenderbuffer();
-    egl::Image *imageObject    = mDisplay->getImage(image);
-    ANGLE_CONTEXT_TRY(renderbuffer->setStorageEGLImageTarget(this, imageObject));
+    ASSERT(image != nullptr);
+    ANGLE_CONTEXT_TRY(renderbuffer->setStorageEGLImageTarget(this, image));
 }
 
 void Context::framebufferFetchBarrier()
@@ -10230,13 +10227,6 @@ void Context::clearTexSubImage(TextureID texturePacked,
                                              static_cast<const uint8_t *>(data)));
 }
 
-void Context::blobCacheCallbacks(GLSETBLOBPROCANGLE set,
-                                 GLGETBLOBPROCANGLE get,
-                                 const void *userParam)
-{
-    mState.getBlobCacheCallbacks() = {set, get, userParam};
-}
-
 void Context::bindMetalRasterizationRateMap(GLuint renderbufferHandle,
                                             GLMTLRasterizationRateMapANGLE map)
 {
@@ -10422,8 +10412,9 @@ ErrorSet::ErrorSet(Debug *debug,
       mContextLostForced(false),
       mResetStatus(GraphicsResetStatus::NoError),
       mErrorMessageCount(0),
-      // Limit the error message spam to a small number when the context is not in debug mode, as
-      // some apps make invalid but harmless calls and the spam has a non-trivial cost.
+      // Limit the error message spam to a small number when the context is not in debug mode and
+      // GL_DEBUG_OUTPUT is disabled, as some apps make invalid but harmless calls and the spam has
+      // a non-trivial cost.
       //
       // Note: mMaxErrorMessages is kept far from max to avoid overflowing mErrorMessageCount in
       // case of multiple contexts simultaneously adding (context loss) errors, hence the division
@@ -10477,9 +10468,11 @@ void ErrorSet::validationError(angle::EntryPoint entryPoint, GLenum errorCode, c
     // first few messages. This can still be helpful to application developers who can fix the first
     // few errors more easily and get more messages on the next run.
     //
-    // The error messages are always reported for Chromium which uses the debug callback to detect
-    // errors instead of glGetError().
+    // The error messages are always reported when GL_DEBUG_OUTPUT is enabled (so applications and
+    // KHR_debug tests receive all messages), and for Chromium which uses the debug callback to
+    // detect errors instead of glGetError().
     reportMessage =
+        mDebug->isOutputEnabled() ||
         MessageCounterBelowMaxRepeat(&mErrorMessageCount, mMaxErrorMessages, &isLastMessage);
 #endif
 
@@ -10998,7 +10991,8 @@ void StateCache::updateValidBindTextureTypes(Context *context)
         {TextureType::_2D, true},
         {TextureType::_2DArray, isGLES3},
         {TextureType::_2DMultisample, isGLES31 || exts.textureMultisampleANGLE},
-        {TextureType::_2DMultisampleArray, isGLES32 || exts.textureStorageMultisample2dArrayOES},
+        {TextureType::_2DMultisampleArray,
+         isGLES32 || exts.textureMultisampleANGLE || exts.textureStorageMultisample2dArrayOES},
         {TextureType::_3D, isGLES3 || exts.texture3DOES},
         {TextureType::External, exts.EGLImageExternalOES || exts.EGLStreamConsumerExternalNV},
         {TextureType::Rectangle, exts.textureRectangleANGLE},

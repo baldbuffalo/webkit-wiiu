@@ -25,8 +25,11 @@
 
 #pragma once
 
+#include <WebCore/PaintPhase.h>
+#include <WebCore/RenderedDocumentMarker.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/Hasher.h>
+#include <wtf/OptionSet.h>
 #include <wtf/Platform.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
@@ -35,13 +38,11 @@ namespace WebCore {
 
 class RenderBoxModelObject;
 class RenderText;
-class RenderedDocumentMarker;
 struct TextBoxSelectableRange;
 enum class DocumentMarkerType : uint32_t;
 
-struct MarkedText : public CanMakeCheckedPtr<MarkedText, WTF::DefaultedOperatorEqual::Yes, WTF::CheckedPtrDeleteCheckException::Yes> {
+struct MarkedText {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(MarkedText);
-    WTF_STRUCT_OVERRIDE_DELETE_FOR_CHECKED_PTR(MarkedText);
 
     // Sorted by paint order
     enum class Type : uint8_t {
@@ -93,7 +94,7 @@ struct MarkedText : public CanMakeCheckedPtr<MarkedText, WTF::DefaultedOperatorE
 
     WEBCORE_EXPORT static Vector<MarkedText> subdivide(const Vector<MarkedText>&, OverlapStrategy = OverlapStrategy::None);
 
-    static Vector<MarkedText> collectForDocumentMarkers(const RenderText&, const TextBoxSelectableRange&, PaintPhase);
+    static Vector<MarkedText> collectForDocumentMarkers(const RenderText&, const TextBoxSelectableRange&, PaintPhase, OptionSet<PaintBehavior> = { });
     static Vector<MarkedText> collectForHighlights(const RenderText&, const TextBoxSelectableRange&, PaintPhase);
     static Vector<MarkedText> collectForDraggedAndTransparentContent(const DocumentMarkerType, const RenderText& renderer, const TextBoxSelectableRange&);
     static Vector<MarkedText> collectForDictationStreamingOpacity(const RenderText&, const TextBoxSelectableRange&);
@@ -101,7 +102,7 @@ struct MarkedText : public CanMakeCheckedPtr<MarkedText, WTF::DefaultedOperatorE
     unsigned startOffset { 0 };
     unsigned endOffset { 0 };
     Type type { Type::Unmarked };
-    const RenderedDocumentMarker* marker { nullptr };
+    CheckedPtr<const RenderedDocumentMarker> marker;
     AtomString highlightName;
     int priority { 0 };
 };

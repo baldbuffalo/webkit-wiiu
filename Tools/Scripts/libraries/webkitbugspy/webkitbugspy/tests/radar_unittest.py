@@ -79,6 +79,14 @@ class TestRadar(unittest.TestCase):
             self.assertIsNone(tracker.library)
             self.assertIsNone(tracker.client)
 
+    def test_appleconnect_interactivity_default(self):
+        with mocks.Radar():
+            self.assertEqual(radar.Tracker().authentication().interactivity_type, 'gui')
+
+    def test_appleconnect_interactivity_from_environment(self):
+        with wkmocks.Environment(RADAR_INTERACTIVITY_TYPE='none'), mocks.Radar():
+            self.assertEqual(radar.Tracker().authentication().interactivity_type, 'none')
+
     def test_users(self):
         with mocks.Radar(users=mocks.USERS):
             tracker = radar.Tracker()
@@ -276,6 +284,17 @@ class TestRadar(unittest.TestCase):
                 dict(name='Felix Filer', username=809, emails=['ffiler@example.com']),
             )
             self.assertEqual(issue.comments[-1].content, 'Let me provide a better reproduction')
+
+    def test_set_title(self):
+        with wkmocks.Environment(RADAR_USERNAME='tcontributor'), mocks.Radar(issues=mocks.ISSUES):
+            issue = radar.Tracker().issue(1)
+            self.assertEqual(issue.title, 'Example issue 1')
+            self.assertTrue(issue.set_title('Renamed issue 1'))
+            self.assertEqual(issue.title, 'Renamed issue 1')
+            self.assertEqual(radar.Tracker().issue(1).title, 'Renamed issue 1')
+
+            with self.assertRaises(ValueError):
+                issue.set_title('')
 
     def test_state(self):
         with wkmocks.Environment(RADAR_USERNAME='tcontributor'), mocks.Radar(issues=mocks.ISSUES):

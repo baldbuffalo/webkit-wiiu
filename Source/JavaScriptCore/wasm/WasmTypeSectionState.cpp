@@ -31,7 +31,7 @@
 #include "WasmFormat.h"
 #include "WasmTypeDefinitionInlines.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 static unsigned computeProjectionHash(const RecursionGroup* recursionGroup, ProjectionIndex projectionIndex)
 {
@@ -81,11 +81,7 @@ Ref<const RTT> ParsedDef::canonicalRTT() const
 
 const RecursionGroup* RecursionGroup::emptySingleton()
 {
-    static LazyNeverDestroyed<RecursionGroup> result;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        result.construct();
-    });
+    static NeverDestroyed<RecursionGroup> result;
     return &result.get();
 }
 
@@ -354,6 +350,6 @@ Ref<const RTT> TypeSectionState::createCanonicalRTT(const Projection& projection
     return rtt.releaseNonNull();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

@@ -11,6 +11,7 @@
 
 #include "common/PackedEnums.h"
 #include "libANGLE/Display.h"
+#include "libANGLE/EGLSync.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/Thread.h"
 
@@ -34,9 +35,11 @@ class Device;
 class Display;
 class ThreadSafeDisplay;
 class Image;
+class ScopedImageDestroy;
 class Stream;
 class Surface;
 class Sync;
+class ScopedSyncDestroy;
 class Thread;
 class LabeledObject;
 
@@ -57,36 +60,60 @@ struct ValidationContext
 };
 
 // Object validation
-bool ValidateSurface(const ValidationContext *val, const Display *display, const Surface *surface);
-bool ValidateConfig(const ValidationContext *val, const Display *display, const Config *config);
-bool ValidateContext(const ValidationContext *val, const Display *display, gl::ContextID contextID);
-bool ValidateImage(const ValidationContext *val, const Display *display, ImageID imageID);
+bool ValidateSurface(const ValidationContext *val,
+                     const ThreadSafeDisplay *display,
+                     const Surface *surface);
+bool ValidateConfig(const ValidationContext *val,
+                    const ThreadSafeDisplay *display,
+                    const Config *config);
+bool ValidateContext(const ValidationContext *val,
+                     const ThreadSafeDisplay *display,
+                     const gl::Context *context);
+bool ValidateImage(const ValidationContext *val,
+                   const ThreadSafeDisplay *display,
+                   const Image *image);
 bool ValidateDevice(const ValidationContext *val, const Device *device);
 bool ValidateSync(const ValidationContext *val, const ThreadSafeDisplay *display, const Sync *sync);
 
 // Return the requested object only if it is valid (otherwise nullptr)
 const Thread *GetThreadIfValid(const Thread *thread);
-ScopedConstDisplayRef GetDisplayIfValid(const Display *display);
 ScopedDisplayRef GetDisplayIfValid(Display *display);
-ScopedThreadSafeDisplayRef GetThreadSafeDisplayIfValid(ThreadSafeDisplay *display);
-ScopedConstDisplayLockAndRef GetDisplayAndLockIfValid(const Display *display);
+ScopedThreadSafeDisplayRef GetThreadSafeDisplayIfValid(Display *display);
 ScopedDisplayLockAndRef GetDisplayAndLockIfValid(Display *display);
-ScopedSurfaceRef GetSurfaceRefIfValid(const Display *display, SurfaceID surfaceID);
-ScopedSurfaceLockAndRef GetSurfaceIfValid(const Display *display, SurfaceID surfaceID);
-const Image *GetImageIfValid(const Display *display, ImageID imageID);
-const Stream *GetStreamIfValid(const Display *display, const Stream *stream);
-const gl::Context *GetContextIfValid(const Display *display, gl::ContextID contextID);
-gl::Context *GetContextIfValid(Display *display, gl::ContextID contextID);
+ScopedSurfaceRef GetSurfaceRefIfValid(const ThreadSafeDisplay *display, SurfaceID surfaceID);
+ScopedSurfaceLockAndRef GetSurfaceIfValid(const ThreadSafeDisplay *display, SurfaceID surfaceID);
+ScopedContextRef GetContextRefIfValid(const ThreadSafeDisplay *display, gl::ContextID contextID);
+ScopedImageRef GetImageIfValid(const ThreadSafeDisplay *display, ImageID imageID);
+ScopedImageDestroy RemoveImageIfValid(ThreadSafeDisplay *display, ImageID imageID);
+ScopedStreamRef GetStreamIfValid(const ThreadSafeDisplay *display, Stream *stream);
+ScopedStreamDestroy RemoveStreamIfValid(ThreadSafeDisplay *display, Stream *stream);
 const Device *GetDeviceIfValid(const Device *device);
 ScopedSyncRef GetSyncIfValid(const ThreadSafeDisplay *display, SyncID sync);
-const LabeledObject *GetLabeledObjectIfValid(Thread *thread,
-                                             const Display *display,
-                                             ObjectType objectType,
-                                             EGLObjectKHR object);
-LabeledObject *GetLabeledObjectIfValid(Thread *thread,
-                                       Display *display,
-                                       ObjectType objectType,
-                                       EGLObjectKHR object);
+ScopedSyncDestroy RemoveSyncIfValid(ThreadSafeDisplay *display, SyncID sync);
+
+// Looks up the object of eglLabelObjectKHR(), which is nullptr if |object| is not a valid object of
+// |objectType|.  Since other threads may destroy surfaces, images, contexts, syncs and streams
+// without holding the display lock, these are referenced (and surfaces locked) until this goes out
+// of scope.  The entry point creates this before validation, so that validation and the stub see
+// the same object.
+class [[nodiscard]] ScopedLabeledObjectRef final : angle::NonCopyable
+{
+  public:
+    ScopedLabeledObjectRef(Thread *thread,
+                           Display *display,
+                           ObjectType objectType,
+                           EGLObjectKHR object);
+
+    LabeledObject *get() const { return mLabeledObject; }
+
+  private:
+    ScopedSurfaceLockAndRef mSurfaceRef;
+    ScopedImageRef mImageRef;
+    ScopedContextRef mContextRef;
+    ScopedSyncRef mSyncRef;
+    ScopedStreamRef mStreamRef;
+    LabeledObject *mLabeledObject = nullptr;
+};
 
 // A template struct for determining the default value to return for each entry point.
 template <angle::EntryPoint EP, typename ReturnType>

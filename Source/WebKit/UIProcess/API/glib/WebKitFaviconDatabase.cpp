@@ -137,7 +137,7 @@ void webkitFaviconDatabaseGetLoadDecisionForIcon(WebKitFaviconDatabase* database
 
     database->priv->iconDatabase->checkIconURLAndSetPageURLIfNeeded(icon.url.string(), pageURL,
         isEphemeral ? IconDatabase::AllowDatabaseWrite::No : IconDatabase::AllowDatabaseWrite::Yes,
-            [database = GRefPtr<WebKitFaviconDatabase>(database), url = icon.url.string().isolatedCopy(), pageURL = pageURL.isolatedCopy(), completionHandler = WTF::move(completionHandler)](bool found, bool changed) {
+            [database = GRefPtr<WebKitFaviconDatabase>(database), url = String { icon.url.string() }.isolatedCopy(), pageURL = pageURL.isolatedCopy(), completionHandler = WTF::move(completionHandler)](bool found, bool changed) {
             if (!webkitFaviconDatabaseIsOpen(database.get())) {
                 completionHandler(false);
                 return;
@@ -145,7 +145,7 @@ void webkitFaviconDatabaseGetLoadDecisionForIcon(WebKitFaviconDatabase* database
 
 #if PLATFORM(GTK)
             if (found && changed)
-                gSignalEmit(database.get(), signals[FAVICON_CHANGED], 0, pageURL.utf8(), url.utf8());
+                gSignalEmit(database.get(), signals[FAVICON_CHANGED], 0, makeUTF8CString(pageURL), makeUTF8CString(url));
 #else
             UNUSED_PARAM(changed);
 #endif
@@ -161,12 +161,12 @@ void webkitFaviconDatabaseSetIconForPageURL(WebKitFaviconDatabase* database, con
 
     database->priv->iconDatabase->setIconForPageURL(icon.url.string(), iconData.span(), pageURL,
         isEphemeral ? IconDatabase::AllowDatabaseWrite::No : IconDatabase::AllowDatabaseWrite::Yes,
-        [database = GRefPtr<WebKitFaviconDatabase>(database), url = icon.url.string().isolatedCopy(), pageURL = pageURL.isolatedCopy()](bool success) {
+        [database = GRefPtr<WebKitFaviconDatabase>(database), url = String { icon.url.string() }.isolatedCopy(), pageURL = pageURL.isolatedCopy()](bool success) {
             if (!webkitFaviconDatabaseIsOpen(database.get()) || !success)
                 return;
 
 #if PLATFORM(GTK)
-            gSignalEmit(database.get(), signals[FAVICON_CHANGED], 0, pageURL.utf8(), url.utf8());
+            gSignalEmit(database.get(), signals[FAVICON_CHANGED], 0, makeUTF8CString(pageURL), makeUTF8CString(url));
 #endif
         });
 }
@@ -261,7 +261,7 @@ gchar* webkit_favicon_database_get_favicon_uri(WebKitFaviconDatabase* database, 
     if (iconURLsForPageURL.isEmpty())
         return nullptr;
 
-    return gStrdup(iconURLsForPageURL.last().utf8());
+    return gStrdup(makeUTF8CString(iconURLsForPageURL.last()));
 }
 #endif // PLATFORM(GTK)
 

@@ -111,8 +111,8 @@ public:
     void connect();
     virtual void terminate(std::optional<IPC::MessageName> invalidMessageName = std::nullopt);
 
-    ProcessThrottler& throttler() { return m_throttler; }
-    const ProcessThrottler& throttler() const { return m_throttler; }
+    ProcessThrottler& throttler() LIFETIME_BOUND { return m_throttler; }
+    const ProcessThrottler& throttler() const LIFETIME_BOUND { return m_throttler; }
 
     template<typename T> bool send(T&& message, uint64_t destinationID, OptionSet<IPC::SendOption> sendOptions = { });
 
@@ -164,7 +164,7 @@ public:
     {
         return m_connection == &connection;
     }
-    static AuxiliaryProcessProxy* LEGACY_NODELETE WTF_NULLABLE fromConnection(const IPC::Connection&);
+    NODELETE static AuxiliaryProcessProxy* WTF_NULLABLE fromConnection(const IPC::Connection&);
 
     void addMessageReceiver(IPC::ReceiverName, IPC::MessageReceiver&);
     void addMessageReceiver(IPC::ReceiverName, uint64_t destinationID, IPC::MessageReceiver&);
@@ -194,6 +194,8 @@ public:
     bool isSuspended() const { return m_isSuspended; }
 
     ProcessID processID() const { return m_processLauncher ? m_processLauncher->processID() : 0; }
+    // Use in termination reports, since `terminate()` clears `processID()`.
+    ProcessID lastProcessID() const { return processID() ?: m_terminatedProcessID; }
 
     bool canSendMessage() const { return state() != State::Terminated;}
     bool sendMessage(UniqueRef<IPC::Encoder>&&, OptionSet<IPC::SendOption>, std::optional<IPC::Connection::AsyncReplyHandler> = std::nullopt, ShouldStartProcessThrottlerActivity = ShouldStartProcessThrottlerActivity::Yes);
@@ -207,6 +209,7 @@ public:
     WebCore::ProcessIdentifier coreProcessIdentifier() const { return m_processIdentifier; }
 
     void setProcessSuppressionEnabled(bool);
+    void setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
     bool platformIsBeingDebugged() const;
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -221,7 +224,7 @@ public:
 
     void checkForResponsiveness(CompletionHandler<void()>&& = nullptr, UseLazyStop = UseLazyStop::No);
 
-    ResponsivenessTimer& responsivenessTimer() const { return m_responsivenessTimer.get(); }
+    ResponsivenessTimer& responsivenessTimer() const LIFETIME_BOUND { return m_responsivenessTimer.get(); }
 
     void ref() const final { ThreadSafeRefCounted::ref(); }
     void deref() const final { ThreadSafeRefCounted::deref(); }
@@ -239,7 +242,7 @@ public:
     LaunchGrant* launchGrant() const;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGrantMap& extensionCapabilityGrants() LIFETIME_BOUND { return m_extensionCapabilityGrants; }
 #endif
 
@@ -263,6 +266,7 @@ public:
     virtual void sendPrepareToSuspend(IsSuspensionImminent, double remainingRunTime, CompletionHandler<void()>&&) = 0;
     virtual void sendProcessDidResume(ResumeReason) = 0;
     virtual void didChangeThrottleState(ProcessThrottleState);
+    virtual void didInvalidateAllActivities() { }
     ASCIILiteral clientName() const { return m_clientName; }
     String environmentIdentifier();
     virtual void prepareToDropLastAssertion(CompletionHandler<void()>&& completionHandler) { completionHandler(); }
@@ -368,6 +372,7 @@ private:
     bool m_alwaysRunsAtBackgroundPriority { false };
     bool m_didBeginResponsivenessChecks { false };
     bool m_isSuspended { false };
+    ProcessID m_terminatedProcessID { 0 };
     const WebCore::ProcessIdentifier m_processIdentifier { WebCore::Process::generateIdentifier() };
     std::optional<UseLazyStop> m_delayedResponsivenessCheck;
     MonotonicTime m_processStart;
@@ -380,7 +385,7 @@ private:
     bool m_isJetsamBoostEnabled { true };
 #endif
 #endif
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGrantMap m_extensionCapabilityGrants;
 #endif
     String m_environmentIdentifier;

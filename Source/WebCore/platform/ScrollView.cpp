@@ -27,14 +27,13 @@
 #include "ScrollView.h"
 
 #include "AccessibilityRegionContext.h"
-#include "BitmapImage.h"
 #include "CornerRadii.h"
 #include "FloatQuad.h"
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
 #include "HostWindow.h"
-#include "ImageAdapter.h"
 #include "Logging.h"
+#include "NativeImage.h"
 #include "PlatformMouseEvent.h"
 #include "PlatformWheelEvent.h"
 #include "ScrollAnimator.h"
@@ -228,24 +227,29 @@ void ScrollView::setContentsScrollPosition(const IntPoint& position, const Scrol
     setScrollPosition(position, options);
 }
 
-FloatRect ScrollView::exposedContentRect() const
+ViewFloatRect ScrollView::exposedViewRect() const
 {
 #if PLATFORM(IOS_FAMILY)
     if (platformWidget())
-        return platformExposedContentRect();
+        return contentsToView(inContentsSpace(platformExposedContentRect()));
 #endif
-    
+
     RefPtr parent = this->parent();
     if (!parent)
-        return m_delegatedScrollingGeometry ? viewToContents(m_delegatedScrollingGeometry->exposedViewRect) : FloatRect();
+        return m_delegatedScrollingGeometry ? m_delegatedScrollingGeometry->exposedViewRect : ViewFloatRect { };
 
-    auto parentExposedRect = inContentsSpace(enclosingIntRect(parent->exposedContentRect()));
+    auto parentExposedRect = inContentsSpace(enclosingIntRect(parent->exposedContentRect().raw()));
     auto selfExposedContentsRect = rootViewToContents(parent->contentsToRootView(parentExposedRect));
     selfExposedContentsRect.intersect(viewToContents(inViewSpace(boundsRect())));
-    return selfExposedContentsRect.raw();
+    return contentsToView(inContentsSpace(FloatRect { selfExposedContentsRect.raw() }));
 }
 
-void ScrollView::setExposedContentRect(const FloatRect& rect)
+ContentsFloatRect ScrollView::exposedContentRect() const
+{
+    return viewToContents(exposedViewRect());
+}
+
+void ScrollView::setExposedViewRect(const ViewFloatRect& rect)
 {
     ASSERT(!platformWidget());
 
@@ -268,7 +272,9 @@ void ScrollView::adjustExposedContentRectForProgrammaticScroll(ScrollPosition ne
     if (delta.isZero())
         return;
 
-    m_delegatedScrollingGeometry->exposedViewRect.move(delta);
+    auto movedRect = m_delegatedScrollingGeometry->exposedViewRect.raw();
+    movedRect.move(delta);
+    m_delegatedScrollingGeometry->exposedViewRect = inViewSpace(movedRect);
 }
 
 FloatSize ScrollView::unobscuredContentSize() const
@@ -452,7 +458,7 @@ void ScrollView::cacheCurrentScrollState()
     m_cachedScrollPosition = scrollPosition();
 #if PLATFORM(IOS_FAMILY)
     m_cachedUnobscuredContentRect = unobscuredContentRect();
-    m_cachedExposedContentRect = exposedContentRect();
+    m_cachedExposedContentRect = exposedContentRect().raw();
 #endif
 }
 
@@ -552,9 +558,14 @@ void ScrollView::setScrollPosition(const ScrollPosition& scrollPosition, const S
     if (prohibitsScrolling())
         return;
 
+    setCurrentScrollRelativity(scrollRelativityFor(options.snapPointSelectionMethod));
+
     if (scrollAnimationStatus() == ScrollAnimationStatus::Animating) {
         scrollAnimator().cancelAnimations();
-        stopAsyncAnimatedScroll();
+        // The scrolling tree retargets an animation running there when the new animated scroll reaches it. Stopping it
+        // would fire scrollend at the intermediate position.
+        if (options.animated == ScrollIsAnimated::No || platformWidget())
+            stopAsyncAnimatedScroll();
     }
 
     if (platformWidget()) {
@@ -1519,9 +1530,9 @@ void ScrollView::paintScrollCorner(GraphicsContext& context, const IntRect& corn
     ScrollbarTheme::theme().paintScrollCorner(*this, context, cornerRect);
 }
 
-void ScrollView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect)
+void ScrollView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect, OptionSet<ScrollbarPaintBehavior> paintBehavior)
 {
-    bar.paint(context, rect);
+    bar.paint(context, rect, paintBehavior);
 }
 
 void ScrollView::invalidateScrollCornerRect(const IntRect& rect)
@@ -1529,26 +1540,27 @@ void ScrollView::invalidateScrollCornerRect(const IntRect& rect)
     invalidateRect(rect);
 }
 
-void ScrollView::paintScrollbars(GraphicsContext& context, const IntRect& rect)
+bool ScrollView::shouldPaintScrollbars(OptionSet<ScrollbarPaintBehavior> paintBehavior) const
 {
-    if (m_horizontalScrollbar && !layerForHorizontalScrollbar())
-        paintScrollbar(context, *m_horizontalScrollbar.get(), rect);
-    if (m_verticalScrollbar && !layerForVerticalScrollbar())
-        paintScrollbar(context, *m_verticalScrollbar.get(), rect);
-
-    if (layerForScrollCorner())
-        return;
-
-    paintScrollCorner(context, scrollCornerRect());
+    if (m_scrollbarsSuppressed || (!m_horizontalScrollbar && !m_verticalScrollbar))
+        return false;
+    if (paintBehavior.contains(ScrollbarPaintBehavior::IncludeComposited))
+        return true;
+    return (m_horizontalScrollbar && !layerForHorizontalScrollbar()) || (m_verticalScrollbar && !layerForVerticalScrollbar()) || !layerForScrollCorner();
 }
 
 void ScrollView::paintPanScrollIcon(GraphicsContext& context)
 {
-    static NeverDestroyed<Ref<BitmapImage>> panScrollIcon = ImageAdapter::loadPlatformResource("panIcon");
+    static NeverDestroyed<RefPtr<NativeImage>> panScrollIcon = NativeImage::createFromPlatformResource("panIcon"_s);
+    RefPtr icon = panScrollIcon.get();
+    if (!icon)
+        return;
+
     IntPoint iconGCPoint = m_panScrollIconPoint;
     if (parent())
         iconGCPoint = protect(parent())->windowToContents(iconGCPoint);
-    context.drawBitmapImage(panScrollIcon.get(), iconGCPoint);
+
+    context.drawNativeImage(*icon, iconGCPoint);
 }
 
 void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOriginPaintPolicy securityOriginPaintPolicy, RegionContext* regionContext)
@@ -1592,7 +1604,8 @@ void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOr
 #endif
 
     // Now paint the scrollbars.
-    if (!m_scrollbarsSuppressed && (m_horizontalScrollbar || m_verticalScrollbar)) {
+    auto paintBehavior = scrollbarPaintBehavior();
+    if (shouldPaintScrollbars(paintBehavior)) {
         GraphicsContextStateSaver stateSaver(context);
         IntRect scrollViewDirtyRect = rect;
         IntRect visibleAreaWithScrollbars(location(), unobscuredContentRectIncludingScrollbars().size());
@@ -1601,7 +1614,13 @@ void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOr
         scrollViewDirtyRect.moveBy(-location());
         context.clip(IntRect(IntPoint(), visibleAreaWithScrollbars.size()));
 
-        paintScrollbars(context, scrollViewDirtyRect);
+        bool paintCompositedScrollbars = paintBehavior.contains(ScrollbarPaintBehavior::IncludeComposited);
+        if (m_horizontalScrollbar && (paintCompositedScrollbars || !layerForHorizontalScrollbar()))
+            paintScrollbar(context, *m_horizontalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+        if (m_verticalScrollbar && (paintCompositedScrollbars || !layerForVerticalScrollbar()))
+            paintScrollbar(context, *m_verticalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+        if (paintCompositedScrollbars || !layerForScrollCorner())
+            paintScrollCorner(context, scrollCornerRect());
     }
 
     // Paint the panScroll Icon

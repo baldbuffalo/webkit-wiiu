@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/functional/any_invocable.h"
 #include "absl/memory/memory.h"
@@ -67,7 +68,6 @@
 #include "p2p/base/ice_transport_internal.h"
 #include "p2p/base/p2p_constants.h"
 #include "p2p/base/p2p_transport_channel.h"
-#include "p2p/base/port_allocator.h"
 #include "p2p/base/transport_description.h"
 #include "p2p/base/transport_description_factory.h"
 #include "p2p/base/transport_info.h"
@@ -104,6 +104,7 @@
 #include "rtc_base/containers/flat_map.h"
 #include "rtc_base/containers/flat_set.h"
 #include "rtc_base/crypto_random.h"
+#include "rtc_base/experiments/rfc8888_congestion_control_feedback_experiment.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/operations_chain.h"
 #include "rtc_base/rtc_certificate.h"
@@ -212,42 +213,29 @@ flat_map<std::string, const ContentGroup*> GetBundleGroupsByMid(
   return bundle_groups_by_mid;
 }
 
-// Helper function to look up DTLS transports for all transceivers in a single
-// blocking call to the network thread.
+// Helper function to look up DTLS transports for all transceivers. Uses the
+// transport states that are cached on the signaling thread, so no blocking
+// call to the network thread is needed.
 flat_map<std::string, DtlsTransportAndName> GetDtlsTransports(
     const TransceiverList& transceivers,
-    Thread* network_thread,
-    JsepTransportController* transport_controller) {
+    const JsepTransportController* absl_nonnull transport_controller) {
+  RTC_DCHECK_DISALLOW_THREAD_BLOCKING_CALLS();
   const auto& transceiver_list = transceivers.ListRef();
-  std::vector<std::string> mids_to_lookup;
-  mids_to_lookup.reserve(transceiver_list.size());
+  std::vector<std::pair<std::string, DtlsTransportAndName>> entries;
+  entries.reserve(transceiver_list.size());
   for (const auto& transceiver : transceiver_list) {
-    if (const auto mid = transceiver->internal()->mid()) {
-      mids_to_lookup.push_back(*mid);
+    const std::optional<std::string> mid = transceiver->internal()->mid();
+    if (!mid) {
+      continue;
     }
+    std::optional<JsepTransportController::TransportState> state =
+        transport_controller->GetTransportState(*mid);
+    entries.emplace_back(
+        *mid, state ? DtlsTransportAndName{std::move(state->dtls_transport),
+                                           std::move(state->transport_name)}
+                    : DtlsTransportAndName{});
   }
-  if (mids_to_lookup.empty()) {
-    return flat_map<std::string, DtlsTransportAndName>();
-  }
-  return network_thread->BlockingCall([&] {
-    RTC_DCHECK_RUN_ON(network_thread);
-    std::vector<std::pair<std::string, DtlsTransportAndName>> entries;
-    entries.reserve(mids_to_lookup.size());
-    for (const auto& mid : mids_to_lookup) {
-      // Here we essentially look up the same transport twice because
-      // the `transport_controller` doesn't have a public method that allows us
-      // to look up the JsepTransport object. This could be improved.
-      auto transport = transport_controller->LookupDtlsTransportByMid_n(mid);
-      auto internal_transport = transport_controller->GetDtlsTransport(mid);
-      entries.emplace_back(
-          mid, DtlsTransportAndName{
-                   transport, internal_transport
-                                  ? std::optional<std::string>(
-                                        internal_transport->transport_name())
-                                  : std::nullopt});
-    }
-    return flat_map<std::string, DtlsTransportAndName>(std::move(entries));
-  });
+  return flat_map<std::string, DtlsTransportAndName>(std::move(entries));
 }
 
 // Returns true if `new_desc` requests an ICE restart (i.e., new ufrag/pwd).
@@ -1326,7 +1314,9 @@ class SdpOfferAnswerHandler::RemoteDescriptionOperation {
         unified_plan_(handler_->IsUnifiedPlan()) {}
 
   ~RemoteDescriptionOperation() {
-    RTC_DCHECK_RUN_ON(handler_->signaling_thread());
+    // If the observer has already been notified, it may have released the last
+    // reference to the PeerConnection, which deletes `handler_`. In that case
+    // SignalCompletion() returns early and `handler_` is not used.
     SignalCompletion();
     operations_chain_callback_();
   }
@@ -1955,12 +1945,6 @@ const DataChannelController* SdpOfferAnswerHandler::data_channel_controller()
     const {
   return pc_->data_channel_controller();
 }
-PortAllocator* SdpOfferAnswerHandler::port_allocator() {
-  return pc_->port_allocator();
-}
-const PortAllocator* SdpOfferAnswerHandler::port_allocator() const {
-  return pc_->port_allocator();
-}
 RtpTransmissionManager* SdpOfferAnswerHandler::rtp_manager() {
   return pc_->rtp_manager();
 }
@@ -1979,7 +1963,19 @@ void SdpOfferAnswerHandler::PrepareForShutdown() {
 void SdpOfferAnswerHandler::UpdateCachedIceCredentials(
     std::vector<IceParameters> credentials) {
   RTC_DCHECK_RUN_ON(signaling_thread());
+  ++cached_pooled_ice_credentials_generation_;
   cached_pooled_ice_credentials_ = std::move(credentials);
+}
+
+void SdpOfferAnswerHandler::OnPooledIceCredentials(
+    uint32_t generation,
+    std::vector<IceParameters> credentials) {
+  RTC_DCHECK_RUN_ON(signaling_thread());
+  // If the cache was set or cleared since the MaybeStartGathering() call, these
+  // credentials are older than what it holds.
+  if (generation == cached_pooled_ice_credentials_generation_) {
+    cached_pooled_ice_credentials_ = std::move(credentials);
+  }
 }
 
 void SdpOfferAnswerHandler::Close() {
@@ -2292,8 +2288,7 @@ RTCError SdpOfferAnswerHandler::ApplyLocalDescription(
       std::vector<scoped_refptr<RtpTransceiverInterface>> remove_list;
       std::vector<scoped_refptr<MediaStreamInterface>> removed_streams;
       flat_map<std::string, DtlsTransportAndName> dtls_transports_by_mid =
-          GetDtlsTransports(*transceivers(), context_->network_thread(),
-                            transport_controller_s());
+          GetDtlsTransports(*transceivers(), transport_controller_s());
 
       for (const auto& transceiver_ext : transceivers()->List()) {
         auto transceiver = transceiver_ext->internal();
@@ -2366,8 +2361,7 @@ RTCError SdpOfferAnswerHandler::ApplyLocalDescription(
     }
     // Plan B transport synchronization.
     flat_map<std::string, DtlsTransportAndName> dtls_transports_by_mid =
-        GetDtlsTransports(*transceivers(), context_->network_thread(),
-                          transport_controller_s());
+        GetDtlsTransports(*transceivers(), transport_controller_s());
     for (const auto& transceiver_ext : transceivers()->List()) {
       auto transceiver = transceiver_ext->internal();
       if (transceiver->mid()) {
@@ -2399,7 +2393,7 @@ RTCError SdpOfferAnswerHandler::ApplyLocalDescription(
 
   // Validate SSRCs, we do not allow duplicates.
   if (ConfiguredForMedia()) {
-    std::set<uint32_t> used_ssrcs;
+    flat_set<uint32_t> used_ssrcs;
     for (const auto& content : local_description()->description()->contents()) {
       for (const auto& stream : content.media_description()->streams()) {
         for (uint32_t ssrc : stream.ssrcs) {
@@ -2472,7 +2466,7 @@ void SdpOfferAnswerHandler::UpdateSenderSsrcsFromLocalDescription() {
   if (!ConfiguredForMedia()) {
     return;
   }
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   // We must use List and not ListInternal here because
   // transceivers()->StableState() is indexed by the non-internal refptr.
   for (const auto& transceiver_ext : transceivers()->List()) {
@@ -2684,8 +2678,7 @@ void SdpOfferAnswerHandler::ApplyRemoteDescription(
 
     // Plan B transport synchronization.
     flat_map<std::string, DtlsTransportAndName> dtls_transports_by_mid =
-        GetDtlsTransports(*transceivers(), context_->network_thread(),
-                          transport_controller_s());
+        GetDtlsTransports(*transceivers(), transport_controller_s());
     for (const auto& transceiver_ext : transceivers()->List()) {
       auto transceiver = transceiver_ext->internal();
       if (transceiver->mid()) {
@@ -2708,7 +2701,17 @@ void SdpOfferAnswerHandler::ApplyRemoteDescription(
   }
 
   // Consider the operation complete at this point.
+  // The observer may release the last reference to the PeerConnection, which
+  // deletes `this`.
+  WeakPtr<SdpOfferAnswerHandler> this_weak_ptr = weak_ptr_factory_.GetWeakPtr();
   operation->SignalCompletion();
+
+  // The observer may have closed or released the PeerConnection. If so, the
+  // transport controller and the port allocator are gone and there is nothing
+  // left to do.
+  if (!this_weak_ptr || pc_->IsClosed()) {
+    return;
+  }
 
   SetRemoteDescriptionPostProcess(operation->type() == SdpType::kAnswer);
 }
@@ -2726,10 +2729,9 @@ void SdpOfferAnswerHandler::ApplyRemoteDescriptionUpdateTransceiverState(
   std::vector<scoped_refptr<MediaStreamInterface>> added_streams;
   std::vector<scoped_refptr<MediaStreamInterface>> removed_streams;
   ScopedOperationsBatcher network_tasks(context_->network_thread());
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   flat_map<std::string, DtlsTransportAndName> dtls_transports_by_mid =
-      GetDtlsTransports(*transceivers(), context_->network_thread(),
-                        transport_controller_s());
+      GetDtlsTransports(*transceivers(), transport_controller_s());
 
   for (const auto& transceiver_ext : transceivers()->List()) {
     const auto transceiver = transceiver_ext->internal();
@@ -3095,15 +3097,17 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
                               static_cast<int>(outcome),
                               static_cast<int>(SdpMungingOutcome::kMaxValue));
     if (reject_with_error) {
-      error = RTCError::InvalidModification(
-          "SDP is modified in a non-acceptable way");
-      TraceSetLocalDescriptionComplete(error);
-      observer->OnSetLocalDescriptionComplete(std::move(error));
+      // Update the state and report metrics before informing the observer,
+      // which may release the last reference to the PeerConnection.
       last_sdp_munging_type_ = sdp_munging_type;
       ReportInitialSdpMunging(had_local_description, desc->GetType());
       RTC_HISTOGRAM_ENUMERATION_SPARSE(
           "WebRTC.PeerConnection.SdpMunging.SdpOutcome.Rejected",
           sdp_munging_type, SdpMungingType::kMaxValue);
+      error = RTCError::InvalidModification(
+          "SDP is modified in a non-acceptable way");
+      TraceSetLocalDescriptionComplete(error);
+      observer->OnSetLocalDescriptionComplete(std::move(error));
       return;
     }
     if (sdp_munging_type != kNoModification) {
@@ -3180,13 +3184,9 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
         codecs_mangled_to_raw);
   }
 
-  if (local_description()->GetType() == SdpType::kAnswer) {
+  const bool is_answer = local_description()->GetType() == SdpType::kAnswer;
+  if (is_answer) {
     RemoveStoppedTransceivers();
-
-    // TODO(deadbeef): We already had to hop to the network thread for
-    // MaybeStartGathering...
-    context_->network_thread()->BlockingCall(
-        [this] { port_allocator()->DiscardCandidatePool(); });
   }
 
   // Clear last created offer/answer and update SDP munging type.
@@ -3199,7 +3199,15 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
                           local_description()->GetType());
 
   TraceSetLocalDescriptionComplete(RTCError::OK());
+  // The observer may release the last reference to the PeerConnection, which
+  // deletes `this`.
+  WeakPtr<SdpOfferAnswerHandler> this_weak_ptr = weak_ptr_factory_.GetWeakPtr();
   observer->OnSetLocalDescriptionComplete(RTCError::OK());
+  // The observer may have closed or released the PeerConnection. If so, the
+  // transport controller is gone and there is nothing left to do.
+  if (!this_weak_ptr || pc_->IsClosed()) {
+    return;
+  }
   pc_->NoteUsageEvent(UsageEvent::SET_LOCAL_DESCRIPTION_SUCCEEDED);
 
   // Check if negotiation is needed. We must do this after informing the
@@ -3221,8 +3229,22 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
   // MaybeStartGathering needs to be called after informing the observer so
   // that we don't signal any candidates before signaling that
   // SetLocalDescription completed.
-  cached_pooled_ice_credentials_ =
-      transport_controller_s()->MaybeStartGathering();
+  // For an answer, the candidate pool is discarded as well. This must happen
+  // after gathering has started, otherwise the new transports can't take
+  // sessions from the pool (see webrtc:572439023).
+  if (is_answer) {
+    UpdateCachedIceCredentials({});
+  }
+  transport_controller_s()->MaybeStartGathering(
+      /*discard_candidate_pool=*/is_answer,
+      [this_weak_ptr = weak_ptr_factory_.GetWeakPtr(),
+       generation = cached_pooled_ice_credentials_generation_](
+          std::vector<IceParameters> credentials) {
+        if (this_weak_ptr) {
+          this_weak_ptr->OnPooledIceCredentials(generation,
+                                                std::move(credentials));
+        }
+      });
 }
 
 void SdpOfferAnswerHandler::DoCreateOffer(
@@ -3433,10 +3455,11 @@ void SdpOfferAnswerHandler::SetRemoteDescriptionPostProcess(bool was_answer) {
   RTC_DCHECK(remote_description());
 
   if (was_answer) {
-    // TODO(deadbeef): We already had to hop to the network thread for
-    // MaybeStartGathering...
-    context_->network_thread()->BlockingCall(
-        [this] { port_allocator()->DiscardCandidatePool(); });
+    transport_controller_s()->DiscardCandidatePool();
+    // Also drops replies of earlier MaybeStartGathering() calls that are still
+    // in flight. Their credentials are from the pool that is being discarded
+    // and can include the ones that are in use.
+    UpdateCachedIceCredentials({});
   }
 
   pc_->NoteUsageEvent(UsageEvent::SET_REMOTE_DESCRIPTION_SUCCEEDED);
@@ -3625,9 +3648,8 @@ bool SdpOfferAnswerHandler::RemoveIceCandidate(const IceCandidate* candidate) {
   }
 
   bool removed = mutable_remote_description()->RemoveCandidate(candidate);
-  // Remove the candidates from the transport controller.
-  // This involves a hop to the network thread - should we rather do this
-  // asynchronously?
+  // Remove the candidate from the transport controller. This doesn't block;
+  // the candidate is removed on the network thread.
   transport_controller_s()->RemoveRemoteCandidate(candidate);
   return removed;
 }
@@ -3733,19 +3755,20 @@ RTCError SdpOfferAnswerHandler::UpdateSessionState(
     EnableSending();
   }
 
-  // Update the signaling state according to the specified state machine (see
-  // https://w3c.github.io/webrtc-pc/#rtcsignalingstate-enum).
+  // Determine the new signaling state according to the specified state machine
+  // (see https://w3c.github.io/webrtc-pc/#rtcsignalingstate-enum).
+  PeerConnectionInterface::SignalingState new_signaling_state;
   if (type == SdpType::kOffer) {
-    ChangeSignalingState(source == CS_LOCAL
-                             ? PeerConnectionInterface::kHaveLocalOffer
-                             : PeerConnectionInterface::kHaveRemoteOffer);
+    new_signaling_state = source == CS_LOCAL
+                              ? PeerConnectionInterface::kHaveLocalOffer
+                              : PeerConnectionInterface::kHaveRemoteOffer;
   } else if (type == SdpType::kPrAnswer) {
-    ChangeSignalingState(source == CS_LOCAL
-                             ? PeerConnectionInterface::kHaveLocalPrAnswer
-                             : PeerConnectionInterface::kHaveRemotePrAnswer);
+    new_signaling_state = source == CS_LOCAL
+                              ? PeerConnectionInterface::kHaveLocalPrAnswer
+                              : PeerConnectionInterface::kHaveRemotePrAnswer;
   } else {
     RTC_DCHECK(type == SdpType::kAnswer);
-    ChangeSignalingState(PeerConnectionInterface::kStable);
+    new_signaling_state = PeerConnectionInterface::kStable;
     if (ConfiguredForMedia()) {
       transceivers()->DiscardStableStates();
     }
@@ -3753,7 +3776,18 @@ RTCError SdpOfferAnswerHandler::UpdateSessionState(
 
   // Update internal objects according to the session description's media
   // descriptions.
-  return PushdownMediaDescription(type, source, bundle_groups_by_mid);
+  RTCError error = PushdownMediaDescription(type, source, bundle_groups_by_mid);
+
+  // Only update the signaling state (and notify the observer) once the media
+  // descriptions have been applied, so that an observer that inspects e.g.
+  // RtpSender::GetParameters() from within OnSignalingChange() sees the
+  // negotiated state, for audio and video alike. This matches
+  // https://w3c.github.io/webrtc-pc/#set-the-rtcsessiondescription, where
+  // "signalingstatechange" is fired after the description has been applied.
+  // Note that the state is changed even if applying the media descriptions
+  // failed, in which case the operation results in a session error.
+  ChangeSignalingState(new_signaling_state);
+  return error;
 }
 
 bool SdpOfferAnswerHandler::ShouldFireNegotiationNeededEvent(
@@ -3955,7 +3989,11 @@ RTCError SdpOfferAnswerHandler::Rollback(SdpType desc_type) {
       transceivers()->Remove(transceiver);
     }
   };
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  // TODO(bugs.webrtc.org/558821261): Consider combining batchers targeting
+  // the network thread. Note: Combining them is currently not safe because
+  // worker tasks (such as channel deletion) depend on network tasks (clearing
+  // transport state on the network thread) having fully completed first.
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   ScopedOperationsBatcher network_tasks(context_->network_thread());
 
   for (auto&& transceivers_stable_state_pair : transceivers()->StableStates()) {
@@ -4046,17 +4084,23 @@ RTCError SdpOfferAnswerHandler::Rollback(SdpType desc_type) {
     }
   }
 
-  RTCError e = network_tasks.Run();
-  RTC_DCHECK(e.ok());  // only void tasks queued.
-  e = worker_tasks.Run();
+  // Roll back the transports in the same batch, after the tasks above have
+  // detached the channels from their transports. Rolling back destroys the
+  // transports that are no longer used, which can include transports that
+  // those channels are attached to. GetDeleteChannelWorkerTask() has already
+  // made the channels unreachable from their transceivers, so the rollback
+  // can't attach them to a transport again.
+  network_tasks.AddWithFinalizer(transport_controller_s()->MakeRollbackTask());
+
+  RTCError rollback_error = network_tasks.Run();
+  RTCError e = worker_tasks.Run();
   RTC_DCHECK(e.ok());  // only void tasks queued.
 
   for (const auto& [sender, encodings] : senders_to_restore) {
     sender->set_init_send_encodings(encodings);
   }
-  e = transport_controller_s()->RollbackTransports();
-  if (!e.ok()) {
-    return e;
+  if (!rollback_error.ok()) {
+    return rollback_error;
   }
   transceivers()->DiscardStableStates();
   pending_local_description_.reset();
@@ -4664,8 +4708,12 @@ RTCError SdpOfferAnswerHandler::UpdateTransceiversAndDataChannels(
   // - Destruction: Network tasks before Worker tasks.
   //   (Worker cleanup may depend on Network teardown).
   // The batchers below are declared and executed to enforce these orders.
+  // TODO(bugs.webrtc.org/558821261): Consider combining batchers targeting
+  // the network thread. Note: Combining them is currently not safe due to
+  // ordering dependencies between network teardown, worker setup/cleanup, and
+  // network initialization.
   ScopedOperationsBatcher network_teardown_tasks(context_->network_thread());
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   ScopedOperationsBatcher network_init_tasks(context_->network_thread());
   const ContentInfos& new_contents = new_session.description()->contents();
   struct TransceiverUpdate {
@@ -5808,8 +5856,8 @@ RTCError SdpOfferAnswerHandler::PushdownMediaDescription(
   RTC_DCHECK(sdesc);
 
   if (ConfiguredForMedia()) {
-    // Batch up operations for the worker thread.
-    ScopedOperationsBatcher batcher(context_->worker_thread());
+    // Batch up operations for the network thread.
+    ScopedOperationsBatcher batcher(context_->network_thread());
 
     // Note: This may perform a BlockingCall over to the network thread, which
     // we'll also do in a loop below.
@@ -5875,7 +5923,7 @@ RTCError SdpOfferAnswerHandler::PushdownMediaDescription(
 
     // If local and remote are both set, we assume that it's safe to trigger
     // CCFB.
-    if (pc_->trials().IsEnabled("WebRTC-RFC8888CongestionControlFeedback")) {
+    if (IsRfc8888CongestionControlFeedbackEnabled(pc_->trials())) {
       if ((type == SdpType::kAnswer || type == SdpType::kPrAnswer) &&
           local_description() && remote_description()) {
         std::optional<RtcpFeedbackType> remote_preferred_rtcp_cc_ack_type;
@@ -5918,8 +5966,9 @@ RTCError SdpOfferAnswerHandler::PushdownMediaDescription(
 
         if (preferred_rtcp_cc_ack_type.has_value()) {
           if (preferred_rtcp_cc_ack_type == remote_preferred_rtcp_cc_ack_type) {
-            // The call and the congestion controller live on the worker thread.
-            context_->worker_thread()->PostTask(
+            // The call and the congestion controller live on the network
+            // thread.
+            context_->network_thread()->PostTask(
                 [call = pc_->call_ptr(),
                  preferred_rtcp_cc_ack_type = *preferred_rtcp_cc_ack_type] {
                   call->SetPreferredRtcpCcAckType(preferred_rtcp_cc_ack_type);
@@ -6008,7 +6057,11 @@ void SdpOfferAnswerHandler::RemoveStoppedTransceivers() {
   // Batched channel teardown for removed transceivers. The tasks run at the
   // end of this function while `transceiver_list` still holds references.
   ScopedOperationsBatcher network_teardown_tasks(context_->network_thread());
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  // TODO(bugs.webrtc.org/558821261): Consider combining batchers targeting
+  // the network thread. Note: Combining them is currently not safe because
+  // worker tasks (such as channel deletion) depend on network tasks (clearing
+  // transport state on the network thread) having fully completed first.
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   for (const auto& transceiver : transceiver_list) {
     // 3.2.10.1.1: If transceiver is stopped, associated with an m= section
     //             and the associated m= section is rejected in
@@ -6192,8 +6245,15 @@ bool SdpOfferAnswerHandler::ReadyToUseRemoteCandidate(
     // restricted_addresses:<host-with-wildcard>:<port>|<other-host>:<other-port>
     // The host can contain wildcards that match anything that comes after it.
     // The port should either be a wildcard or a specific port.
-    const std::string restricted_addresses =
+    constexpr absl::string_view kDefaultRestrictedAddresses =
+        "127.0.0.1:12580|127.0.0.1:12581|127.0.0.1:12582|127.0.0.1:12583|"
+        "127.0.0.1:12584|127.0.0.1:12585";
+    const std::string field_trial_restricted_addresses =
         pc_->trials().Lookup("WebRTC-NoSdpMangleUfragRestrictedAddresses");
+    const absl::string_view restricted_addresses =
+        field_trial_restricted_addresses.empty()
+            ? kDefaultRestrictedAddresses
+            : absl::string_view(field_trial_restricted_addresses);
     const std::string port = candidate->candidate().address().PortAsString();
     const std::string host = candidate->candidate().address().HostAsURIString();
     const std::vector<absl::string_view> restricted_address_list =
@@ -6260,7 +6320,12 @@ RTCError SdpOfferAnswerHandler::CreateChannels(const SessionDescription& desc) {
   // at this point.
   RTC_DCHECK_RUN_ON(signaling_thread());
 
-  ScopedOperationsBatcher worker_tasks(context_->worker_thread());
+  // TODO(bugs.webrtc.org/558821261): Consider combining batchers targeting
+  // the network thread. Note: Combining them is currently not safe because
+  // worker_tasks creates the channel via a finalizer on the signaling thread
+  // that must complete before network_tasks (which expects channel_ to exist)
+  // runs.
+  ScopedOperationsBatcher worker_tasks(context_->network_thread());
   ScopedOperationsBatcher network_tasks(network_thread());
 
   const ContentInfo* voice = GetFirstAudioContent(&desc);

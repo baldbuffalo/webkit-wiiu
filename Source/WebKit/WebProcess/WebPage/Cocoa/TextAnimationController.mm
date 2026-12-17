@@ -47,6 +47,7 @@
 #include <WebCore/TextIterator.h>
 #include <WebCore/VisibleUnits.h>
 #include <WebCore/WritingToolsTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -66,26 +67,20 @@ TextAnimationController::TextAnimationController(WebPage& webPage)
 {
 }
 
-WebCore::Document* TextAnimationController::document() const
+RefPtr<WebCore::Document> TextAnimationController::document() const
 {
     if (!m_webPage) {
         ASSERT_NOT_REACHED();
         return nullptr;
     }
 
-    auto* corePage = m_webPage->corePage();
+    RefPtr corePage = m_webPage->corePage();
     if (!corePage) {
         ASSERT_NOT_REACHED();
         return nullptr;
     }
 
-    auto* frame = corePage->focusController().focusedOrMainFrame();
-    if (!frame) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
-
-    return frame->document();
+    return corePage->documentForActiveWritingToolsSession();
 }
 
 std::optional<WebCore::SimpleRange> TextAnimationController::unreplacedRangeForActiveWritingToolsSession() const
@@ -128,7 +123,7 @@ std::optional<WebCore::SimpleRange> TextAnimationController::contextRangeForText
     if (m_initialAnimationID == animationUUID)
         return unreplacedRangeForActiveWritingToolsSession();
 
-    for (auto animationRange : m_textAnimationRanges) {
+    for (auto animationRange : borrow(m_textAnimationRanges)) {
         if (animationRange.animationUUID == animationUUID) {
             if (auto fullSessionRange = contextRangeForActiveWritingToolsSession())
                 return WebCore::resolveCharacterRange(*fullSessionRange, animationRange.range, defaultTextAnimationControllerTextIteratorBehaviors);
@@ -177,7 +172,7 @@ void TextAnimationController::removeInitialTextAnimationForActiveWritingToolsSes
         protect(m_webPage.get())->removeTextAnimationForAnimationID(*initialAnimationID);
 }
 
-static WebCore::CharacterRange LEGACY_NODELETE remainingCharacterRange(WebCore::CharacterRange totalRange, WebCore::CharacterRange previousRange)
+NODELETE static WebCore::CharacterRange remainingCharacterRange(WebCore::CharacterRange totalRange, WebCore::CharacterRange previousRange)
 {
     if (totalRange.length < previousRange.length)
         return totalRange;
@@ -330,7 +325,8 @@ void TextAnimationController::updateUnderlyingTextVisibilityForTextAnimationID(c
 {
     RefPtr document = this->document();
     if (!document) {
-        ASSERT_NOT_REACHED();
+        // This can arrive after IntelligenceTextAnimationsDidComplete has cleared the session and its markers(the Final effect shows the unanimated range last).
+        // With no sessionm there's no document and nothing left to do.
         completionHandler();
         return;
     }

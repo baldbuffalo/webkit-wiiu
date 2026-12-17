@@ -38,7 +38,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmEntryPlanInternal {
 static constexpr bool verbose = false;
@@ -54,11 +54,11 @@ EntryPlan::EntryPlan(VM& vm, Ref<ModuleInformation> info, CompilerMode compilerM
 
 EntryPlan::EntryPlan(VM& vm, Vector<uint8_t>&& source, CompilerMode compilerMode, CompletionTask&& task)
     : Base(vm, WTF::move(task))
-    , m_source(WTF::move(source))
     , m_streamingParser(m_moduleInformation.get(), *this)
     , m_state(State::Initial)
     , m_compilerMode(compilerMode)
 {
+    m_moduleInformation->setRetainedBinary(WTF::move(source));
 }
 
 const char* EntryPlan::stateString(State state)
@@ -123,23 +123,7 @@ void EntryPlan::prepare()
     if (!tryReserveCapacity(m_wasmToJSExitStubs, importFunctionCount, " WebAssembly to JavaScript stubs"_s))
         return;
 
-    for (const auto& exp : m_moduleInformation->exports) {
-        if (exp.kindIndex >= importFunctionCount)
-            m_exportedFunctionIndices.add(exp.kindIndex - importFunctionCount);
-    }
-
-    for (const auto& element : m_moduleInformation->elements) {
-        for (uint32_t i = 0; i < element.length(); i++) {
-            if (element.initTypes[i] == Element::InitializationType::FromRefFunc && element.initialBitsOrIndices[i] >= importFunctionCount)
-                m_exportedFunctionIndices.add(element.initialBitsOrIndices[i] - importFunctionCount);
-        }
-    }
-
-    if (m_moduleInformation->startFunctionIndexSpace && m_moduleInformation->startFunctionIndexSpace >= importFunctionCount)
-        m_exportedFunctionIndices.add(*m_moduleInformation->startFunctionIndexSpace - importFunctionCount);
-
-    if (!prepareImpl())
-        return;
+    prepareImpl();
 
     moveToState(State::Prepared);
 }
@@ -192,29 +176,31 @@ void EntryPlan::compileFunctions()
             return;
         }
 
-        size_t compileLimit = Options::wasmSmallPartialCompileLimit();
-        if (Options::useConcurrentJIT()) {
-            // When the size of wasm binary requires 3 loops, use large limit.
-            if (m_moduleInformation->totalFunctionSize() > (3 * compileLimit * Options::numberOfWasmCompilerThreads()))
-                compileLimit = Options::wasmLargePartialCompileLimit();
-        }
-        dataLogLnIf(WasmEntryPlanInternal::verbose, "Compile Size Limit ", compileLimit);
-
         functionIndex = m_currentIndex;
         functionIndexEnd = m_numberOfFunctions;
-        size_t bytesCompiled = 0;
-        for (uint32_t index = functionIndex; index < m_numberOfFunctions; ++index) {
-            size_t byteSize = m_moduleInformation->functions[index].data.size();
-            // If One function's size is larger than the limit itself, we compile it separately from the current sequence,
-            // so that we can distribute compilation tasks more uniformly.
-            if (bytesCompiled && byteSize >= compileLimit) {
-                functionIndexEnd = index;
-                break;
+        if (!prefersSynchronousExecution()) {
+            size_t compileLimit = Options::wasmSmallPartialCompileLimit();
+            if (Options::useConcurrentJIT()) {
+                // When the size of wasm binary requires 3 loops, use large limit.
+                if (m_moduleInformation->totalFunctionSize() > (3 * compileLimit * Options::numberOfWasmCompilerThreads()))
+                    compileLimit = Options::wasmLargePartialCompileLimit();
             }
-            bytesCompiled += byteSize;
-            if (bytesCompiled >= compileLimit) {
-                functionIndexEnd = index + 1;
-                break;
+            dataLogLnIf(WasmEntryPlanInternal::verbose, "Compile Size Limit ", compileLimit);
+
+            size_t bytesCompiled = 0;
+            for (uint32_t index = functionIndex; index < m_numberOfFunctions; ++index) {
+                size_t byteSize = m_moduleInformation->functions[index].data.size();
+                // If One function's size is larger than the limit itself, we compile it separately from the current sequence,
+                // so that we can distribute compilation tasks more uniformly.
+                if (bytesCompiled && byteSize >= compileLimit) {
+                    functionIndexEnd = index;
+                    break;
+                }
+                bytesCompiled += byteSize;
+                if (bytesCompiled >= compileLimit) {
+                    functionIndexEnd = index + 1;
+                    break;
+                }
             }
         }
         m_currentIndex = functionIndexEnd;
@@ -246,6 +232,12 @@ void EntryPlan::compileFunctions()
             return;
         }
     }
+
+    if (prefersSynchronousExecution()) {
+        Locker locker { m_lock };
+        if (hasWork())
+            moveToState(State::Compiled);
+    }
 }
 
 void EntryPlan::complete()
@@ -265,8 +257,7 @@ void EntryPlan::complete()
 
 bool EntryPlan::failIfMixedExceptionHandlingProposals()
 {
-    if (m_moduleInformation->m_usesModernExceptions.loadRelaxed()
-        && m_moduleInformation->m_usesLegacyExceptions.loadRelaxed()) {
+    if (m_moduleInformation->hasMixedExceptionProposals()) {
         fail(makeString("Module uses both legacy exceptions and try_table"_s));
         return true;
     }
@@ -322,7 +313,7 @@ bool EntryPlan::generateWasmToWasmStubs()
         Import* import = &m_moduleInformation->imports[importIndex];
         if (import->kind != ExternalKind::Function)
             continue;
-        dataLogLnIf(WasmEntryPlanInternal::verbose, "Processing import function number "_s, importFunctionIndex, ": "_s, makeString(import->module), ": "_s, makeString(import->field));
+        dataLogLnIf(WasmEntryPlanInternal::verbose, "Processing import function number "_s, importFunctionIndex, ": "_s, import->module, ": "_s, import->field);
 
 #if ENABLE(JIT)
         if (Options::useJIT()) {
@@ -361,7 +352,6 @@ bool EntryPlan::generateWasmToJSStubs()
     return true;
 }
 
-
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

@@ -27,6 +27,7 @@
 
 #include "ArgumentCoders.h"
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/Forward.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
@@ -73,7 +74,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
     {
         encoder << static_cast<uint64_t>(vector.size());
         for (size_t i = 0; i < vector.size(); ++i)
-            encoder << vector[i];
+            encoder << borrow(vector)[i];
     }
     template<typename Decoder> static std::optional<Vector<T, inlineCapacity, OverflowHandler, minCapacity>> decode(Decoder& decoder)
     {
@@ -118,7 +119,7 @@ template<> struct Coder<WTF::URL> {
     template<typename Encoder>
     static void encode(Encoder& encoder, const WTF::URL& instance)
     {
-        encoder << instance.string();
+        encoder << String { instance.string() };
     }
     template<typename Decoder>
     static std::optional<WTF::URL> decode(Decoder& decoder)
@@ -127,7 +128,7 @@ template<> struct Coder<WTF::URL> {
         decoder >> string;
         if (!string)
             return std::nullopt;
-        return { WTF::URL(WTF::move(*string)) };
+        return { WTF::URL(WTF::move(*string).releaseImpl()) };
     }
 };
 

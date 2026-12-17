@@ -29,6 +29,7 @@
 #if PLATFORM(MAC)
 
 #import "APIPageConfiguration.h"
+#import "APIUIClient.h"
 #import "DrawingArea.h"
 #import "DrawingAreaMessages.h"
 #import "MessageSenderInlines.h"
@@ -37,17 +38,16 @@
 #import "RemoteScrollingCoordinatorProxyMac.h"
 #import "TransientZoomState.h"
 #import "VisibleContentRectUpdateInfo.h"
+#import "WebFindOptions.h"
 #import "WebPageProxy.h"
 #import "WebPreferences.h"
 #import "WebProcessPool.h"
 #import "WebProcessProxy.h"
 #import <QuartzCore/QuartzCore.h>
-#import <WebCore/DeprecatedGlobalSettings.h>
 #import <WebCore/FloatPoint.h>
 #import <WebCore/GeometryUtilities.h>
 #import <WebCore/LayoutRect.h>
 #import <WebCore/LocalFrameView.h>
-#import <WebCore/NSScrollerImpDetails.h>
 #import <WebCore/ScrollView.h>
 #import <WebCore/VelocityData.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
@@ -135,7 +135,7 @@ Ref<RemoteLayerTreeDrawingAreaProxyMac> RemoteLayerTreeDrawingAreaProxyMac::crea
 }
 
 RemoteLayerTreeDrawingAreaProxyMac::RemoteLayerTreeDrawingAreaProxyMac(WebPageProxy& pageProxy, WebProcessProxy& webProcessProxy)
-    : RemoteLayerTreeDrawingAreaProxy(pageProxy, webProcessProxy)
+    : RemoteLayerTreeDrawingAreaProxy(pageProxy, webProcessProxy, FindOverlayOwnerType::FindController)
     , m_displayLinkClient(RemoteLayerTreeDisplayLinkClient::create(pageProxy.identifier()))
     , m_processPool(pageProxy.configuration().processPool())
 {
@@ -152,9 +152,9 @@ DelegatedScrollingMode RemoteLayerTreeDrawingAreaProxyMac::delegatedScrollingMod
     return DelegatedScrollingMode::DelegatedToWebKit;
 }
 
-std::unique_ptr<RemoteScrollingCoordinatorProxy> RemoteLayerTreeDrawingAreaProxyMac::createScrollingCoordinatorProxy() const
+Ref<RemoteScrollingCoordinatorProxy> RemoteLayerTreeDrawingAreaProxyMac::createScrollingCoordinatorProxy() const
 {
-    return makeUnique<RemoteScrollingCoordinatorProxyMac>(*protect(page()));
+    return adoptRef(*new RemoteScrollingCoordinatorProxyMac(*protect(page())));
 }
 
 DisplayLink* RemoteLayerTreeDrawingAreaProxyMac::existingDisplayLink()
@@ -211,7 +211,7 @@ void RemoteLayerTreeDrawingAreaProxyMac::layoutBannerLayers(const RemoteLayerTre
         [CATransaction commit];
     };
 
-    CheckedRef scrollingCoordinatorProxy = *webPageProxy->scrollingCoordinatorProxy();
+    Ref scrollingCoordinatorProxy = *webPageProxy->scrollingCoordinatorProxy();
     float topInset = scrollingCoordinatorProxy->obscuredContentInsets().top();
     auto scrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
     
@@ -232,10 +232,11 @@ void RemoteLayerTreeDrawingAreaProxyMac::layoutBannerLayers(const RemoteLayerTre
 
 void RemoteLayerTreeDrawingAreaProxyMac::didCommitLayerTree(IPC::Connection&, const RemoteLayerTreeTransaction& transaction, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>& mainFrameData, const TransactionID& transactionID)
 {
+    RefPtr page { this->page() };
+
     if (!mainFrameData)
         return;
 
-    RefPtr page = this->page();
     const auto& mainFrameCommitData = *mainFrameData;
 
     m_pageScalingLayerID = mainFrameCommitData.pageScalingLayerID;
@@ -256,41 +257,46 @@ void RemoteLayerTreeDrawingAreaProxyMac::didCommitLayerTree(IPC::Connection&, co
         else
             applyTransientZoomToLayer();
     } else if (usesDelegatedPageScaling()) {
+        if (m_layoutViewportUpdateAwaitingLayout && (transactionID.processIdentifier() != m_layoutViewportUpdateAwaitingLayout->processIdentifier() || transactionID.greaterThanOrEqualSameProcess(*m_layoutViewportUpdateAwaitingLayout)))
+            adjustLayersForLayoutViewportAwaitingLayout();
+
         // No gesture in flight, but still re-assert the scale every commit, using what the web process just
         // reported so that resets clear it.
         auto scaleToApply = mainFrameCommitData.pageScaleFactor;
+        m_pageScaleFactorFromLastCommit = mainFrameCommitData.pageScaleFactor;
+        std::optional<FloatPoint> layerPositionPastDocument;
         if (m_delegatedZoomCommittedScale) {
             // Keep showing the committed scale while the hold lasts, so an in-flight commit can't move the layer.
             scaleToApply = *m_delegatedZoomCommittedScale;
 
-            if (scalesAreEssentiallyEqual(mainFrameCommitData.pageScaleFactor, *m_delegatedZoomCommittedScale)
+            constexpr double committedScaleEpsilon = 0.0001;
+            if (WTF::areEssentiallyEqual(mainFrameCommitData.pageScaleFactor, *m_delegatedZoomCommittedScale, committedScaleEpsilon)
                 || ++m_commitsSinceCommittingDelegatedZoom > maxCommitsToHoldDelegatedZoomScale) {
                 m_delegatedZoomCommittedScale = { };
                 m_delegatedZoomCommittedScrollPosition = { };
                 m_commitsSinceCommittingDelegatedZoom = 0;
+                if (!m_isInDelegatedMagnification && !std::exchange(m_delegatedZoomScrollPastDocumentHeld, { }).isZero())
+                    layerPositionPastDocument = m_delegatedZoomAppliedLayerPosition;
             }
         }
 
-        // Only remove the override at (essentially) unity. It carries the whole visual scale, so calling 1.0043
-        // near enough would leave the page permanently shrunk; zooming out commits exactly 1.0 anyway. Wait for
-        // any snap-back to finish, since resetting to identity would cut the ease short.
-        constexpr double unityScaleEpsilon = 0.0001;
-        if (WTF::areEssentiallyEqual(scaleToApply, 1.0, unityScaleEpsilon)) {
-            if (!hasDelegatedZoomSnapAnimation()) {
-                m_delegatedZoomOriginInVisibleRect = { };
-                m_delegatedZoomCommittedScrollPosition = { };
-                removeDelegatedZoomFromLayer();
-            }
-        } else if (!hasDelegatedZoomSnapAnimation()) {
-            // Skipped while easing, since this would replace the position override the snap-back is animating
-            // and jump the content. animateDelegatedZoomSnapBack() re-asserts both when the ease is done.
-            applyDelegatedZoomToLayer(scaleToApply, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
-        }
+        reassertDelegatedZoom(scaleToApply);
+        if (layerPositionPastDocument)
+            animateDelegatedZoomSnapBack(scaleToApply, *layerPositionPastDocument, scaleToApply, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
 
         // The tree scales this layer's position by the same scale, so it has to agree with the transform, or
         // scroll offsets get scaled with nothing compensating for it. Use scaleToApply, not the commit value.
-        if (CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
             scrollingCoordinatorProxy->setDelegatedPageScaleFactor(scaleToApply);
+
+        // Auto-sizing resizes the view without a visible content rect update, which would leave the web process's visual viewport stale.
+        bool viewSizesToContent = page->minimumSizeForAutoLayout().width() > 0 || !page->sizeToContentAutoSizeMaximumSize().isEmpty();
+        auto currentUnobscuredViewportSize = unobscuredViewportSize();
+        if (viewSizesToContent && m_viewportSizeForLastVisibleContentRectUpdate && !m_delegatedZoomCommittedScale && !m_visibleContentRectUpdateAfterSnapBack
+            && !currentUnobscuredViewportSize.isEmpty() && *m_viewportSizeForLastVisibleContentRectUpdate != currentUnobscuredViewportSize) {
+            endDelegatedZoomSnapBack(scaleToApply);
+            sendVisibleContentRectUpdate(scaleToApply, IsStableState::Yes);
+        }
     } else if (m_transactionIDAfterEndingTransientZoom && transactionID.greaterThanOrEqualSameProcess(*m_transactionIDAfterEndingTransientZoom)) {
         removeTransientZoomFromLayer();
         m_transactionIDAfterEndingTransientZoom = { };
@@ -298,17 +304,22 @@ void RemoteLayerTreeDrawingAreaProxyMac::didCommitLayerTree(IPC::Connection&, co
 
     reassertLayoutViewportAfterCommit();
 
-    CheckedRef scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
-    auto usesOverlayScrollbars = scrollingCoordinatorProxy->overlayScrollbarsEnabled();
-    auto newScrollbarStyle = usesOverlayScrollbars ? ScrollbarStyle::Overlay : ScrollbarStyle::AlwaysVisible;
-    if (!m_scrollbarStyle || m_scrollbarStyle != newScrollbarStyle) {
+    Ref scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
+    auto newScrollbarStyle = scrollingCoordinatorProxy->overlayScrollbarsEnabled() ? ScrollbarStyle::Overlay : ScrollbarStyle::AlwaysVisible;
+    if (m_scrollbarStyle != newScrollbarStyle) {
+        // Each scroller pair takes the style of its own page, so other pages' scrollers don't change.
+        if (m_scrollbarStyle)
+            [NSScrollerImpPair _updateAllScrollerImpPairsForNewRecommendedScrollerStyle:[NSScroller preferredScrollerStyle]];
         m_scrollbarStyle = newScrollbarStyle;
-        WebCore::DeprecatedGlobalSettings::setUsesOverlayScrollbars(usesOverlayScrollbars);
-        
-        ScrollerStyle::setUseOverlayScrollbars(usesOverlayScrollbars);
-        
-        NSScrollerStyle style = usesOverlayScrollbars ? NSScrollerStyleOverlay : NSScrollerStyleLegacy;
-        [NSScrollerImpPair _updateAllScrollerImpPairsForNewRecommendedScrollerStyle:style];
+    }
+
+    // Remember the space the scrollbars take while the tree's size is for the current view size, so that a resize can be clamped
+    // before the web process reports the new one; see constrainDelegatedScrollPositionToViewSize().
+    if (newScrollbarStyle == ScrollbarStyle::Overlay)
+        m_scrollbarIntrusion = { };
+    else if (!isWaitingForDidUpdateGeometry() && lastSentSize() == size()) {
+        if (auto sizeForVisibleContent = scrollingCoordinatorProxy->sizeForVisibleContent(); !sizeForVisibleContent.isEmpty())
+            m_scrollbarIntrusion = (FloatSize { size() } - sizeForVisibleContent).expandedTo({ });
     }
 
     page->setScrollPerformanceDataCollectionEnabled(scrollingCoordinatorProxy->scrollingPerformanceTestingEnabled());
@@ -462,7 +473,7 @@ bool RemoteLayerTreeDrawingAreaProxyMac::ownsPositionOfLayer(WebCore::PlatformLa
 
 bool RemoteLayerTreeDrawingAreaProxyMac::uiProcessOwnsScrolledContentsLayerPosition() const
 {
-    return m_transientZoomScale || m_delegatedZoomCommittedScale || m_delegatedZoomTargetScrollPosition;
+    return m_transientZoomScale || m_delegatedZoomCommittedScale || m_delegatedZoomTargetScrollPosition || !m_delegatedZoomScrollPastDocumentHeld.isZero();
 }
 
 void RemoteLayerTreeDrawingAreaProxyMac::applyDelegatedZoomToLayer(double scale, FloatPoint originInVisibleRect)
@@ -529,16 +540,17 @@ void RemoteLayerTreeDrawingAreaProxyMac::animateDelegatedZoomSnapBack(double fro
         return;
 
     RefPtr page = this->page();
-    CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
 
     auto toLayerPosition = scrollingCoordinatorProxy ? scrolledContentsLayerPositionForScale(toScale, scrollPositionAnchoringGestureOrigin(toScale, originInVisibleRect)) : fromLayerPosition;
 
     constexpr float minimumPositionSnapDistance = 0.5;
     auto positionDelta = toLayerPosition - fromLayerPosition;
-    bool positionNeedsSnapping = !m_delegatedZoomTargetScrollPosition
+    bool positionNeedsSnapping = (!m_delegatedZoomTargetScrollPosition || !WTF::areEssentiallyEqual(fromScale, toScale))
         && (std::abs(positionDelta.width()) >= minimumPositionSnapDistance || std::abs(positionDelta.height()) >= minimumPositionSnapDistance);
 
-    if (WTF::areEssentiallyEqual(fromScale, toScale) && !positionNeedsSnapping)
+    m_delegatedZoomSnapBackChangesScale = !WTF::areEssentiallyEqual(fromScale, toScale);
+    if (!m_delegatedZoomSnapBackChangesScale && !positionNeedsSnapping)
         return;
 
     TransformationMatrix fromTransform;
@@ -547,6 +559,13 @@ void RemoteLayerTreeDrawingAreaProxyMac::animateDelegatedZoomSnapBack(double fro
     toTransform.scale(toScale);
 
     BEGIN_BLOCK_OBJC_EXCEPTIONS
+    [CATransaction begin];
+
+    [CATransaction setCompletionBlock:[weakThis = WeakPtr { *this }] {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->didFinishDelegatedZoomSnapBack();
+    }];
+
     auto animation = DrawingArea::transientZoomSnapAnimationForKeyPath("transform"_s);
     // The model transform is already toScale, so this animation just covers the gap. It has to be removed on
     // completion, or animationForKey: keeps reporting it and hasDelegatedZoomSnapAnimation() never lets the
@@ -569,23 +588,285 @@ void RemoteLayerTreeDrawingAreaProxyMac::animateDelegatedZoomSnapBack(double fro
         [layerForPageScale addAnimation:positionAnimation.get() forKey:transientScrolledContentsPositionAnimationKey];
     }
 
-    // Re-assert the settled transform and position once the ease has run, and leave the unity cleanup to the
-    // next commit.
-    if (page) {
-        page->callAfterNextPresentationUpdate([page, toScale, originInVisibleRect] {
-            RefPtr drawingArea = dynamicDowncast<RemoteLayerTreeDrawingAreaProxyMac>(page->drawingArea());
-            if (!drawingArea || drawingArea->hasDelegatedZoomSnapAnimation())
-                return;
-            drawingArea->applyDelegatedZoomToLayer(toScale, originInVisibleRect);
-        });
+    [CATransaction commit];
+    END_BLOCK_OBJC_EXCEPTIONS
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::didFinishDelegatedZoomSnapBack()
+{
+    if (m_transientZoomScale || hasDelegatedZoomSnapAnimation())
+        return;
+
+    deliverMagnificationEndAwaitingSnapBack();
+
+    if (m_delegatedZoomCommittedScale)
+        applyDelegatedZoomToLayer(*m_delegatedZoomCommittedScale, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
+    else
+        reassertDelegatedZoom(m_pageScaleFactorFromLastCommit);
+
+    sendVisibleContentRectUpdateAfterSnapBack();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::endDelegatedZoomSnapBack(double scaleToApply)
+{
+    if (!hasDelegatedZoomSnapAnimation())
+        return;
+
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
+    if (RetainPtr layerForPageScale = remoteLayerTreeHost().layerForID(m_scrolledContentsLayerID)) {
+        [layerForPageScale removeAnimationForKey:delegatedZoomSnapAnimationKey];
+        [layerForPageScale removeAnimationForKey:transientScrolledContentsPositionAnimationKey];
     }
     END_BLOCK_OBJC_EXCEPTIONS
+
+    // As when the snap-back finishes on its own; see didFinishDelegatedZoomSnapBack().
+    if (m_delegatedZoomCommittedScale)
+        applyDelegatedZoomToLayer(*m_delegatedZoomCommittedScale, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
+    else
+        reassertDelegatedZoom(scaleToApply);
+    deliverMagnificationEndAwaitingSnapBack();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::viewSizeDidChange()
+{
+    constrainDelegatedScrollPositionToViewSize();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::constrainDelegatedScrollPositionToViewSize()
+{
+    if (!usesDelegatedPageScaling() || m_transientZoomScale || m_delegatedZoomTargetScrollPosition)
+        return;
+
+    RefPtr page = this->page();
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    if (!scrollingCoordinatorProxy)
+        return;
+
+    double scale = m_delegatedZoomAppliedScale.value_or(page->pageScaleFactor());
+    if (scale <= 0)
+        return;
+
+    // The client resized the view, which is how it takes over the part of the scroll position past the document.
+    if (!std::exchange(m_delegatedZoomScrollPastDocumentHeld, { }).isZero()) {
+        if (hasDelegatedZoomSnapAnimation())
+            endDelegatedZoomSnapBack(scale);
+        else
+            reassertDelegatedZoom(scale);
+    }
+
+    // Without a zoom applied here, the web process positions the page itself.
+    if (!m_delegatedZoomAppliedScale && !hasDelegatedZoomSnapAnimation())
+        return;
+
+    auto totalContentsSize = scrollingCoordinatorProxy->totalContentsSize();
+    if (totalContentsSize.isEmpty())
+        return;
+
+    // The tree's size for visible content is still for the old view size, so work it out from the new one.
+    auto obscuredInsets = scrollingCoordinatorProxy->obscuredContentInsets();
+    auto viewportSize = (FloatSize { size() } - m_scrollbarIntrusion).expandedTo({ });
+    viewportSize.expand(-(obscuredInsets.left() + obscuredInsets.right()), -(obscuredInsets.top() + obscuredInsets.bottom()));
+    viewportSize = viewportSize.expandedTo({ });
+    if (viewportSize.isEmpty())
+        return;
+    auto unobscuredSizeAtScale = viewportSize * static_cast<float>(1.0 / scale);
+
+    FloatPoint scrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
+    FloatPoint constrainedPosition = ScrollableArea::constrainScrollPositionForOverhang(LayoutRect { FloatRect { scrollPosition, unobscuredSizeAtScale } }, LayoutSize { totalContentsSize }, LayoutPoint { scrollPosition }, scrollingCoordinatorProxy->scrollOrigin(), scrollingCoordinatorProxy->headerHeight(), scrollingCoordinatorProxy->footerHeight());
+    if (constrainedPosition == scrollPosition)
+        return;
+
+    bool hadSnapAnimation = hasDelegatedZoomSnapAnimation();
+
+    if (m_delegatedZoomCommittedScrollPosition) {
+        m_delegatedZoomCommittedScrollPosition = constrainedPosition;
+        m_delegatedZoomCommittedTreeScrollPosition = constrainedPosition;
+    }
+
+    // A layout viewport update waiting for the web process to lay out would put the layers back at the old position.
+    m_layoutViewportUpdateAwaitingLayout = std::nullopt;
+
+    FloatRect unobscuredContentRect { constrainedPosition, unobscuredSizeAtScale };
+    auto layoutViewportRect = page->computeLayoutViewportRect(unobscuredContentRect, unobscuredContentRect, page->layoutViewportRect(), scale, LayoutViewportConstraint::ConstrainedToDocumentRect);
+    {
+        // The tree reports the scroll back through updateLayoutViewportForScroll(); see sendVisibleContentRectUpdate().
+        SetForScope sendingVisibleContentRectUpdate { m_isSendingVisibleContentRectUpdate, true };
+        page->adjustLayersForLayoutViewport(constrainedPosition, layoutViewportRect, scale);
+    }
+    // The tree only marks its layers as needing new positions; move them in this transaction too. Not the Mac override, which also
+    // ends the event dispatcher's rendering update, and there isn't one here.
+    scrollingCoordinatorProxy->RemoteScrollingCoordinatorProxy::applyScrollingTreeLayerPositionsAfterCommit();
+
+    if (hadSnapAnimation)
+        endDelegatedZoomSnapBack(scale);
+    else if (m_delegatedZoomAppliedScale)
+        applyDelegatedZoomToLayer(scale, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdateAfterSnapBack()
+{
+    auto update = std::exchange(m_visibleContentRectUpdateAfterSnapBack, std::nullopt);
+    if (!update)
+        return;
+
+    RefPtr page = this->page();
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    if (!scrollingCoordinatorProxy)
+        return;
+
+    auto currentScrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
+    std::optional<FloatPoint> targetScrollPosition = currentScrollPosition == update->treeScrollPositionWhenCommitted ? update->scrollPosition : currentScrollPosition;
+
+    {
+        SetForScope landOnTargetScrollPosition { m_delegatedZoomTargetScrollPosition, targetScrollPosition };
+        sendVisibleContentRectUpdate(update->scale, IsStableState::Yes);
+    }
+
+    if (auto rootScrollingNodeID = update->rootScrollingNodeID) {
+        page->callAfterNextPresentationUpdate([rootScrollingNodeID, page] {
+            if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+                scrollingCoordinatorProxy->removeWheelEventTestCompletionDeferralForReason(rootScrollingNodeID, WheelEventTestMonitorDeferReason::CommittingTransientZoom);
+        });
+    }
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::dropVisibleContentRectUpdateAfterSnapBack()
+{
+    auto update = std::exchange(m_visibleContentRectUpdateAfterSnapBack, std::nullopt);
+    if (!update || !update->rootScrollingNodeID)
+        return;
+
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->removeWheelEventTestCompletionDeferralForReason(update->rootScrollingNodeID, WheelEventTestMonitorDeferReason::CommittingTransientZoom);
+    }
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::cancelDelegatedZoomCommit()
+{
+    dropVisibleContentRectUpdateAfterSnapBack();
+    adjustLayersForLayoutViewportAwaitingLayout();
+    m_delegatedZoomCommittedScale = { };
+    m_delegatedZoomCommittedScrollPosition = { };
+    m_delegatedZoomOriginInVisibleRect = { };
+    m_delegatedZoomScrollPastDocumentHeld = { };
+    m_commitsSinceCommittingDelegatedZoom = 0;
+
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
+    if (RetainPtr layerForPageScale = remoteLayerTreeHost().layerForID(m_scrolledContentsLayerID)) {
+        [layerForPageScale removeAnimationForKey:delegatedZoomSnapAnimationKey];
+        [layerForPageScale removeAnimationForKey:transientScrolledContentsPositionAnimationKey];
+    }
+    END_BLOCK_OBJC_EXCEPTIONS
+    deliverMagnificationEndAwaitingSnapBack();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::willBeginDelegatedMagnification()
+{
+    if (std::exchange(m_isInDelegatedMagnification, true))
+        return;
+
+    if (RefPtr page = this->page())
+        page->uiClient().willBeginMagnification(*page);
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::didCommitDelegatedMagnification()
+{
+    if (!m_isInDelegatedMagnification || !m_delegatedZoomCommittedScale)
+        return;
+
+    RefPtr page = this->page();
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    if (!scrollingCoordinatorProxy)
+        return;
+
+    double scale = *m_delegatedZoomCommittedScale;
+    auto scrollPastDocument = std::exchange(m_delegatedZoomScrollPastDocumentAtCommit, { });
+    auto scrollPosition = m_delegatedZoomCommittedScrollPosition.value_or(scrollingCoordinatorProxy->currentMainFrameScrollPosition()) + scrollPastDocument;
+    scrollPosition.scale(scale);
+    auto contentSize = scrollingCoordinatorProxy->totalContentsSize();
+    contentSize.scale(scale);
+
+    if (m_delegatedZoomSnapBackChangesScale && hasDelegatedZoomSnapAnimation()) {
+        m_magnificationEndAwaitingSnapBack = MagnificationEnd { scale, scrollPosition, contentSize, scrollPastDocument };
+        return;
+    }
+
+    deliverMagnificationEnd(scale, scrollPosition, contentSize, scrollPastDocument);
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::easeBackScrollPastDocumentHeldAfterHold()
+{
+    if (m_transientZoomScale || m_delegatedZoomCommittedScale)
+        return;
+
+    if (std::exchange(m_delegatedZoomScrollPastDocumentHeld, { }).isZero())
+        return;
+
+    // Put the layer where the page rests within the document, then ease it there from where it was held, if it had a position.
+    auto layerPositionPastDocument = m_delegatedZoomAppliedLayerPosition;
+    reassertDelegatedZoom(m_pageScaleFactorFromLastCommit);
+    if (layerPositionPastDocument)
+        animateDelegatedZoomSnapBack(m_pageScaleFactorFromLastCommit, *layerPositionPastDocument, m_pageScaleFactorFromLastCommit, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::deliverMagnificationEndAwaitingSnapBack()
+{
+    if (auto end = std::exchange(m_magnificationEndAwaitingSnapBack, std::nullopt))
+        deliverMagnificationEnd(end->scale, end->scrollPosition, end->contentSize, end->scrollPastDocument);
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::deliverMagnificationEnd(double scale, FloatPoint scrollPosition, FloatSize contentSize, FloatSize scrollPastDocument)
+{
+    RunLoop::mainSingleton().dispatch([weakThis = WeakPtr { *this }, scale, scrollPosition, contentSize, scrollPastDocument] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !protectedThis->m_isInDelegatedMagnification || protectedThis->m_transientZoomScale)
+            return;
+
+        protectedThis->m_isInDelegatedMagnification = false;
+        RefPtr page = protectedThis->page();
+        if (!page)
+            return;
+
+        auto sizeBeforeClient = protectedThis->size();
+        page->uiClient().didEndMagnification(*page, scale, scrollPosition, contentSize);
+
+        if (!scrollPastDocument.isZero() && protectedThis->size() != sizeBeforeClient)
+            protectedThis->endDelegatedZoomSnapBack(scale);
+
+        protectedThis->easeBackScrollPastDocumentHeldAfterHold();
+    });
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::pageScaleWillChangeOutsideOfZoomGesture()
+{
+    if (!usesDelegatedPageScaling() || m_transientZoomScale)
+        return;
+
+    cancelDelegatedZoomCommit();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::reassertDelegatedZoom(double scaleToApply)
+{
+    if (hasDelegatedZoomSnapAnimation())
+        return;
+
+    // At unity the zoom comes off the layer, unless the page is held past the document, which needs the position override.
+    constexpr double unityScaleEpsilon = 0.0001;
+    if (WTF::areEssentiallyEqual(scaleToApply, 1.0, unityScaleEpsilon) && m_delegatedZoomScrollPastDocumentHeld.isZero()) {
+        m_delegatedZoomOriginInVisibleRect = { };
+        m_delegatedZoomCommittedScrollPosition = { };
+        removeDelegatedZoomFromLayer();
+        return;
+    }
+
+    applyDelegatedZoomToLayer(scaleToApply, m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
 }
 
 FloatPoint RemoteLayerTreeDrawingAreaProxyMac::scrollPositionAnchoringGestureOrigin(double scale, FloatPoint originInVisibleRect) const
 {
     RefPtr page = this->page();
-    CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
     if (!scrollingCoordinatorProxy)
         return { };
 
@@ -594,27 +875,39 @@ FloatPoint RemoteLayerTreeDrawingAreaProxyMac::scrollPositionAnchoringGestureOri
         return constrainScrollPositionForScale(scale, *m_delegatedZoomTargetScrollPosition);
 
     auto currentScrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
+    auto heldPastDocument = m_transientZoomScale ? FloatSize { } : m_delegatedZoomScrollPastDocumentHeld;
 
     if (m_delegatedZoomCommittedScrollPosition && !m_transientZoomScale && currentScrollPosition == m_delegatedZoomCommittedTreeScrollPosition)
-        return *m_delegatedZoomCommittedScrollPosition;
+        return *m_delegatedZoomCommittedScrollPosition + heldPastDocument;
 
+    auto scrollPosition = unconstrainedScrollPositionAnchoringGestureOrigin(scale, originInVisibleRect);
+    if (!scrollPosition)
+        return currentScrollPosition + heldPastDocument;
+
+    return constrainScrollPositionForScale(scale, *scrollPosition) + heldPastDocument;
+}
+
+bool RemoteLayerTreeDrawingAreaProxyMac::viewSizesToContent() const
+{
+    RefPtr page = this->page();
+    return page && (page->minimumSizeForAutoLayout().width() > 0 || !page->sizeToContentAutoSizeMaximumSize().isEmpty());
+}
+
+std::optional<FloatPoint> RemoteLayerTreeDrawingAreaProxyMac::unconstrainedScrollPositionAnchoringGestureOrigin(double scale, FloatPoint originInVisibleRect) const
+{
     if (!m_delegatedZoomInitialScale || scale <= 0 || *m_delegatedZoomInitialScale <= 0)
-        return currentScrollPosition;
+        return std::nullopt;
 
     // Solve (p - scroll) * scale == origin for scroll, where p is the content point under the initial origin.
     // Unscaled content coordinates. The origin follows the gesture's centroid, so a moving pinch also pans.
     auto contentPointUnderInitialOrigin = m_delegatedZoomInitialScrollPosition + toFloatSize(m_delegatedZoomInitialOriginInVisibleRect.scaled(1.0f / *m_delegatedZoomInitialScale));
-    auto scrollPosition = contentPointUnderInitialOrigin - toFloatSize(originInVisibleRect.scaled(1.0f / scale));
-
-    // This positions the scrolled-contents layer and is also what sendVisibleContentRectUpdate() gives the
-    // scrolling tree and the web process
-    return constrainScrollPositionForScale(scale, scrollPosition);
+    return contentPointUnderInitialOrigin - toFloatSize(originInVisibleRect.scaled(1.0f / scale));
 }
 
 FloatSize RemoteLayerTreeDrawingAreaProxyMac::unobscuredViewportSize() const
 {
     RefPtr page = this->page();
-    CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
     if (!scrollingCoordinatorProxy)
         return { };
 
@@ -625,7 +918,7 @@ FloatSize RemoteLayerTreeDrawingAreaProxyMac::unobscuredViewportSize() const
 
     auto obscuredInsets = scrollingCoordinatorProxy->obscuredContentInsets();
     viewportSize.expand(-(obscuredInsets.left() + obscuredInsets.right()), -(obscuredInsets.top() + obscuredInsets.bottom()));
-    return viewportSize;
+    return viewportSize.expandedTo({ });
 }
 
 FloatPoint RemoteLayerTreeDrawingAreaProxyMac::constrainScrollPositionForScale(double scale, FloatPoint scrollPosition) const
@@ -639,7 +932,7 @@ FloatPoint RemoteLayerTreeDrawingAreaProxyMac::constrainScrollPositionForScale(d
 FloatPoint RemoteLayerTreeDrawingAreaProxyMac::scrollPositionConstrainedToDocument(double scale, FloatPoint scrollPosition) const
 {
     RefPtr page = this->page();
-    CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
     if (!scrollingCoordinatorProxy || scale <= 0)
         return scrollPosition;
 
@@ -654,18 +947,18 @@ FloatPoint RemoteLayerTreeDrawingAreaProxyMac::scrollPositionConstrainedToDocume
 FloatPoint RemoteLayerTreeDrawingAreaProxyMac::scrolledContentsLayerPositionForScale(double scale, FloatPoint scrollPosition) const
 {
     RefPtr page = this->page();
-    CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
     if (!scrollingCoordinatorProxy)
         return { };
 
-    auto rootContentsLayerPosition = LocalFrameView::positionForRootContentLayer(scrollPosition, scrollingCoordinatorProxy->scrollOrigin(), scrollingCoordinatorProxy->obscuredContentInsets(), scrollingCoordinatorProxy->headerHeight());
+    auto rootContentsLayerPosition = LocalFrameView::positionForRootContentLayer(scrollPosition, scrollingCoordinatorProxy->scrollOrigin(), scrollingCoordinatorProxy->obscuredContentInsets(), scrollingCoordinatorProxy->headerHeight(), scale);
     return LocalFrameView::scrolledContentsLayerPositionForDelegatedPageScale(scrollPosition, scale, rootContentsLayerPosition);
 }
 
 String RemoteLayerTreeDrawingAreaProxyMac::delegatedZoomOverrideAsTextForTesting() const
 {
     if (!m_delegatedZoomAppliedScale)
-        return { };
+        return m_layoutViewportUpdateAwaitingLayout ? "holding viewport-constrained layers until the web process lays out"_s : String { };
 
     auto scale = *m_delegatedZoomAppliedScale;
     auto originInVisibleRect = m_transientZoomOriginInVisibleRect.value_or(m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
@@ -677,12 +970,15 @@ String RemoteLayerTreeDrawingAreaProxyMac::delegatedZoomOverrideAsTextForTesting
     // Read back off the layer rather than recomputed, so this is the position CA is presenting.
     auto layerPosition = IntPoint { };
     bool positionIsOverridden = false;
+    std::optional<IntPoint> easedFromLayerPosition;
     BEGIN_BLOCK_OBJC_EXCEPTIONS
     if (RetainPtr layerForPageScale = remoteLayerTreeHost().layerForID(m_scrolledContentsLayerID)) {
         RetainPtr animation = dynamic_objc_cast<CABasicAnimation>([layerForPageScale animationForKey:transientScrolledContentsPositionAnimationKey]);
         if (RetainPtr value = dynamic_objc_cast<NSValue>([animation toValue])) {
             layerPosition = roundedIntPoint(FloatPoint { [value pointValue] });
             positionIsOverridden = true;
+            if (RetainPtr fromValue = dynamic_objc_cast<NSValue>([animation fromValue]); fromValue && ![fromValue isEqualToValue:value.get()])
+                easedFromLayerPosition = roundedIntPoint(FloatPoint { [fromValue pointValue] });
         } else
             layerPosition = roundedIntPoint(FloatPoint { [layerForPageScale position] });
     }
@@ -691,7 +987,10 @@ String RemoteLayerTreeDrawingAreaProxyMac::delegatedZoomOverrideAsTextForTesting
     return makeString("scale "_s, FormattedNumber::fixedWidth(scale, 2),
         " anchoring scroll position ("_s, anchoringScrollPosition.x(), ", "_s, anchoringScrollPosition.y(),
         ") scrolled contents layer position ("_s, layerPosition.x(), ", "_s, layerPosition.y(),
-        ") owned by the "_s, positionIsOverridden ? "UI process"_s : "scrolling thread"_s);
+        ") owned by the "_s, positionIsOverridden ? "UI process"_s : "scrolling thread"_s,
+        easedFromLayerPosition ? makeString(" easing from ("_s, easedFromLayerPosition->x(), ", "_s, easedFromLayerPosition->y(), ')') : emptyString(),
+        m_visibleContentRectUpdateAfterSnapBack ? " holding the web process update until the ease ends"_s : ""_s,
+        m_layoutViewportUpdateAwaitingLayout ? " holding viewport-constrained layers until the web process lays out"_s : ""_s);
 }
 
 
@@ -734,7 +1033,7 @@ void RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate(double sca
     if (!page)
         return;
 
-    CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
+    RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
     if (!scrollingCoordinatorProxy)
         return;
 
@@ -750,7 +1049,8 @@ void RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate(double sca
 
     // The transform is a pure scale, so the gesture origin is anchored by moving the scroll position. The tree,
     // the layout viewport and the web process all have to agree on this value.
-    auto anchoredScrollPosition = scrollPositionAnchoringGestureOrigin(scale, m_transientZoomOriginInVisibleRect.value_or(m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { })));
+    auto originInVisibleRect = m_transientZoomOriginInVisibleRect.value_or(m_delegatedZoomOriginInVisibleRect.value_or(FloatPoint { }));
+    auto anchoredScrollPosition = scrollPositionAnchoringGestureOrigin(scale, originInVisibleRect);
 
     // Size comes from the view, not from that rect. The web process recomputes the layout viewport from what we
     // send, so scaling it again every frame compounds and collapses the viewport mid-gesture.
@@ -766,7 +1066,8 @@ void RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate(double sca
     visibleContentRect.setLocation(anchoredScrollPosition);
 
     auto unobscuredContentRect = visibleContentRect;
-    unobscuredContentRect.setSize(unobscuredViewportSize() * inverseScale);
+    m_viewportSizeForLastVisibleContentRectUpdate = unobscuredViewportSize();
+    unobscuredContentRect.setSize(*m_viewportSizeForLastVisibleContentRectUpdate * inverseScale);
 
     // The exposed rect is the full view, including the obscured areas the unobscured rect leaves out.
     auto exposedContentRect = unobscuredContentRect;
@@ -804,10 +1105,45 @@ void RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate(double sca
 
     LOG_WITH_STREAM(VisibleRects, stream << "RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate " << visibleContentRectUpdateInfo.dump());
 
-    if (uiProcessOwnsScrolledContentsLayerPosition())
-        page->updateVisibleContentRectsAndAdjustLayers(visibleContentRectUpdateInfo, isStableState == IsStableState::Yes);
-    else
+    // The web process keeps only the newest pending update and refreshes plugin transforms only on a stable one,
+    // so an unstable repeat of the last stable update is not sent. Layers are still adjusted.
+    if (page->isRedundantUnstableVisibleContentRectUpdate(visibleContentRectUpdateInfo)) {
+        LOG_WITH_STREAM(VisibleRects, stream << "RemoteLayerTreeDrawingAreaProxyMac::sendVisibleContentRectUpdate skipping unstable update equal to the last stable update");
+        if (uiProcessOwnsScrolledContentsLayerPosition())
+            page->adjustLayersForLayoutViewport(page->unobscuredContentRect().location(), page->unconstrainedLayoutViewportRect(), page->displayedContentScale());
+        return;
+    }
+
+    if (!uiProcessOwnsScrolledContentsLayerPosition()) {
         page->updateVisibleContentRects(visibleContentRectUpdateInfo, isStableState == IsStableState::Yes);
+        return;
+    }
+
+    auto previousLayoutViewportRect = page->layoutViewportRect();
+    auto layoutViewportSizeChange = layoutViewportRect.size() - previousLayoutViewportRect.size();
+    bool resizesLayoutViewport = !previousLayoutViewportRect.isEmpty() && (std::abs(layoutViewportSizeChange.width()) >= 1 || std::abs(layoutViewportSizeChange.height()) >= 1);
+    if (isStableState == IsStableState::Yes && (resizesLayoutViewport || m_layoutViewportUpdateAwaitingLayout) && page->hasRunningProcess()) {
+        page->updateVisibleContentRects(visibleContentRectUpdateInfo, true);
+        m_layoutViewportUpdateAwaitingLayout = nextUnrequestedMainFrameLayerTreeTransactionID();
+        scrollingCoordinatorProxy->viewportChangedViaDelegatedScrolling(page->unobscuredContentRect().location(), page->unconstrainedLayoutViewportRect(), page->displayedContentScale(), DeferViewportConstrainedLayerRepositioning::Yes);
+        return;
+    }
+
+    m_layoutViewportUpdateAwaitingLayout = std::nullopt;
+    page->updateVisibleContentRectsAndAdjustLayers(visibleContentRectUpdateInfo, isStableState == IsStableState::Yes);
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::adjustLayersForLayoutViewportAwaitingLayout()
+{
+    if (!std::exchange(m_layoutViewportUpdateAwaitingLayout, std::nullopt))
+        return;
+
+    RefPtr page = this->page();
+    if (!page)
+        return;
+
+    SetForScope sendingVisibleContentRectUpdate { m_isSendingVisibleContentRectUpdate, true };
+    page->adjustLayersForLayoutViewport(page->unobscuredContentRect().location(), page->unconstrainedLayoutViewportRect(), page->displayedContentScale());
 }
 
 void RemoteLayerTreeDrawingAreaProxyMac::updateLayoutViewportForScroll(IsStableState isStableState)
@@ -823,20 +1159,28 @@ void RemoteLayerTreeDrawingAreaProxyMac::updateLayoutViewportForScroll(IsStableS
     if (!page)
         return;
 
-    // This is the scale the layout viewport was computed against. Not
-    // RemoteScrollingCoordinatorProxy::mainFrameScaleFactor(), which is frameScaleFactor() and stays 1 here.
-    auto scale = page->displayedContentScale();
-
-    // At unity the layout viewport is just the unobscured rect, and the web process keeps that up to date itself.
-    constexpr double unityScaleEpsilon = 0.0001;
-    if (scale <= 0 || WTF::areEssentiallyEqual(scale, 1.0, unityScaleEpsilon))
-        return;
-
-    CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
+    RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
     if (!scrollingCoordinatorProxy)
         return;
 
     if (m_isSendingVisibleContentRectUpdate || scrollingCoordinatorProxy->isCommittingScrollingTreeState())
+        return;
+
+    auto currentScrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
+    if (m_visibleContentRectUpdateAfterSnapBack && currentScrollPosition == m_visibleContentRectUpdateAfterSnapBack->treeScrollPositionWhenCommitted)
+        return;
+
+    if (m_layoutViewportUpdateAwaitingLayout) {
+        if (currentScrollPosition == page->unobscuredContentRect().location())
+            return;
+        adjustLayersForLayoutViewportAwaitingLayout();
+    }
+
+    auto scale = m_delegatedZoomAppliedScale.value_or(1);
+
+    // At unity the layout viewport is just the unobscured rect, and the web process keeps that up to date itself.
+    constexpr double unityScaleEpsilon = 0.0001;
+    if (scale <= 0 || WTF::areEssentiallyEqual(scale, 1.0, unityScaleEpsilon))
         return;
 
     sendVisibleContentRectUpdate(scale, isStableState);
@@ -859,21 +1203,35 @@ void RemoteLayerTreeDrawingAreaProxyMac::reassertLayoutViewportAfterCommit()
     page->adjustLayersForLayoutViewport(page->unobscuredContentRect().location(), page->unconstrainedLayoutViewportRect(), scale);
 }
 
+void RemoteLayerTreeDrawingAreaProxyMac::willAdjustTransientZoomForGesture()
+{
+    if (usesDelegatedPageScaling())
+        willBeginDelegatedMagnification();
+}
+
 void RemoteLayerTreeDrawingAreaProxyMac::adjustTransientZoom(double scale, FloatPoint originInLayerForPageScale, WebCore::FloatPoint originInVisibleRect)
 
 {
     LOG_WITH_STREAM(ViewGestures, stream << "RemoteLayerTreeDrawingAreaProxyMac::adjustTransientZoom - scale " << scale << " originInLayerForPageScale " << originInLayerForPageScale << " originInVisibleRect " << originInVisibleRect);
+
+    if (usesDelegatedPageScaling())
+        willBeginDelegatedMagnification();
 
     m_transientZoomScale = scale;
     m_transientZoomOriginInLayerForPageScale = originInLayerForPageScale;
     m_transientZoomOriginInVisibleRect = originInVisibleRect;
 
     if (usesDelegatedPageScaling()) {
+        adjustLayersForLayoutViewportAwaitingLayout();
+
         // A new gesture takes over from the previous hold, which would otherwise bring back a stale scale, and
         // from any snap-back still easing out of the last release.
         auto committedScale = std::exchange(m_delegatedZoomCommittedScale, std::nullopt);
         auto committedScrollPosition = std::exchange(m_delegatedZoomCommittedScrollPosition, std::nullopt);
+        auto heldPastDocument = std::exchange(m_delegatedZoomScrollPastDocumentHeld, { });
         m_commitsSinceCommittingDelegatedZoom = 0;
+        m_magnificationEndAwaitingSnapBack = std::nullopt;
+        dropVisibleContentRectUpdateAfterSnapBack();
         BEGIN_BLOCK_OBJC_EXCEPTIONS
         if (RetainPtr layerForPageScale = remoteLayerTreeHost().layerForID(m_scrolledContentsLayerID))
             [layerForPageScale removeAnimationForKey:delegatedZoomSnapAnimationKey];
@@ -882,13 +1240,13 @@ void RemoteLayerTreeDrawingAreaProxyMac::adjustTransientZoom(double scale, Float
         // First frame of the gesture, so remember where we started for scrollPositionAnchoringGestureOrigin()
         if (!m_delegatedZoomInitialScale) {
             RefPtr page = this->page();
-            CheckedPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+            RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
             auto treeScrollPosition = scrollingCoordinatorProxy ? scrollingCoordinatorProxy->currentMainFrameScrollPosition() : FloatPoint { };
             m_delegatedZoomInitialScale = committedScale.value_or(page ? page->pageScaleFactor() : 1);
 
             if (treeScrollPosition != m_delegatedZoomCommittedTreeScrollPosition)
                 committedScrollPosition = std::nullopt;
-            m_delegatedZoomInitialScrollPosition = committedScrollPosition.value_or(treeScrollPosition);
+            m_delegatedZoomInitialScrollPosition = committedScrollPosition.value_or(treeScrollPosition) + heldPastDocument;
             m_delegatedZoomInitialOriginInVisibleRect = originInVisibleRect;
         }
 
@@ -910,7 +1268,7 @@ void RemoteLayerTreeDrawingAreaProxyMac::commitDelegatedZoom(double scale, Float
         return;
 
     auto rootScrollingNodeID = [&]() -> std::optional<WebCore::ScrollingNodeID> {
-        CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
+        RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
         if (!scrollingCoordinatorProxy)
             return std::nullopt;
         auto nodeID = scrollingCoordinatorProxy->rootScrollingNodeID();
@@ -936,7 +1294,7 @@ void RemoteLayerTreeDrawingAreaProxyMac::commitDelegatedZoom(double scale, Float
 
     m_delegatedZoomOriginInVisibleRect = originInVisibleRect;
 
-    if (CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
+    if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
         auto committedScrollPosition = FloatPoint { roundedIntPoint(scrollPositionAnchoringGestureOrigin(scale, originInVisibleRect)) };
 
         auto constrainedScrollPosition = constrainScrollPositionForScale(scale, committedScrollPosition);
@@ -949,26 +1307,47 @@ void RemoteLayerTreeDrawingAreaProxyMac::commitDelegatedZoom(double scale, Float
 
         m_delegatedZoomCommittedTreeScrollPosition = scrollingCoordinatorProxy->currentMainFrameScrollPosition();
         m_delegatedZoomCommittedScrollPosition = committedScrollPosition;
+
+        m_delegatedZoomScrollPastDocumentAtCommit = { };
+        if (!m_delegatedZoomTargetScrollPosition) {
+            if (auto anchoredScrollPosition = unconstrainedScrollPositionAnchoringGestureOrigin(scale, originInVisibleRect))
+                m_delegatedZoomScrollPastDocumentAtCommit = *anchoredScrollPosition - scrollPositionConstrainedToDocument(scale, *anchoredScrollPosition);
+        }
+
+        constexpr float minimumScrollPastDocumentToHold = 0.5;
+        auto scrollPastDocument = m_delegatedZoomScrollPastDocumentAtCommit;
+        bool holdsScrollPastDocument = viewSizesToContent() && (std::abs(scrollPastDocument.width()) >= minimumScrollPastDocumentToHold || std::abs(scrollPastDocument.height()) >= minimumScrollPastDocumentToHold);
+        m_delegatedZoomScrollPastDocumentHeld = holdsScrollPastDocument ? scrollPastDocument : FloatSize { };
     }
 
     applyDelegatedZoomToLayer(scale, originInVisibleRect);
     if (appliedScale && appliedLayerPosition)
         animateDelegatedZoomSnapBack(*appliedScale, *appliedLayerPosition, scale, originInVisibleRect);
 
-    // The scale rides along on the stable visible content rect update. scalePageRelativeToScrollPosition() would
-    // multiply in viewScaleFactor() again and bake the scale back into the render tree.
-    sendVisibleContentRectUpdate(scale, IsStableState::Yes);
+    RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy();
+    bool shouldHoldUpdateUntilSnapBackEnds = scrollingCoordinatorProxy && appliedScale && *appliedScale < scale && m_delegatedZoomCommittedScrollPosition && hasDelegatedZoomSnapAnimation();
+    if (shouldHoldUpdateUntilSnapBackEnds) {
+        BEGIN_BLOCK_OBJC_EXCEPTIONS
+        if (RetainPtr layerForPageScale = remoteLayerTreeHost().layerForID(m_scrolledContentsLayerID))
+            [layerForPageScale setPosition:scrolledContentsLayerPositionForScale(scale, *m_delegatedZoomCommittedScrollPosition)];
+        END_BLOCK_OBJC_EXCEPTIONS
+        m_visibleContentRectUpdateAfterSnapBack = { scale, *m_delegatedZoomCommittedScrollPosition, scrollingCoordinatorProxy->currentMainFrameScrollPosition(), rootScrollingNodeID };
+    } else {
+        // The scale rides along on the stable visible content rect update. scalePageRelativeToScrollPosition() would
+        // multiply in viewScaleFactor() again and bake the scale back into the render tree.
+        sendVisibleContentRectUpdate(scale, IsStableState::Yes);
+    }
 
     // The gesture is over; the next one captures its own starting scale, scroll position and origin.
     m_delegatedZoomInitialScale = { };
     m_delegatedZoomInitialScrollPosition = { };
     m_delegatedZoomInitialOriginInVisibleRect = { };
 
-    if (!rootScrollingNodeID)
+    if (!rootScrollingNodeID || shouldHoldUpdateUntilSnapBackEnds)
         return;
 
     page->callAfterNextPresentationUpdate([rootScrollingNodeID, page] {
-        if (CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
             scrollingCoordinatorProxy->removeWheelEventTestCompletionDeferralForReason(rootScrollingNodeID, WheelEventTestMonitorDeferReason::CommittingTransientZoom);
     });
 }
@@ -989,10 +1368,11 @@ void RemoteLayerTreeDrawingAreaProxyMac::commitTransientZoom(double scale, Float
         m_delegatedZoomTargetScrollPosition = targetScrollPosition;
         commitDelegatedZoom(scale, m_transientZoomOriginInVisibleRect.value_or(FloatPoint { }));
         m_delegatedZoomTargetScrollPosition = { };
+        didCommitDelegatedMagnification();
         return;
     }
 
-    CheckedRef scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
+    Ref scrollingCoordinatorProxy = *page->scrollingCoordinatorProxy();
     auto visibleContentRect = scrollingCoordinatorProxy->computeVisibleContentRect();
     
     auto constrainedOrigin = visibleContentRect.location();
@@ -1104,7 +1484,7 @@ void RemoteLayerTreeDrawingAreaProxyMac::sendCommitTransientZoom(double scale, F
         return;
 
     webPageProxy->callAfterNextPresentationUpdate([rootNodeID, webPageProxy]() {
-        if (CheckedPtr scrollingCoordinatorProxy = webPageProxy->scrollingCoordinatorProxy())
+        if (RefPtr scrollingCoordinatorProxy = webPageProxy->scrollingCoordinatorProxy())
             scrollingCoordinatorProxy->removeWheelEventTestCompletionDeferralForReason(rootNodeID, WheelEventTestMonitorDeferReason::CommittingTransientZoom);
     });
 
@@ -1176,14 +1556,15 @@ void RemoteLayerTreeDrawingAreaProxyMac::windowScreenDidChange(PlatformDisplayID
     pauseDisplayRefreshCallbacks();
 
     RefPtr page = this->page();
-    if (m_displayID && page)
-        protect(page->scrollingCoordinatorProxy())->windowScreenWillChange();
+    RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr;
+    if (m_displayID && scrollingCoordinatorProxy)
+        scrollingCoordinatorProxy->windowScreenWillChange();
 
     m_displayID = displayID;
     m_displayNominalFramesPerSecond = displayNominalFramesPerSecond();
 
-    if (page)
-        protect(page->scrollingCoordinatorProxy())->windowScreenDidChange(displayID, m_displayNominalFramesPerSecond);
+    if (scrollingCoordinatorProxy)
+        scrollingCoordinatorProxy->windowScreenDidChange(displayID, m_displayNominalFramesPerSecond);
 
     if (needsDisplayRefreshCallbacksForDrawing)
         scheduleDisplayRefreshCallbacks();
@@ -1194,16 +1575,113 @@ void RemoteLayerTreeDrawingAreaProxyMac::windowScreenDidChange(PlatformDisplayID
     }
 }
 
+void RemoteLayerTreeDrawingAreaProxyMac::displayNominalFramesPerSecondDidChange()
+{
+    if (!m_displayID)
+        return;
+
+    auto nominalFramesPerSecond = displayNominalFramesPerSecond();
+    if (nominalFramesPerSecond == m_displayNominalFramesPerSecond)
+        return;
+
+    m_displayNominalFramesPerSecond = nominalFramesPerSecond;
+
+    RefPtr page = this->page();
+    if (RefPtr scrollingCoordinatorProxy = page ? page->scrollingCoordinatorProxy() : nullptr)
+        scrollingCoordinatorProxy->windowScreenDidChange(*m_displayID, m_displayNominalFramesPerSecond);
+}
+
 void RemoteLayerTreeDrawingAreaProxyMac::viewIsBecomingVisible()
 {
     m_shouldLogNextObserverChange = true;
     m_shouldLogNextDisplayRefresh = true;
+    RemoteLayerTreeDrawingAreaProxy::viewIsBecomingVisible();
 }
 
 void RemoteLayerTreeDrawingAreaProxyMac::viewIsBecomingInvisible()
 {
     m_shouldLogNextObserverChange = false;
     m_shouldLogNextDisplayRefresh = false;
+    RemoteLayerTreeDrawingAreaProxy::viewIsBecomingInvisible();
+}
+
+bool RemoteLayerTreeDrawingAreaProxyMac::displayLinkWantsHighFrameRateForTesting() const
+{
+#if ENABLE(THREADED_ANIMATIONS)
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            return scrollingCoordinatorProxy->monotonicAnimationsWantHighFrameRate();
+    }
+#endif
+    return false;
+}
+
+bool RemoteLayerTreeDrawingAreaProxyMac::usesUIProcessFindOverlay() const
+{
+    return m_findOverlay->hasRootContentsLayerID();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::showFindOverlay()
+{
+    m_findOverlay->show();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::hideFindOverlay()
+{
+    m_findOverlay->hide();
+}
+
+void RemoteLayerTreeDrawingAreaProxyMac::clearFindOverlayMatchRectsInProcess(WebCore::ProcessIdentifier processIdentifier)
+{
+    m_findOverlay->clearMatchRectsInProcess(processIdentifier);
+}
+
+// Called during the layer tree commit because a fade stops if a CA commit detaches the container.
+void RemoteLayerTreeDrawingAreaProxyMac::didUpdateLayerTreeWithMainFrameData(const MainFrameData& mainFrameData)
+{
+    if (mainFrameUsesUIProcessFindOverlay(mainFrameData))
+        m_findOverlay->setRootContentsLayerID(mainFrameData.findOverlayRootContentsLayerID.asOptional(), mainFrameData.documentOverlayRootLayerID.asOptional());
+    else
+        m_findOverlay->reset();
+}
+
+// Hit testing on the scrolling thread ignores the find overlay's layers because those layers have no RemoteLayerTreeNode.
+// Insert the container below the main frame's document overlays so that those overlays are not dimmed.
+bool RemoteLayerTreeDrawingAreaProxyMac::attachFindOverlayContainerLayer(FindOverlayOwnerType ownerType, CALayer *containerLayer, CALayer *rootContentsLayer, CALayer *documentOverlayRootLayer)
+{
+    ASSERT_UNUSED(ownerType, ownerType == FindOverlayOwnerType::FindController);
+    if ([documentOverlayRootLayer superlayer] != rootContentsLayer)
+        documentOverlayRootLayer = nil;
+
+    RetainPtr sublayers { [rootContentsLayer sublayers] };
+    if (documentOverlayRootLayer) {
+        NSUInteger index { [sublayers indexOfObject:documentOverlayRootLayer] };
+        if (!index || [sublayers objectAtIndex:index - 1] != containerLayer)
+            [rootContentsLayer insertSublayer:containerLayer below:documentOverlayRootLayer];
+    } else if ([sublayers lastObject] != containerLayer)
+        [rootContentsLayer addSublayer:containerLayer];
+
+    CGRect frame { [rootContentsLayer bounds] };
+    if (!CGRectEqualToRect([containerLayer frame], frame))
+        [containerLayer setFrame:frame];
+    return true;
+}
+
+std::optional<FloatRect> RemoteLayerTreeDrawingAreaProxyMac::findOverlayVisibleRect(CALayer *containerLayer) const
+{
+    RetainPtr mainFrameClipLayer { remoteLayerTreeHost().layerForID(mainFrameClipLayerID()) };
+    if (!mainFrameClipLayer)
+        return std::nullopt;
+    return FloatRect { [containerLayer convertRect:[mainFrameClipLayer bounds] fromLayer:mainFrameClipLayer] };
+}
+
+// With delegated page scaling, the page scale is a transform above the root contents layer.
+std::optional<double> RemoteLayerTreeDrawingAreaProxyMac::findOverlayPageScale(CALayer *containerLayer) const
+{
+    RetainPtr rootLayer { remoteLayerTreeHost().rootLayer() };
+    if (!rootLayer)
+        return std::nullopt;
+    return [containerLayer convertRect:CGRectMake(0, 0, 1, 1) toLayer:rootLayer].size.width;
 }
 
 std::optional<WebCore::FramesPerSecond> RemoteLayerTreeDrawingAreaProxyMac::displayNominalFramesPerSecond()
@@ -1224,14 +1702,17 @@ void RemoteLayerTreeDrawingAreaProxyMac::didRefreshDisplay()
         m_shouldLogNextDisplayRefresh = false;
     }
     // FIXME: Need to pass WebCore::DisplayUpdate here and filter out non-relevant displays.
-    if (page)
-        protect(page->scrollingCoordinatorProxy())->displayDidRefresh(m_displayID.value_or(0));
+    if (page) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->displayDidRefresh(m_displayID.value_or(0));
+    }
     RemoteLayerTreeDrawingAreaProxy::didRefreshDisplay();
 }
 
 void RemoteLayerTreeDrawingAreaProxyMac::didChangeViewExposedRect()
 {
     RemoteLayerTreeDrawingAreaProxy::didChangeViewExposedRect();
+    m_findOverlay->setNeedsUpdate();
     updateDebugIndicatorPosition();
 }
 

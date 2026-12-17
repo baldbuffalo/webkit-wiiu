@@ -45,9 +45,9 @@ public:
 
     void startTrackingModifications();
 
-    const String& path();
+    const String& path() LIFETIME_BOUND;
     unsigned long long size();
-    std::optional<WallTime> LEGACY_NODELETE expectedModificationTime();
+    NODELETE std::optional<WallTime> expectedModificationTime();
 
     virtual void prepareForFileAccess();
     virtual void revokeFileAccess();

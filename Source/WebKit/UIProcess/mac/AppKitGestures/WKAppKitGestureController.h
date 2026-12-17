@@ -29,96 +29,57 @@
 
 #if HAVE(APPKIT_GESTURES_SUPPORT)
 
-#import "WKDeferringGestureRecognizer.h"
 #import <AppKit/NSGestureRecognizer.h>
-#import <wtf/Forward.h>
-#import <wtf/ObjectIdentifier.h>
-#import <wtf/Vector.h>
 
-namespace WebCore {
-class Color;
-class CornerRadii;
-class FloatQuad;
-class IntPoint;
-}
-
-namespace WebKit {
-struct InteractionInformationAtPosition;
-}
-
-OBJC_CLASS NSPanGestureRecognizer;
+OBJC_CLASS WKClickHighlightController;
 OBJC_CLASS WKWebView;
-
-#if __has_include(<WebKitAdditions/WKAppKitGestureControllerAdditionsBefore.mm>) && !__has_feature(modules)
-#import <WebKitAdditions/WKAppKitGestureControllerAdditionsBefore.mm>
-#endif
 
 NS_HEADER_AUDIT_BEGIN(nullability, sendability)
 
 NS_SWIFT_UI_ACTOR
-@interface WKAppKitGestureController : NSObject <NSGestureRecognizerDelegate>
+@interface WKAppKitGestureController : NSObject
 
-- (instancetype)initWithView:(WKWebView *)view;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)initWithView:(WKWebView *)view NS_DESIGNATED_INITIALIZER;
 - (void)setUp;
 - (void)preferencesDidChange;
-- (void)beginSuppressingSingleClickGestureForTextSelection;
-- (void)endSuppressingSingleClickGestureForTextSelection;
-- (NSGestureRecognizer *)activeDragGestureRecognizer;
-- (void)didReceiveDragStart;
-- (void)setGestureDraggingSession:(NSDraggingSession *)session;
-- (void)clearGestureDragState;
-- (void)setTextSelectionDragGesture:(NSGestureRecognizer *)gesture completionHandler:(void (^)(NSDraggingSession *))completionHandler;
-- (void)positionInformationDidChange:(const WebKit::InteractionInformationAtPosition&)info;
 - (void)didCommitLoadForMainFrame;
-- (void)didEndSyntheticMomentumScrolling;
-- (void)transformGestureWasNotHandledByContent;
 - (void)reset;
 
-@property (nonatomic, readonly) BOOL everMagnifiedDuringCurrentGesture;
-
-#if ENABLE(TWO_PHASE_CLICKS)
-
-@property (nonatomic, readonly, getter=isPotentialClickInProgress) BOOL potentialClickInProgress;
-
-#if !__has_feature(modules)
-- (void)didGetClickHighlightForRequest:(WebKit::ClickIdentifier)requestID color:(const WebCore::Color&)color quads:(const Vector<WebCore::FloatQuad>&)highlightedQuads cornerRadii:(WebCore::CornerRadii&&)cornerRadii nodeHasBuiltInClickHandling:(BOOL)nodeHasBuiltInClickHandling;
-- (void)disableDoubleClickGesturesDuringClickIfNecessary:(WebKit::ClickIdentifier)requestID;
-- (void)commitPotentialClickFailed;
-- (void)didCompleteSyntheticClick;
-- (void)didHandleClickAsHover;
-- (void)didNotHandleClickAsClick:(const WebCore::IntPoint&)point;
-#endif // !__has_feature(modules)
-
-#endif // ENABLE(TWO_PHASE_CLICKS)
-
-// Exposed for Swift
 @property (nonatomic, readonly, nullable) WKWebView *webView;
-@property (nonatomic, strong, nullable) NSPanGestureRecognizer *panGestureRecognizer;
-@property (nonatomic, strong, nullable, setter=setDOMDoubleClickGestureRecognizer:) NSClickGestureRecognizer *domDoubleClickGestureRecognizer;
-- (void)configureForScrolling:(NSPanGestureRecognizer *)gesture;
-- (void)configureForDOMDoubleClick:(NSClickGestureRecognizer *)gesture;
-- (void)configureForImageAnalysisDeferral:(WKDeferringGestureRecognizer *)gesture;
-- (void)panGestureRecognized:(NSGestureRecognizer *)gesture;
-- (void)domDoubleClickGestureRecognized:(NSGestureRecognizer *)gesture;
 
 @end
 
-@interface WKAppKitGestureController (Swift)
+@interface WKAppKitGestureController (Clicks)
+- (void)beginSuppressingSingleClickGestureForTextSelection;
+- (void)endSuppressingSingleClickGestureForTextSelection;
+- (void)cancelClickHighlight;
 
-- (void)setUpPanGestureRecognizer;
-- (void)setUpDOMDoubleClickGestureRecognizer;
-- (void)resetDOMDoubleClickGestureRecognizer;
-- (BOOL)takeCompletedDOMDoubleClick;
-- (WKDeferringGestureRecognizer *)makeImageAnalysisDeferringGestureRecognizerWithName:(NSString *)name;
-
-- (NSPoint)panVelocityInView:(nullable NSView *)view;
-
-+ (NSString *)loggingDescriptionForGestureRecognizer:(nullable NSGestureRecognizer *)gestureRecognizer;
-
+@property (nonatomic, readonly, getter=isPotentialTapInProgress) BOOL potentialTapInProgress;
+@property (nonatomic, readonly, nullable) WKClickHighlightController *clickHighlightController;
+- (void)commitPotentialTapFailed;
+- (void)didCompleteSyntheticClick;
+- (void)didHandleTapAsHover;
+- (void)disableDoubleTapGesturesDuringTapIfNecessaryForRequest:(uint64_t)requestID;
+- (void)didNotHandleTapAsClickAtPoint:(NSPoint)point;
 @end
 
-@interface WKAppKitGestureController (WKDeferringGestureRecognizerDelegate) <WKDeferringGestureRecognizerDelegate>
+@interface WKAppKitGestureController (Drag)
+@property (nonatomic, readonly, nullable) NSGestureRecognizer *activeDragGestureRecognizer;
+- (void)didReceiveDragStart;
+- (void)setGestureDraggingSession:(nullable NSDraggingSession *)session;
+- (void)draggingSessionEnded:(NSDraggingSession *)session;
+- (void)clearGestureDragState;
+@end
 
+@interface WKAppKitGestureController (Scrolling)
+- (void)interruptMomentumForScrollWheelEvent;
+@property (nonatomic, readonly) BOOL everMagnifiedDuringCurrentGesture;
+@end
+
+@interface WKAppKitGestureController (TransformGestures)
+- (void)transformGestureWasNotHandledByContent;
 @end
 
 NS_HEADER_AUDIT_END(nullability, sendability)

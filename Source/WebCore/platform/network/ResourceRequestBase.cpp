@@ -69,7 +69,7 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
     setTimeoutInterval(other.timeoutInterval());
     setFirstPartyForCookies(other.firstPartyForCookies().isolatedCopy());
     setHTTPMethod(other.httpMethod().isolatedCopy());
-    setPriority(other.priority());
+    setInternalPriority(other.internalPriority());
     setRequester(other.requester());
     setInitiatorIdentifier(other.initiatorIdentifier().isolatedCopy());
     setShouldBlockThirdPartyStorage(other.shouldBlockThirdPartyStorage());
@@ -171,7 +171,7 @@ ResourceRequest ResourceRequestBase::redirectedRequest(const ResourceResponse& r
     auto location = redirectResponse.httpHeaderField(HTTPHeaderName::Location);
 
     // https://fetch.spec.whatwg.org/#concept-response-location-url
-    auto url = location.isEmpty() ? URL { } : URL { redirectResponse.url(), location };
+    auto url = location.isEmpty() ? URL { } : URL { redirectResponse.url(), location.impl() };
     if (shouldSetHash == ShouldSetHash::Yes && url.fragmentIdentifier().isEmpty() && !redirectResponse.url().fragmentIdentifier().isEmpty())
         url.setFragmentIdentifier(redirectResponse.url().fragmentIdentifier());
 
@@ -463,7 +463,7 @@ void ResourceRequestBase::setHTTPReferrer(const String& httpReferrer)
     constexpr size_t maxLength = 4096;
     if (httpReferrer.length() > maxLength) {
         RELEASE_LOG(Loading, "Truncating HTTP referer");
-        String origin = URL(SecurityOrigin::create(URL { httpReferrer })->toString()).string();
+        String origin = URL((SecurityOrigin::create(URL { httpReferrer.impl() })->toString()).impl()).string();
         if (origin.length() <= maxLength)
             setHTTPHeaderField(HTTPHeaderName::Referer, origin);
     } else
@@ -475,7 +475,7 @@ void ResourceRequestBase::setExistingHTTPReferrerToOriginString()
     if (!hasHTTPReferrer())
         return;
 
-    setHTTPHeaderField(HTTPHeaderName::Referer, SecurityPolicy::referrerToOriginString(URL { httpReferrer() }));
+    setHTTPHeaderField(HTTPHeaderName::Referer, SecurityPolicy::referrerToOriginString(URL { httpReferrer().impl() }));
 }
     
 void ResourceRequestBase::clearHTTPReferrer()
@@ -609,21 +609,21 @@ void ResourceRequestBase::setAllowCookies(bool allowCookies)
     m_platformRequestUpdated = false;
 }
 
-ResourceLoadPriority ResourceRequestBase::priority() const
+ResourceLoadPriority ResourceRequestBase::internalPriority() const
 {
     updateResourceRequest();
 
-    return m_requestData.m_priority;
+    return m_requestData.m_internalPriority;
 }
 
-void ResourceRequestBase::setPriority(ResourceLoadPriority priority)
+void ResourceRequestBase::setInternalPriority(ResourceLoadPriority priority)
 {
     updateResourceRequest();
 
-    if (m_requestData.m_priority == priority)
+    if (m_requestData.m_internalPriority == priority)
         return;
 
-    m_requestData.m_priority = priority;
+    m_requestData.m_internalPriority = priority;
 
     m_platformRequestUpdated = false;
 }
@@ -772,7 +772,7 @@ bool equalIgnoringHeaderFields(const ResourceRequestBase& a, const ResourceReque
     if (a.allowCookies() != b.allowCookies())
         return false;
     
-    if (a.priority() != b.priority())
+    if (a.internalPriority() != b.internalPriority())
         return false;
 
     if (a.requester() != b.requester())
@@ -818,6 +818,21 @@ void ResourceRequestBase::makeUnconditional()
 
     for (auto headerName : conditionalHeaderNames)
         m_requestData.m_httpHeaderFields.remove(headerName);
+}
+
+void ResourceRequestBase::setConditionalHeadersFrom(const ResourceRequestBase& request)
+{
+    updateResourceRequest();
+
+    for (auto headerName : conditionalHeaderNames) {
+        auto value = request.httpHeaderField(headerName);
+        if (value.isNull())
+            m_requestData.m_httpHeaderFields.remove(headerName);
+        else
+            m_requestData.m_httpHeaderFields.set(headerName, value);
+    }
+
+    m_platformRequestUpdated = false;
 }
 
 double ResourceRequestBase::defaultTimeoutInterval()

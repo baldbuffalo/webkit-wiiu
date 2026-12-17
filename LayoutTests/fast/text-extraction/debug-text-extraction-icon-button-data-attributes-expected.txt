@@ -1,0 +1,42 @@
+root
+    label='Unlabeled svg button'
+        button uid=… data-test-id=user-settings-dropdown-menu
+    label='Unlabeled image button'
+        button uid=… data-testid=close-dialog-button
+    label='Best scoring data attribute'
+        button uid=… data-label-key=notification-settings
+    label='Labeled button'
+        button uid=… label=Notifications
+    label='Titled button'
+        button uid=… title=Search
+    label='Svg with title'
+        button uid=…
+            image alt='Delete account'
+    label='Image with alt text'
+        button uid=…
+            image alt=Profile
+    label='Recognized class'
+        button uid=… class=settings-button data-test-id=user-settings-dropdown-menu
+    label='Text and icon'
+        button uid=… 'Settings'
+    label='Two icons'
+        button uid=…
+    label='Button role on a div'
+        uid=… role=button
+    label='Opaque value'
+        button uid=…
+    label='Overly long value'
+        button uid=…
+    label='Icon attribute'
+        button uid=… icon=controls_icon-person-24
+    label='Wrapped icon'
+        button uid=… class=primary data-test-id=user-settings-dropdown-menu
+    label='Shadow host icon'
+        button uid=… class=primary icon=controls_icon-person-24
+    label='Shadow host without hint'
+        button uid=… class=primary
+    label='Shadow host with labeled button'
+        button uid=… label=Account
+Clicked on button with class “settings-button” with data-test-id “user-settings-dropdown-menu”
+Clicked on button with class “primary” with data-test-id “user-settings-dropdown-menu”
+Clicked on button with class “primary” with icon “controls_icon-person-24”

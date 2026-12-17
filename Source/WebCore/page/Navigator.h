@@ -55,7 +55,7 @@ public:
     bool pdfViewerEnabled();
     bool cookieEnabled() const;
     bool javaEnabled() const { return false; }
-    const String& userAgent() const final;
+    const String& userAgent() const LIFETIME_BOUND final;
     String platform() const final;
     void userAgentChanged();
     bool onLine() const final;
@@ -64,17 +64,19 @@ public:
     NavigatorUAData& userAgentData() const;
     
 #if ENABLE(NAVIGATOR_STANDALONE)
-    bool LEGACY_NODELETE standalone() const;
+    NODELETE bool standalone() const;
 #endif
 
-    int LEGACY_NODELETE maxTouchPoints() const;
+    NODELETE int maxTouchPoints() const;
 
-    WEBCORE_EXPORT GPU* gpu();
+#if ENABLE(WEBGPU)
+    WEBCORE_EXPORT GPU* gpu() LIFETIME_BOUND;
+#endif
 
-    Page* LEGACY_NODELETE page();
+    NODELETE Page* page();
 
-    const Document* LEGACY_NODELETE document() const;
-    Document* LEGACY_NODELETE document();
+    NODELETE const Document* document() const;
+    NODELETE Document* document();
 
     void setAppBadge(ScriptExecutionContext&, std::optional<unsigned long long>, Ref<DeferredPromise>&&);
     void clearAppBadge(ScriptExecutionContext&, Ref<DeferredPromise>&&);
@@ -93,6 +95,8 @@ private:
     mutable String m_userAgent;
     mutable String m_platform;
     mutable RefPtr<NavigatorUAData> m_navigatorUAData;
+#if ENABLE(WEBGPU)
     const RefPtr<GPU> m_gpuForWebGPU;
+#endif
 };
 }

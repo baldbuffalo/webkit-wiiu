@@ -75,6 +75,10 @@
 #include <WebCore/TextRecognitionResult.h>
 #endif
 
+#if ENABLE(MODEL_ELEMENT_IMMERSIVE)
+#include "ImmersiveElementDetails.h"
+#endif
+
 #if USE(DICTATION_ALTERNATIVES)
 #include <WebCore/PlatformTextAlternatives.h>
 #endif
@@ -109,6 +113,7 @@ class HitTestResult;
 class Navigation;
 class Object;
 class OpenPanelParameters;
+class PageConfiguration;
 class SecurityOrigin;
 }
 
@@ -136,8 +141,9 @@ enum class TextIndicatorDismissalAnimation : uint8_t;
 enum class DOMPasteAccessCategory : uint8_t;
 enum class DOMPasteAccessResponse : uint8_t;
 enum class DOMPasteRequiresInteraction : bool;
+enum class AccuracyMode : bool;
 enum class ScrollIsAnimated : bool;
-enum class InterruptScrollAnimation : bool;
+enum class InterruptScrollAnimation : uint8_t;
 
 struct AppHighlight;
 struct AriaNotifyData;
@@ -316,13 +322,23 @@ public:
     virtual void processDidUpdateThrottleState() { }
     virtual void pageClosed() = 0;
 
+#if ENABLE(DOCUMENT_PIP)
+    // Document Picture-in-Picture. createDocumentPictureInPicturePage() is called on the opener's
+    // PageClient; the remaining functions are called on the picture-in-picture page's PageClient.
+    virtual void createDocumentPictureInPicturePage(Ref<API::PageConfiguration>&&, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&&);
+    virtual void showDocumentPictureInPictureWindow() { }
+    virtual void closeDocumentPictureInPictureWindow() { }
+    virtual void focusDocumentPictureInPictureWindow() { }
+    virtual void setDocumentPictureInPictureWindowFrame(const WebCore::FloatRect&) { }
+#endif
+
     virtual void preferencesDidChange() = 0;
 
     virtual void toolTipChanged(const String&, const String&) = 0;
 
 #if PLATFORM(IOS_FAMILY)
     // FIXME: Adopt the WKUIDelegatePrivate callback on iOS and remove this.
-    virtual void decidePolicyForGeolocationPermissionRequest(WebFrameProxy&, const FrameInfoData&, Function<void(bool)>&) = 0;
+    virtual void decidePolicyForGeolocationPermissionRequest(WebFrameProxy&, const FrameInfoData&, WebCore::AccuracyMode, Function<void(std::optional<WebCore::AccuracyMode>)>&) = 0;
 #endif
 
     virtual void didStartProvisionalLoadForMainFrame() { };
@@ -421,7 +437,7 @@ public:
 #endif
 
 #if USE(APPKIT)
-    virtual void setPromisedDataForImage(const String& pasteboardName, Ref<WebCore::FragmentedSharedBuffer>&& imageBuffer, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier) = 0;
+    virtual void setPromisedDataForImage(const String& pasteboardName, Ref<WebCore::FragmentedSharedBuffer>&& imageBuffer, const String& imageUTI, RefPtr<WebCore::SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier) = 0;
 #endif
 
     virtual WebCore::FloatRect convertToDeviceSpace(const WebCore::FloatRect&) = 0;
@@ -484,6 +500,9 @@ public:
 #if ENABLE(TOUCH_EVENTS)
     virtual void doneWithTouchEvent(const WebTouchEvent&, bool wasEventHandled) = 0;
 #endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    virtual bool isTouchPanInProgress() const { return false; }
+#endif
 #if ENABLE(IOS_TOUCH_EVENTS)
     virtual void doneDeferringTouchStart(bool preventNativeGestures) = 0;
     virtual void doneDeferringTouchMove(bool preventNativeGestures) = 0;
@@ -525,10 +544,11 @@ public:
     virtual bool effectiveAppearanceIsDark() const { return false; }
     virtual bool effectiveUserInterfaceLevelIsElevated() const { return false; }
 
+#if !PLATFORM(COCOA)
     virtual void enterAcceleratedCompositingMode(const LayerTreeContext&) = 0;
     virtual void exitAcceleratedCompositingMode() = 0;
     virtual void updateAcceleratedCompositingMode(const LayerTreeContext&) = 0;
-    virtual void didFirstLayerFlush(const LayerTreeContext&) { }
+#endif
 
     virtual void takeFocus(WebCore::FocusDirection) { }
 
@@ -577,7 +597,7 @@ public:
 
 #if PLATFORM(COCOA)
     virtual void didCommitLayerTree(const RemoteLayerTreeTransaction&, const std::optional<MainFrameData>&, const PageData&, const TransactionID&) = 0;
-    virtual void didCommitMainFrameData(const MainFrameData&) = 0;
+    virtual void didUpdateFixedContainerEdges(const WebCore::FixedContainerEdges&) = 0;
     virtual void layerTreeCommitComplete() { }
 
 #if HAVE(NSREFRESHCONTROLLER)
@@ -695,6 +715,9 @@ public:
 
 #if PLATFORM(MAC)
     virtual bool everMagnifiedDuringCurrentGesture() const { return false; }
+
+    virtual void frameInspectorHighlightsDidChange() { }
+    virtual void frameInspectorHighlightPageGeometryMayHaveChanged() { }
 #endif
 
     virtual void didFirstVisuallyNonEmptyLayoutForMainFrame() = 0;
@@ -755,6 +778,9 @@ public:
     virtual void displayCaptureSurfacesChanged() { }
     virtual void systemAudioCaptureChanged() { }
 
+    virtual void geolocationUsageStateWillChange() { }
+    virtual void geolocationUsageStateDidChange() { }
+
     virtual void videoControlsManagerDidChange() { }
     virtual void videosInElementFullscreenChanged() { }
 
@@ -766,8 +792,6 @@ public:
     virtual void derefView() = 0;
 
     virtual void pageDidScroll(const WebCore::IntPoint& scrollOffset) { }
-
-    virtual void didEndSyntheticMomentumScrolling() { }
 
     virtual void didRestoreScrollPosition() = 0;
     virtual void pageScaleFactorDidChange() { }
@@ -790,7 +814,7 @@ public:
 #endif
 
 #if ENABLE(MODEL_PROCESS)
-    virtual void didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier>) = 0;
+    virtual void didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>) = 0;
 #endif
 
     virtual void requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction, WebCore::FrameIdentifier, const WebCore::IntRect& elementRect, const String& originIdentifier, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&) = 0;
@@ -916,7 +940,7 @@ public:
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     virtual void allowImmersiveElement(Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&& completion) const { completion(false); }
-    virtual void presentImmersiveElement(const WebCore::LayerHostingContextIdentifier, Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&& completion) const { completion(false); }
+    virtual void presentImmersiveElement(ImmersiveElementDetails&&, Ref<API::FrameInfo>&&, CompletionHandler<void(bool)>&& completion) const { completion(false); }
     virtual void dismissImmersiveElement(CompletionHandler<void()>&& completion) const { completion(); }
 #endif
 };

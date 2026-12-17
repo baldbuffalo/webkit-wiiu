@@ -74,7 +74,7 @@ public:
     static constexpr ptrdiff_t offsetOfInternalFunctionAllocationProfile() { return OBJECT_OFFSETOF(FunctionRareData, m_internalFunctionAllocationProfile); }
     static constexpr ptrdiff_t offsetOfExecutable() { return OBJECT_OFFSETOF(FunctionRareData, m_executable); }
 
-    ObjectAllocationProfileWithPrototype* objectAllocationProfile()
+    ObjectAllocationProfileWithPrototype* objectAllocationProfile() LIFETIME_BOUND
     {
         return &m_objectAllocationProfile;
     }
@@ -82,7 +82,7 @@ public:
     Structure* objectAllocationStructure() { return m_objectAllocationProfile.structure(); }
     JSObject* objectAllocationPrototype() LIFETIME_BOUND { return m_objectAllocationProfile.prototype(); }
 
-    InlineWatchpointSet& allocationProfileWatchpointSet()
+    InlineWatchpointSet& allocationProfileWatchpointSet() LIFETIME_BOUND
     {
         return m_allocationProfileWatchpointSet;
     }
@@ -115,6 +115,13 @@ public:
     void setBoundFunctionStructure(VM& vm, Structure* structure) { m_boundFunctionStructureID.set(vm, this, structure); }
 
     ExecutableBase* executable() const LIFETIME_BOUND { return m_executable.get(); }
+
+    JSFunction* generatorBodyFunction() const LIFETIME_BOUND { return m_generatorBodyFunction.get(); }
+    void setGeneratorBodyFunction(VM& vm, JSFunction* function)
+    {
+        WTF::storeStoreFence();
+        m_generatorBodyFunction.set(vm, this, function);
+    }
 
     bool hasReifiedLength() const { return m_hasReifiedLength; }
     void setHasReifiedLength() { m_hasReifiedLength = true; }
@@ -160,6 +167,7 @@ private:
     InternalFunctionAllocationProfile m_internalFunctionAllocationProfile;
     WriteBarrierStructureID m_boundFunctionStructureID;
     WriteBarrier<ExecutableBase> m_executable;
+    WriteBarrier<JSFunction> m_generatorBodyFunction;
     std::unique_ptr<AllocationProfileClearingWatchpoint> m_allocationProfileClearingWatchpoint;
     bool m_hasReifiedLength : 1;
     bool m_hasReifiedName : 1;

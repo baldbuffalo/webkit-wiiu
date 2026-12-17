@@ -28,6 +28,7 @@
 #include <JavaScriptCore/Gate.h>
 #include <JavaScriptCore/OptionsList.h>
 #include <JavaScriptCore/SecureARM64EHashPins.h>
+#include <JavaScriptCore/SourceProfilerTypes.h>
 #include <JavaScriptCore/StopTheWorldCallback.h>
 #include <wtf/PtrTag.h>
 #include <wtf/WTFConfig.h>
@@ -46,11 +47,11 @@ using JITWriteSeparateHeapsFunction = void (*)(off_t, const void*, size_t);
     WTF_FUNCPTR_PTRAUTH_STR("JSCConfig." #method) method
 
 struct Config {
-    static Config& LEGACY_NODELETE singleton();
+    NODELETE static Config& singleton();
 
     static void disableFreezingForTesting() { g_wtfConfig.disableFreezingForTesting(); }
-    JS_EXPORT_PRIVATE static void LEGACY_NODELETE enableRestrictedOptions();
-    static void finalize() { WTF::Config::finalize(); }
+    NODELETE JS_EXPORT_PRIVATE static void enableRestrictedOptions();
+    JS_EXPORT_PRIVATE static void finalize();
 
     static void configureForTesting()
     {
@@ -110,6 +111,8 @@ struct Config {
     using PostResumeCallback = void (*)();
     PostResumeCallback JSC_CONFIG_METHOD(wasmDebuggerOnResume);
     StopTheWorldCallback JSC_CONFIG_METHOD(memoryDebuggerStopTheWorld);
+
+    SourceProfiler::Config sourceProfiler;
 
     static constexpr unsigned exceptionInstructionsSize = 64;
     struct {

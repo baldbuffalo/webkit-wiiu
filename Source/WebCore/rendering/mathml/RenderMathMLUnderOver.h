@@ -33,29 +33,38 @@
 namespace WebCore {
 
 class MathMLUnderOverElement;
+class RenderTreeUpdater;
 
 class RenderMathMLUnderOver final : public RenderMathMLScripts {
     WTF_MAKE_TZONE_ALLOCATED(RenderMathMLUnderOver);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMathMLUnderOver);
+    friend class RenderTreeUpdater;
 public:
-    RenderMathMLUnderOver(MathMLUnderOverElement&, Style::ComputedStyle&&);
+    RenderMathMLUnderOver(MathMLUnderOverElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMathMLUnderOver();
 
+    struct Accents {
+        MathMLElement::BooleanValue accent { MathMLElement::BooleanValue::Default };
+        MathMLElement::BooleanValue accentUnder { MathMLElement::BooleanValue::Default };
+
+        bool operator==(const Accents&) const = default;
+    };
+
 private:
-    bool isRenderMathMLScripts() const final { return false; }
+    void setAccents(const Accents&);
+
     bool isMathContentCentered() const final { return !shouldMoveLimits(); }
     ASCIILiteral renderName() const final { return "RenderMathMLUnderOver"_s; }
-    MathMLUnderOverElement& LEGACY_NODELETE element() const;
 
-    void computeIntrinsicLogicalWidthContributions() final;
+    std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() final;
     void layoutBlock(RelayoutChildren, LayoutUnit pageLogicalHeight = 0_lu) final;
 
     void stretchHorizontalOperatorsAndLayoutChildren();
-    bool LEGACY_NODELETE isValid() const;
+    NODELETE bool isValid() const;
     bool shouldMoveLimits() const;
-    RenderBox& LEGACY_NODELETE base() const;
-    RenderBox& LEGACY_NODELETE under() const;
-    RenderBox& LEGACY_NODELETE over() const;
+    NODELETE RenderBox& base() const;
+    NODELETE RenderBox& under() const;
+    NODELETE RenderBox& over() const;
     LayoutUnit horizontalOffset(const RenderBox&) const;
     bool hasAccent(bool accentUnder = false) const;
     bool hasAccentUnder() const { return hasAccent(true); };
@@ -70,6 +79,8 @@ private:
         LayoutUnit accentBaseHeight;
     };
     VerticalParameters verticalParameters() const;
+
+    Accents m_accents;
 };
 
 }

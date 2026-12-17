@@ -66,12 +66,36 @@ class ThreadSafeDisplayImpl : angle::NonCopyable
     virtual bool testDeviceLost()                                               = 0;
     virtual egl::Error restoreLostDevice(const egl::ThreadSafeDisplay *display) = 0;
 
+    virtual egl::Error makeCurrent(egl::Surface *drawSurface,
+                                   egl::Surface *readSurface,
+                                   gl::Context *context) = 0;
+
+    virtual egl::Error beforeDestroyContext(const gl::Context *context) { return egl::NoError(); }
+    virtual egl::Error afterDestroyContext() { return egl::NoError(); }
+
     virtual EGLSyncImpl *createSync();
+
+    virtual StreamProducerImpl *createStreamProducerD3DTexture(
+        egl::Stream::ConsumerType consumerType,
+        const egl::AttributeMap &attribs);
+
+    virtual egl::Error validateImageClientBuffer(const gl::Context *context,
+                                                 EGLenum target,
+                                                 EGLClientBuffer clientBuffer,
+                                                 const egl::AttributeMap &attribs) const;
 };
 
 inline EGLSyncImpl *ThreadSafeDisplayImpl::createSync()
 {
     UNREACHABLE();
+    return nullptr;
+}
+
+inline StreamProducerImpl *ThreadSafeDisplayImpl::createStreamProducerD3DTexture(
+    egl::Stream::ConsumerType consumerType,
+    const egl::AttributeMap &attribs)
+{
+    UNIMPLEMENTED();
     return nullptr;
 }
 
@@ -85,11 +109,6 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
     virtual void terminate()                             = 0;
     virtual egl::Error releaseThread();
 
-    virtual egl::Error makeCurrent(egl::Display *display,
-                                   egl::Surface *drawSurface,
-                                   egl::Surface *readSurface,
-                                   gl::Context *context) = 0;
-
     virtual egl::ConfigSet generateConfigs() = 0;
 
     virtual bool isValidNativeWindow(EGLNativeWindowType window) const = 0;
@@ -97,10 +116,6 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
                                             EGLenum buftype,
                                             EGLClientBuffer clientBuffer,
                                             const egl::AttributeMap &attribs) const;
-    virtual egl::Error validateImageClientBuffer(const gl::Context *context,
-                                                 EGLenum target,
-                                                 EGLClientBuffer clientBuffer,
-                                                 const egl::AttributeMap &attribs) const;
     virtual egl::Error validatePixmap(const egl::Config *config,
                                       EGLNativePixmapType pixmap,
                                       const egl::AttributeMap &attributes) const;
@@ -134,6 +149,11 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
     virtual egl::Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
 
     virtual egl::Error waitUntilWorkScheduled();
+
+    // EGL_ANGLE_lose_device. Loses the device of the display as a GPU failure would, so that the
+    // backend detects and reports the loss as it does a real one. Only called when the backend
+    // advertises the extension.
+    virtual egl::Error loseDevice();
 
     virtual void lockVulkanQueue() { UNREACHABLE(); }
     virtual void unlockVulkanQueue() { UNREACHABLE(); }

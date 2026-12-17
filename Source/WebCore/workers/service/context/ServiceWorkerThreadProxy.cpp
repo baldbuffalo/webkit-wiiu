@@ -30,7 +30,6 @@
 #include "CacheStorageProvider.h"
 #include "DocumentLoader.h"
 #include "DocumentSettingsValues.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FetchLoader.h"
 #include "FetchLoaderClient.h"
@@ -50,8 +49,10 @@
 #include "Settings.h"
 #include "SocketProvider.h"
 #include "StorageConnection.h"
+#include "TaskSource.h"
 #include "WebRTCProvider.h"
 #include "WorkerGlobalScope.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
@@ -64,7 +65,7 @@ static inline IDBClient::IDBConnectionProxy* idbConnectionProxy(Document& docume
     return document.idbConnectionProxy();
 }
 
-static ThreadSafeWeakHashSet<ServiceWorkerThreadProxy>& LEGACY_NODELETE allServiceWorkerThreadProxies()
+NODELETE static ThreadSafeWeakHashSet<ServiceWorkerThreadProxy>& allServiceWorkerThreadProxies()
 {
     static MainThreadNeverDestroyed<ThreadSafeWeakHashSet<ServiceWorkerThreadProxy>> set;
     return set;
@@ -99,7 +100,7 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
     allServiceWorkerThreadProxies().remove(*this);
 
     auto functionalEventTasks = WTF::move(m_ongoingFunctionalEventTasks);
-    for (auto& callback : functionalEventTasks.values())
+    for (auto& callback : borrow(functionalEventTasks).values())
         callback(false);
 
     m_serviceWorkerThread->clearProxies();
@@ -107,8 +108,8 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
 
 void ServiceWorkerThreadProxy::setLastNavigationWasAppInitiated(bool wasAppInitiated)
 {
-    if (m_document->loader())
-        m_document->loader()->setLastNavigationWasAppInitiated(wasAppInitiated);
+    if (RefPtr documentLoader = m_document->loader())
+        documentLoader->setLastNavigationWasAppInitiated(wasAppInitiated);
 }
 
 bool ServiceWorkerThreadProxy::lastNavigationWasAppInitiated()
@@ -148,7 +149,7 @@ void ServiceWorkerThreadProxy::postMessageToDebugger(const String& message)
 void ServiceWorkerThreadProxy::setResourceCachingDisabledByWebInspector(bool disabled)
 {
     postTaskToLoader([this, protectedThis = Ref { *this }, disabled] (ScriptExecutionContext&) {
-        ASSERT(isMainThread());
+        RELEASE_ASSERT(isMainThread());
         m_page->setResourceCachingDisabledByWebInspector(disabled);
     });   
 }
@@ -198,7 +199,7 @@ void ServiceWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
     postTaskForModeToWorkerOrWorkletGlobalScope([isOnline] (ScriptExecutionContext& context) {
         auto& globalScope = downcast<WorkerGlobalScope>(context);
         globalScope.setIsOnline(isOnline);
-        protect(globalScope.eventLoop())->queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
+        globalScope.queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
             globalScope->dispatchEvent(Event::create(isOnline ? eventNames().onlineEvent : eventNames().offlineEvent, Event::CanBubble::No, Event::IsCancelable::No));
         });
     }, WorkerRunLoop::defaultMode());
@@ -222,7 +223,7 @@ static inline bool isValidFetch(const ResourceRequest& request, const FetchOptio
     }
 
     String origin = request.httpOrigin();
-    URL url { origin.isEmpty() ? referrer : origin };
+    URL url { (origin.isEmpty() ? referrer : origin).impl() };
     if (url.protocolIsInHTTPFamily() && !protocolHostAndPortAreEqual(url, serviceWorkerURL)) {
         RELEASE_LOG_ERROR(ServiceWorker, "Should not intercept a non navigation load that is not originating from a same-origin context as the service worker URL");
         ASSERT(url.host() == serviceWorkerURL.host());
@@ -354,7 +355,7 @@ void ServiceWorkerThreadProxy::didSaveScriptsToDisk(ScriptBuffer&& script, HashM
 
 void ServiceWorkerThreadProxy::firePushEvent(std::optional<Vector<uint8_t>>&& data, std::optional<NotificationPayload>&& proposedPayload, CompletionHandler<void(bool, std::optional<NotificationPayload>&&)>&& callback)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (m_ongoingNotificationPayloadFunctionalEventTasks.isEmpty())
         thread().startNotificationPayloadFunctionalEventMonitoring();
@@ -393,7 +394,7 @@ void ServiceWorkerThreadProxy::firePushSubscriptionChangeEvent(std::optional<Pus
 
 void ServiceWorkerThreadProxy::fireNotificationEvent(NotificationData&& data, NotificationEventType eventType, CompletionHandler<void(bool)>&& callback)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
 #if ENABLE(NOTIFICATION_EVENT)
     if (m_ongoingFunctionalEventTasks.isEmpty())
@@ -467,7 +468,7 @@ void ServiceWorkerThreadProxy::fireBackgroundFetchClickEvent(BackgroundFetchInfo
 
 void ServiceWorkerThreadProxy::setAppBadge(std::optional<uint64_t> badge)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_serviceWorkerThread);
 
     callOnMainRunLoop([badge = WTF::move(badge), this, protectedThis = Ref { *this }] {
         m_page->badgeClient().setAppBadge(nullptr, SecurityOriginData::fromURL(scriptURL()), badge);

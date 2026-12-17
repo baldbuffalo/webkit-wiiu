@@ -42,9 +42,14 @@
 #include <wtf/HashMap.h>
 #include <wtf/Observer.h>
 #include <wtf/RetainPtr.h>
+#include <wtf/RunLoop.h>
 #include <wtf/TypeCasts.h>
 #include <wtf/URL.h>
 #include <wtf/UniqueRef.h>
+
+#if ENABLE(SPATIAL_PORTAL)
+#include "Mesh.h"
+#endif
 
 OBJC_CLASS WKBridgeModelLoader;
 OBJC_CLASS WKStageModeOrbitSimulator;
@@ -55,6 +60,7 @@ struct ImageAsset;
 
 namespace WebCore {
 class ColorSpace;
+class Document;
 class FloatSize;
 class GraphicsLayerContentsDisplayDelegate;
 class ImageBuffer;
@@ -77,7 +83,7 @@ public:
     WebCore::ModelPlayerIdentifier identifier() const final;
     bool isPlaceholder() const final;
     bool isWebModelPlayerInstance() const final { return true; }
-    void scheduleUpdateIfNeeded();
+    void frameDisplayed();
     void releaseModelResources();
 
 private:
@@ -92,6 +98,10 @@ private:
         ~HostedModel();
 
         bool isPlaying() const { return pauseState == PauseState::Playing; }
+
+#if ENABLE(SPATIAL_PORTAL)
+        WebCore::TransformationMatrix anchorPlacementTransform(const HostedModel& anchor) const;
+#endif
 
         RetainPtr<WKBridgeModelLoader> loader;
         RetainPtr<NSData> retainedData;
@@ -111,15 +121,18 @@ private:
         std::optional<WebCore::ModelPlayerAnimationState> animationStateToRestore;
 #if ENABLE(SPATIAL_PORTAL)
         std::optional<WebCore::TransformationMatrix> childTransform;
+        std::optional<WebCore::NodeIdentifier> anchorNode;
+        String anchorPlacementName;
 #endif
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
         RefPtr<WebCore::Model> cachedModelSource;
 #endif
     };
 
-    HostedModel& ensureHostedModel(WebCore::NodeIdentifier);
+    HostedModel& ensureHostedModel(WebCore::NodeIdentifier) LIFETIME_BOUND;
     HostedModel* hostedModel(WebCore::NodeIdentifier);
     const HostedModel* hostedModel(WebCore::NodeIdentifier) const;
+    RefPtr<WebCore::Document> clientDocument() const;
     bool ensureModelBacking(WebCore::LayoutSize);
     void loadHostedModel(WebCore::NodeIdentifier, WebCore::Model&, WebCore::LayoutSize);
     void setLoaderCallbacks(WebCore::NodeIdentifier, WKBridgeModelLoader *);
@@ -177,22 +190,73 @@ private:
     bool simulate(float elapsedTime);
     double duration(WebCore::NodeIdentifier) const final;
 
+    enum class UpdateLoopState : uint8_t {
+        Idle,
+        Scheduled,
+        RenderingOnce,
+        RenderingContinuous,
+        AwaitingDisplay,
+    };
+
+    enum class UpdateLoopEvent : uint8_t {
+        RequestUpdate,
+        BeginUpdate,
+        RenderCompleted,
+        RenderSkipped,
+        RetryRender,
+        FrameDisplayed,
+        Stop,
+        Reset,
+    };
+
     void ensureOnMainThreadWithProtectedThis(Function<void(Ref<WebModelPlayer>)>&& task);
+    void transitionUpdateLoop(UpdateLoopEvent);
     void startUpdateLoopIfNeeded();
     void update();
     bool render();
-    void scheduleDisplayUpdate();
+    bool scheduleDisplayUpdate();
     void notifyClientDidFinishLoading();
 
     void setStageMode(WebCore::StageModeOperation) final;
     void notifyEntityTransformUpdated();
     void setEnvironmentMap(Ref<WebCore::SharedBuffer>&&, const URL&) final;
+#if ENABLE(SPATIAL_PORTAL)
+    void disableEnvironmentMap() final;
+    void enableSystemEnvironmentMap() final;
+#endif
+    String environmentMapForTesting() const final;
+    void pushEnvironmentMapToModel();
     WebCore::StageModeOperation effectiveStageMode() const;
 #if ENABLE(SPATIAL_PORTAL)
+    struct PortalLayerBacking {
+        ImageBufferSetIdentifier bufferSet;
+        bool isOpaque { false };
+    };
+
     void setPortalTransform(const WebCore::UsedPortalTransform&) final;
     void setPortalAction(WebCore::PortalActionKind) final;
+    std::optional<WebCore::FloatPoint> portalOrbitRotation() const final;
+    void setPortalOrbitRotation(WebCore::FloatPoint) final;
+    void configurePortalSelectionLayers(WebCore::GraphicsLayer* selectionLayer, WebCore::GraphicsLayer* selectionMaskLayer) final;
+    void setSelectedPortalPromotedChild(std::optional<WebCore::NodeIdentifier>) final;
+    void ensureSelectionOcclusionMaskBuffers();
     bool isSpatialPortal() const { return !!m_portalTransform; }
+    void setPortalPromotedChildren(const Vector<WebCore::PortalPromotedChild>&) final;
+    void portalPromotedChildDidPaint() final;
+    bool hostsPortalPromotedChild(WebCore::NodeIdentifier) const final;
+    bool hasPromotedDOMContent() const;
+    void setDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&&);
+    void resolvePortalPromotedChildren();
+    void retryRenderForPortalContent();
+    bool ensurePortalContentBacking();
+    static std::optional<PortalLayerBacking> portalLayerBacking(WebCore::GraphicsLayer*);
     void notifyPortalTransformUpdated();
+    void setAnchor(WebCore::NodeIdentifier, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement) final;
+    bool isAnchoredTo(const HostedModel&, WebCore::NodeIdentifier ancestorNode) const;
+    void pushPortalChildTransform(WebCore::NodeIdentifier);
+    void pushAnchoredPortalChildTransforms(WebCore::NodeIdentifier anchorNode);
+#else
+    bool hasPromotedDOMContent() const { return false; }
 #endif
 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
@@ -203,6 +267,8 @@ private:
     void updateScreenHeadroomFromPage();
     void dynamicRangeLimitDidChange();
 #endif
+
+    void unloadModelTimerFired();
 
     WeakPtr<WebCore::ModelPlayerClient> m_client;
 
@@ -215,22 +281,43 @@ private:
     WeakPtr<WebCore::GraphicsLayer> m_graphicsLayer;
     uint32_t m_renderTextureIndex { 0 };
     uint32_t m_displayTextureIndex { 0 };
+    uint64_t m_displayBufferGeneration { 0 };
     bool m_hasRenderedFrame { false };
+    bool m_isResizingRenderBuffers { false };
+    std::optional<WebCore::LayoutSize> m_pendingResizeLayoutSize;
     WebCore::StageModeOperation m_stageMode { WebCore::StageModeOperation::None };
     WebCore::IntSize m_currentPixelSize;
     std::optional<WebCore::LayoutPoint> m_initialPoint;
     std::optional<Ref<WebCore::SharedBuffer>> m_environmentMap;
+    URL m_environmentMapURL;
+    WebCore::EnvironmentMapKind m_environmentMapKind { WebCore::EnvironmentMapKind::Default };
+    bool m_environmentMapPushedToCurrentModel { false };
     const RetainPtr<WKStageModeOrbitSimulator> m_orbitSimulator;
     MonotonicTime m_lastUpdateTime;
 #if ENABLE(SPATIAL_PORTAL)
     std::optional<WebCore::UsedPortalTransform> m_portalTransform;
     WebCore::PortalActionKind m_portalAction { WebCore::PortalActionKind::None };
+    Vector<WebCore::PortalPromotedChild> m_portalPromotedChildren;
+    Vector<PortalChildQuad> m_portalChildQuads;
+    Vector<WebCore::NodeIdentifier> m_displayedPortalChildren;
+    Vector<WebCore::NodeIdentifier> m_inFlightPortalChildren;
+    WeakPtr<WebCore::GraphicsLayer> m_portalSelectionLayer;
+    WeakPtr<WebCore::GraphicsLayer> m_portalSelectionMaskLayer;
+    RefPtr<ModelDisplayBufferDisplayDelegate> m_selectionMaskDisplayDelegate;
+    Vector<MachSendRight> m_selectionMaskDisplayBuffers;
+    WebCore::IntSize m_selectionMaskBuffersSize;
+    std::optional<WebCore::NodeIdentifier> m_selectedPortalChildRootNodeID;
+    bool m_hasRenderedSelectionMask { false };
+    bool m_isAllocatingSelectionMaskBuffers { false };
+    std::optional<WebCore::LayoutSize> m_portalLayoutSize;
+    unsigned m_portalContentBufferFrames { 0 };
+    unsigned m_portalRenderRetries { 0 };
+    bool m_portalPromotedChildrenNeedResolution { false };
 #endif
 
-    bool m_isUpdateLoopRunning { false };
-    bool m_isUpdateScheduled { false };
-    bool m_isUpdating { false };
+    UpdateLoopState m_updateLoopState { UpdateLoopState::Idle };
     bool m_needsEntityTransformNotification { false };
+    RunLoop::Timer m_unloadModelTimer;
 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     using ScreenPropertiesChangedObserver = Observer<void(WebCore::PlatformDisplayID)>;

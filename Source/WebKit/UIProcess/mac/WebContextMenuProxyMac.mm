@@ -30,6 +30,7 @@
 
 #import "APIAttachment.h"
 #import "APIContextMenuClient.h"
+#import "AppKitSPI.h"
 #import "CocoaImage.h"
 #import "EditorState.h"
 #import "ImageAnalysisUtilities.h"
@@ -61,10 +62,6 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 #import "WebExtensionController.h"
-#endif
-
-#if HAVE(APPKIT_GESTURES_SUPPORT)
-#import <WebKitAdditions/AppKitUtilities.h>
 #endif
 
 @interface WKUserDataWrapper : NSObject {
@@ -256,6 +253,10 @@ WebContextMenuProxyMac::WebContextMenuProxyMac(NSView *webView, WebPageProxy& pa
 
 WebContextMenuProxyMac::~WebContextMenuProxyMac()
 {
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    if (auto completionHandler = std::exchange(m_menuForDragCompletionHandler, { }))
+        completionHandler(nullptr);
+#endif
     [m_menu cancelTracking];
 }
 
@@ -293,6 +294,8 @@ void WebContextMenuProxyMac::setupServicesMenu()
         isPDFAttachment = attachment->utiType() == String(UTTypePDF.identifier);
     NSArray *items = nil;
     RetainPtr<NSItemProvider> itemProvider;
+    // FIXME: Adopt -[NSItemProvider initWithObject:] or -registerDataRepresentationForTypeIdentifier:.
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     if (hasControlledImage) {
         if (attachment)
             itemProvider = adoptNS([[NSItemProvider alloc] initWithItem:attachment->associatedElementNSData().get() typeIdentifier:attachment->utiType().createNSString().get()]);
@@ -316,6 +319,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
         LOG_ERROR("No service controlled item represented in the context");
         return;
     }
+ALLOW_DEPRECATED_DECLARATIONS_END
 
     RetainPtr<NSSharingServicePicker> picker = adoptNS([[NSSharingServicePicker alloc] initWithItems:items]);
     [picker setStyle:hasControlledImage || isPDFAttachment ? NSSharingServicePickerStyleRollover : NSSharingServicePickerStyleTextSelection];
@@ -329,7 +333,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
     imageRect = [webView convertRect:imageRect toView:nil];
     imageRect = [retainPtr([webView window]) convertRectToScreen:imageRect];
     [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setSourceFrame:imageRect];
-    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID()];
+    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID().createNSString().get()];
 
     m_menu = adoptNS([[picker menu] copy]);
 
@@ -492,7 +496,7 @@ RetainPtr<NSMenuItem> WebContextMenuProxyMac::createShareMenuItem(ShareMenuItemT
     auto items = adoptNS([[NSMutableArray alloc] init]);
 
     if (!hitTestData.absoluteLinkURL.isEmpty()) {
-        auto absoluteLinkURL = URL({ }, hitTestData.absoluteLinkURL);
+        auto absoluteLinkURL = URL({ }, hitTestData.absoluteLinkURL.impl());
         if (!absoluteLinkURL.isEmpty()) {
             if (RetainPtr url = absoluteLinkURL.createNSURL())
                 [items addObject:url.get()];
@@ -500,7 +504,7 @@ RetainPtr<NSMenuItem> WebContextMenuProxyMac::createShareMenuItem(ShareMenuItemT
     }
 
     if (hitTestData.isDownloadableMedia && !hitTestData.absoluteMediaURL.isEmpty()) {
-        auto downloadableMediaURL = URL({ }, hitTestData.absoluteMediaURL);
+        auto downloadableMediaURL = URL({ }, hitTestData.absoluteMediaURL.impl());
         if (!downloadableMediaURL.isEmpty()) {
             if (RetainPtr url = downloadableMediaURL.createNSURL())
                 [items addObject:url.get()];
@@ -555,6 +559,15 @@ void WebContextMenuProxyMac::cancelTracking()
 
 void WebContextMenuProxyMac::show()
 {
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    if (m_context.dragRequestID()) {
+        if (RefPtr page = this->page())
+            m_menuForDragCompletionHandler = page->takeContextMenuForDragCompletionHandler(*this);
+        if (!m_menuForDragCompletionHandler)
+            return;
+    }
+#endif
+
 #if ENABLE(SERVICE_CONTROLS)
     if (m_context.isServicesMenu()) {
         WebContextMenuProxy::useContextMenuItems({ });
@@ -866,14 +879,14 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
     ASSERT(m_context.webHitTestResultData());
     auto hitTestData = m_context.webHitTestResultData().value();
     
-    auto imageURL = URL { hitTestData.absoluteImageURL };
+    auto imageURL = URL { hitTestData.absoluteImageURL.impl() };
     auto imageBitmap = hitTestData.imageBitmap;
 
     RetainPtr sparseMenuItems = [NSPointerArray strongObjectsPointerArray];
     auto insertMenuItem = makeBlockPtr([protectedThis = Ref { *this }, weakPage = WeakPtr { page() }, imageURL = WTF::move(imageURL), imageBitmap = WTF::move(imageBitmap), lookUpImageItem = WTF::move(lookUpImageItem), copySubjectItem = WTF::move(copySubjectItem), completionHandler = WTF::move(completionHandler), itemsRemaining = filteredItems.size(), menu = WTF::move(menu), sparseMenuItems](NSMenuItem *item, NSUInteger index) mutable {
         ASSERT(index < [sparseMenuItems count]);
         ASSERT(![sparseMenuItems pointerAtIndex:index]);
-        [sparseMenuItems replacePointerAtIndex:index withPointer:item];
+        [sparseMenuItems replacePointerAtIndex:index withPointer:(__bridge void *)item];
         if (--itemsRemaining)
             return;
 
@@ -1018,6 +1031,25 @@ void WebContextMenuProxyMac::getContextMenuItem(const WebContextMenuItemData& it
 
 void WebContextMenuProxyMac::showContextMenuWithItems(Vector<Ref<WebContextMenuItem>>&& items)
 {
+    RefPtr page = this->page();
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    if (m_context.dragRequestID()) {
+        auto completionHandler = std::exchange(m_menuForDragCompletionHandler, { });
+        if (!completionHandler)
+            return;
+
+        // The drag presents the menu. This proxy is its delegate and item target, so the page keeps it until the next request.
+        // FIXME: A menu that is never presented isn't reported as dismissed, and a later menu, in any web view, retargets its items.
+        bool canHandOffMenu = !page->contextMenuClient().canShowContextMenu();
+#if ENABLE(SERVICE_CONTROLS)
+        canHandOffMenu = canHandOffMenu && !m_context.isServicesMenu();
+#endif
+        completionHandler(canHandOffMenu && [m_menu numberOfItems] ? m_menu.get() : nil);
+        return;
+    }
+#endif
+
 #if ENABLE(SERVICE_CONTROLS)
     if (m_context.isServicesMenu()) {
         ASSERT(items.isEmpty());
@@ -1026,7 +1058,6 @@ void WebContextMenuProxyMac::showContextMenuWithItems(Vector<Ref<WebContextMenuI
     }
 #endif
 
-    RefPtr page = this->page();
     if (page->contextMenuClient().canShowContextMenu()) {
         page->contextMenuClient().showContextMenu(*page, m_context.menuLocation(), items);
         return;
@@ -1039,10 +1070,10 @@ void WebContextMenuProxyMac::showContextMenuWithItems(Vector<Ref<WebContextMenuI
     auto webView = m_webView.get();
     NSPoint locationInWindowCoordinates = [webView convertPoint:m_context.menuLocation() toView:nil];
 
-    if (m_context.inputSource() == WebEventInputSource::Automation) {
+    if (m_context.inputSource() == WebEventInputSource::Touch) {
 #if HAVE(APPKIT_GESTURES_SUPPORT)
         NSPoint locationInScreenCoordinates = [[webView window] convertPointToScreen:locationInWindowCoordinates];
-        RetainPtr screenRelativeContext = [_NSViewMenuContext menuContextWithLocation:locationInScreenCoordinates source:ContextMenuRequestSourceForAutomation];
+        RetainPtr screenRelativeContext = [_NSViewMenuContext menuContextWithLocation:locationInScreenCoordinates source:_NSViewMenuRequestSourceTouch];
         [NSMenu _popUpContextMenu:m_menu.get() withContext:screenRelativeContext.get() forView:webView.get() completionBlock:nil];
 #else
         RELEASE_ASSERT_NOT_REACHED();
@@ -1126,8 +1157,7 @@ static RetainPtr<NSDictionary> contentsOfContextMenuItem(NSMenuItem *item)
 
     if (RetainPtr<NSArray<NSMenuItem *>> submenuItems = item.submenu.itemArray) {
         RetainPtr children = adoptNS([[NSMutableArray alloc] initWithCapacity:[submenuItems count]]);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *submenuItem : submenuItems.get())
+        for (NSMenuItem *submenuItem : submenuItems.get())
             [children addObject:contentsOfContextMenuItem(submenuItem).get()];
         result.get()[@"children"] = children.get();
     }
@@ -1141,8 +1171,7 @@ RetainPtr<NSArray> WebContextMenuProxyMac::platformData() const
 
     if (RetainPtr<NSArray<NSMenuItem *>> submenuItems = [m_menu itemArray]) {
         RetainPtr children = adoptNS([[NSMutableArray alloc] initWithCapacity:[submenuItems count]]);
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL NSMenuItem *submenuItem : submenuItems.get())
+        for (NSMenuItem *submenuItem : submenuItems.get())
             [children addObject:contentsOfContextMenuItem(submenuItem).get()];
         [result addObject:@{ @"children": children.get() }];
     }

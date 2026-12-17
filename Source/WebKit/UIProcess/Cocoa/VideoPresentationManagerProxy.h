@@ -36,6 +36,7 @@
 #include <WebCore/ImmersiveVideoMetadata.h>
 #include <WebCore/MediaPlayerIdentifier.h>
 #include <WebCore/PlatformLayer.h>
+#include <WebCore/PlatformLayerIdentifier.h>
 #include <WebCore/PlatformVideoPresentationInterface.h>
 #include <WebCore/ShareableBitmap.h>
 #include <WebCore/VideoPresentationModel.h>
@@ -47,7 +48,9 @@
 #include <wtf/WeakHashSet.h>
 #include <wtf/text/WTFString.h>
 
+OBJC_CLASS NSDictionary;
 OBJC_CLASS WKLayerHostView;
+OBJC_CLASS WKProjectionCameraGestureController;
 OBJC_CLASS WKSPlayableViewControllerHost;
 OBJC_CLASS WKVideoView;
 OBJC_CLASS WebAVPlayerLayer;
@@ -62,6 +65,7 @@ class WebPageProxy;
 class PlaybackSessionManagerProxy;
 class PlaybackSessionModelContext;
 class VideoPresentationManagerProxy;
+class RemoteLayerTreeHost;
 #if ENABLE(ENDOWMENT_BASED_APPLICATION_STATE_TRACKING)
 class LayerHostingVisibilityPropagator;
 #endif
@@ -79,7 +83,7 @@ public:
     void requestCloseAllMediaPresentations(bool finishedWithMedia, CompletionHandler<void()>&&);
 
 #if ENABLE(ENDOWMENT_BASED_APPLICATION_STATE_TRACKING)
-    LayerHostingVisibilityPropagator* layerHostingVisibilityPropagator() const { return m_layerHostingVisibilityPropagator.get(); }
+    LayerHostingVisibilityPropagator* layerHostingVisibilityPropagator() const LIFETIME_BOUND { return m_layerHostingVisibilityPropagator.get(); }
     void setLayerHostingVisibilityPropagator(RefPtr<LayerHostingVisibilityPropagator>&&);
 #endif
 
@@ -114,13 +118,14 @@ private:
     void failedToEnterPictureInPicture() final;
     void willExitPictureInPicture() final;
     void didExitPictureInPicture() final;
-    void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&&) final;
+    void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&&) final;
 
     void requestUpdateInlineRect() final;
     void requestVideoContentLayer() final;
     void returnVideoContentLayer() final;
     void returnVideoView() final;
     void didSetupFullscreen() final;
+    void didCreateFullscreenPlayerLayer() final;
     void failedToEnterFullscreen() final;
     void didEnterFullscreen(const WebCore::FloatSize&) final;
     void willExitFullscreen() final;
@@ -145,7 +150,7 @@ private:
     const Logger* loggerPtr() const final;
 
     ASCIILiteral logClassName() const { return "VideoPresentationModelContext"_s; };
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     WeakPtr<VideoPresentationManagerProxy> m_manager;
@@ -183,23 +188,38 @@ public:
     void invalidate();
 
     void requestHideAndExitFullscreen();
-    bool LEGACY_NODELETE hasMode(WebCore::HTMLMediaElementEnums::VideoFullscreenMode) const;
+    bool hasMode(WebCore::HTMLMediaElementEnums::VideoFullscreenMode) const;
     bool mayAutomaticallyShowVideoPictureInPicture() const;
     void applicationDidBecomeActive();
     bool isVisible() const;
 
     void setMockVideoPresentationModeEnabled(bool enabled) { m_mockVideoPresentationModeEnabled = enabled; }
     WebCore::FloatRect lastSetupFullscreenRectForTesting() const { return m_lastSetupFullscreenRectForTesting; }
+    RetainPtr<NSDictionary> projectionStateForTesting() const;
+    bool setSpatialCameraForTesting(double yaw, double pitch, double fieldOfView);
 
-    void requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&&);
+    struct SpatialCamera {
+        double yaw { 0 };
+        double pitch { 0 };
+        double fieldOfView { 0 };
+
+        friend bool operator==(const SpatialCamera&, const SpatialCamera&) = default;
+    };
+    std::optional<SpatialCamera> projectionCamera(PlaybackSessionContextIdentifier) const;
+    bool setSpatialCamera(PlaybackSessionContextIdentifier, const SpatialCamera&);
+
+    void requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier, CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&&);
 
     bool isPlayingVideoInPictureInPicture() const;
 
     RefPtr<WebCore::PlatformVideoPresentationInterface> controlsManagerInterface();
+    NODELETE RefPtr<WebCore::PlatformVideoPresentationInterface> findInterface(PlaybackSessionContextIdentifier) const;
     using VideoInPictureInPictureDidChangeObserver = WTF::Observer<void(bool)>;
     void addVideoInPictureInPictureDidChangeObserver(const VideoInPictureInPictureDidChangeObserver&);
 
     void forEachSession(NOESCAPE const Function<void(VideoPresentationModelContext&, WebCore::PlatformVideoPresentationInterface&)>&);
+
+    void syncProjectionContents(const RemoteLayerTreeHost&);
 
 #if PLATFORM(IOS_FAMILY)
     RefPtr<WebCore::PlatformVideoPresentationInterface> returningToStandbyInterface() const;
@@ -230,9 +250,21 @@ private:
     template <typename Message> void sendToWebProcess(PlaybackSessionContextIdentifier, Message&&);
 
     typedef std::pair<Ref<VideoPresentationModelContext>, Ref<WebCore::PlatformVideoPresentationInterface>> ModelInterfacePair;
+
+    struct ProjectionLayerTakeover {
+        RetainPtr<WebAVPlayerLayer> playerLayer;
+        RetainPtr<CALayer> originalVideoSublayer;
+        RetainPtr<CALayer> originalSuperlayer;
+        RetainPtr<NSString> originalVideoGravity;
+        RetainPtr<NSString> originalViewControllerVideoGravity;
+        WebCore::FloatSize lastSentViewportSize;
+    };
+
+    enum class ProjectionContextLifetime : bool { Remove, Keep };
+
     ModelInterfacePair createModelAndInterface(PlaybackSessionContextIdentifier);
-    const ModelInterfacePair& ensureModelAndInterface(PlaybackSessionContextIdentifier);
-    const ModelInterfacePair* LEGACY_NODELETE findModelAndInterface(PlaybackSessionContextIdentifier) const;
+    const ModelInterfacePair& ensureModelAndInterface(PlaybackSessionContextIdentifier) LIFETIME_BOUND;
+    NODELETE const ModelInterfacePair* findModelAndInterface(PlaybackSessionContextIdentifier) const;
     Ref<VideoPresentationModelContext> ensureModel(PlaybackSessionContextIdentifier);
     Ref<WebCore::PlatformVideoPresentationInterface> ensureInterface(PlaybackSessionContextIdentifier);
 
@@ -240,7 +272,6 @@ private:
     PlaybackSessionContextIdentifier contextIdForConnection(IPC::Connection&, WebCore::HTMLMediaElementIdentifier) const;
     Ref<VideoPresentationModelContext> ensureModel(IPC::Connection&, WebCore::HTMLMediaElementIdentifier);
     Ref<WebCore::PlatformVideoPresentationInterface> ensureInterface(IPC::Connection&, WebCore::HTMLMediaElementIdentifier);
-    RefPtr<WebCore::PlatformVideoPresentationInterface> LEGACY_NODELETE findInterface(PlaybackSessionContextIdentifier) const;
     void ensureClientForContext(PlaybackSessionContextIdentifier);
     void addClientForContext(PlaybackSessionContextIdentifier);
     void removeClientForContext(PlaybackSessionContextIdentifier);
@@ -254,8 +285,21 @@ private:
     void setVisibilityPropagationViewForLayerHostView(UIView *, WKLayerHostView *);
 #endif
 
+    void attachProjectionLayer(PlaybackSessionContextIdentifier);
+    void detachProjectionLayer(PlaybackSessionContextIdentifier, ProjectionContextLifetime = ProjectionContextLifetime::Remove);
+    void clearProjectionStateForContext(PlaybackSessionContextIdentifier);
+    void projectionWillEnterPictureInPicture(PlaybackSessionContextIdentifier);
+    void restoreVideoSublayer(PlaybackSessionContextIdentifier, const ProjectionLayerTakeover&);
+    void pushProjectionViewportSize(PlaybackSessionContextIdentifier);
+    std::optional<PlaybackSessionContextIdentifier> projectionContextForTesting() const;
+    void attachProjectionCameraGestures(PlaybackSessionContextIdentifier, WebCore::PlatformVideoPresentationInterface&);
+    void reassertProjectionGravity(PlaybackSessionContextIdentifier);
+    RetainPtr<CALayer> projectionLayerForContext(PlaybackSessionContextIdentifier);
+
     // Messages from VideoPresentationManager
-    void setupFullscreenWithID(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, const WebCore::HostingContext&, const WebCore::FloatRect& screenRect, const WebCore::FloatSize& initialSize, const WebCore::FloatSize& videoDimensions, float hostingScaleFactor, WebCore::HTMLMediaElementEnums::VideoFullscreenMode, bool allowsPictureInPicture, bool standby, bool blocksReturnToFullscreenFromPictureInPicture, bool hasObjectViewBox);
+    void setupFullscreenWithID(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, const WebCore::HostingContext&, const WebCore::FloatRect& screenRect, const WebCore::FloatSize& initialSize, const WebCore::FloatSize& videoDimensions, float hostingScaleFactor, WebCore::HTMLMediaElementEnums::VideoFullscreenMode, bool allowsPictureInPicture, bool standby, bool blocksReturnToFullscreenFromPictureInPicture, bool hasObjectViewBox, std::optional<WebCore::PlatformLayerIdentifier> projectionLayerID);
+    void setProjectionLayerID(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, std::optional<WebCore::PlatformLayerIdentifier>, bool rendererStopped);
+    void spatialCameraChanged(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, double yaw, double pitch, double fieldOfView);
     void setInlineRect(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, const WebCore::FloatRect& inlineRect, bool visible);
     void setHasVideoContentLayer(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, bool value);
     void setHasVideo(IPC::Connection&, WebCore::HTMLMediaElementIdentifier, bool);
@@ -317,15 +361,24 @@ private:
     void videosInElementFullscreenChanged();
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& LEGACY_NODELETE logger() const;
-    uint64_t LEGACY_NODELETE logIdentifier() const;
+    NODELETE const Logger& logger() const;
+    NODELETE uint64_t logIdentifier() const;
     ASCIILiteral logClassName() const;
-    WTFLogChannel& LEGACY_NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     bool m_mockVideoPresentationModeEnabled { false };
     WebCore::FloatSize m_mockPictureInPictureWindowSize { DefaultMockPictureInPictureWindowWidth, DefaultMockPictureInPictureWindowHeight };
     WebCore::FloatRect m_lastSetupFullscreenRectForTesting;
+    HashMap<PlaybackSessionContextIdentifier, WebCore::PlatformLayerIdentifier> m_projectionLayerIDs;
+    HashMap<PlaybackSessionContextIdentifier, WebCore::PlatformLayerIdentifier> m_projectionAdoptedLayerIDs;
+    HashMap<PlaybackSessionContextIdentifier, ProjectionLayerTakeover> m_projectionLayerTakeovers;
+    HashMap<PlaybackSessionContextIdentifier, RetainPtr<CALayer>> m_ownedProjectionLayers;
+    HashSet<PlaybackSessionContextIdentifier> m_projectionActiveContexts;
+    HashSet<PlaybackSessionContextIdentifier> m_projectionSettledContexts;
+    HashSet<PlaybackSessionContextIdentifier> m_projectionAwaitingPictureInPictureExit;
+    HashMap<PlaybackSessionContextIdentifier, SpatialCamera> m_projectionCameras;
+    HashMap<PlaybackSessionContextIdentifier, RetainPtr<WKProjectionCameraGestureController>> m_projectionCameraGestures;
 
     WeakPtr<WebPageProxy> m_page;
     const Ref<PlaybackSessionManagerProxy> m_playbackSessionManagerProxy;

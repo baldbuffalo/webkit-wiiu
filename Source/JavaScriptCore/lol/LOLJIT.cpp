@@ -112,11 +112,11 @@ RefPtr<BaselineJITCode> LOLJIT::compileAndLinkWithoutFinalizing(JITCompilationEf
 
     if (m_vm->m_perBytecodeProfiler) [[unlikely]] {
         // FIXME: build profiler disassembler off UnlinkedCodeBlock.
-        m_compilation = adoptRef(
-            new Profiler::Compilation(
+        lazyInitialize(m_compilation, adoptRef(
+            *new Profiler::Compilation(
                 m_vm->m_perBytecodeProfiler->ensureBytecodesFor(m_profiledCodeBlock),
-                Profiler::Baseline));
-        Ref(*m_compilation)->addProfiledBytecodes(*m_vm->m_perBytecodeProfiler, m_profiledCodeBlock);
+                Profiler::Baseline)));
+        m_compilation->addProfiledBytecodes(*m_vm->m_perBytecodeProfiler, m_profiledCodeBlock);
     }
 
     m_pcToCodeOriginMapBuilder.appendItem(label(), CodeOrigin(BytecodeIndex(0)));
@@ -293,7 +293,7 @@ void LOLJIT::privateCompileMainPass()
             JIT_COMMENT(*this, "Execution trace start");
             add64(
                 TrustedImm32(1),
-                AbsoluteAddress(Ref(*m_compilation)->executionCounterFor(Profiler::OriginStack(Profiler::Origin(
+                AbsoluteAddress(m_compilation->executionCounterFor(Profiler::OriginStack(Profiler::Origin(
                     m_compilation->bytecodes(), m_bytecodeIndex)))->address()));
             JIT_COMMENT(*this, "First non-trace instruction");
         }
@@ -322,7 +322,6 @@ void LOLJIT::privateCompileMainPass()
         DEFINE_SLOW_OP(is_callable)
         DEFINE_SLOW_OP(is_constructor)
         DEFINE_SLOW_OP(typeof)
-        DEFINE_SLOW_OP(typeof_is_object)
         DEFINE_SLOW_OP(strcat)
         DEFINE_SLOW_OP(push_with_scope)
         DEFINE_SLOW_OP(put_by_id_with_this)
@@ -341,7 +340,6 @@ void LOLJIT::privateCompileMainPass()
         DEFINE_SLOW_OP(new_promise)
         DEFINE_SLOW_OP(create_generator)
         DEFINE_SLOW_OP(create_async_generator)
-        DEFINE_SLOW_OP(new_generator)
         DEFINE_SLOW_OP(new_async_function_generator)
 
         DEFINE_OP(op_add)
@@ -354,6 +352,7 @@ void LOLJIT::privateCompileMainPass()
         DEFINE_OP(op_tail_call)
         DEFINE_OP(op_call_direct_eval)
         DEFINE_OP(op_call_varargs)
+        DEFINE_OP(op_call_varargs_with_spread)
         DEFINE_OP(op_tail_call_varargs)
         DEFINE_OP(op_construct_varargs)
         DEFINE_OP(op_super_construct_varargs)
@@ -399,6 +398,7 @@ void LOLJIT::privateCompileMainPass()
         DEFINE_OP(op_instanceof)
         DEFINE_OP(op_is_empty)
         DEFINE_OP(op_typeof_is_undefined)
+        DEFINE_OP(op_typeof_is_object)
         DEFINE_OP(op_typeof_is_function)
         DEFINE_OP(op_is_undefined_or_null)
         DEFINE_OP(op_is_boolean)
@@ -461,6 +461,8 @@ void LOLJIT::privateCompileMainPass()
         DEFINE_OP(op_not)
         DEFINE_OP(op_nstricteq)
         DEFINE_OP(op_create_lexical_environment)
+        DEFINE_OP(op_save_generator_locals)
+        DEFINE_OP(op_restore_generator_locals)
         DEFINE_OP(op_create_direct_arguments)
         DEFINE_OP(op_create_scoped_arguments)
         DEFINE_OP(op_create_cloned_arguments)
@@ -711,6 +713,7 @@ void LOLJIT::privateCompileSlowCases()
         DEFINE_SLOWCASE_SLOW_OP(check_tdz, OpCheckTdz)
         DEFINE_SLOWCASE_SLOW_OP(to_property_key, OpToPropertyKey)
         DEFINE_SLOWCASE_SLOW_OP(to_property_key_or_number, OpToPropertyKeyOrNumber)
+        DEFINE_SLOWCASE_SLOW_OP(typeof_is_object, OpTypeofIsObject)
         DEFINE_SLOWCASE_SLOW_OP(typeof_is_function, OpTypeofIsFunction)
 
         REPLAY_ALLOCATION_FOR_OP(op_mov, OpMov)
@@ -845,69 +848,83 @@ void LOLJIT::emit_op_ret(const JSInstruction* currentInstruction)
 // Comparison bytecodes
 
 
-void LOLJIT::emit_op_eq(const JSInstruction* currentInstruction)
+template<typename Op>
+void LOLJIT::emitEqImpl(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpEq>();
+    constexpr bool isEq = std::is_same_v<Op, OpEq>;
+    auto bytecode = currentInstruction->as<Op>();
     auto allocations = m_fastAllocator.allocate(*this, bytecode, m_bytecodeIndex);
     auto [ leftGPR, rightGPR ] = allocations.uses;
     auto [ destGPR ] = allocations.defs;
 
-    emitJumpSlowCaseIfNotInt(leftGPR, rightGPR, s_scratch);
-    compare32(Equal, leftGPR, rightGPR, destGPR);
-    boxBoolean(destGPR, destGPR);
+    if (auto equality = booleanLiteralEquality(bytecode.m_lhs, bytecode.m_rhs)) {
+        GPRReg operandGPR = equality->operand == bytecode.m_lhs ? leftGPR : rightGPR;
+        addSlowCase(branchIfNotBoolean(operandGPR, s_scratch));
+        if (equality->literal != isEq)
+            xor64(TrustedImm32(1), operandGPR, destGPR);
+        else
+            move(operandGPR, destGPR);
+    } else {
+        emitJumpSlowCaseIfNotInt(leftGPR, rightGPR, s_scratch);
+        compare32(isEq ? Equal : NotEqual, leftGPR, rightGPR, destGPR);
+        boxBoolean(destGPR, destGPR);
+    }
 
     m_fastAllocator.releaseScratches(allocations);
 }
 
-void LOLJIT::emitSlow_op_eq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+void LOLJIT::emit_op_eq(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpEq>();
-    auto allocations = m_replayAllocator.allocate(*this, bytecode, m_bytecodeIndex);
-    auto [ leftGPR, rightGPR ] = allocations.uses;
-    auto [ destGPR ] = allocations.defs;
-
-    linkAllSlowCases(iter);
-
-    silentSpill(m_replayAllocator, allocations);
-    loadGlobalObject(s_scratch);
-    callOperation(operationCompareEq, s_scratch, leftGPR, rightGPR);
-    boxBoolean(returnValueGPR, destGPR);
-    silentFill(m_replayAllocator, destGPR);
-
-    m_replayAllocator.releaseScratches(allocations);
+    emitEqImpl<OpEq>(currentInstruction);
 }
 
 void LOLJIT::emit_op_neq(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpNeq>();
-    auto allocations = m_fastAllocator.allocate(*this, bytecode, m_bytecodeIndex);
-    auto [ leftGPR, rightGPR ] = allocations.uses;
-    auto [ destGPR ] = allocations.defs;
-
-    emitJumpSlowCaseIfNotInt(leftGPR, rightGPR, s_scratch);
-    compare32(NotEqual, leftGPR, rightGPR, destGPR);
-    boxBoolean(destGPR, destGPR);
-
-    m_fastAllocator.releaseScratches(allocations);
+    emitEqImpl<OpNeq>(currentInstruction);
 }
 
-void LOLJIT::emitSlow_op_neq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+template<typename Op>
+void LOLJIT::emitEqSlowImpl(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
 {
-    linkAllSlowCases(iter);
-
-    auto bytecode = currentInstruction->as<OpNeq>();
+    constexpr bool isEq = std::is_same_v<Op, OpEq>;
+    auto bytecode = currentInstruction->as<Op>();
     auto allocations = m_replayAllocator.allocate(*this, bytecode, m_bytecodeIndex);
     auto [ leftGPR, rightGPR ] = allocations.uses;
     auto [ destGPR ] = allocations.defs;
 
+    linkAllSlowCases(iter);
+
+    JumpList done;
+    if (!booleanLiteralEquality(bytecode.m_lhs, bytecode.m_rhs)) {
+        JumpList notBothBoolean;
+        notBothBoolean.append(branchIfNotBoolean(leftGPR, s_scratch));
+        notBothBoolean.append(branchIfNotBoolean(rightGPR, s_scratch));
+        compare64(isEq ? Equal : NotEqual, leftGPR, rightGPR, destGPR);
+        boxBoolean(destGPR, destGPR);
+        done.append(jump());
+        notBothBoolean.link(this);
+    }
+
     silentSpill(m_replayAllocator, allocations);
     loadGlobalObject(s_scratch);
     callOperation(operationCompareEq, s_scratch, leftGPR, rightGPR);
-    xor32(TrustedImm32(0x1), returnValueGPR);
+    if constexpr (!isEq)
+        xor32(TrustedImm32(0x1), returnValueGPR);
     boxBoolean(returnValueGPR, destGPR);
     silentFill(m_replayAllocator, destGPR);
+    done.link(this);
 
     m_replayAllocator.releaseScratches(allocations);
+}
+
+void LOLJIT::emitSlow_op_eq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitEqSlowImpl<OpEq>(currentInstruction, iter);
+}
+
+void LOLJIT::emitSlow_op_neq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitEqSlowImpl<OpNeq>(currentInstruction, iter);
 }
 
 void LOLJIT::emitLoadCharacterString(RegisterID src, RegisterID dst, JumpList& failures)
@@ -918,7 +935,7 @@ void LOLJIT::emitLoadCharacterString(RegisterID src, RegisterID dst, JumpList& f
     failures.append(branch32(NotEqual, MacroAssembler::Address(dst, StringImpl::lengthMemoryOffset()), TrustedImm32(1)));
 
     // FIXME: We could deduplicate the String's data load if we had an extra scratch but we'd have find one for all our callers, which for emitCompareImpl likely entails teaching the allocator about constants.
-    auto is16Bit = branchTest32(Zero, Address(dst, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    auto is16Bit = branchTest64(Zero, Address(dst, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     loadPtr(MacroAssembler::Address(dst, StringImpl::dataOffset()), dst);
     load8(MacroAssembler::Address(dst, 0), dst);
     auto done = jump();
@@ -1684,6 +1701,14 @@ void LOLJIT::emitNewFuncExprCommon(const JSInstruction* currentInstruction)
     loadConstant(constant, functionDeclArgumentGPR);
 
     OpcodeID opcodeID = Op::opcodeID;
+    if (opcodeID == op_new_func_exp && isGeneratorOrAsyncFunctionBodyParseMode(unlinkedExecutable->parseMode())) {
+        constexpr GPRReg wrapperArgumentGPR = preferredArgumentGPR<decltype(operationNewGeneratorBodyFunction), 3>();
+        emitGetFromCallFrameHeaderPtr(CallFrameSlot::callee, wrapperArgumentGPR);
+        callOperationNoExceptionCheck(operationNewGeneratorBodyFunction, dst, globalObjectArgumentGPR, scopeArgumentGPR, functionDeclArgumentGPR, wrapperArgumentGPR);
+        m_fastAllocator.releaseScratches(allocations);
+        return;
+    }
+
     auto function = operationNewFunction;
     if (opcodeID == op_new_func_exp)
         function = selectNewFunctionOperation(unlinkedExecutable);
@@ -1873,7 +1898,7 @@ void LOLJIT::emit_op_typeof_is_undefined(const JSInstruction* currentInstruction
     Jump notMasqueradesAsUndefined = jump();
 
     isMasqueradesAsUndefined.link(this);
-    emitLoadStructure(vm(), operandGPR, s_scratch);
+    emitLoadStructure(operandGPR, s_scratch);
     // We don't need operandGPR anymore so it's ok to use dstGPR even if it is operandGPR.
     loadGlobalObject(dstGPR);
     loadPtr(Address(s_scratch, Structure::realmOffset()), s_scratch);
@@ -1886,6 +1911,19 @@ void LOLJIT::emit_op_typeof_is_undefined(const JSInstruction* currentInstruction
     m_fastAllocator.releaseScratches(allocations);
 }
 
+void LOLJIT::emit_op_typeof_is_object(const JSInstruction* currentInstruction)
+{
+    auto bytecode = currentInstruction->as<OpTypeofIsObject>();
+    auto allocations = m_fastAllocator.allocate(*this, bytecode, m_bytecodeIndex);
+    auto [ operandGPR ] = allocations.uses;
+    auto [ dstGPR ] = allocations.defs;
+
+    addSlowCase(emitTypeofIsObject(operandGPR, s_scratch));
+    move(s_scratch, dstGPR);
+
+    m_fastAllocator.releaseScratches(allocations);
+}
+
 void LOLJIT::emit_op_typeof_is_function(const JSInstruction* currentInstruction)
 {
     auto bytecode = currentInstruction->as<OpTypeofIsFunction>();
@@ -1893,10 +1931,8 @@ void LOLJIT::emit_op_typeof_is_function(const JSInstruction* currentInstruction)
     auto [ operandGPR ] = allocations.uses;
     auto [ dstGPR ] = allocations.defs;
 
-    auto isNotCell = branchIfNotCell(operandGPR);
-    addSlowCase(branchIfObject(operandGPR));
-    isNotCell.link(this);
-    moveTrustedValue(jsBoolean(false), dstGPR);
+    addSlowCase(emitTypeofIsFunction(operandGPR, s_scratch));
+    move(s_scratch, dstGPR);
 
     m_fastAllocator.releaseScratches(allocations);
 }
@@ -1940,7 +1976,7 @@ void LOLJIT::emit_op_is_number(const JSInstruction* currentInstruction)
     auto [ operandGPR ] = allocations.uses;
     auto [ dstGPR ] = allocations.defs;
 
-    test64(NonZero, operandGPR, numberTagRegister, dstGPR);
+    testIsNumber(operandGPR, dstGPR);
 
     boxBoolean(dstGPR, dstGPR);
 
@@ -1990,7 +2026,7 @@ void LOLJIT::emit_op_has_structure_with_flags(const JSInstruction* currentInstru
     auto [ dstGPR ] = allocations.defs;
     unsigned flags = bytecode.m_flags;
 
-    emitLoadStructure(vm(), operandGPR, s_scratch);
+    emitLoadStructure(operandGPR, s_scratch);
     test32(NonZero, Address(s_scratch, Structure::bitFieldOffset()), TrustedImm32(flags), dstGPR);
     boxBoolean(dstGPR, dstGPR);
 
@@ -2010,7 +2046,7 @@ void LOLJIT::emit_op_get_prototype_of(const JSInstruction* currentInstruction)
 
     GPRReg resultGPR = dstGPR == valueGPR ? s_scratch : dstGPR;
 
-    emitLoadPrototype(vm(), valueGPR, resultGPR, slowCases);
+    emitLoadPrototype(valueGPR, resultGPR, slowCases);
     addSlowCase(slowCases);
 
     move(resultGPR, dstGPR);
@@ -2019,59 +2055,44 @@ void LOLJIT::emit_op_get_prototype_of(const JSInstruction* currentInstruction)
     m_fastAllocator.releaseScratches(allocations);
 }
 
-void LOLJIT::emit_op_jeq(const JSInstruction* currentInstruction)
+template<typename Op>
+void LOLJIT::emitEqJumpImpl(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpJeq>();
+    constexpr bool isEq = std::is_same_v<Op, OpJeq>;
+    auto bytecode = currentInstruction->as<Op>();
     unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
     auto allocations = m_fastAllocator.allocate(*this, bytecode, m_bytecodeIndex);
     auto [ lhsGPR, rhsGPR ] = allocations.uses;
 
-    addSlowCase(branchIfNotInt32(lhsGPR));
-    addSlowCase(branchIfNotInt32(rhsGPR));
-
-    addJump(branch32(Equal, lhsGPR, rhsGPR), target);
+    if (auto equality = booleanLiteralEquality(bytecode.m_lhs, bytecode.m_rhs)) {
+        GPRReg operandGPR = equality->operand == bytecode.m_lhs ? lhsGPR : rhsGPR;
+        int32_t jumpValue = static_cast<int32_t>(equality->literal == isEq ? JSValue::ValueTrue : JSValue::ValueFalse);
+        addJump(branch64(Equal, operandGPR, TrustedImm32(jumpValue)), target);
+        addSlowCase(branch64(NotEqual, operandGPR, TrustedImm32(jumpValue ^ 1)));
+    } else {
+        addSlowCase(branchIfNotInt32(lhsGPR));
+        addSlowCase(branchIfNotInt32(rhsGPR));
+        addJump(branch32(isEq ? Equal : NotEqual, lhsGPR, rhsGPR), target);
+    }
 
     m_fastAllocator.releaseScratches(allocations);
 }
 
-
-void LOLJIT::emitSlow_op_jeq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+void LOLJIT::emit_op_jeq(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpJeq>();
-    unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
-    auto allocations = m_replayAllocator.allocate(*this, bytecode, m_bytecodeIndex);
-    auto [ lhsGPR, rhsGPR ] = allocations.uses;
-
-    linkAllSlowCases(iter);
-
-    // We don't need to spill here since the allocator flushed all registers already
-    ASSERT(m_replayAllocator.allocatedRegisters().isEmpty());
-    loadGlobalObject(s_scratch);
-    callOperation(operationCompareEq, s_scratch, lhsGPR, rhsGPR);
-
-    emitJumpSlowToHot(branchTest32(NonZero, returnValueGPR), target);
-
-    m_replayAllocator.releaseScratches(allocations);
+    emitEqJumpImpl<OpJeq>(currentInstruction);
 }
 
 void LOLJIT::emit_op_jneq(const JSInstruction* currentInstruction)
 {
-    auto bytecode = currentInstruction->as<OpJneq>();
-    unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
-    auto allocations = m_fastAllocator.allocate(*this, bytecode, m_bytecodeIndex);
-    auto [ lhsGPR, rhsGPR ] = allocations.uses;
-
-    addSlowCase(branchIfNotInt32(lhsGPR));
-    addSlowCase(branchIfNotInt32(rhsGPR));
-
-    addJump(branch32(NotEqual, lhsGPR, rhsGPR), target);
-
-    m_fastAllocator.releaseScratches(allocations);
+    emitEqJumpImpl<OpJneq>(currentInstruction);
 }
 
-void LOLJIT::emitSlow_op_jneq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+template<typename Op>
+void LOLJIT::emitEqJumpSlowImpl(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
 {
-    auto bytecode = currentInstruction->as<OpJneq>();
+    constexpr bool isEq = std::is_same_v<Op, OpJeq>;
+    auto bytecode = currentInstruction->as<Op>();
     unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
     auto allocations = m_replayAllocator.allocate(*this, bytecode, m_bytecodeIndex);
     auto [ lhsGPR, rhsGPR ] = allocations.uses;
@@ -2080,12 +2101,33 @@ void LOLJIT::emitSlow_op_jneq(const JSInstruction* currentInstruction, Vector<Sl
 
     // We don't need to spill here since the allocator flushed all registers already
     ASSERT(m_replayAllocator.allocatedRegisters().isEmpty());
+
+    JumpList done;
+    if (!booleanLiteralEquality(bytecode.m_lhs, bytecode.m_rhs)) {
+        JumpList notBothBoolean;
+        notBothBoolean.append(branchIfNotBoolean(lhsGPR, s_scratch));
+        notBothBoolean.append(branchIfNotBoolean(rhsGPR, s_scratch));
+        emitJumpSlowToHot(branch64(isEq ? Equal : NotEqual, lhsGPR, rhsGPR), target);
+        done.append(jump());
+        notBothBoolean.link(this);
+    }
+
     loadGlobalObject(s_scratch);
     callOperation(operationCompareEq, s_scratch, lhsGPR, rhsGPR);
-
-    emitJumpSlowToHot(branchTest32(Zero, returnValueGPR), target);
+    emitJumpSlowToHot(branchTest32(isEq ? NonZero : Zero, returnValueGPR), target);
+    done.link(this);
 
     m_replayAllocator.releaseScratches(allocations);
+}
+
+void LOLJIT::emitSlow_op_jeq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitEqJumpSlowImpl<OpJeq>(currentInstruction, iter);
+}
+
+void LOLJIT::emitSlow_op_jneq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    emitEqJumpSlowImpl<OpJneq>(currentInstruction, iter);
 }
 
 void LOLJIT::emit_op_jmp(const JSInstruction* currentInstruction)
@@ -2167,7 +2209,7 @@ void LOLJIT::emit_op_jeq_null(const JSInstruction* currentInstruction)
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
     Jump isNotMasqueradesAsUndefined = branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
-    emitLoadStructure(vm(), valueGPR, s_scratch);
+    emitLoadStructure(valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(Equal, Address(s_scratch, Structure::realmOffset()), regT0), target);
     Jump masqueradesGlobalObjectIsForeign = jump();
@@ -2194,7 +2236,7 @@ void LOLJIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
     addJump(branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)), target);
-    emitLoadStructure(vm(), valueGPR, s_scratch);
+    emitLoadStructure(valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(NotEqual, Address(s_scratch, Structure::realmOffset()), regT0), target);
     Jump wasNotImmediate = jump();
@@ -2301,10 +2343,8 @@ void LOLJIT::emit_op_switch_imm(const JSInstruction* currentInstruction)
 
     auto dispatch = label();
     if (unlinkedTable.isList()) {
-        Vector<int64_t, 16> cases;
-        Vector<int64_t, 16> jumps;
-        cases.reserveInitialCapacity(unlinkedTable.m_branchOffsets.size() / 2);
-        jumps.reserveInitialCapacity(unlinkedTable.m_branchOffsets.size() / 2);
+        Vector<int64_t, 16> cases(ReserveCapacityTag { }, unlinkedTable.m_branchOffsets.size() / 2);
+        Vector<int64_t, 16> jumps(ReserveCapacityTag { }, unlinkedTable.m_branchOffsets.size() / 2);
 
         for (unsigned i = 0; i < unlinkedTable.m_branchOffsets.size(); i += 2) {
             int32_t value = unlinkedTable.m_branchOffsets[i];
@@ -2358,7 +2398,7 @@ void LOLJIT::emit_op_switch_char(const JSInstruction* currentInstruction)
     auto isRope = branchIfRopeStringImpl(regT4);
     addJump(branch32(NotEqual, Address(regT4, StringImpl::lengthMemoryOffset()), TrustedImm32(1)), defaultOffset);
     loadPtr(Address(regT4, StringImpl::dataOffset()), regT5);
-    auto is8Bit = branchTest32(NonZero, Address(regT4, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    auto is8Bit = branchTest64(NonZero, Address(regT4, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     load16(Address(regT5), regT5);
     auto loaded = jump();
     is8Bit.link(this);
@@ -2366,10 +2406,8 @@ void LOLJIT::emit_op_switch_char(const JSInstruction* currentInstruction)
     loaded.link(this);
 
     if (unlinkedTable.isList()) {
-        Vector<int64_t, 16> cases;
-        Vector<int64_t, 16> jumps;
-        cases.reserveInitialCapacity(unlinkedTable.m_branchOffsets.size() / 2);
-        jumps.reserveInitialCapacity(unlinkedTable.m_branchOffsets.size() / 2);
+        Vector<int64_t, 16> cases(ReserveCapacityTag { }, unlinkedTable.m_branchOffsets.size() / 2);
+        Vector<int64_t, 16> jumps(ReserveCapacityTag { }, unlinkedTable.m_branchOffsets.size() / 2);
         for (unsigned i = 0; i < unlinkedTable.m_branchOffsets.size(); i += 2) {
             int32_t value = unlinkedTable.m_branchOffsets[i];
             int32_t target = unlinkedTable.m_branchOffsets[i + 1];
@@ -2587,7 +2625,7 @@ void LOLJIT::emitMathICFast(JITBinaryMathIC<Generator>* mathIC, const JSInstruct
 
     MathICGenerationState& mathICGenerationState = m_instructionToMathICGenerationState.add(currentInstruction, makeUniqueRef<MathICGenerationState>()).iterator->value.get();
 
-    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState);
+    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState, JITType::BaselineJIT);
     if (!generatedInlineCode) {
         // FIXME: We should consider doing a handler IC for math bytecodes.
         BinaryArithProfile* arithProfile = mathIC->arithProfile();
@@ -2693,7 +2731,7 @@ void LOLJIT::emitMathICFast(JITUnaryMathIC<Generator>* mathIC, const JSInstructi
 
     MathICGenerationState& mathICGenerationState = m_instructionToMathICGenerationState.add(currentInstruction, makeUniqueRef<MathICGenerationState>()).iterator->value.get();
 
-    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState);
+    bool generatedInlineCode = mathIC->generateInline(*this, mathICGenerationState, JITType::BaselineJIT);
     if (!generatedInlineCode) {
         UnaryArithProfile* arithProfile = mathIC->arithProfile();
         // FIXME: We should consider doing a handler IC for math bytecodes.

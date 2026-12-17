@@ -69,14 +69,16 @@ def main():
 
 #pragma once
 
-#include <WebCore/ThreadGlobalData.h>
+#include <WebCore/PlatformExportMacros.h>
 #include <array>
 #include <functional>
 #include <wtf/HashSet.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/OptionSet.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/text/AtomString.h>
 #include <wtf/text/AtomStringHash.h>
+#include <wtf/text/StringView.h>
 
 namespace WebCore {
 
@@ -146,15 +148,8 @@ public:''')
 
         writeln('''
     EventTypeInfo typeInfoForEvent(const AtomString&) const;
-
-    template<class... Args>
-    static std::unique_ptr<EventNames> create(Args&&... args)
-    {
-        return std::unique_ptr<EventNames>(new EventNames(std::forward<Args>(args)...));
-    }
 ''')
         writeln(f'    std::array<const AtomString, {len(event_names_input)}> allEventNames() const;')
-        writeln(f'    WTF::HashSet<AtomString> allEventHandlerNames() const;')
         writeln(f'')
         writeln(f'    static constexpr std::array timedEvents {{')
         for name in category_map['EventTimingEligible']:
@@ -168,17 +163,16 @@ public:''')
         writeln(f'    const AtomString& eventNameFromEventType(EventType) const;')
         writeln('''
 private:
+    friend class NeverDestroyed<EventNames>;
     EventNames();
 
     MemoryCompactLookupOnlyRobinHoodHashMap<AtomString, EventTypeInfo> m_typeInfoMap;
 };
 
-const EventNames& eventNames();
+WEBCORE_EXPORT const EventNames& eventNames();
 
-inline const EventNames& eventNames()
-{
-    return threadGlobalDataSingleton().eventNames();
-}
+// Matches by content rather than by AtomString identity.
+bool isEventHandlerAttributeName(StringView);
 
 inline EventTypeInfo EventNames::typeInfoForEvent(const AtomString& eventType) const
 {
@@ -212,6 +206,8 @@ inline EventTypeInfo EventNames::typeInfoForEvent(const AtomString& eventType) c
 
 #include "config.h"
 #include "EventNames.h"
+
+#include <wtf/SortedArrayMap.h>
 
 namespace WebCore {
 ''')
@@ -277,17 +273,27 @@ namespace WebCore {
         writeln('''    } };''')
         writeln('}')
         writeln('')
-        writeln(f'WTF::HashSet<AtomString> EventNames::allEventHandlerNames() const')
-        writeln('{')
-        writeln(f'    WTF::HashSet<AtomString> set;')
-        for name in sorted(event_names_input.keys()):
+        # Content-keyed and immutable, so unlike an AtomString-keyed table this is safe to share
+        # between threads: AtomStrings are per-thread and compare by pointer identity.
+        writeln('static constexpr SortedArraySet eventHandlerAttributeNameSet { WTF::toArray<ComparableASCIILiteral>({')
+        for name in sorted(event_names_input.keys(), key=lambda name: 'on' + name.lower()):
             conditional = event_names_input[name].get('conditional', None)
             if conditional:
                 writeln(f'#if {conditional}')
-            writeln(f'    set.add("on{name.lower()}"_s);')
+            writeln(f'    "on{name.lower()}"_s,')
             if conditional:
                 writeln(f'#endif')
-        writeln('    return set;')
+        writeln('}) };')
+        writeln('')
+        writeln('const EventNames& eventNames()')
+        writeln('{')
+        writeln('    static NeverDestroyed<EventNames> names;')
+        writeln('    return names;')
+        writeln('}')
+        writeln('')
+        writeln('bool isEventHandlerAttributeName(StringView name)')
+        writeln('{')
+        writeln('    return eventHandlerAttributeNameSet.contains(name);')
         writeln('}')
         writeln('')
         writeln(f'static constexpr std::array<const AtomString EventNames::*, {len(event_names_input)}> eventStringInEventNames {{')

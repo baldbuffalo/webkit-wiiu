@@ -68,6 +68,7 @@ class RTTGroup;
 class SectionParser;
 class TypeSectionState;
 struct CallInformation;
+enum class CallRole : uint8_t;
 
 // Shared aINT/uINT bytecode, canonicalized per signature. Aliased so
 // offlineasm can reference it without template syntax.
@@ -753,9 +754,9 @@ public:
     // to `const RTT*`.
     TypeIndex asTypeIndex() const { return std::bit_cast<TypeIndex>(this); }
 
-    const RTTFunctionPayload& functionPayload() const LIFETIME_BOUND { return std::get<RTTFunctionPayload>(m_payload); }
-    const RTTStructPayload& structPayload() const LIFETIME_BOUND { return std::get<RTTStructPayload>(m_payload); }
-    const RTTArrayPayload& arrayPayload() const LIFETIME_BOUND { return std::get<RTTArrayPayload>(m_payload); }
+    const RTTFunctionPayload& functionPayload() const LIFETIME_BOUND { return checkedPayload<RTTFunctionPayload>(); }
+    const RTTStructPayload& structPayload() const LIFETIME_BOUND { return checkedPayload<RTTStructPayload>(); }
+    const RTTArrayPayload& arrayPayload() const LIFETIME_BOUND { return checkedPayload<RTTArrayPayload>(); }
 
     // Function payload accessors.
     FunctionArgCount argumentCount() const { return functionPayload().argumentCount(); }
@@ -853,8 +854,8 @@ public:
         return static_cast<uint64_t>(ptr | (maskedFieldIndex & 0b1111) | (static_cast<uint64_t>(maskedFieldIndex >> 4) << 48));
     }
 
-    bool LEGACY_NODELETE isSubRTT(const RTT& other) const;
-    bool LEGACY_NODELETE isStrictSubRTT(const RTT& other) const;
+    NODELETE bool isSubRTT(const RTT& other) const;
+    NODELETE bool isStrictSubRTT(const RTT& other) const;
     bool isFinalType() const { return m_isFinalType; }
 
     // Print this RTT for debugging.
@@ -867,10 +868,12 @@ public:
     CodePtr<JSEntryPtrTag> jsToWasmICEntrypoint() const;
 #endif
 
-    // Function-kind only. Lazy-installed via a CAS in ThreadSafeLazyUniquePtr;
-    // buffer is immutable once published.
-    void ensureArgumINTBytecode(const CallInformation&) const;
-    void ensureUINTBytecode(const CallInformation&) const;
+    uint32_t headerAndArgumentStackSizeInBytes(CallRole) const;
+
+    void ensureIPIntCalleeBytecode() const;
+
+    const IPIntSharedBytecode* argumINTBytecode() const LIFETIME_BOUND { return m_argumINTBytecode.get(); }
+    const IPIntSharedBytecode* uINTBytecode() const LIFETIME_BOUND { return m_uINTBytecode.get(); }
 
     // Unified mINT call bytecode: [arg bytecode][Call][CallReturnMetadata][result bytecode][End].
     // MC walks through this buffer during the entire call -- arg dispatch leaves MC at
@@ -1030,10 +1033,19 @@ private:
     mutable RefPtr<JSToWasmICCallee> m_jsToWasmICCallee;
     mutable Lock m_jitCodeLock;
 #endif
+    mutable Atomic<uint32_t> m_calleeHeaderAndArgumentStackSizeInBytes { 0 };
     mutable ThreadSafeLazyUniquePtr<const IPIntSharedBytecode> m_argumINTBytecode;
     mutable ThreadSafeLazyUniquePtr<const IPIntSharedBytecode> m_uINTBytecode;
     mutable ThreadSafeLazyUniquePtr<const IPIntSharedBytecode> m_callBytecode;
     mutable ThreadSafeLazyUniquePtr<const IPIntSharedBytecode> m_tailCallBytecode;
+    template<typename PayloadType>
+    const PayloadType& checkedPayload() const LIFETIME_BOUND
+    {
+        const PayloadType* payload = std::get_if<PayloadType>(&m_payload);
+        RELEASE_ASSERT(payload);
+        return *payload;
+    }
+
     Variant<RTTFunctionPayload, RTTStructPayload, RTTArrayPayload> m_payload;
 };
 
@@ -1165,8 +1177,7 @@ template<> struct HashTraits<JSC::Wasm::CanonicalSingletonEntry> : SimpleClassHa
 
 } // namespace WTF
 
-
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 // Type information is held globally and shared by the entire process to allow all type definitions to be unique.
 // This is required when wasm calls another wasm instance, and must work when modules are shared between multiple VMs.
@@ -1194,13 +1205,18 @@ public:
     // External TypeIndex values for concrete types are RTT pointers (set up
     // by ModuleInformation::typeIndexFromTypeSignatureIndex / Tag::typeIndex /
     // WebAssemblyFunctionBase). This bit-casts directly, no lookup.
-    static Ref<const RTT> getCanonicalRTT(TypeIndex);
+    static const RTT& canonicalRTT(TypeIndex type) { return *std::bit_cast<const RTT*>(type); }
 
-    // The index passed to tryGetRTTRef may be an abstract type or
+    // The index passed to tryGetRTT may be an abstract type or
     // invalid, in which case nullptr is returned. The non-null result
     // assumes the index is a bare RTT pointer (the external/canonical
     // convention).
-    static RefPtr<const RTT> tryGetRTT(TypeIndex);
+    static RefPtr<const RTT> tryGetRTT(TypeIndex typeIndex)
+    {
+        if (isAbstractTypeIndex(typeIndex) || typeIndex == invalidTypeIndex)
+            return nullptr;
+        return std::bit_cast<const RTT*>(typeIndex);
+    }
 
     static void requestCleanup();
     static void cleanupIfRequested();
@@ -1275,13 +1291,13 @@ private:
     static bool isRefWithRecursiveReference(Type);
     static bool isRefWithRecursiveReference(StorageType);
 
-    UncheckedKeyHashSet<CanonicalRecursionGroupEntry, CanonicalRecursionGroupEntryHash> m_canonicalRecursionGroups;
-    UncheckedKeyHashSet<CanonicalSingletonEntry> m_canonicalSingletonGroups;
-    RefPtr<const RTT> m_Void_Externref;
+    HashSet<CanonicalRecursionGroupEntry, CanonicalRecursionGroupEntryHash> m_canonicalRecursionGroups;
+    HashSet<CanonicalSingletonEntry> m_canonicalSingletonGroups;
+    const RefPtr<const RTT> m_Void_Externref;
     Lock m_lock;
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -32,8 +32,7 @@
 #include "StyleBuilderState.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Possible states/transitions:
 //
@@ -60,7 +59,7 @@ AtomString URL::fragment() const
 
     // A bare "#id" same-document reference is stored unresolved (an invalid URL), so WTF::URL can't
     // report its fragment; read it directly from the string.
-    auto string = resolved.string();
+    WTF::String string = resolved.string();
     return string.startsWith('#') ? StringView(string).substring(1).toAtomString() : nullAtom();
 }
 
@@ -70,12 +69,14 @@ auto toStyleWithScriptExecutionContext(const CSS::URL& url, const ScriptExecutio
         return {
             .resolved = context.encodingParseURL(url.specified),
             .modifiers = url.modifiers,
+            .provenance = url.provenance,
         };
     }
 
     return {
         .resolved = url.resolved,
         .modifiers = url.modifiers,
+        .provenance = url.provenance,
     };
 }
 
@@ -85,6 +86,7 @@ auto ToCSS<URL>::operator()(const URL& url, const Style::ComputedStyle&) -> CSS:
         .specified = url.resolved.string(),
         .resolved = url.resolved,
         .modifiers = url.modifiers,
+        .provenance = url.provenance,
     };
 }
 
@@ -107,7 +109,7 @@ auto CSSValueConversion<URL>::operator()(BuilderState& state, const CSSValue& va
 {
     if (RefPtr url = requiredDowncast<CSSURLValue>(state, value))
         return toStyle(url->url(), state);
-    return { .resolved = WTF::URL { emptyString() }, .modifiers = { } };
+    return { .resolved = WTF::URL { emptyString().impl() }, .modifiers = { } };
 }
 
 Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<URL>::operator()(CSSValuePool& pool, const Style::ComputedStyle& style, CSSStyleDeclaration& owner, const URL& value)
@@ -162,5 +164,4 @@ TextStream& operator<<(TextStream& ts, const URL& value)
     return ts;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -26,11 +26,10 @@
 #include "config.h"
 #include "RemoteTextureProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteTextureMessages.h"
 #include "RemoteTextureViewProxy.h"
-#include "WebGPUConvertToBackingContext.h"
 #include "WebGPUTextureViewDescriptor.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -38,10 +37,11 @@ namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteTextureProxy);
 
-RemoteTextureProxy::RemoteTextureProxy(Ref<RemoteGPUProxy>&& root, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier, bool isCanvasBacking)
+RemoteTextureProxy::RemoteTextureProxy(RemoteDeviceProxy& device, WebGPUTextureIdentifier identifier, const Properties& properties, bool isCanvasBacking)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
-    , m_root(WTF::move(root))
+    , m_root(device.root())
+    , m_device(device)
+    , m_properties(properties)
     , m_isCanvasBacking(isCanvasBacking)
 {
 }
@@ -52,7 +52,7 @@ RemoteTextureProxy::~RemoteTextureProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-static bool LEGACY_NODELETE equalDescriptors(const std::optional<::WebGPU::TextureViewDescriptor>& a, const std::optional<::WebGPU::TextureViewDescriptor>& b)
+NODELETE static bool equalDescriptors(const std::optional<::WebGPU::TextureViewDescriptor>& a, const std::optional<::WebGPU::TextureViewDescriptor>& b)
 {
     if (!a && !b)
         return true;
@@ -75,21 +75,31 @@ RefPtr<::WebGPU::TextureView> RemoteTextureProxy::createView(const std::optional
     if (m_isCanvasBacking && m_lastCreatedView && equalDescriptors(descriptor, m_lastCreatedViewDescriptor))
         return m_lastCreatedView;
 
-    Ref convertToBackingContext = m_convertToBackingContext;
 
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUTextureViewIdentifier::generate();
     auto sendResult = send(Messages::RemoteTexture::CreateView(descriptor, identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    auto result = RemoteTextureViewProxy::create(*this, convertToBackingContext, identifier);
-    result->setLabel(descriptor ? String { descriptor->label } : String { });
+    auto result = RemoteTextureViewProxy::create(*this, identifier);
+    if (descriptor && !descriptor->label.isEmpty())
+        result->setLabel(String { descriptor->label });
     if (!m_isCanvasBacking)
         return result;
 
     m_lastCreatedView = WTF::move(result);
     m_lastCreatedViewDescriptor = descriptor;
     return m_lastCreatedView;
+}
+
+RefPtr<::WebGPU::TextureView> RemoteTextureProxy::createInvalidView()
+{
+    auto identifier = WebGPUTextureViewIdentifier::generate();
+    auto sendResult = send(Messages::RemoteTexture::CreateInvalidView(identifier));
+    if (sendResult != IPC::Error::NoError)
+        return nullptr;
+
+    return RemoteTextureViewProxy::create(*this, identifier);
 }
 
 void RemoteTextureProxy::destroy()
@@ -118,4 +128,4 @@ bool RemoteTextureProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

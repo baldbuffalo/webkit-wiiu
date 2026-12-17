@@ -122,6 +122,7 @@ enum {
     BUFFERS_CHANGED,
     BUFFER_RENDERED,
     BUFFER_RELEASED,
+    BUFFER_DISCARDED,
     EVENT,
     TOPLEVEL_STATE_CHANGED,
     PREFERRED_BUFFER_FORMATS_CHANGED,
@@ -444,6 +445,24 @@ static void wpe_view_class_init(WPEViewClass* viewClass)
      */
     signals[BUFFER_RELEASED] = g_signal_new(
         "buffer-released",
+        G_TYPE_FROM_CLASS(viewClass),
+        G_SIGNAL_RUN_LAST,
+        0, nullptr, nullptr,
+        g_cclosure_marshal_generic,
+        G_TYPE_NONE, 1,
+        WPE_TYPE_BUFFER);
+
+    /**
+     * WPEView::buffer-discarded:
+     * @view: a #WPEView
+     * @buffer: a #WPEBuffer
+     *
+     * Emitted to notify that the buffer has been discarded before being rendered.
+     *
+     * Since: 2.56
+     */
+    signals[BUFFER_DISCARDED] = g_signal_new(
+        "buffer-discarded",
         G_TYPE_FROM_CLASS(viewClass),
         G_SIGNAL_RUN_LAST,
         0, nullptr, nullptr,
@@ -895,10 +914,35 @@ void wpe_view_set_cursor_from_name(WPEView* view, const char* name)
  */
 void wpe_view_set_cursor_from_bytes(WPEView* view, GBytes* bytes, guint width, guint height, guint stride, guint hotspotX, guint hotspotY)
 {
+    wpe_view_set_cursor_from_bytes_with_scale(view, bytes, width, height, stride, hotspotX, hotspotY, 1.);
+}
+
+/**
+ * wpe_view_set_cursor_from_bytes_with_scale:
+ * @view: a #WPEView
+ * @bytes: the cursor image data
+ * @width: the cursor width
+ * @height: the cursor height
+ * @stride: the cursor image data stride
+ * @hotspot_x: the cursor hotspot x coordinate
+ * @hotspot_y: the cursor hotspot y coordinate
+ * @scale: the number of pixels of @bytes per logical pixel
+ *
+ * Set the @view cursor from the given @bytes. Pixel format must be %WPE_PIXEL_FORMAT_ARGB8888.
+ *
+ * Since: 2.56
+ */
+void wpe_view_set_cursor_from_bytes_with_scale(WPEView* view, GBytes* bytes, guint width, guint height, guint stride, guint hotspotX, guint hotspotY, double scale)
+{
     g_return_if_fail(WPE_IS_VIEW(view));
     g_return_if_fail(bytes);
 
     auto* viewClass = WPE_VIEW_GET_CLASS(view);
+    if (viewClass->set_cursor_from_bytes_with_scale) {
+        viewClass->set_cursor_from_bytes_with_scale(view, bytes, width, height, stride, hotspotX, hotspotY, scale);
+        return;
+    }
+
     if (viewClass->set_cursor_from_bytes)
         viewClass->set_cursor_from_bytes(view, bytes, width, height, stride, hotspotX, hotspotY);
 }
@@ -1005,6 +1049,25 @@ void wpe_view_buffer_released(WPEView* view, WPEBuffer* buffer)
 }
 
 /**
+ * wpe_view_buffer_discarded:
+ * @view: a #WPEView
+ * @buffer: a #WPEBuffer
+ *
+ * Emit #WPEView::buffer-discarded signal to notify that @buffer has been discarded before
+ * being rendered. This is equivalent to call wpe_view_buffer_released() and then
+ * wpe_view_buffer_rendered().
+ *
+ * Since: 2.56
+ */
+void wpe_view_buffer_discarded(WPEView* view, WPEBuffer* buffer)
+{
+    g_return_if_fail(WPE_IS_VIEW(view));
+    g_return_if_fail(WPE_IS_BUFFER(buffer));
+
+    g_signal_emit(view, signals[BUFFER_DISCARDED], 0, buffer);
+}
+
+/**
  * wpe_view_event:
  * @view: a #WPEView
  * @event: a #WPEEvent
@@ -1057,6 +1120,29 @@ guint wpe_view_compute_press_count(WPEView* view, gdouble x, gdouble y, guint bu
     }
 
     priv->lastButtonPress = { pressCount, x, y, button, time };
+    return pressCount;
+}
+
+/**
+ * wpe_view_get_press_count:
+ * @view: a #WPEView
+ * @button: the button number
+ *
+ * Retrieve the number of presses for a given button number.
+ *
+ * Returns: the number of button presses
+ *
+ * Since: 2.56
+ */
+guint wpe_view_get_press_count(WPEView* view, guint button)
+{
+    g_return_val_if_fail(WPE_IS_VIEW(view), 0);
+
+    auto* priv = view->priv;
+    unsigned pressCount = 0;
+    if (priv->lastButtonPress.pressCount && button == priv->lastButtonPress.button)
+        pressCount = priv->lastButtonPress.pressCount;
+
     return pressCount;
 }
 

@@ -131,6 +131,7 @@
 		0EAE4D38B92EAF008202D9DC /* xsDefs.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DC64CDB8DDA520B1188FC0D /* xsDefs.cpp */; };
 		0EF0484AAC8ADD920DF23C73 /* es2fBlendTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C81E43C8992E5E0374405793 /* es2fBlendTests.cpp */; };
 		0EFF4E748C9993EF3815125B /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8F5240798C8A5CBFB962118E /* TestSuite.cpp */; };
+		BA543ABA6BAF7851610C1F81 /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		0F894D41962A62E4736D4334 /* es2fImplementationLimitTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2EB5487D907573765AE58BA3 /* es2fImplementationLimitTests.cpp */; };
 		0FBE433C85C17CAF6C2C581D /* glsShaderPerformanceMeasurer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C60340C19D07316573ED3D8B /* glsShaderPerformanceMeasurer.cpp */; };
 		0FC941B2954C97C8F4B9EE29 /* es2fNegativeStateApiTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 561A4587803378E5DDFCA56E /* es2fNegativeStateApiTests.cpp */; };
@@ -272,6 +273,8 @@
 		315C44818792DA072597432E /* rsgExecutionContext.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 386E4B20AC2D4BDB9A93F7A3 /* rsgExecutionContext.cpp */; };
 		31CD002D249184F400486F27 /* TransformFeedbackImpl.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CB304D81DE4164800D2C405 /* TransformFeedbackImpl.h */; };
 		31CD002E249184F400486F27 /* renderer_utils.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CB304CE1DE4164800D2C405 /* renderer_utils.h */; };
+		EB38843968E176F1FF06F384 /* BlitGeometry.h in Headers */ = {isa = PBXBuildFile; fileRef = 6AD2527C846A7B65E77C537D /* BlitGeometry.h */; };
+		D024F05E04D747FD605F31F3 /* BlitRanges.h in Headers */ = {isa = PBXBuildFile; fileRef = 24B85F96F739401F972A5140 /* BlitRanges.h */; };
 		31CD002F249184F400486F27 /* DisplayImpl.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CB304B21DE4164800D2C405 /* DisplayImpl.h */; };
 		31CD0030249184F400486F27 /* SemaphoreImpl.h in Headers */ = {isa = PBXBuildFile; fileRef = A303072A2305F800002DA972 /* SemaphoreImpl.h */; };
 		31CD0031249184F400486F27 /* serial_utils.h in Headers */ = {isa = PBXBuildFile; fileRef = A3D3290223CFC5A300375657 /* serial_utils.h */; };
@@ -693,6 +696,7 @@
 		527E4673B8E0F714336E1291 /* gluRenderContext.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7D13424995942F2CB08541B1 /* gluRenderContext.cpp */; };
 		528F4472AD46A66801C98848 /* glwInitES32Direct.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2D524F0AAE6A53E593002A0D /* glwInitES32Direct.cpp */; };
 		52DB46A6B3C2C21531F67C97 /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9B5B48159D1C354362CC6BFB /* TestSuite.cpp */; };
+		EB18F2078A4A1FB28300DEA3 /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		53204D5B972459554A373732 /* es3fInteger64StateQueryTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DD240729516E60BF7B3C997 /* es3fInteger64StateQueryTests.cpp */; };
 		539E43DFB93D2FE85399934D /* es3fFboStateQueryTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 283B4305A8DDDDA6D60A6613 /* es3fFboStateQueryTests.cpp */; };
 		53A140789D21A92EA2BBD5D6 /* deThreadLocal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5B214160BE06D900599A0872 /* deThreadLocal.cpp */; };
@@ -938,7 +942,9 @@
 		7B81955C28CF63D800C7ABCD /* MemoryShaderCache.h in Headers */ = {isa = PBXBuildFile; fileRef = 7B81955A28CF63D800C7ABCD /* MemoryShaderCache.h */; };
 		7B820C562DE992CD00DAC5E4 /* libtranslator.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BF5549B2C81EDE0002B101E /* libtranslator.a */; };
 		7B8C09092F7E843B007E37DE /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B8C09082F7E843B007E37DE /* TestSuite.cpp */; };
+		2A2C23D1699375D3405404A4 /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		7B8C09152F84EAB1007E37DE /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B8C09082F7E843B007E37DE /* TestSuite.cpp */; };
+		D3409E0773ED14C68BD2F5A4 /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		7B8C091A2F84EC49007E37DE /* GPUTestConfig.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF4D72DE49CE200327F7F /* GPUTestConfig.cpp */; };
 		7B8C091B2F84EC83007E37DE /* GPUTestExpectationsParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF4DD2DE49CE200327F7F /* GPUTestExpectationsParser.cpp */; };
 		7B8EC8402DF1BC9100105EB6 /* ImageTestMetal.mm in Sources */ = {isa = PBXBuildFile; fileRef = 7B8EC83F2DF1BC9100105EB6 /* ImageTestMetal.mm */; };
@@ -1119,6 +1125,8 @@
 		7BB973972DE4888800455D13 /* ProgramImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B760839289832BD000012A1 /* ProgramImpl.cpp */; };
 		7BB973982DE4888800455D13 /* BufferMtl.mm in Sources */ = {isa = PBXBuildFile; fileRef = FF81FE9125818D6800894E24 /* BufferMtl.mm */; };
 		7BB973992DE4888800455D13 /* renderer_utils.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5CB304CD1DE4164800D2C405 /* renderer_utils.cpp */; };
+		D735BD230590B4714E4DDBBC /* BlitGeometry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B62E195BC23B6A6793BA5706 /* BlitGeometry.cpp */; };
+		211C50F7956F67636325DBB4 /* BlitRanges.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 53754E24D22418264633D10C /* BlitRanges.cpp */; };
 		7BB9739A2DE4888800455D13 /* mtl_resources.mm in Sources */ = {isa = PBXBuildFile; fileRef = FF81FE9F25818D6800894E24 /* mtl_resources.mm */; };
 		7BB9739B2DE4888800455D13 /* TransformFeedbackImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B76083A289832BD000012A1 /* TransformFeedbackImpl.cpp */; };
 		7BB9739C2DE4888800455D13 /* ContextImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5CB304AC1DE4164800D2C405 /* ContextImpl.cpp */; };
@@ -1184,6 +1192,7 @@
 		7BD3D2392FCDB8A300C386DC /* DXTSRGBCompressedTextureTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5322DE59DB800327F7F /* DXTSRGBCompressedTextureTest.cpp */; };
 		7BD3D23A2FCDB8A300C386DC /* EGLBackwardsCompatibleContextTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6212DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp */; };
 		7BD3D23B2FCDB8A300C386DC /* EGLBlobCacheTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6222DE5A13800327F7F /* EGLBlobCacheTest.cpp */; };
+		7BA0B55ADADFEF8447098A16 /* EGLBlobCacheRestartTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA0825E6CBD2A727DBB88A1 /* EGLBlobCacheRestartTest.cpp */; };
 		7BD3D23C2FCDB8A300C386DC /* EGLBufferAgeTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6232DE5A13800327F7F /* EGLBufferAgeTest.cpp */; };
 		7BD3D23D2FCDB8A300C386DC /* EGLChooseConfigTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6242DE5A13800327F7F /* EGLChooseConfigTest.cpp */; };
 		7BD3D23E2FCDB8A300C386DC /* EGLContextASANTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6252DE5A13800327F7F /* EGLContextASANTest.cpp */; };
@@ -1191,6 +1200,8 @@
 		7BD3D2402FCDB8A300C386DC /* EGLContextSharingTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6272DE5A13800327F7F /* EGLContextSharingTest.cpp */; };
 		7BD3D2412FCDB8A300C386DC /* EGLCreateContextAttribsTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6282DE5A13800327F7F /* EGLCreateContextAttribsTest.cpp */; };
 		7BD3D2422FCDB8A300C386DC /* EGLDebugTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6292DE5A13800327F7F /* EGLDebugTest.cpp */; };
+		4C5E7A052FE1000100D1E7A1 /* EGLDeviceLossTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5E7A042FE1000100D1E7A1 /* EGLDeviceLossTest.cpp */; };
+		4C5E7A022FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5E7A012FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp */; };
 		7BD3D2432FCDB8A300C386DC /* EGLDisplaySelectionTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF62B2DE5A13800327F7F /* EGLDisplaySelectionTest.cpp */; };
 		7BD3D2442FCDB8A300C386DC /* EGLDisplayTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF62C2DE5A13800327F7F /* EGLDisplayTest.cpp */; };
 		7BD3D2452FCDB8A300C386DC /* EGLFeatureControlTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF62D2DE5A13800327F7F /* EGLFeatureControlTest.cpp */; };
@@ -1231,6 +1242,7 @@
 		7BD3D26A2FCDB8A300C386DC /* GLSLConstantFoldingTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED4DFE2F98E33B00A240A7 /* GLSLConstantFoldingTest.cpp */; };
 		7BD3D26B2FCDB8A300C386DC /* GLSLOutputTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED4DFF2F98E33B00A240A7 /* GLSLOutputTest.cpp */; };
 		7BD3D26C2FCDB8A300C386DC /* GLSLTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5632DE59E0900327F7F /* GLSLTest.cpp */; };
+		7BA08843020EA035DFDDED84 /* GLSLPrecedenceTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA01AAA85B323479EF8883B /* GLSLPrecedenceTest.cpp */; };
 		7BD3D26D2FCDB8A300C386DC /* GLSLUBTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B8EC83E2DF1BC9100105EB6 /* GLSLUBTest.cpp */; };
 		7BD3D26E2FCDB8A300C386DC /* GLSLValidationTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED4E002F98E33B00A240A7 /* GLSLValidationTest.cpp */; };
 		7BD3D26F2FCDB8A300C386DC /* GPUTestConfig.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF4D72DE49CE200327F7F /* GPUTestConfig.cpp */; };
@@ -1309,6 +1321,7 @@
 		7BD3D2BA2FCDB8A300C386DC /* SwizzleTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5A72DE59E0900327F7F /* SwizzleTest.cpp */; };
 		7BD3D2BB2FCDB8A300C386DC /* system_info_util.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6662DE5A7A200327F7F /* system_info_util.cpp */; };
 		7BD3D2BC2FCDB8A300C386DC /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B8C09082F7E843B007E37DE /* TestSuite.cpp */; };
+		7FA1885D1F62B20C46151D1D /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		7BD3D2BE2FCDB8A300C386DC /* TextureFixedRateCompressionTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5AA2DE59E0900327F7F /* TextureFixedRateCompressionTest.cpp */; };
 		7BD3D2BF2FCDB8A300C386DC /* TextureMultisampleTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5AB2DE59E0900327F7F /* TextureMultisampleTest.cpp */; };
 		7BD3D2C02FCDB8A300C386DC /* TextureRectangleTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5AC2DE59E0900327F7F /* TextureRectangleTest.cpp */; };
@@ -1328,6 +1341,7 @@
 		7BD3D2CE2FCDB8A300C386DC /* WebGLCompressedTextureAvailabilityTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6102DE59E2300327F7F /* WebGLCompressedTextureAvailabilityTest.cpp */; };
 		7BD3D2CF2FCDB8A300C386DC /* WebGLFramebufferTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6112DE59E2300327F7F /* WebGLFramebufferTest.cpp */; };
 		7BD3D2D02FCDB8A300C386DC /* WebGLReadOutsideFramebufferTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6122DE59E2300327F7F /* WebGLReadOutsideFramebufferTest.cpp */; };
+		B244655C9DBF2527A51612C6 /* DeviceCapabilitiesTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 12E2F746C3ED0D64A7C4F6C8 /* DeviceCapabilitiesTest.cpp */; };
 		7BD3D2D32FCDB8A300C386DC /* libANGLE.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BB972002DE47B8A00455D13 /* libANGLE.a */; };
 		7BD3D2D42FCDB8A300C386DC /* libgtest.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BDE1EFA2DED923F007E43DC /* libgtest.a */; };
 		7BD3D2D52FCDB8A300C386DC /* libutils.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BFAF8232DE6EADC00327F7F /* libutils.a */; };
@@ -1352,6 +1366,7 @@
 		7BED4E072F98E33B00A240A7 /* GLSLValidationTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED4E002F98E33B00A240A7 /* GLSLValidationTest.cpp */; };
 		7BED4E0B2F98E35C00A240A7 /* CompilerTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED4E0A2F98E35C00A240A7 /* CompilerTest.cpp */; };
 		7BED4E0C2F98E35C00A240A7 /* CompilerTest.h in Headers */ = {isa = PBXBuildFile; fileRef = 7BED4E092F98E35C00A240A7 /* CompilerTest.h */; };
+		7BED5BEA2F99F81200A240A7 /* ResourceMap_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED5BE92F99F81200A240A7 /* ResourceMap_unittest.cpp */; };
 		7BED5BE82F99F81200A240A7 /* TransformFeedback_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED5BE72F99F81200A240A7 /* TransformFeedback_unittest.cpp */; };
 		7BED8E022F9A493200F15B70 /* AddDefaultReturnStatements.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED8E012F9A493200F15B70 /* AddDefaultReturnStatements.cpp */; };
 		7BED8E042F9A493200F15B70 /* AddDefaultReturnStatements.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BED8E012F9A493200F15B70 /* AddDefaultReturnStatements.cpp */; };
@@ -1588,6 +1603,7 @@
 		7BFAF5612DE59DCD00327F7F /* ErrorMessages.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5432DE59DCD00327F7F /* ErrorMessages.cpp */; };
 		7BFAF5B92DE59E0900327F7F /* MipmapTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5732DE59E0900327F7F /* MipmapTest.cpp */; };
 		7BFAF5BA2DE59E0900327F7F /* GLSLTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5632DE59E0900327F7F /* GLSLTest.cpp */; };
+		7BA0BDC9F77E22A72B0E55B4 /* GLSLPrecedenceTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA01AAA85B323479EF8883B /* GLSLPrecedenceTest.cpp */; };
 		7BFAF5BB2DE59E0900327F7F /* MultisampledRenderToTextureTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5762DE59E0900327F7F /* MultisampledRenderToTextureTest.cpp */; };
 		7BFAF5BC2DE59E0900327F7F /* MultithreadingTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5782DE59E0900327F7F /* MultithreadingTest.cpp */; };
 		7BFAF5BD2DE59E0900327F7F /* SwizzleTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF5A72DE59E0900327F7F /* SwizzleTest.cpp */; };
@@ -1671,11 +1687,14 @@
 		7BFAF6152DE59E2300327F7F /* WebGLCompatibilityTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF60F2DE59E2300327F7F /* WebGLCompatibilityTest.cpp */; };
 		7BFAF6162DE59E2300327F7F /* WebGLCompressedTextureAvailabilityTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6102DE59E2300327F7F /* WebGLCompressedTextureAvailabilityTest.cpp */; };
 		7BFAF6172DE59E2300327F7F /* WebGLReadOutsideFramebufferTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6122DE59E2300327F7F /* WebGLReadOutsideFramebufferTest.cpp */; };
+		C2B7CF273BC922A62BC0697A /* DeviceCapabilitiesTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 12E2F746C3ED0D64A7C4F6C8 /* DeviceCapabilitiesTest.cpp */; };
 		7BFAF6432DE5A13800327F7F /* EGLReadinessCheckTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6392DE5A13800327F7F /* EGLReadinessCheckTest.cpp */; };
 		7BFAF6442DE5A13800327F7F /* EGLContextASANTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6252DE5A13800327F7F /* EGLContextASANTest.cpp */; };
 		7BFAF6472DE5A13800327F7F /* EGLRobustnessTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF63B2DE5A13800327F7F /* EGLRobustnessTest.cpp */; };
 		7BFAF6482DE5A13800327F7F /* EGLSyncTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6402DE5A13800327F7F /* EGLSyncTest.cpp */; };
 		7BFAF6492DE5A13800327F7F /* EGLDebugTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6292DE5A13800327F7F /* EGLDebugTest.cpp */; };
+		4C5E7A062FE1000100D1E7A1 /* EGLDeviceLossTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5E7A042FE1000100D1E7A1 /* EGLDeviceLossTest.cpp */; };
+		4C5E7A032FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5E7A012FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp */; };
 		7BFAF64A2DE5A13800327F7F /* EGLWaitUntilWorkScheduledTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6422DE5A13800327F7F /* EGLWaitUntilWorkScheduledTest.cpp */; };
 		7BFAF64B2DE5A13800327F7F /* EGLLockSurface3Test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF62F2DE5A13800327F7F /* EGLLockSurface3Test.cpp */; };
 		7BFAF64C2DE5A13800327F7F /* EGLPrintEGLinfoTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6352DE5A13800327F7F /* EGLPrintEGLinfoTest.cpp */; };
@@ -1695,6 +1714,7 @@
 		7BFAF65C2DE5A13800327F7F /* EGLSurfaceTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF63E2DE5A13800327F7F /* EGLSurfaceTest.cpp */; };
 		7BFAF65D2DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6212DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp */; };
 		7BFAF65E2DE5A13800327F7F /* EGLBlobCacheTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6222DE5A13800327F7F /* EGLBlobCacheTest.cpp */; };
+		7BA00FB3645AFD7722C41A75 /* EGLBlobCacheRestartTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA0825E6CBD2A727DBB88A1 /* EGLBlobCacheRestartTest.cpp */; };
 		7BFAF65F2DE5A13800327F7F /* EGLDisplayTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF62C2DE5A13800327F7F /* EGLDisplayTest.cpp */; };
 		7BFAF6602DE5A13800327F7F /* EGLRecordableTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF63A2DE5A13800327F7F /* EGLRecordableTest.cpp */; };
 		7BFAF6612DE5A13800327F7F /* EGLContextCompatibilityTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF6262DE5A13800327F7F /* EGLContextCompatibilityTest.cpp */; };
@@ -1715,6 +1735,7 @@
 		7BFAF82D2DE6EB6100327F7F /* Timer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BB971F52DE4692600455D13 /* Timer.cpp */; };
 		7BFAF82E2DE6EB6100327F7F /* Matrix.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BB971F22DE4692600455D13 /* Matrix.cpp */; };
 		7BFAF82F2DE6EB6100327F7F /* test_utils.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF4C22DE49B3E00327F7F /* test_utils.cpp */; };
+		7BA0882815897E905DFC3527 /* test_blob_cache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA03821826E38DEAD32B3A9 /* test_blob_cache.cpp */; };
 		7BFAF8302DE6EB6F00327F7F /* angle_features_autogen.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BB972322DE47FE400455D13 /* angle_features_autogen.cpp */; };
 		7BFAF8312DE6EB8900327F7F /* UtilsSourcesPlatform-mm.mm in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF67E2DE5C61400327F7F /* UtilsSourcesPlatform-mm.mm */; };
 		7BFAF8322DE6EB8900327F7F /* UtilsSourcesPlatform.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF67F2DE5C61400327F7F /* UtilsSourcesPlatform.cpp */; };
@@ -1727,11 +1748,14 @@
 		7BFAF8BB2DE6ECA700327F7F /* VariablePacker_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF87A2DE6ECA700327F7F /* VariablePacker_test.cpp */; };
 		7BFAF8C12DE6ECA700327F7F /* Type_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8762DE6ECA700327F7F /* Type_test.cpp */; };
 		7BFAF8DE2DE6EDE400327F7F /* mathutil_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8D32DE6EDE400327F7F /* mathutil_unittest.cpp */; };
+		B524651AD8083A7B87CECA75 /* BlitGeometry_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 11BB657F448CA7DD46D791BD /* BlitGeometry_unittest.cpp */; };
+		BF46A80DF2A5620348DBE798 /* BlitRanges_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4D62D658058CB24F28335084 /* BlitRanges_unittest.cpp */; };
 		7BFAF8DF2DE6EDE400327F7F /* CircularBuffer_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8CE2DE6EDE400327F7F /* CircularBuffer_unittest.cpp */; };
 		7BFAF8E02DE6EDE400327F7F /* FixedVector_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8D12DE6EDE400327F7F /* FixedVector_unittest.cpp */; };
 		7BFAF8E12DE6EDE400327F7F /* span_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8D92DE6EDE400327F7F /* span_unittest.cpp */; };
 		7BFAF8E22DE6EDE400327F7F /* vector_utils_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8DC2DE6EDE400327F7F /* vector_utils_unittest.cpp */; };
 		7BFAF8E32DE6EDE400327F7F /* system_utils_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8DB2DE6EDE400327F7F /* system_utils_unittest.cpp */; };
+		7BA050E8963876D6810CC19C /* test_blob_cache_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BA031D1DA749D6208469C3F /* test_blob_cache_unittest.cpp */; };
 		7BFAF8E42DE6EDE400327F7F /* string_utils_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8DA2DE6EDE400327F7F /* string_utils_unittest.cpp */; };
 		7BFAF8E52DE6EDE400327F7F /* hash_utils_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8D22DE6EDE400327F7F /* hash_utils_unittest.cpp */; };
 		7BFAF8E62DE6EDE400327F7F /* Optional_unittest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BFAF8D62DE6EDE400327F7F /* Optional_unittest.cpp */; };
@@ -1787,6 +1811,7 @@
 		82A6478283103471BEC32585 /* es2fBufferObjectQueryTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C8BA423FA47BE2C3D3AABA4A /* es2fBufferObjectQueryTests.cpp */; };
 		83974857A19D384BE515C05F /* xeTcpIpLink.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C9854D16BC5363BF747BB2A7 /* xeTcpIpLink.cpp */; };
 		83F34798A4421DB68BB8D8DA /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 85A840AEA20FCFB17F61AAF0 /* TestSuite.cpp */; };
+		54D165A10F326C5CE9CA3DAF /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		84054612A7076A52CFDD4D46 /* eglwDefs.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0287410EA7D5C1830F5D825F /* eglwDefs.cpp */; };
 		846F45D5A3568F6F0ED617EB /* es3fNegativeFragmentApiTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AA754C0190D3DADD12D66BBE /* es3fNegativeFragmentApiTests.cpp */; };
 		849349469C346D0B5F845427 /* deDirectoryIterator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BC9542AC8367BB16B6A8B94C /* deDirectoryIterator.cpp */; };
@@ -2309,6 +2334,8 @@
 		DF83E39A2639FED4000825EF /* ContextImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5CB304AC1DE4164800D2C405 /* ContextImpl.cpp */; };
 		DF83E39B2639FED4000825EF /* QueryImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5CCD597D2284FB8F0018F2D8 /* QueryImpl.cpp */; };
 		DF83E39C2639FED4000825EF /* renderer_utils.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5CB304CD1DE4164800D2C405 /* renderer_utils.cpp */; };
+		43243F369AA3564B4F4606EC /* BlitGeometry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B62E195BC23B6A6793BA5706 /* BlitGeometry.cpp */; };
+		14B536311628582A7A3105AD /* BlitRanges.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 53754E24D22418264633D10C /* BlitRanges.cpp */; };
 		DF8A4B48B8CB1BC7099B1C57 /* gluPixelTransfer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DF2C4A72BE9296C257535BD9 /* gluPixelTransfer.cpp */; };
 		DFBA483BBA524C088E04DFEB /* es3fImplementationLimitTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F5AD4F7BB82097632302B73B /* es3fImplementationLimitTests.cpp */; };
 		E0154A74A8835A730ED060A0 /* es2pDrawCallBatchingTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 808249448364AD8136EC891A /* es2pDrawCallBatchingTests.cpp */; };
@@ -2358,6 +2385,7 @@
 		F49043A493388A01AFFDA576 /* es3fSamplerObjectTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 891C43E88909B2E52F435226 /* es3fSamplerObjectTests.cpp */; };
 		F4F94CA283812EC1A68659A4 /* deAppendList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FF24BDE86227D931F729B6F /* deAppendList.cpp */; };
 		F5394C54ADFC12514ABA1C08 /* TestSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8C3043C1B9DD97F3568DED1D /* TestSuite.cpp */; };
+		3B69969401696A8C85A49141 /* PartitionAllocSupport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */; };
 		F5E24FEAA45E51A035134A3B /* es2fFboApiTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1E3E420C8896C3146FBC8E34 /* es2fFboApiTest.cpp */; };
 		F67D478CBB60973F058BB64C /* tcuTexCompareVerifier.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 668E4FC48BC1273FE60302D5 /* tcuTexCompareVerifier.cpp */; };
 		F684498A9041BDA174F3793C /* es2fPrerequisiteTests.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B5804C708CF0849FD5176176 /* es2fPrerequisiteTests.cpp */; };
@@ -2454,6 +2482,8 @@
 		11B52F8D7B279F6616AD0466 /* RewriteMultielementSwizzleAssignment.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0268AD4E74F9280AB61C098D /* RewriteMultielementSwizzleAssignment.cpp */; };
 		8A572C0DEE3554D0BB3641B7 /* OutputUniformBlocks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 301023DEE6EAFB52BEE47A72 /* OutputUniformBlocks.cpp */; };
 		8DEF53EA2E36788ED7CAEC27 /* OutputUniformBlocks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 301023DEE6EAFB52BEE47A72 /* OutputUniformBlocks.cpp */; };
+		951FC474E59B433C7A91F371 /* RewriteRowMajorMatrices.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B359D762A7CED690016DC59 /* RewriteRowMajorMatrices.cpp */; };
+		01B03CF58D3A032C35A08C45 /* RewriteRowMajorMatrices.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B359D762A7CED690016DC59 /* RewriteRowMajorMatrices.cpp */; };
 		78403B19B8DFA29A4A4C8670 /* RewritePipelineVariables.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FB1DD9CF0732D7A6D73A4EE /* RewritePipelineVariables.cpp */; };
 		7618EE59770AF4AB90C898E2 /* RewritePipelineVariables.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FB1DD9CF0732D7A6D73A4EE /* RewritePipelineVariables.cpp */; };
 		11357E5C492B805AF52678FD /* TranslatorWGSL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A5B7567F1CD3E53D0BF9D364 /* TranslatorWGSL.cpp */; };
@@ -3572,6 +3602,12 @@
 		5CB304CC1DE4164800D2C405 /* RenderbufferImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RenderbufferImpl.h; sourceTree = "<group>"; };
 		5CB304CD1DE4164800D2C405 /* renderer_utils.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = renderer_utils.cpp; sourceTree = "<group>"; };
 		5CB304CE1DE4164800D2C405 /* renderer_utils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = renderer_utils.h; sourceTree = "<group>"; };
+		B62E195BC23B6A6793BA5706 /* BlitGeometry.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = BlitGeometry.cpp; sourceTree = "<group>"; };
+		6AD2527C846A7B65E77C537D /* BlitGeometry.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = BlitGeometry.h; sourceTree = "<group>"; };
+		11BB657F448CA7DD46D791BD /* BlitGeometry_unittest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = BlitGeometry_unittest.cpp; sourceTree = "<group>"; };
+		53754E24D22418264633D10C /* BlitRanges.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = BlitRanges.cpp; sourceTree = "<group>"; };
+		24B85F96F739401F972A5140 /* BlitRanges.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = BlitRanges.h; sourceTree = "<group>"; };
+		4D62D658058CB24F28335084 /* BlitRanges_unittest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = BlitRanges_unittest.cpp; sourceTree = "<group>"; };
 		5CB304CF1DE4164800D2C405 /* SamplerImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SamplerImpl.h; sourceTree = "<group>"; };
 		5CB304D01DE4164800D2C405 /* ShaderImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ShaderImpl.h; sourceTree = "<group>"; };
 		5CB304D11DE4164800D2C405 /* StreamProducerImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StreamProducerImpl.h; sourceTree = "<group>"; };
@@ -3593,8 +3629,8 @@
 		5CC7D46219102620000B8C1F /* mathutil.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = mathutil.h; sourceTree = "<group>"; };
 		5CC7D46819102620000B8C1F /* utilities.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = utilities.cpp; sourceTree = "<group>"; };
 		5CC7D46919102620000B8C1F /* utilities.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = utilities.h; sourceTree = "<group>"; };
-		5CCD594E2284ECD10018F2D8 /* xxhash.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = xxhash.c; sourceTree = "<group>"; };
-		5CCD594F2284ECD10018F2D8 /* xxhash.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = xxhash.h; sourceTree = "<group>"; };
+		5CCD594E2284ECD10018F2D8 /* xxhash.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = src/xxhash.c; sourceTree = "<group>"; };
+		5CCD594F2284ECD10018F2D8 /* xxhash.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = src/xxhash.h; sourceTree = "<group>"; };
 		5CCD59522284F7940018F2D8 /* GLES1Renderer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GLES1Renderer.h; sourceTree = "<group>"; };
 		5CCD59532284F7950018F2D8 /* BlobCache.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = BlobCache.cpp; sourceTree = "<group>"; };
 		5CCD59542284F7950018F2D8 /* GLES1State.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GLES1State.h; sourceTree = "<group>"; };
@@ -3892,6 +3928,8 @@
 		7B81955928CF63D800C7ABCD /* MemoryShaderCache.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = MemoryShaderCache.cpp; sourceTree = "<group>"; };
 		7B81955A28CF63D800C7ABCD /* MemoryShaderCache.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MemoryShaderCache.h; sourceTree = "<group>"; };
 		7B8C09072F7E843B007E37DE /* TestSuite.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TestSuite.h; sourceTree = "<group>"; };
+		392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = PartitionAllocSupport.cpp; sourceTree = "<group>"; };
+		A03CB3AB18227D35DDBFE001 /* PartitionAllocSupport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PartitionAllocSupport.h; sourceTree = "<group>"; };
 		7B8C09082F7E843B007E37DE /* TestSuite.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = TestSuite.cpp; sourceTree = "<group>"; };
 		7B8EC83E2DF1BC9100105EB6 /* GLSLUBTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GLSLUBTest.cpp; sourceTree = "<group>"; };
 		7B8EC83F2DF1BC9100105EB6 /* ImageTestMetal.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ImageTestMetal.mm; sourceTree = "<group>"; };
@@ -3962,6 +4000,7 @@
 		7BED4E002F98E33B00A240A7 /* GLSLValidationTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GLSLValidationTest.cpp; sourceTree = "<group>"; };
 		7BED4E092F98E35C00A240A7 /* CompilerTest.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CompilerTest.h; sourceTree = "<group>"; };
 		7BED4E0A2F98E35C00A240A7 /* CompilerTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CompilerTest.cpp; sourceTree = "<group>"; };
+		7BED5BE92F99F81200A240A7 /* ResourceMap_unittest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ResourceMap_unittest.cpp; sourceTree = "<group>"; };
 		7BED5BE72F99F81200A240A7 /* TransformFeedback_unittest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = TransformFeedback_unittest.cpp; sourceTree = "<group>"; };
 		7BED8E002F9A493200F15B70 /* AddDefaultReturnStatements.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AddDefaultReturnStatements.h; sourceTree = "<group>"; };
 		7BED8E012F9A493200F15B70 /* AddDefaultReturnStatements.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AddDefaultReturnStatements.cpp; sourceTree = "<group>"; };
@@ -3996,6 +4035,9 @@
 		7BFAF4BF2DE49B0C00327F7F /* shader_utils.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shader_utils.h; sourceTree = "<group>"; };
 		7BFAF4C12DE49B3E00327F7F /* test_utils.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = test_utils.h; sourceTree = "<group>"; };
 		7BFAF4C22DE49B3E00327F7F /* test_utils.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = test_utils.cpp; sourceTree = "<group>"; };
+		7BA03821826E38DEAD32B3A9 /* test_blob_cache.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = test_blob_cache.cpp; sourceTree = "<group>"; };
+		7BA0B1393DD492DD7D36FF65 /* test_blob_cache.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = test_blob_cache.h; sourceTree = "<group>"; };
+		7BA031D1DA749D6208469C3F /* test_blob_cache_unittest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = test_blob_cache_unittest.cpp; sourceTree = "<group>"; };
 		7BFAF4C52DE49B9500327F7F /* osx_backtrace.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = osx_backtrace.cpp; sourceTree = "<group>"; };
 		7BFAF4C62DE49B9500327F7F /* OSXPixmap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = OSXPixmap.h; sourceTree = "<group>"; };
 		7BFAF4C72DE49B9500327F7F /* OSXPixmap.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = OSXPixmap.mm; sourceTree = "<group>"; };
@@ -4077,6 +4119,7 @@
 		7BFAF5502DE59DCD00327F7F /* GeometryShaderTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GeometryShaderTest.cpp; sourceTree = "<group>"; };
 		7BFAF5522DE59DCD00327F7F /* GetTexLevelParameterTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GetTexLevelParameterTest.cpp; sourceTree = "<group>"; };
 		7BFAF5632DE59E0900327F7F /* GLSLTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GLSLTest.cpp; sourceTree = "<group>"; };
+		7BA01AAA85B323479EF8883B /* GLSLPrecedenceTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GLSLPrecedenceTest.cpp; sourceTree = "<group>"; };
 		7BFAF5642DE59E0900327F7F /* ImageTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ImageTest.cpp; sourceTree = "<group>"; };
 		7BFAF5662DE59E0900327F7F /* IncompatibleTextureTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = IncompatibleTextureTest.cpp; sourceTree = "<group>"; };
 		7BFAF5672DE59E0900327F7F /* IncompleteTextureTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = IncompleteTextureTest.cpp; sourceTree = "<group>"; };
@@ -4161,10 +4204,12 @@
 		7BFAF6102DE59E2300327F7F /* WebGLCompressedTextureAvailabilityTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WebGLCompressedTextureAvailabilityTest.cpp; sourceTree = "<group>"; };
 		7BFAF6112DE59E2300327F7F /* WebGLFramebufferTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WebGLFramebufferTest.cpp; sourceTree = "<group>"; };
 		7BFAF6122DE59E2300327F7F /* WebGLReadOutsideFramebufferTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WebGLReadOutsideFramebufferTest.cpp; sourceTree = "<group>"; };
+		12E2F746C3ED0D64A7C4F6C8 /* DeviceCapabilitiesTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = DeviceCapabilitiesTest.cpp; sourceTree = "<group>"; };
 		7BFAF61A2DE59EB000327F7F /* etc2bc_srgb8_alpha8.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = etc2bc_srgb8_alpha8.inc; sourceTree = "<group>"; };
 		7BFAF61B2DE59EB000327F7F /* pixel.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pixel.inc; sourceTree = "<group>"; };
 		7BFAF6212DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLBackwardsCompatibleContextTest.cpp; sourceTree = "<group>"; };
 		7BFAF6222DE5A13800327F7F /* EGLBlobCacheTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLBlobCacheTest.cpp; sourceTree = "<group>"; };
+		7BA0825E6CBD2A727DBB88A1 /* EGLBlobCacheRestartTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLBlobCacheRestartTest.cpp; sourceTree = "<group>"; };
 		7BFAF6232DE5A13800327F7F /* EGLBufferAgeTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLBufferAgeTest.cpp; sourceTree = "<group>"; };
 		7BFAF6242DE5A13800327F7F /* EGLChooseConfigTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLChooseConfigTest.cpp; sourceTree = "<group>"; };
 		7BFAF6252DE5A13800327F7F /* EGLContextASANTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLContextASANTest.cpp; sourceTree = "<group>"; };
@@ -4172,6 +4217,7 @@
 		7BFAF6272DE5A13800327F7F /* EGLContextSharingTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLContextSharingTest.cpp; sourceTree = "<group>"; };
 		7BFAF6282DE5A13800327F7F /* EGLCreateContextAttribsTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLCreateContextAttribsTest.cpp; sourceTree = "<group>"; };
 		7BFAF6292DE5A13800327F7F /* EGLDebugTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLDebugTest.cpp; sourceTree = "<group>"; };
+		4C5E7A012FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLDeviceWebGPUTest.cpp; sourceTree = "<group>"; };
 		7BFAF62B2DE5A13800327F7F /* EGLDisplaySelectionTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLDisplaySelectionTest.cpp; sourceTree = "<group>"; };
 		7BFAF62C2DE5A13800327F7F /* EGLDisplayTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLDisplayTest.cpp; sourceTree = "<group>"; };
 		7BFAF62D2DE5A13800327F7F /* EGLFeatureControlTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLFeatureControlTest.cpp; sourceTree = "<group>"; };
@@ -4194,6 +4240,7 @@
 		7BFAF6402DE5A13800327F7F /* EGLSyncTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLSyncTest.cpp; sourceTree = "<group>"; };
 		7BFAF6412DE5A13800327F7F /* EGLSyncTestMetalSharedEvent.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = EGLSyncTestMetalSharedEvent.mm; sourceTree = "<group>"; };
 		7BFAF6422DE5A13800327F7F /* EGLWaitUntilWorkScheduledTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLWaitUntilWorkScheduledTest.cpp; sourceTree = "<group>"; };
+		4C5E7A042FE1000100D1E7A1 /* EGLDeviceLossTest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EGLDeviceLossTest.cpp; sourceTree = "<group>"; };
 		7BFAF6652DE5A7A200327F7F /* system_info_util.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = system_info_util.h; sourceTree = "<group>"; };
 		7BFAF6662DE5A7A200327F7F /* system_info_util.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = system_info_util.cpp; sourceTree = "<group>"; };
 		7BFAF6682DE5A8F100327F7F /* gl_raii.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = gl_raii.h; sourceTree = "<group>"; };
@@ -5626,6 +5673,9 @@
 				A30307172305F7C3002DA972 /* angletypes.inc */,
 				5C1DBC4A1B0438D200235552 /* AttributeMap.cpp */,
 				5C1DBC4B1B0438D200235552 /* AttributeMap.h */,
+				53754E24D22418264633D10C /* BlitRanges.cpp */,
+				24B85F96F739401F972A5140 /* BlitRanges.h */,
+				4D62D658058CB24F28335084 /* BlitRanges_unittest.cpp */,
 				5CCD59532284F7950018F2D8 /* BlobCache.cpp */,
 				5CCD595A2284F7950018F2D8 /* BlobCache.h */,
 				5C1DBC4D1B0438D200235552 /* Buffer.cpp */,
@@ -5726,6 +5776,7 @@
 				5C1DBDB51B0438D200235552 /* ResourceManager.cpp */,
 				5C1DBDB61B0438D200235552 /* ResourceManager.h */,
 				315EBDE21FCE452D00AC7A89 /* ResourceMap.h */,
+				7BED5BE92F99F81200A240A7 /* ResourceMap_unittest.cpp */,
 				5C1DBDB71B0438D200235552 /* Sampler.cpp */,
 				5C1DBDB81B0438D200235552 /* Sampler.h */,
 				A303071C2305F7C4002DA972 /* Semaphore.cpp */,
@@ -5874,6 +5925,9 @@
 			isa = PBXGroup;
 			children = (
 				FF81FE7F25818D6800894E24 /* metal */,
+				B62E195BC23B6A6793BA5706 /* BlitGeometry.cpp */,
+				6AD2527C846A7B65E77C537D /* BlitGeometry.h */,
+				11BB657F448CA7DD46D791BD /* BlitGeometry_unittest.cpp */,
 				6E33E8E724D0D196002309AC /* BufferImpl.cpp */,
 				5CB304AA1DE4164800D2C405 /* BufferImpl.h */,
 				5CB304AB1DE4164800D2C405 /* CompilerImpl.h */,
@@ -5977,6 +6031,8 @@
 				5C55D60E22826B9100B5BA2C /* EmulateGLFragColorBroadcast.h */,
 				A30306F42305F5EE002DA972 /* EmulateMultiDrawShaderBuiltins.cpp */,
 				A30306EF2305F5EE002DA972 /* EmulateMultiDrawShaderBuiltins.h */,
+				7B8EC8452DF2E5FC00105EB6 /* EnsureLoopForwardProgress.cpp */,
+				7B8EC8442DF2E5FC00105EB6 /* EnsureLoopForwardProgress.h */,
 				79EA9AEA4565E75732D902A9 /* ExpandFragmentOutputsToVec4.cpp */,
 				5F4E1B6AFF1722E579F40CC5 /* ExpandFragmentOutputsToVec4.h */,
 				423BDDF1136B036DA440557C /* FoldConstantSwitch.cpp */,
@@ -6394,8 +6450,6 @@
 				7B359D9A2A7CEDAA0016DC59 /* AddExplicitTypeCasts.h */,
 				7B359D962A7CEDAA0016DC59 /* ConvertUnsupportedConstructorsToFunctionCalls.cpp */,
 				7B359D7C2A7CEDA90016DC59 /* ConvertUnsupportedConstructorsToFunctionCalls.h */,
-				7B8EC8452DF2E5FC00105EB6 /* EnsureLoopForwardProgress.cpp */,
-				7B8EC8442DF2E5FC00105EB6 /* EnsureLoopForwardProgress.h */,
 				7B359D7E2A7CEDA90016DC59 /* FixTypeConstructors.cpp */,
 				7B359D8F2A7CEDAA0016DC59 /* FixTypeConstructors.h */,
 				7B359D852A7CEDA90016DC59 /* GuardFragDepthWrite.cpp */,
@@ -6515,6 +6569,8 @@
 		7B8C09062F7E8348007E37DE /* runner */ = {
 			isa = PBXGroup;
 			children = (
+				392BDE8911217993E291E377 /* PartitionAllocSupport.cpp */,
+				A03CB3AB18227D35DDBFE001 /* PartitionAllocSupport.h */,
 				7B8C09082F7E843B007E37DE /* TestSuite.cpp */,
 				9B5B48159D1C354362CC6BFB /* TestSuite.cpp */,
 				85A840AEA20FCFB17F61AAF0 /* TestSuite.cpp */,
@@ -6566,6 +6622,9 @@
 				7BFAF4BD2DE49B0C00327F7F /* random_utils.h */,
 				7BFAF4BB2DE49AE900327F7F /* shader_utils.cpp */,
 				7BFAF4BF2DE49B0C00327F7F /* shader_utils.h */,
+				7BA03821826E38DEAD32B3A9 /* test_blob_cache.cpp */,
+				7BA0B1393DD492DD7D36FF65 /* test_blob_cache.h */,
+				7BA031D1DA749D6208469C3F /* test_blob_cache_unittest.cpp */,
 				7BFAF4C22DE49B3E00327F7F /* test_utils.cpp */,
 				7BFAF4C12DE49B3E00327F7F /* test_utils.h */,
 				7BB971F52DE4692600455D13 /* Timer.cpp */,
@@ -6633,6 +6692,7 @@
 				7BFAF5262DE59DB800327F7F /* DepthStencilFormatsTest.cpp */,
 				7BFAF5272DE59DB800327F7F /* DepthStencilTest.cpp */,
 				7BFAF5282DE59DB800327F7F /* DepthWriteTest.cpp */,
+				12E2F746C3ED0D64A7C4F6C8 /* DeviceCapabilitiesTest.cpp */,
 				7BFAF5292DE59DB800327F7F /* DifferentStencilMasksTest.cpp */,
 				7BFAF52A2DE59DB800327F7F /* DiscardFramebufferEXTTest.cpp */,
 				7BFAF52B2DE59DB800327F7F /* DrawBaseVertexBaseInstanceTest.cpp */,
@@ -6659,6 +6719,7 @@
 				7BFAF5522DE59DCD00327F7F /* GetTexLevelParameterTest.cpp */,
 				7BED4DFE2F98E33B00A240A7 /* GLSLConstantFoldingTest.cpp */,
 				7BED4DFF2F98E33B00A240A7 /* GLSLOutputTest.cpp */,
+				7BA01AAA85B323479EF8883B /* GLSLPrecedenceTest.cpp */,
 				7BFAF5632DE59E0900327F7F /* GLSLTest.cpp */,
 				7B8EC83E2DF1BC9100105EB6 /* GLSLUBTest.cpp */,
 				7BED4E002F98E33B00A240A7 /* GLSLValidationTest.cpp */,
@@ -6845,6 +6906,7 @@
 			isa = PBXGroup;
 			children = (
 				7BFAF6212DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp */,
+				7BA0825E6CBD2A727DBB88A1 /* EGLBlobCacheRestartTest.cpp */,
 				7BFAF6222DE5A13800327F7F /* EGLBlobCacheTest.cpp */,
 				7BFAF6232DE5A13800327F7F /* EGLBufferAgeTest.cpp */,
 				7BFAF6242DE5A13800327F7F /* EGLChooseConfigTest.cpp */,
@@ -6853,6 +6915,8 @@
 				7BFAF6272DE5A13800327F7F /* EGLContextSharingTest.cpp */,
 				7BFAF6282DE5A13800327F7F /* EGLCreateContextAttribsTest.cpp */,
 				7BFAF6292DE5A13800327F7F /* EGLDebugTest.cpp */,
+				4C5E7A042FE1000100D1E7A1 /* EGLDeviceLossTest.cpp */,
+				4C5E7A012FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp */,
 				7BFAF62B2DE5A13800327F7F /* EGLDisplaySelectionTest.cpp */,
 				7BFAF62C2DE5A13800327F7F /* EGLDisplayTest.cpp */,
 				7BFAF62D2DE5A13800327F7F /* EGLFeatureControlTest.cpp */,
@@ -8088,6 +8152,8 @@
 				31CDFFD5249184A700486F27 /* BaseTypes.h in Headers */,
 				3A0EBFB22980B671002C72BC /* BinaryStream.h in Headers */,
 				31CDFF602491848C00486F27 /* bitset_utils.h in Headers */,
+				EB38843968E176F1FF06F384 /* BlitGeometry.h in Headers */,
+				D024F05E04D747FD605F31F3 /* BlitRanges.h in Headers */,
 				31CD00A4249184FD00486F27 /* BlobCache.h in Headers */,
 				31CDFFBC249184A700486F27 /* blocklayout.h in Headers */,
 				3A5010902988C7CC007516AD /* blocklayoutMetal.h in Headers */,
@@ -9272,6 +9338,7 @@
 				FC7F4DD098784BC26F8F076D /* es3sVertexArrayTests.cpp in Sources */,
 				7EA346DFABC21EC79BA4F37A /* GPUTestConfig.cpp in Sources */,
 				EDFC4FB68AFA487C59452D37 /* GPUTestExpectationsParser.cpp in Sources */,
+				3B69969401696A8C85A49141 /* PartitionAllocSupport.cpp in Sources */,
 				3BED4475811294BD5C9701FE /* RenderDoc.cpp in Sources */,
 				787D4BC789C5F2533B3A1463 /* tcuANGLEPlatform.cpp in Sources */,
 				FD4044C88DF5ACCEDD410D7C /* tes3Context.cpp in Sources */,
@@ -9300,6 +9367,8 @@
 				DF83E2372639FCD5000825EF /* AstHelpers.cpp in Sources */,
 				DF83E3332639FE18000825EF /* AttributeMap.cpp in Sources */,
 				6E27925927EA43F500B1BA86 /* BaseTypes.cpp in Sources */,
+				43243F369AA3564B4F4606EC /* BlitGeometry.cpp in Sources */,
+				14B536311628582A7A3105AD /* BlitRanges.cpp in Sources */,
 				DF83E2EA2639FE17000825EF /* BlobCache.cpp in Sources */,
 				DF83E2BC2639FD83000825EF /* blocklayout.cpp in Sources */,
 				3A50108F2988C7CC007516AD /* blocklayoutMetal.cpp in Sources */,
@@ -9554,6 +9623,7 @@
 				DF83E2432639FCD5000825EF /* RewritePipelines.cpp in Sources */,
 				78403B19B8DFA29A4A4C8670 /* RewritePipelineVariables.cpp in Sources */,
 				7B7608342898326C000012A1 /* RewritePixelLocalStorage.cpp in Sources */,
+				951FC474E59B433C7A91F371 /* RewriteRowMajorMatrices.cpp in Sources */,
 				FF62F64527446DC800AD6EDC /* RewriteSampleMaskVariable.cpp in Sources */,
 				DF83E2642639FD33000825EF /* RewriteStructSamplers.cpp in Sources */,
 				DF83E2802639FD33000825EF /* RewriteTexelFetchOffset.cpp in Sources */,
@@ -9775,6 +9845,7 @@
 				41604BDFAC6AA1C0BEC20092 /* es2sVertexArrayTests.cpp in Sources */,
 				B5004F0E8BEA4DF97DAFF663 /* GPUTestConfig.cpp in Sources */,
 				C2D0446FA482128D6ACE4202 /* GPUTestExpectationsParser.cpp in Sources */,
+				54D165A10F326C5CE9CA3DAF /* PartitionAllocSupport.cpp in Sources */,
 				73194955BABEBDEF9B2A6987 /* RenderDoc.cpp in Sources */,
 				884A4952BEA6BC658D62CC4A /* tcuANGLEPlatform.cpp in Sources */,
 				AB8C47BB8A5BA7E74988EEB3 /* tes2CapabilityTests.cpp in Sources */,
@@ -10218,6 +10289,7 @@
 				525E4EF392D528DB7DCE9976 /* es3sVertexArrayTests.cpp in Sources */,
 				7C6440EFA6F09C64FDDCAE05 /* GPUTestConfig.cpp in Sources */,
 				4A894FD3B0C10084520E2B3F /* GPUTestExpectationsParser.cpp in Sources */,
+				BA543ABA6BAF7851610C1F81 /* PartitionAllocSupport.cpp in Sources */,
 				6B7247DB8974DCD0CDD00248 /* RenderDoc.cpp in Sources */,
 				897A40F88E5A0EAB75A54516 /* tcuANGLEPlatform.cpp in Sources */,
 				A4D845FF85F3E2F53DBF86B7 /* tes3Context.cpp in Sources */,
@@ -10342,6 +10414,7 @@
 				2F1C433E9FE89529074AC695 /* es2sVertexArrayTests.cpp in Sources */,
 				CEDE40DCB99D74B2EC31E295 /* GPUTestConfig.cpp in Sources */,
 				40404EE4AEFA26C4F3BF38AE /* GPUTestExpectationsParser.cpp in Sources */,
+				EB18F2078A4A1FB28300DEA3 /* PartitionAllocSupport.cpp in Sources */,
 				10184856B23A653DA1C43A30 /* RenderDoc.cpp in Sources */,
 				783F446F994B9615B45D64DA /* tcuANGLEPlatform.cpp in Sources */,
 				33994E71945532CC35CCEB36 /* tes2CapabilityTests.cpp in Sources */,
@@ -10370,6 +10443,8 @@
 				7BB973252DE4873000455D13 /* angletypes.cpp in Sources */,
 				7BB973592DE4874100455D13 /* AstcDecompressorNoOp.cpp in Sources */,
 				7BB973122DE4873000455D13 /* AttributeMap.cpp in Sources */,
+				D735BD230590B4714E4DDBBC /* BlitGeometry.cpp in Sources */,
+				211C50F7956F67636325DBB4 /* BlitRanges.cpp in Sources */,
 				7BB973442DE4873000455D13 /* BlobCache.cpp in Sources */,
 				7BB9736C2DE4888800455D13 /* blocklayoutMetal.cpp in Sources */,
 				7BB973332DE4873000455D13 /* Buffer.cpp in Sources */,
@@ -10603,6 +10678,7 @@
 				7BD3D22D2FCDB8A300C386DC /* DepthStencilFormatsTest.cpp in Sources */,
 				7BD3D22E2FCDB8A300C386DC /* DepthStencilTest.cpp in Sources */,
 				7BD3D22F2FCDB8A300C386DC /* DepthWriteTest.cpp in Sources */,
+				B244655C9DBF2527A51612C6 /* DeviceCapabilitiesTest.cpp in Sources */,
 				7BD3D2302FCDB8A300C386DC /* DifferentStencilMasksTest.cpp in Sources */,
 				7BD3D2312FCDB8A300C386DC /* DiscardFramebufferEXTTest.cpp in Sources */,
 				7BD3D2322FCDB8A300C386DC /* DrawBaseVertexBaseInstanceTest.cpp in Sources */,
@@ -10614,6 +10690,7 @@
 				7BD3D2382FCDB8A300C386DC /* DXT1CompressedTextureTest.cpp in Sources */,
 				7BD3D2392FCDB8A300C386DC /* DXTSRGBCompressedTextureTest.cpp in Sources */,
 				7BD3D23A2FCDB8A300C386DC /* EGLBackwardsCompatibleContextTest.cpp in Sources */,
+				7BA0B55ADADFEF8447098A16 /* EGLBlobCacheRestartTest.cpp in Sources */,
 				7BD3D23B2FCDB8A300C386DC /* EGLBlobCacheTest.cpp in Sources */,
 				7BD3D23C2FCDB8A300C386DC /* EGLBufferAgeTest.cpp in Sources */,
 				7BD3D23D2FCDB8A300C386DC /* EGLChooseConfigTest.cpp in Sources */,
@@ -10622,6 +10699,8 @@
 				7BD3D2402FCDB8A300C386DC /* EGLContextSharingTest.cpp in Sources */,
 				7BD3D2412FCDB8A300C386DC /* EGLCreateContextAttribsTest.cpp in Sources */,
 				7BD3D2422FCDB8A300C386DC /* EGLDebugTest.cpp in Sources */,
+				4C5E7A052FE1000100D1E7A1 /* EGLDeviceLossTest.cpp in Sources */,
+				4C5E7A022FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp in Sources */,
 				7BD3D2432FCDB8A300C386DC /* EGLDisplaySelectionTest.cpp in Sources */,
 				7BD3D2442FCDB8A300C386DC /* EGLDisplayTest.cpp in Sources */,
 				7BD3D2452FCDB8A300C386DC /* EGLFeatureControlTest.cpp in Sources */,
@@ -10661,6 +10740,7 @@
 				7BD3D2692FCDB8A300C386DC /* gl_enum_utils_autogen.cpp in Sources */,
 				7BD3D26A2FCDB8A300C386DC /* GLSLConstantFoldingTest.cpp in Sources */,
 				7BD3D26B2FCDB8A300C386DC /* GLSLOutputTest.cpp in Sources */,
+				7BA08843020EA035DFDDED84 /* GLSLPrecedenceTest.cpp in Sources */,
 				7BD3D26C2FCDB8A300C386DC /* GLSLTest.cpp in Sources */,
 				7BD3D26D2FCDB8A300C386DC /* GLSLUBTest.cpp in Sources */,
 				7BD3D26E2FCDB8A300C386DC /* GLSLValidationTest.cpp in Sources */,
@@ -10695,6 +10775,7 @@
 				7BD3D28B2FCDB8A300C386DC /* OcclusionQueriesTest.cpp in Sources */,
 				7BD3D28D2FCDB8A300C386DC /* PackUnpackTest.cpp in Sources */,
 				7BD3D28E2FCDB8A300C386DC /* ParallelShaderCompileTest.cpp in Sources */,
+				7FA1885D1F62B20C46151D1D /* PartitionAllocSupport.cpp in Sources */,
 				7BD3D28F2FCDB8A300C386DC /* PBOExtensionTest.cpp in Sources */,
 				7BD3D2902FCDB8A300C386DC /* PbufferTest.cpp in Sources */,
 				7BD3D2912FCDB8A300C386DC /* PixelLocalStorageTest.cpp in Sources */,
@@ -10808,6 +10889,7 @@
 				7BFAF5362DE59DB800327F7F /* DepthStencilFormatsTest.cpp in Sources */,
 				7BFAF5352DE59DB800327F7F /* DepthStencilTest.cpp in Sources */,
 				7BFAF53C2DE59DB800327F7F /* DepthWriteTest.cpp in Sources */,
+				C2B7CF273BC922A62BC0697A /* DeviceCapabilitiesTest.cpp in Sources */,
 				7BFAF5372DE59DB800327F7F /* DifferentStencilMasksTest.cpp in Sources */,
 				7BFAF5382DE59DB800327F7F /* DiscardFramebufferEXTTest.cpp in Sources */,
 				7BFAF5402DE59DB800327F7F /* DrawBaseVertexBaseInstanceTest.cpp in Sources */,
@@ -10819,6 +10901,7 @@
 				7BFAF5342DE59DB800327F7F /* DXT1CompressedTextureTest.cpp in Sources */,
 				7BFAF5392DE59DB800327F7F /* DXTSRGBCompressedTextureTest.cpp in Sources */,
 				7BFAF65D2DE5A13800327F7F /* EGLBackwardsCompatibleContextTest.cpp in Sources */,
+				7BA00FB3645AFD7722C41A75 /* EGLBlobCacheRestartTest.cpp in Sources */,
 				7BFAF65E2DE5A13800327F7F /* EGLBlobCacheTest.cpp in Sources */,
 				7BFAF6632DE5A13800327F7F /* EGLBufferAgeTest.cpp in Sources */,
 				7BFAF65A2DE5A13800327F7F /* EGLChooseConfigTest.cpp in Sources */,
@@ -10827,6 +10910,8 @@
 				7BFAF6542DE5A13800327F7F /* EGLContextSharingTest.cpp in Sources */,
 				7BFAF64E2DE5A13800327F7F /* EGLCreateContextAttribsTest.cpp in Sources */,
 				7BFAF6492DE5A13800327F7F /* EGLDebugTest.cpp in Sources */,
+				4C5E7A062FE1000100D1E7A1 /* EGLDeviceLossTest.cpp in Sources */,
+				4C5E7A032FE1000100D1E7A1 /* EGLDeviceWebGPUTest.cpp in Sources */,
 				7BFAF65B2DE5A13800327F7F /* EGLDisplaySelectionTest.cpp in Sources */,
 				7BFAF65F2DE5A13800327F7F /* EGLDisplayTest.cpp in Sources */,
 				7BFAF6582DE5A13800327F7F /* EGLFeatureControlTest.cpp in Sources */,
@@ -10866,6 +10951,7 @@
 				7BFAF6702DE5AA3500327F7F /* gl_enum_utils_autogen.cpp in Sources */,
 				7BED4E062F98E33B00A240A7 /* GLSLConstantFoldingTest.cpp in Sources */,
 				7BED4E022F98E33B00A240A7 /* GLSLOutputTest.cpp in Sources */,
+				7BA0BDC9F77E22A72B0E55B4 /* GLSLPrecedenceTest.cpp in Sources */,
 				7BFAF5BA2DE59E0900327F7F /* GLSLTest.cpp in Sources */,
 				7B8EC8412DF1BC9100105EB6 /* GLSLUBTest.cpp in Sources */,
 				7BED4E072F98E33B00A240A7 /* GLSLValidationTest.cpp in Sources */,
@@ -10901,6 +10987,7 @@
 				7BFAF5D92DE59E0900327F7F /* OcclusionQueriesTest.cpp in Sources */,
 				7BFAF5C22DE59E0900327F7F /* PackUnpackTest.cpp in Sources */,
 				7BFAF5EA2DE59E0900327F7F /* ParallelShaderCompileTest.cpp in Sources */,
+				2A2C23D1699375D3405404A4 /* PartitionAllocSupport.cpp in Sources */,
 				7BFAF5DD2DE59E0900327F7F /* PBOExtensionTest.cpp in Sources */,
 				7BFAF5EB2DE59E0900327F7F /* PbufferTest.cpp in Sources */,
 				7BFAF5F52DE59E0900327F7F /* PixelLocalStorageTest.cpp in Sources */,
@@ -11105,6 +11192,7 @@
 				7BF555272C81F198002B101E /* RewritePipelines.cpp in Sources */,
 				7618EE59770AF4AB90C898E2 /* RewritePipelineVariables.cpp in Sources */,
 				7BF5553B2C81F198002B101E /* RewritePixelLocalStorage.cpp in Sources */,
+				01B03CF58D3A032C35A08C45 /* RewriteRowMajorMatrices.cpp in Sources */,
 				7BF555802C81F198002B101E /* RewriteSampleMaskVariable.cpp in Sources */,
 				7BF5553D2C81F198002B101E /* RewriteStructSamplers.cpp in Sources */,
 				7BF554E12C81F198002B101E /* RewriteTexelFetchOffset.cpp in Sources */,
@@ -11203,6 +11291,8 @@
 				7BFAF8F92DE6EE7A00327F7F /* AstcDecompressor_unittest.cpp in Sources */,
 				7BFAF8EF2DE6EDE400327F7F /* BinaryStream_unittest.cpp in Sources */,
 				7BFAF8EB2DE6EDE400327F7F /* bitset_utils_unittest.cpp in Sources */,
+				B524651AD8083A7B87CECA75 /* BlitGeometry_unittest.cpp in Sources */,
+				BF46A80DF2A5620348DBE798 /* BlitRanges_unittest.cpp in Sources */,
 				7BFAF8DF2DE6EDE400327F7F /* CircularBuffer_unittest.cpp in Sources */,
 				7BFAF8E92DE6EDE400327F7F /* FastVector_unittest.cpp in Sources */,
 				7BFAF8ED2DE6EDE400327F7F /* FixedQueue_unittest.cpp in Sources */,
@@ -11221,12 +11311,15 @@
 				7BFAF8A72DE6ECA700327F7F /* MSLOutput_test.cpp in Sources */,
 				7BFAF9022DE6ECA700327F7F /* MSLSymbolEnv_test.cpp in Sources */,
 				7BFAF8E62DE6EDE400327F7F /* Optional_unittest.cpp in Sources */,
+				D3409E0773ED14C68BD2F5A4 /* PartitionAllocSupport.cpp in Sources */,
 				7BFAF8F02DE6EDE400327F7F /* PoolAlloc_unittest.cpp in Sources */,
+				7BED5BEA2F99F81200A240A7 /* ResourceMap_unittest.cpp in Sources */,
 				7BFAF8F12DE6EDE400327F7F /* SimpleMutex_unittest.cpp in Sources */,
 				7BFAF8E12DE6EDE400327F7F /* span_unittest.cpp in Sources */,
 				7BFAF8E42DE6EDE400327F7F /* string_utils_unittest.cpp in Sources */,
 				7BFAF8E32DE6EDE400327F7F /* system_utils_unittest.cpp in Sources */,
 				7BFAF8F32DE6EE4500327F7F /* SystemInfo_unittest.cpp in Sources */,
+				7BA050E8963876D6810CC19C /* test_blob_cache_unittest.cpp in Sources */,
 				7B8C09152F84EAB1007E37DE /* TestSuite.cpp in Sources */,
 				7BED5BE82F99F81200A240A7 /* TransformFeedback_unittest.cpp in Sources */,
 				7BFAF8C12DE6ECA700327F7F /* Type_test.cpp in Sources */,
@@ -11252,6 +11345,7 @@
 				7BFAF82A2DE6EB4E00327F7F /* random_utils.cpp in Sources */,
 				7BFAF82B2DE6EB6100327F7F /* shader_utils.cpp in Sources */,
 				7BFAF9262DE6F8B500327F7F /* ShaderCompileTreeTest.cpp in Sources */,
+				7BA0882815897E905DFC3527 /* test_blob_cache.cpp in Sources */,
 				7BFAF82F2DE6EB6100327F7F /* test_utils.cpp in Sources */,
 				7BFAF8292DE6EB3B00327F7F /* test_utils_posix.cpp in Sources */,
 				7BFAF82D2DE6EB6100327F7F /* Timer.cpp in Sources */,

@@ -232,7 +232,7 @@ protected:
 private:
     inline void finishCreation(VM&, CreatingEarlyCellTag); // Defined in StructureInlines.h
 
-    void LEGACY_NODELETE validateFlags();
+    NODELETE void validateFlags();
 
 public:
     StructureID id() const { return StructureID::encode(this); }
@@ -249,12 +249,19 @@ public:
 
     inline bool shouldDoCacheableDictionaryTransitionForAdd(PutPropertySlot::Context context)
     {
+        // A structure that grew past s_maxTransitionLength through dot syntax has a fixed shape, so keyed adds
+        // keep sharing its transitions until they make up a quarter of its properties, when it acts as a hash map.
         int maxTransitionLength;
-        if (context == PutPropertySlot::PutById)
+        if (context == PutPropertySlot::PutById || (grewPastTransitionLimitThroughPutById() && canAddKeyedPropertyPastTransitionLimit()))
             maxTransitionLength = s_maxTransitionLengthForNonEvalPutById;
         else
             maxTransitionLength = s_maxTransitionLength;
         return transitionCountEstimate() > maxTransitionLength;
+    }
+
+    bool canAddKeyedPropertyPastTransitionLimit() const
+    {
+        return m_keyedAddsPastTransitionLimit < std::numeric_limits<uint8_t>::max() && 4 * static_cast<int>(m_keyedAddsPastTransitionLimit) < transitionCountEstimate();
     }
 
     inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()
@@ -292,6 +299,7 @@ public:
     static Structure* toUncacheableDictionaryTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     JS_EXPORT_PRIVATE static Structure* sealTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     JS_EXPORT_PRIVATE static Structure* freezeTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
+    bool canFreezeToCopyOnWrite() const;
     static Structure* preventExtensionsTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* nonPropertyTransition(VM&, Structure*, TransitionKind, DeferredStructureTransitionWatchpointFire*);
     static Structure* setBrandTransitionFromExistingStructureConcurrently(Structure*, UniquedStringImpl*);
@@ -303,6 +311,15 @@ public:
     bool isStructureExtensible() const { return !didPreventExtensions(); }
 
     JS_EXPORT_PRIVATE Structure* flattenDictionaryStructure(VM&, JSObject*);
+
+    // Re-flattening a growing dictionary churns, but a large prototype that gains one late property would
+    // otherwise block every cache through it for good.
+    bool canFlattenForCaching() const
+    {
+        if (!hasBeenFlattenedBefore())
+            return true;
+        return mayBePrototype() && !isUncacheableDictionary() && prototypeReflattenCount() < s_prototypeReflattenCountMask;
+    }
 
     static constexpr DestructionMode needsDestruction = NeedsDestruction;
     static void destroy(JSCell*);
@@ -343,6 +360,13 @@ public:
         return !typeInfo().getOwnPropertySlotIsImpureForPropertyAbsence();
     }
 
+    // A cached private field or brand addition skips [[IsExtensible]], so the structure alone has to answer it.
+    bool privateElementAdditionsAreCacheable() const
+    {
+        ASSERT(!typeInfo().overridesIsExtensible() || !isStructureExtensible());
+        return isStructureExtensible();
+    }
+
     bool needImpurePropertyWatchpoint()
     {
         return propertyAccessesAreCacheable()
@@ -365,6 +389,14 @@ public:
     bool hasNonReifiedStaticProperties() const
     {
         return typeInfo().hasStaticPropertyTable() && !staticPropertiesReified();
+    }
+
+    // Because get and getConcurrently consult only the property table, a structure whose static
+    // property table has not been reified can still own the property. Any lookup that concludes
+    // the property is absent from this structure must consult the static property table too.
+    bool hasNonReifiedStaticProperty(PropertyName propertyName) const
+    {
+        return hasNonReifiedStaticProperties() && findPropertyHashEntry(propertyName);
     }
 
     bool isNonExtensibleOrHasNonConfigurableProperties() const
@@ -505,7 +537,7 @@ public:
         // changed between the new and old structure. So, it's important to keep this simple because
         // it's on a fast path.
         
-        if (!outOfLineSize)
+        if (!outOfLineSize) [[likely]]
             return 0;
 
         if (outOfLineSize <= initialOutOfLineCapacity)
@@ -616,10 +648,10 @@ public:
     void setContainsReadOnlyProperties() { setHasReadOnlyOrGetterSetterPropertiesExcludingProto(true); }
     
     void setCachedPropertyNameEnumerator(VM&, JSPropertyNameEnumerator*, StructureChain*);
-    JSPropertyNameEnumerator* LEGACY_NODELETE cachedPropertyNameEnumerator() const;
-    uintptr_t LEGACY_NODELETE cachedPropertyNameEnumeratorAndFlag() const;
-    bool LEGACY_NODELETE canCachePropertyNameEnumerator(VM&) const;
-    bool LEGACY_NODELETE canAccessPropertiesQuicklyForEnumeration() const;
+    NODELETE JSPropertyNameEnumerator* cachedPropertyNameEnumerator() const;
+    NODELETE uintptr_t cachedPropertyNameEnumeratorAndFlag() const;
+    NODELETE bool canCachePropertyNameEnumerator(VM&) const;
+    NODELETE bool canAccessPropertiesQuicklyForEnumeration() const;
 
     inline JSCellButterfly* cachedPropertyNames(CachedPropertyNamesKind kind) const; // Defined in StructureInlines.h
     inline JSCellButterfly* cachedPropertyNamesIgnoringSentinel(CachedPropertyNamesKind kind) const; // Defined in StructureInlines.h
@@ -742,10 +774,10 @@ public:
         
     inline void addTransitionWatchpoint(Watchpoint* watchpoint) const; // Defined in StructureInlinesLight.h
     
-    void LEGACY_NODELETE didTransitionFromThisStructureWithoutFiringWatchpoint() const;
+    NODELETE void didTransitionFromThisStructureWithoutFiringWatchpoint() const;
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 
-    InlineWatchpointSet& transitionWatchpointSet() const
+    InlineWatchpointSet& transitionWatchpointSet() const LIFETIME_BOUND
     {
         return m_transitionWatchpointSet;
     }
@@ -787,7 +819,7 @@ public:
         const HashTable* table;
         const HashTableValue* value;
     };
-    std::optional<PropertyHashEntry> findPropertyHashEntry(PropertyName) const;
+    JS_EXPORT_PRIVATE std::optional<PropertyHashEntry> findPropertyHashEntry(PropertyName) const;
     
     DECLARE_EXPORT_INFO;
 
@@ -824,12 +856,15 @@ public:
     DEFINE_BITFIELD(bool, isPinnedPropertyTable, IsPinnedPropertyTable, 1, 2);
     DEFINE_BITFIELD(bool, hasAnyKindOfGetterSetterProperties, HasAnyKindOfGetterSetterProperties, 1, 3);
     DEFINE_BITFIELD(bool, hasReadOnlyOrGetterSetterPropertiesExcludingProto, HasReadOnlyOrGetterSetterPropertiesExcludingProto, 1, 4);
-    DEFINE_BITFIELD(bool, isQuickPropertyAccessAllowedForEnumeration, IsQuickPropertyAccessAllowedForEnumeration, 1, 5);
+    // The JITs test this together with the bit above; adjacent bits make that mask an arm64 logical immediate.
+    DEFINE_BITFIELD(bool, isWatchingReplacement, IsWatchingReplacement, 1, 5); // This flag can be fliped on the main thread at any timing.
     DEFINE_BITFIELD(bool, hasNonEnumerableProperties, HasNonEnumerableProperties, 1, 6);
     DEFINE_BITFIELD(bool, hasSpecialProperties, HasSpecialProperties, 1, 7);
     DEFINE_BITFIELD(DefinitelyNonThenableState, definitelyNonThenableState, DefinitelyNonThenableState, 2, 8); // This flag can be flipped on the main thread at any timing.
+    DEFINE_BITFIELD(unsigned, prototypeReflattenCount, PrototypeReflattenCount, 2, 10);
+    DEFINE_BITFIELD(bool, grewPastTransitionLimitThroughPutById, GrewPastTransitionLimitThroughPutById, 1, 12);
     DEFINE_BITFIELD(TransitionKind, transitionKind, TransitionKind, 5, 13);
-    DEFINE_BITFIELD(bool, isWatchingReplacement, IsWatchingReplacement, 1, 18); // This flag can be fliped on the main thread at any timing.
+    DEFINE_BITFIELD(bool, isQuickPropertyAccessAllowedForEnumeration, IsQuickPropertyAccessAllowedForEnumeration, 1, 18);
     DEFINE_BITFIELD(bool, mayBePrototype, MayBePrototype, 1, 19);
     DEFINE_BITFIELD(bool, didPreventExtensions, DidPreventExtensions, 1, 20);
     DEFINE_BITFIELD(bool, didTransition, DidTransition, 1, 21);
@@ -895,7 +930,7 @@ private:
 
     static Structure* addPropertyTransitionToExistingStructureImpl(Structure*, UniquedStringImpl* uid, unsigned attributes, PropertyOffset&);
     ALWAYS_INLINE static Structure* attributeChangeTransitionToExistingStructureImpl(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
-    static Structure* removePropertyTransitionFromExistingStructureImpl(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
+    static Structure* removePropertyTransitionFromExistingStructureImpl(Structure*, PropertyName, PropertyOffset&);
     static Structure* setBrandTransitionFromExistingStructureImpl(Structure*, UniquedStringImpl*);
 
     JS_EXPORT_PRIVATE static Structure* nonPropertyTransitionSlow(VM&, Structure*, TransitionKind, DeferredStructureTransitionWatchpointFire*);
@@ -991,7 +1026,7 @@ private:
 
     inline void clearCachedPrototypeChain(); // Defined in StructureInlines.h
 
-    bool LEGACY_NODELETE holesMustForwardToPrototypeSlow(JSObject*) const;
+    NODELETE bool holesMustForwardToPrototypeSlow(JSObject*) const;
 
     // These need to be properly aligned at the beginning of the 'Structure'
     // part of the object.
@@ -1001,6 +1036,7 @@ private:
     uint8_t m_inlineCapacity;
 
     ConcurrentJSLock m_lock;
+    uint8_t m_keyedAddsPastTransitionLimit { 0 };
 
     uint32_t m_bitField;
     TransitionPropertyAttributes m_transitionPropertyAttributes { 0 };
@@ -1091,8 +1127,15 @@ inline PropertyOffset Structure::maxOffset() const
     uint16_t maxOffset = m_maxOffset;
     if (maxOffset == shortInvalidOffset)
         return invalidOffset;
-    if (maxOffset == useRareDataFlag)
-        return rareData()->m_maxOffset;
+    if (maxOffset == useRareDataFlag) {
+        // setMaxOffset() publishes the rare data before the flag, and concurrent markers and compiler
+        // threads read this. Re-load the flag so that the rare data load can depend on it.
+        Dependency dependency = Dependency::loadAndFence(&m_maxOffset, maxOffset);
+        if (maxOffset == useRareDataFlag)
+            return dependency.consume(this)->rareData()->m_maxOffset;
+        if (maxOffset == shortInvalidOffset)
+            return invalidOffset;
+    }
     return maxOffset;
 }
 
@@ -1116,8 +1159,14 @@ inline PropertyOffset Structure::transitionOffset() const
     uint16_t transitionOffset = m_transitionOffset;
     if (transitionOffset == shortInvalidOffset)
         return invalidOffset;
-    if (transitionOffset == useRareDataFlag)
-        return rareData()->m_transitionOffset;
+    if (transitionOffset == useRareDataFlag) {
+        // Same as maxOffset(): setTransitionOffset() publishes the rare data before the flag.
+        Dependency dependency = Dependency::loadAndFence(&m_transitionOffset, transitionOffset);
+        if (transitionOffset == useRareDataFlag)
+            return dependency.consume(this)->rareData()->m_transitionOffset;
+        if (transitionOffset == shortInvalidOffset)
+            return invalidOffset;
+    }
     return transitionOffset;
 }
 

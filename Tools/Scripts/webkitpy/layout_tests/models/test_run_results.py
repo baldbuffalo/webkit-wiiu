@@ -99,6 +99,9 @@ class TestRunResults(object):
         if test_result.test_input.is_slow:
             self.slow_tests.add(test_result.test_name)
 
+    def skipped_by_disabled_keys(self):
+        return {test_name: result.skipped_by_disabled_key for test_name, result in self.results_by_name.items() if result.skipped_by_disabled_key}
+
     def change_result_to_failure(self, existing_result, new_result, existing_expected, new_expected):
         assert existing_result.test_name == new_result.test_name
         if existing_result.type is new_result.type:
@@ -184,13 +187,15 @@ class TestRunResults(object):
 
 
 class RunDetails(object):
-    def __init__(self, exit_code, summarized_results=None, initial_results=None, retry_results=None, enabled_pixel_tests_in_retry=False, skipped_all_tests=False):
+    def __init__(self, exit_code, summarized_results=None, initial_results=None, retry_results=None, enabled_pixel_tests_in_retry=False, skipped_all_tests=False, failed_uploads=None):
         self.exit_code = exit_code
         self.summarized_results = summarized_results
         self.initial_results = initial_results
         self.retry_results = retry_results
         self.enabled_pixel_tests_in_retry = enabled_pixel_tests_in_retry
         self.skipped_all_tests = skipped_all_tests
+        # The results server URL of each upload that failed.
+        self.failed_uploads = failed_uploads or []
 
 
 def _interpret_test_failures(failures):
@@ -269,7 +274,8 @@ def summarize_results(port_obj, expectations_by_type, initial_results, retry_res
     for test_name, result in iteritems(initial_results.results_by_name):
         # Note that if a test crashed in the original run, we ignore
         # whether or not it crashed when we retried it (if we retried it),
-        # and always consider the result not flaky.
+        # and consider the result not flaky, unless the port reports
+        # crashes that pass on retry as flaky.
         pixel_tests_enabled = enabled_pixel_tests_in_retry or port_obj._options.pixel_tests or bool(result.reftest_type)
 
         # We're basically trying to find the first non-skip expectation, and use that expectation object for the remainder of the loop.
@@ -312,8 +318,13 @@ def summarize_results(port_obj, expectations_by_type, initial_results, retry_res
                 continue
         elif result_type == test_expectations.CRASH:
             if test_name in initial_results.unexpected_results_by_name:
-                num_regressions += 1
-                test_dict['report'] = 'REGRESSION'
+                if port_obj.should_report_crashes_passing_on_retry_as_flaky() and retry_results and test_name in retry_results.expected_results_by_name:
+                    actual.append(keywords[retry_results.expected_results_by_name[test_name].type])
+                    num_flaky += 1
+                    test_dict['report'] = 'FLAKY'
+                else:
+                    num_regressions += 1
+                    test_dict['report'] = 'REGRESSION'
         elif result_type == test_expectations.MISSING:
             if test_name in initial_results.unexpected_results_by_name:
                 num_missing += 1

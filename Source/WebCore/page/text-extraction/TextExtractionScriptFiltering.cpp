@@ -45,6 +45,7 @@
 #include "markup.h"
 #include <JavaScriptCore/JSCInlines.h>
 #include <pal/SessionID.h>
+#include <wtf/Borrow.h>
 #include <wtf/Box.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/MainThread.h>
@@ -56,7 +57,7 @@ using namespace JSC;
 
 Ref<Page> createScriptFilteringPage()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto configuration = pageConfigurationWithEmptyClients(std::nullopt, PAL::SessionID::defaultSessionID());
     configuration.allowedNetworkHosts = MemoryCompactLookupOnlyRobinHoodHashSet<String> { };
@@ -71,7 +72,7 @@ Ref<Page> createScriptFilteringPage()
 
 void applyScriptFilteringRules(const String& input, const URL& documentURL, const Vector<FilterRule>& rules, Page& filterPage, CompletionHandler<void(const String&)>&& completion)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (rules.isEmpty())
         return completion(input);
@@ -92,10 +93,10 @@ void applyScriptFilteringRules(const String& input, const URL& documentURL, cons
         completion(WTF::move(shortestFilteredString));
     });
 
-    auto urlString = documentURL.string();
+    String urlString = documentURL.string();
     Ref world = mainThreadNormalWorldSingleton();
 
-    for (auto& [name, urlPattern, source] : rules) {
+    for (auto& [name, urlPattern, source] : borrow(rules)) {
         bool shouldApplyRule = WTF::switchOn(urlPattern, [](FilterRulePattern pattern) {
             return pattern == FilterRulePattern::Global;
         }, [&](const Yarr::RegularExpression& regex) {

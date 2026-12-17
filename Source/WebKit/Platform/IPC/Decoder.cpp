@@ -91,6 +91,7 @@ Decoder::Decoder(std::span<const uint8_t> buffer, BufferDeallocator&& bufferDeal
     if (!messageName) [[unlikely]]
         return;
     m_messageName = WTF::move(*messageName);
+    m_messageReceiverName = receiverName(m_messageName);
 
     auto destinationID = decode<uint64_t>();
     if (!destinationID) [[unlikely]]
@@ -112,6 +113,7 @@ Decoder::Decoder(std::span<const uint8_t> buffer, BufferDeallocator&& bufferDeal
             return;
         m_replyID = syncRequestID->toUInt64();
     }
+    m_argumentsOffset = currentBufferOffset();
 }
 
 Decoder::Decoder(std::span<const uint8_t> stream, uint64_t destinationID)
@@ -130,6 +132,7 @@ Decoder::Decoder(std::span<const uint8_t> stream, uint64_t destinationID)
     if (!messageName) [[unlikely]]
         return;
     m_messageName = WTF::move(*messageName);
+    m_messageReceiverName = receiverName(m_messageName);
     if (messageIsAsyncWithReply(m_messageName)) {
         auto asyncReplyID = decode<AsyncReplyID>();
         if (!asyncReplyID) [[unlikely]]
@@ -141,6 +144,7 @@ Decoder::Decoder(std::span<const uint8_t> stream, uint64_t destinationID)
             return;
         m_replyID = syncRequestID->toUInt64();
     }
+    m_argumentsOffset = currentBufferOffset();
 }
 
 Decoder::~Decoder()
@@ -199,6 +203,13 @@ std::optional<Attachment> Decoder::takeLastAttachment()
         return std::nullopt;
     }
     return m_attachments.takeLast();
+}
+
+void Decoder::rewindToArguments()
+{
+    ASSERT(isValid());
+    m_bufferPosition = m_buffer.begin() + m_argumentsOffset;
+    m_indicesOfObjectsFailingDecoding.clear();
 }
 
 } // namespace IPC

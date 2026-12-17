@@ -20,6 +20,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+enum class WebCore::AllowFragmentNavigationToCurrentURL : bool;
 enum class WebCore::LockHistory : bool;
 enum class WebCore::LockBackForwardList : bool;
 enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
@@ -29,6 +30,7 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
     std::optional<WebCore::NavigationIdentifier> navigationID;
     std::optional<WebCore::FrameIdentifier> frameIdentifier;
     [EncodeRequestBody] WebCore::ResourceRequest request;
+    WebCore::ResourceResponse redirectResponseForInspector;
     WebKit::SandboxExtensionHandle sandboxExtensionHandle;
     RefPtr<WebCore::SharedBuffer> data;
 
@@ -37,6 +39,8 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
     String baseURLString;
     String unreachableURLString;
     String provisionalLoadErrorURLString;
+    RefPtr<WebKit::FrameState> provisionalLoadErrorHistoryItem;
+    std::optional<WebCore::FrameLoadType> provisionalLoadErrorLoadType;
     std::optional<WebKit::WebsitePoliciesData> websitePolicies;
     std::optional<WebKit::FrameInfoData> originatingFrame;
     WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy;
@@ -44,6 +48,7 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
     WebKit::UserData userData;
     WebCore::LockHistory lockHistory;
     WebCore::LockBackForwardList lockBackForwardList;
+    RefPtr<WebKit::FrameState> currentHistoryItemForReattach;
     WebCore::NavigationHistoryBehavior navigationHistoryBehavior;
     WebCore::ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded;
     WebCore::SubstituteData::SessionHistoryVisibility sessionHistoryVisibility
@@ -61,11 +66,13 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
 #endif
     bool isRequestFromClientOrUserInput;
     bool hasCrossOriginRedirect;
+    WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL;
     bool hadUserGesture;
     WebCore::NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior;
     bool isHandledByAboutSchemeHandler;
     bool isHistoryItemNavigation;
     bool shouldConsiderEnhancedSecurityForInsecureResponse;
+    bool contentExtensionsDisabledByReload;
 
     std::optional<OptionSet<WebCore::AdvancedPrivacyProtections>> advancedPrivacyProtections;
     uint64_t requiredCookiesVersion;

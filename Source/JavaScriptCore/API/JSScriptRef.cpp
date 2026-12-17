@@ -110,10 +110,10 @@ JSScriptRef JSScriptCreateReferencingImmortalASCIIText(JSContextGroupRef context
 
     startingLineNumber = std::max(1, startingLineNumber);
 
-    auto sourceURL = urlString ? URL({ }, urlString->string()) : URL();
+    auto sourceURL = urlString ? URL({ }, urlString->string().impl()) : URL();
     auto result = OpaqueJSScript::create(vm, SourceOrigin { sourceURL }, sourceURL.string(), startingLineNumber, String(StringImpl::createWithoutCopying({ source, length })));
 
-    WTFBeginSignpost(source, JSScriptRef, "createImmortal: %" PRIVATE_LOG_STRING " (%u bytes)", result->debugDescription().utf8(), result->source().length());
+    WTFBeginSignpost(source, JSScriptRef, "createImmortal: %" PRIVATE_LOG_STRING " (%u bytes)", makeUTF8CString(result->debugDescription()), result->source().length());
     auto endSignpost = makeScopeExit([&] {
         WTFEndSignpost(source, JSScriptRef);
     });
@@ -137,10 +137,10 @@ JSScriptRef JSScriptCreateFromString(JSContextGroupRef contextGroup, JSStringRef
 
     startingLineNumber = std::max(1, startingLineNumber);
 
-    auto sourceURL = urlString ? URL({ }, urlString->string()) : URL();
+    auto sourceURL = urlString ? URL({ }, urlString->string().impl()) : URL();
     auto result = OpaqueJSScript::create(vm, SourceOrigin { sourceURL }, sourceURL.string(), startingLineNumber, source->string());
 
-    WTFBeginSignpost(source, JSScriptRef, "createFromString: %" PRIVATE_LOG_STRING " (%u bytes)", result->debugDescription().utf8(), result->source().length());
+    WTFBeginSignpost(source, JSScriptRef, "createFromString: %" PRIVATE_LOG_STRING " (%u bytes)", makeUTF8CString(result->debugDescription()), result->source().length());
     auto endSignpost = makeScopeExit([&] {
         WTFEndSignpost(source, JSScriptRef);
     });
@@ -159,13 +159,11 @@ JSScriptRef JSScriptCreateFromString(JSContextGroupRef contextGroup, JSStringRef
 
 void JSScriptRetain(JSScriptRef script)
 {
-    JSLockHolder locker(&script->vm());
     script->ref();
 }
 
 void JSScriptRelease(JSScriptRef script)
 {
-    JSLockHolder locker(&script->vm());
     script->deref();
 }
 
@@ -179,7 +177,7 @@ JSValueRef JSScriptEvaluate(JSContextRef context, JSScriptRef script, JSValueRef
         return nullptr;
     }
 
-    WTFBeginSignpost(script, JSScriptRef, "evaluate: %" PRIVATE_LOG_STRING " (%u bytes)", script->debugDescription().utf8(), script->source().length());
+    WTFBeginSignpost(script, JSScriptRef, "evaluate: %" PRIVATE_LOG_STRING " (%u bytes)", makeUTF8CString(script->debugDescription()), script->source().length());
     auto endSignpost = makeScopeExit([&] {
         WTFEndSignpost(script, JSScriptRef);
     });

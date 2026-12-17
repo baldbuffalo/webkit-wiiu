@@ -25,7 +25,6 @@
 
 #import "config.h"
 
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/cocoa/PDFTestHelpers.h"
 #import "Helpers/PlatformUtilities.h"
@@ -43,9 +42,12 @@
 @interface WKNavigationResponseTestNavigationDelegate : NSObject <WKNavigationDelegate>
 @property (nonatomic) BOOL expectation;
 @property (nonatomic, retain) WKNavigation *inProgressNavigation;
+- (void)waitForDidCommitNavigation;
 @end
 
-@implementation WKNavigationResponseTestNavigationDelegate
+@implementation WKNavigationResponseTestNavigationDelegate {
+    bool _didCommitNavigation;
+}
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
 {
@@ -60,7 +62,13 @@
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation
 {
-    isDone = true;
+    _didCommitNavigation = true;
+}
+
+- (void)waitForDidCommitNavigation
+{
+    EXPECT_FALSE(_didCommitNavigation);
+    TestWebKitAPI::Util::run(&_didCommitNavigation);
 }
 
 @end
@@ -85,7 +93,6 @@
 
 TEST(WebKit, WKNavigationResponseJSONMIMEType)
 {
-    isDone = false;
     RetainPtr schemeHandler = adoptNS([[WKNavigationResponseTestSchemeHandler alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"test"];
@@ -98,12 +105,11 @@ TEST(WebKit, WKNavigationResponseJSONMIMEType)
 
     NSURL *testURL = [NSURL URLWithString:@"test:///json-response"];
     navigationDelegate.get().inProgressNavigation = [webView loadRequest:[NSURLRequest requestWithURL:testURL]];
-    TestWebKitAPI::Util::run(&isDone);
+    [navigationDelegate waitForDidCommitNavigation];
 }
 
 TEST(WebKit, WKNavigationResponseJSONMIMEType2)
 {
-    isDone = false;
     RetainPtr schemeHandler = adoptNS([[WKNavigationResponseTestSchemeHandler alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"test"];
@@ -116,12 +122,11 @@ TEST(WebKit, WKNavigationResponseJSONMIMEType2)
 
     NSURL *testURL = [NSURL URLWithString:@"test:///json-response"];
     navigationDelegate.get().inProgressNavigation = [webView loadRequest:[NSURLRequest requestWithURL:testURL]];
-    TestWebKitAPI::Util::run(&isDone);
+    [navigationDelegate waitForDidCommitNavigation];
 }
 
 TEST(WebKit, WKNavigationResponseUnknownMIMEType)
 {
-    isDone = false;
     RetainPtr schemeHandler = adoptNS([[WKNavigationResponseTestSchemeHandler alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"test"];
@@ -134,12 +139,11 @@ TEST(WebKit, WKNavigationResponseUnknownMIMEType)
 
     NSURL *testURL = [NSURL URLWithString:@"test:///json-response"];
     navigationDelegate.get().inProgressNavigation = [webView loadRequest:[NSURLRequest requestWithURL:testURL]];
-    TestWebKitAPI::Util::run(&isDone);
+    [navigationDelegate waitForDidCommitNavigation];
 }
 
 TEST(WebKit, WKNavigationResponsePDFType)
 {
-    isDone = false;
     RetainPtr schemeHandler = adoptNS([[WKNavigationResponseTestSchemeHandler alloc] init]);
 #if ENABLE(LEGACY_PDFKIT_PLUGIN)
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
@@ -158,7 +162,7 @@ TEST(WebKit, WKNavigationResponsePDFType)
 
     NSURL *testURL = [NSURL URLWithString:@"test:///pdf-response"];
     navigationDelegate.get().inProgressNavigation = [webView loadRequest:[NSURLRequest requestWithURL:testURL]];
-    TestWebKitAPI::Util::run(&isDone);
+    [navigationDelegate waitForDidCommitNavigation];
 }
 
 @interface NavigationResponseTestDelegate : NSObject <WKNavigationDelegate>
@@ -250,6 +254,7 @@ TEST(WebKit, SkipDecidePolicyForResponse)
         { "/4"_s, { 404, { { "Content-Type"_s, "text/HTML"_s } }, "hi"_s } },
         { "/5"_s, { 503, { { "Content-Type"_s, "text/HTML"_s } }, "hi"_s } },
         { "/6"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Disposition"_s, "attachment ; other stuff"_s } }, "hi"_s } },
+        { "/7"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Security-Policy"_s, "sandbox allow-scripts"_s } }, "hi"_s } },
     });
 
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"SkipDecidePolicyForResponsePlugIn"];
@@ -271,7 +276,7 @@ TEST(WebKit, SkipDecidePolicyForResponse)
     [delegate waitForDidFinishNavigation];
     EXPECT_TRUE(std::exchange(responseDelegateCalled, false));
 
-    for (auto& path : Vector { "/2"_s, "/3"_s, "/4"_s, "/5"_s, "/6"_s }) {
+    for (auto& path : Vector { "/2"_s, "/3"_s, "/4"_s, "/5"_s, "/6"_s, "/7"_s }) {
         [webView loadRequest:server.request(path)];
         [delegate waitForDidFinishNavigation];
         EXPECT_TRUE(std::exchange(responseDelegateCalled, false));
@@ -300,5 +305,30 @@ TEST(WebKit, SkipDecidePolicyForResponseForOpaqueOriginSubframe)
     [webView loadRequest:server.request("/main"_s)];
     [delegate waitForDidFinishNavigation];
     EXPECT_EQ(responseDelegateCalls, 0u);
+}
+#endif
+
+#if WK_HAVE_C_SPI
+TEST(WebKit, SkipDecidePolicyForResponseForSandboxedSubframe)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/main"_s, { { { "Content-Type"_s, "text/html"_s } }, "<iframe sandbox='allow-scripts' src='/frame'></iframe>"_s } },
+        { "/frame"_s, { { { "Content-Type"_s, "text/html"_s } }, "hi"_s } },
+    });
+
+    WKWebViewConfiguration *configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"SkipDecidePolicyForResponsePlugIn"];
+    configuration.preferences.fraudulentWebsiteWarningEnabled = NO;
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    __block unsigned responseDelegateCalls { 0 };
+    delegate.get().decidePolicyForNavigationResponse = ^(WKNavigationResponse *, void (^completionHandler)(WKNavigationResponsePolicy)) {
+        ++responseDelegateCalls;
+        completionHandler(WKNavigationResponsePolicyAllow);
+    };
+    webView.get().navigationDelegate = delegate.get();
+
+    [webView loadRequest:server.request("/main"_s)];
+    [delegate waitForDidFinishNavigation];
+    EXPECT_EQ(responseDelegateCalls, 1u);
 }
 #endif

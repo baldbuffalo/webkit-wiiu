@@ -34,6 +34,7 @@
 #include "GtkVersioning.h"
 #include "NativeWebKeyboardEvent.h"
 #include "NativeWebMouseEvent.h"
+#include "NativeWebTouchEvent.h"
 #include "NativeWebWheelEvent.h"
 #include "ValidationBubbleGtk.h"
 #include "ViewSnapshotStore.h"
@@ -440,8 +441,21 @@ void PageClientImpl::beganExitFullScreen(const IntRect& /* initialFrame */, cons
 #if ENABLE(TOUCH_EVENTS)
 void PageClientImpl::doneWithTouchEvent(const WebTouchEvent& event, bool wasEventHandled)
 {
-    if (wasEventHandled)
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    // Only touch starts change the touch actions. Replies to the touch moves and touch end of
+    // the previous touch sequence can come after a new one has begun.
+    if (event.type() == WebEventType::TouchStart)
+        webkitWebViewBaseSetTouchActions(WEBKIT_WEB_VIEW_BASE(m_viewWidget), webkitWebViewBaseGetPage(WEBKIT_WEB_VIEW_BASE(m_viewWidget))->touchActionsForCurrentTouches());
+#endif
+
+    if (wasEventHandled) {
         webkitWebViewBasePageGrabbedTouch(WEBKIT_WEB_VIEW_BASE(m_viewWidget));
+        return;
+    }
+
+    bool isSynthesized = event.isNativeWebTouchEvent() && !static_cast<const NativeWebTouchEvent&>(event).nativeEvent();
+    if (event.type() == WebEventType::TouchEnd && isSynthesized)
+        webkitWebViewBaseSynthesizedTouchEndWasNotHandled(WEBKIT_WEB_VIEW_BASE(m_viewWidget));
 }
 #endif // ENABLE(TOUCH_EVENTS)
 

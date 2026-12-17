@@ -26,6 +26,9 @@
 #include "config.h"
 #include "GPUVertexState.h"
 
+#if ENABLE(WEBGPU)
+
+#include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 
 namespace WebCore {
@@ -35,7 +38,7 @@ Ref<JSON::Object> GPUVertexState::toJSON() const
     Ref json = GPUProgrammableStage::toJSON();
     if (!buffers.isEmpty()) {
         auto buffersJSON = JSON::Array::create();
-        for (auto& buffer : buffers) {
+        for (auto& buffer : borrow(buffers)) {
             if (buffer)
                 buffersJSON->pushObject(buffer->toJSON());
             else
@@ -47,3 +50,5 @@ Ref<JSON::Object> GPUVertexState::toJSON() const
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

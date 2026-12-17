@@ -40,6 +40,7 @@
 #import "WebAccessibilityObjectWrapperIOS.h"
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/VectorCocoa.h>
+#import <wtf/text/MakeString.h>
 
 namespace WebCore {
 
@@ -113,8 +114,48 @@ void AXObjectCache::relayNotification(String&& notificationName, RetainPtr<NSDat
         page->chrome().relayAccessibilityNotification(WTF::move(notificationName), WTF::move(notificationData));
 }
 
+static bool isNameChangeNotification(AXNotification notification)
+{
+    switch (notification) {
+    case AXNotification::LabelChanged:
+    case AXNotification::TextChanged:
+    case AXNotification::TextUnderElementChanged:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void AXObjectCache::announceFocusedElementNameChangeIfNeeded(AccessibilityObject& object)
+{
+    RefPtr focusedObject = focusedObjectForLocalFrame();
+    if (!focusedObject || (focusedObject != &object && !object.isDescendantOfObject(*focusedObject)))
+        return;
+
+    String name = [protect(focusedObject->wrapper()) accessibilityLabel];
+    if (m_focusedObjectIDForNameChanges != focusedObject->objectID()) {
+        m_focusedObjectIDForNameChanges = focusedObject->objectID();
+        m_focusedObjectName = WTF::move(name);
+        return;
+    }
+
+    if (name.isEmpty() || name == m_focusedObjectName)
+        return;
+
+    m_focusedObjectName = name;
+    postPlatformAnnouncementNotification(name);
+}
+
 void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNotification notification)
 {
+    if (notification == AXNotification::FocusedUIElementChanged) {
+        if (RefPtr focusedObject = focusedObjectForLocalFrame()) {
+            m_focusedObjectIDForNameChanges = focusedObject->objectID();
+            m_focusedObjectName = [protect(focusedObject->wrapper()) accessibilityLabel];
+        }
+    } else if (isNameChangeNotification(notification))
+        announceFocusedElementNameChangeIfNeeded(object);
+
     auto stringNotification = notificationPlatformName(notification);
     if (stringNotification.isEmpty())
         return;
@@ -178,6 +219,14 @@ void AXObjectCache::postCaptionsDisplayedNotification(const Vector<String>& capt
     }
 }
 
+void AXObjectCache::onValidationMessageShown(Element& element, const String& message)
+{
+    // The validation bubble is hidden from VoiceOver, so announce which field the message is about.
+    RefPtr object = getOrCreate(element);
+    String label = object ? object->computedLabel() : String();
+    announce(label.isEmpty() ? message : makeString(label, ", "_s, message));
+}
+
 // These are re-defined here for testing purposes. They are not in a header to prevent colliding with the SDK constants.
 static NSString * const UIAccessibilityPriorityLow = @"UIAccessibilityPriorityLow";
 static NSString * const UIAccessibilityPriorityDefault = @"UIAccessibilityPriorityDefault";
@@ -218,15 +267,30 @@ void AXObjectCache::postPlatformPossibleFormValidationErrorNotification(Accessib
 
     NSError *error = nil;
     RetainPtr data = [NSKeyedArchiver archivedDataWithRootObject:userInfo requiringSecureCoding:YES error:&error];
+    // Elements cannot be archived, so the accessibility bundle asks the wrapper for the fields while it relays the notification.
+    RetainPtr<NSArray> fields;
+    if (RefPtr container = formData.container) {
+        fields = createNSArray(formFieldObjects(*container), [](const Ref<AccessibilityObject>& field) -> id {
+            return field->wrapper();
+        });
+    }
+
     // The wrapper must outlive the call chain. accessibilityOverrideProcessNotification re-enters WebKit and can
     // detach the AccessibilityObject, clearing m_wrapper mid-call.
     RetainPtr wrapper = object.wrapper();
-    if (data)
+    if (data) {
+        [wrapper _setAccessibilityFormValidationFields:fields.get()];
         [wrapper accessibilityOverrideProcessNotification:notificationName.get() notificationData:data.get()];
+        [wrapper _setAccessibilityFormValidationFields:nil];
+    }
 
     // For tests, also call the wrapper's accessibilityPostedNotification.
-    if (gShouldRepostNotificationsForTests) [[unlikely]]
-        [wrapper accessibilityPostedNotification:notificationName.get() userInfo:userInfo];
+    if (gShouldRepostNotificationsForTests) [[unlikely]] {
+        RetainPtr testUserInfo = adoptNS([[NSMutableDictionary alloc] initWithDictionary:userInfo]);
+        if (fields)
+            [testUserInfo setObject:fields.get() forKey:NSAccessibilityFormValidationFieldsKey];
+        [wrapper accessibilityPostedNotification:notificationName.get() userInfo:testUserInfo.get()];
+    }
 }
 
 void AXObjectCache::postTextSelectionChangePlatformNotification(AccessibilityObject* object, const AXTextStateChangeIntent&, const VisibleSelection&)

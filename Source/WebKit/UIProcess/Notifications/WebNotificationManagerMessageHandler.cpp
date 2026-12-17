@@ -56,7 +56,7 @@ void WebNotificationManagerMessageHandler::showNotification(IPC::Connection& con
 {
     RELEASE_LOG(Push, "WebNotificationManagerMessageHandler showNotification called");
 
-    if (auto failure = ProcessSpeaksForDomain { connection }.checkUntrusted(WebCore::SecurityOriginData::fromURL(URL { data.originString }))) {
+    if (auto failure = ProcessSpeaksForDomain { connection }.checkUntrusted(WebCore::SecurityOriginData::fromURL(URL { data.originString.impl() }))) {
         MESSAGE_CHECK_COMPLETION_BASE(*failure == IPC::ValidationFailure::Ignore, connection, callback());
         callback();
         return;
@@ -84,10 +84,8 @@ void WebNotificationManagerMessageHandler::clearNotifications(const Vector<WTF::
 {
     Ref serviceWorkerNotificationHandler = ServiceWorkerNotificationHandler::singleton();
 
-    Vector<WTF::UUID> persistentNotifications;
-    Vector<WTF::UUID> pageNotifications;
-    persistentNotifications.reserveInitialCapacity(notificationIDs.size());
-    pageNotifications.reserveInitialCapacity(notificationIDs.size());
+    Vector<WTF::UUID> persistentNotifications(ReserveCapacityTag { }, notificationIDs.size());
+    Vector<WTF::UUID> pageNotifications(ReserveCapacityTag { }, notificationIDs.size());
     for (auto& notificationID : borrow(notificationIDs)) {
         if (serviceWorkerNotificationHandler->handlesNotification(notificationID))
             persistentNotifications.append(notificationID);

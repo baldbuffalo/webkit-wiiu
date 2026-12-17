@@ -47,32 +47,31 @@ static std::optional<ColorSpace> nonLinearColorSpace(const ColorSpace& colorSpac
 #if ENABLE(PREDEFINED_COLOR_SPACE_DISPLAY_P3)
     case PredefinedColorSpace::DisplayP3Linear:
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    case PredefinedColorSpace::Rec2100Linear:
+#endif
         return std::nullopt;
     default:
         return colorSpace;
     }
 }
 
-void Gradient::stopsChanged()
-{
-    m_platformRenderer = { };
-}
-
-void Gradient::fill(GraphicsContext& context, const FloatRect& rect)
+void Gradient::fill(GraphicsContext& context, const FloatRect& rect) const
 {
     context.clip(rect);
     paint(context);
 }
 
-void Gradient::paint(GraphicsContext& context)
+void Gradient::paint(GraphicsContext& context) const
 {
     paint(protect(context.platformContext()), nonLinearColorSpace(context.colorSpace()));
 }
 
-void Gradient::paint(CGContextRef platformContext, std::optional<ColorSpace> colorSpace)
+void Gradient::paint(CGContextRef platformContext, std::optional<ColorSpace> colorSpace) const
 {
-    if (!m_platformRenderer || m_platformRenderer->colorSpace() != colorSpace)
-        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops.sorted(), colorSpace };
+    bool interpolates = GradientRendererCG::contextInterpolatesGradients(platformContext);
+    if (!m_platformRenderer || m_platformRenderer->colorSpace() != colorSpace || m_platformRenderer->forContextInterpolatingGradients() != interpolates)
+        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops, colorSpace, interpolates };
 
     WTF::switchOn(m_data,
         [&] (const LinearData& data) {

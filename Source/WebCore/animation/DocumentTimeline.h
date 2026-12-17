@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ActiveDOMObject.h"
 #include "AnimationFrameRate.h"
 #include "AnimationTimeline.h"
 #include "DocumentTimelineOptions.h"
@@ -47,6 +48,11 @@ class WebAnimation;
 
 struct CustomAnimationOptions;
 
+struct PendingAnimationEvent {
+    Ref<AnimationEventBase> event;
+    RefPtr<ActiveDOMObject::PendingActivity<WebAnimation>> animationPendingActivity;
+};
+
 class DocumentTimeline final : public AnimationTimeline
 {
 public:
@@ -55,7 +61,7 @@ public:
 
     virtual ~DocumentTimeline();
 
-    Document* LEGACY_NODELETE document() const;
+    NODELETE Document* document() const;
 
     std::optional<WebAnimationTime> currentTime(UseCachedCurrentTime = UseCachedCurrentTime::Yes) override;
     ExceptionOr<Ref<WebAnimation>> animate(Ref<CustomEffectCallback>&&, Variant<double, CustomAnimationOptions>&&);
@@ -72,7 +78,7 @@ public:
     
     ShouldUpdateAnimationsAndSendEvents documentWillUpdateAnimationsAndSendEvents() override;
     void removeReplacedAnimations();
-    AnimationEvents prepareForPendingAnimationEventsDispatch();
+    Vector<PendingAnimationEvent> prepareForPendingAnimationEventsDispatch();
     void documentDidUpdateAnimationsAndSendEvents();
     void styleOriginatedAnimationsWereCreated();
     void pendingStartTimeWasSetOnAnimation();
@@ -80,16 +86,18 @@ public:
     WEBCORE_EXPORT Seconds animationInterval() const;
     void suspendAnimations() override;
     void resumeAnimations() override;
-    WEBCORE_EXPORT unsigned LEGACY_NODELETE numberOfActiveAnimationsForTesting() const;
-    WEBCORE_EXPORT unsigned LEGACY_NODELETE numberOfAnimationTimelineInvalidationsForTesting() const;
+    NODELETE WEBCORE_EXPORT unsigned numberOfActiveAnimationsForTesting() const;
+    NODELETE WEBCORE_EXPORT unsigned numberOfAnimationTimelineInvalidationsForTesting() const;
 
-    Seconds LEGACY_NODELETE convertTimelineTimeToOriginRelativeTime(Seconds) const;
+    NODELETE Seconds convertTimelineTimeToOriginRelativeTime(Seconds) const;
 
-    std::optional<FramesPerSecond> LEGACY_NODELETE maximumFrameRate() const;
+    NODELETE std::optional<FramesPerSecond> maximumFrameRate() const;
 
 #if ENABLE(THREADED_ANIMATIONS)
     void scheduleAcceleratedEffectStackUpdate();
 #endif
+
+    void scheduleUpdateForTriggeredAnimation();
 
 private:
     DocumentTimeline(Document&, Seconds);
@@ -111,12 +119,13 @@ private:
 
     Timer m_tickScheduleTimer;
     HashSet<Ref<WebAnimation>> m_acceleratedAnimationsPendingRunningStateChange;
-    AnimationEvents m_pendingAnimationEvents;
+    Vector<PendingAnimationEvent> m_pendingAnimationEvents;
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
     Seconds m_originTime;
     unsigned m_numberOfAnimationTimelineInvalidationsForTesting { 0 };
     bool m_animationResolutionScheduled { false };
     bool m_shouldScheduleAnimationResolutionForNewPendingEvents { true };
+    bool m_hasPendingTriggeredAnimations { false };
 };
 
 } // namespace WebCore

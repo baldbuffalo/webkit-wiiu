@@ -67,6 +67,7 @@ class FindController final : private WebCore::PageOverlayClient {
 
 public:
     enum class TriggerImageAnalysis : bool { No, Yes };
+    enum class HideFindUIReason : uint8_t { FindDismissed, FindFailed, FrameLoad };
 
     explicit FindController(WebPage*);
     virtual ~FindController();
@@ -82,20 +83,32 @@ public:
     void getImageForFindMatch(uint32_t matchIndex, CompletionHandler<void(std::optional<WebCore::ImageBufferParameters>&&, std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
     void selectFindMatch(uint32_t matchIndex);
     void indicateFindMatch(uint32_t matchIndex);
-    void hideFindUI();
+    void hideFindUI(HideFindUIReason = HideFindUIReason::FindDismissed);
     void countStringMatches(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(uint32_t)>&&);
     uint32_t replaceMatches(const Vector<uint32_t>& matchIndices, const String& replacementText, bool selectionOnly);
 
     void hideFindIndicator();
-    void LEGACY_NODELETE resetMatchIndex();
+    NODELETE void resetMatchIndex();
     void showFindIndicatorInSelection();
 
-    bool isShowingOverlay() const { return m_findIndicator && m_findIndicator->isShowing() && m_findPageOverlay; }
+    bool isShowingOverlay() const { return m_findIndicator && m_findIndicator->isShowing() && findOverlayIsActive(); }
 
     void deviceScaleFactorDidChange();
     void didInvalidateFindRects();
 
     void redraw();
+
+#if PLATFORM(MAC)
+    void frameGeometryChangedInAnotherProcess();
+    void hideFindIndicatorIfStale();
+#endif
+#if PLATFORM(COCOA)
+    void mousePressWasNotHandledByPageOverlays(WebCore::LocalFrame&, const WebCore::PlatformMouseEvent&);
+    bool findOverlayIsActiveInUIProcess() const;
+#endif
+#if PLATFORM(IOS_FAMILY)
+    RefPtr<WebCore::TextIndicator> textIndicatorForFindOverlay(WebCore::LocalFrame& rootFrame) const;
+#endif
 
 private:
     // PageOverlayClient.
@@ -112,11 +125,15 @@ private:
     enum class ShouldReuseLastFoundRange : bool { No, Yes };
     void findString(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, ShouldReuseLastFoundRange, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<WebCore::IntRect>&&, uint32_t, int32_t, bool)>&&);
 
+    bool usesUIProcessFindOverlay() const;
+    bool findOverlayIsActive() const;
+    void setLastFindDidRequestOverlay(bool);
     void updateFindPageOverlay(bool shouldShowOverlay);
     void updateFindIndicatorIfNeeded(bool found, OptionSet<FindOptions>, bool shouldShowOverlay);
     unsigned markMatches(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, unsigned cueMatchCount);
     unsigned getMatchCount(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, unsigned cueMatchCount);
-    void LEGACY_NODELETE updateMatchIndex(unsigned matchCount, OptionSet<FindOptions>);
+    NODELETE void updateMatchIndex(unsigned matchCount, OptionSet<FindOptions>);
+    bool findIndicatorIsStale(WebCore::LocalFrame& selectedFrame);
     void didScrollAffectingFindIndicatorPosition();
 
     RefPtr<WebCore::LocalFrame> frameWithSelection(WebCore::Page*);
@@ -136,6 +153,7 @@ private:
     bool m_lastFoundRangeDidWrap { false };
     const std::unique_ptr<FindIndicator> m_findIndicator;
     String m_previousFindString;
+    bool m_lastFindDidRequestOverlay { false };
 };
 
 } // namespace WebKit

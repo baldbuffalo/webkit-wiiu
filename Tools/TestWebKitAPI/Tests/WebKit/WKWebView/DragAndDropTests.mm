@@ -30,6 +30,7 @@
 #import "Helpers/cocoa/DragAndDropSimulator.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "InstanceMethodSwizzler.h"
 #import "TestURLSchemeHandler.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -268,6 +269,47 @@ TEST(DragAndDropTests, DragImageForImageOrientation)
     EXPECT_EQ(DragImageColor::Red, dragImageColorAt(bitmap.get(), 0.9, 0.1));
     EXPECT_EQ(DragImageColor::Blue, dragImageColorAt(bitmap.get(), 0.9, 0.9));
     EXPECT_EQ(DragImageColor::Green, dragImageColorAt(bitmap.get(), 0.1, 0.9));
+}
+
+TEST(DragAndDropTests, DragImageFromSetDragImageAppliesSVGViewFragment)
+{
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:CGRectMake(0, 0, 400, 400)]);
+    RetainPtr webView = [simulator webView];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'><div id='source' draggable='true' style='width: 300px; height: 300px'></div><script>"
+        "const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100' viewBox='0 0 200 100'><rect width='100' height='100' fill='blue'/><rect x='100' width='100' height='100' fill='yellow'/></svg>`;"
+        "const image = new Image();"
+        "image.src = 'data:image/svg+xml,' + encodeURIComponent(svg) + '#svgView(viewBox(100,0,100,100);preserveAspectRatio(none))';"
+        "source.addEventListener('dragstart', event => event.dataTransfer.setDragImage(image, 0, 0));"
+        "</script></body>"];
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [[webView stringByEvaluatingJavaScript:@"image.complete && image.naturalWidth > 0"] boolValue];
+    }));
+
+    [simulator runFrom:CGPointMake(150, 150) to:CGPointMake(350, 350)];
+
+    NSImage *dragImage = [simulator draggingInfo].draggedImage;
+    ASSERT_TRUE(dragImage);
+    RetainPtr bitmap = adoptNS([[NSBitmapImageRep alloc] initWithCGImage:[dragImage CGImageForProposedRect:nil context:nil hints:nil]]);
+    EXPECT_EQ(DragImageColor::Yellow, dragImageColorAt(bitmap.get(), 0.1, 0.5));
+    EXPECT_EQ(DragImageColor::Yellow, dragImageColorAt(bitmap.get(), 0.9, 0.5));
+}
+
+static NSColorSpace *extendedSRGBScreenColorSpace(id, SEL)
+{
+    return NSColorSpace.extendedSRGBColorSpace;
+}
+
+TEST(DragAndDropTests, DragImageForExtendedRangeScreenColorSpace)
+{
+    InstanceMethodSwizzler swizzler {
+        NSScreen.class, @selector(colorSpace),
+        reinterpret_cast<IMP>(extendedSRGBScreenColorSpace)
+    };
+    RetainPtr bitmap = dragImageBitmapForStripedImageWithStyle(@"");
+    ASSERT_TRUE(bitmap);
+    EXPECT_EQ([bitmap pixelsWide], [bitmap pixelsHigh]);
+    EXPECT_EQ(DragImageColor::Red, dragImageColorAt(bitmap, 0.1, 0.1));
+    EXPECT_EQ(DragImageColor::Yellow, dragImageColorAt(bitmap, 0.9, 0.9));
 }
 
 #endif // PLATFORM(MAC)

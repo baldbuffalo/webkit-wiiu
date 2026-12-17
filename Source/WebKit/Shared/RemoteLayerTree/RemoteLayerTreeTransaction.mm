@@ -49,10 +49,6 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteLayerTreeTransaction);
 
-RemoteLayerTreeTransaction::RemoteLayerTreeTransaction(RemoteLayerTreeTransaction&&) = default;
-
-RemoteLayerTreeTransaction& RemoteLayerTreeTransaction::operator=(RemoteLayerTreeTransaction&&) = default;
-
 RemoteLayerTreeTransaction::RemoteLayerTreeTransaction() = default;
 
 RemoteLayerTreeTransaction::~RemoteLayerTreeTransaction() = default;
@@ -60,6 +56,17 @@ RemoteLayerTreeTransaction::~RemoteLayerTreeTransaction() = default;
 void RemoteLayerTreeTransaction::setRootLayerID(WebCore::PlatformLayerIdentifier rootLayerID)
 {
     m_rootLayerID = rootLayerID;
+}
+
+void RemoteLayerTreeTransaction::copyRootStateFrom(const RemoteLayerTreeTransaction& other)
+{
+    m_rootLayerID = other.m_rootLayerID;
+    m_remoteContextHostedIdentifier = other.m_remoteContextHostedIdentifier;
+    m_contentsSize = other.m_contentsSize;
+    m_scrollGeometryContentSize = other.m_scrollGeometryContentSize;
+    m_scrollOrigin = other.m_scrollOrigin;
+    m_scrollPosition = other.m_scrollPosition;
+    // No need to copy m_timelinesUpdate: timelines are registered with the page-wide drawing area, not per layer tree.
 }
 
 void RemoteLayerTreeTransaction::layerPropertiesChanged(PlatformCALayerRemote& remoteLayer)
@@ -81,6 +88,27 @@ void RemoteLayerTreeTransaction::setDestroyedLayerIDs(Vector<WebCore::PlatformLa
 void RemoteLayerTreeTransaction::setLayerIDsWithNewlyUnreachableBackingStore(Vector<WebCore::PlatformLayerIdentifier> layerIDsWithNewlyUnreachableBackingStore)
 {
     m_layerIDsWithNewlyUnreachableBackingStore = WTF::move(layerIDsWithNewlyUnreachableBackingStore);
+}
+
+Vector<WebCore::FloatRect> RemoteLayerTreeTransaction::FindOverlayData::nearestMatchRects(const WebCore::FloatRect& visibleRect, Vector<WebCore::FloatRect>&& matchRects)
+{
+    if (matchRects.size() <= maximumMatchRectCount)
+        return WTF::move(matchRects);
+
+    auto distanceToVisibleRect { [&visibleRect](const WebCore::FloatRect& rect) {
+        float horizontalDistance { std::max({ visibleRect.x() - rect.maxX(), rect.x() - visibleRect.maxX(), 0.f }) };
+        float verticalDistance { std::max({ visibleRect.y() - rect.maxY(), rect.y() - visibleRect.maxY(), 0.f }) };
+        return horizontalDistance * horizontalDistance + verticalDistance * verticalDistance;
+    } };
+    Vector<std::pair<float, size_t>> distancesAndIndices { matchRects.size(), [&](size_t index) {
+        return std::pair { distanceToVisibleRect(matchRects[index]), index };
+    } };
+    std::ranges::sort(distancesAndIndices);
+    distancesAndIndices.shrink(maximumMatchRectCount);
+    std::ranges::sort(distancesAndIndices, { }, &std::pair<float, size_t>::second);
+    return distancesAndIndices.map([&](const auto& distanceAndIndex) {
+        return matchRects[distanceAndIndex.second];
+    });
 }
 
 #if !defined(NDEBUG) || !LOG_DISABLED
@@ -250,6 +278,20 @@ static void dumpChangedLayers(TextStream& ts, const LayerPropertiesMap& changedL
         if (layerProperties.changedProperties & LayerChange::ShadowPathChanged)
             ts.dumpProperty("shadowPath"_s, layerProperties.shadowPath.isEmpty() ? "empty" : "set");
 
+        if (layerProperties.changedProperties & LayerChange::HidesFromScreenCaptureChanged)
+            ts.dumpProperty("hidesFromScreenCapture"_s, layerProperties.hidesFromScreenCapture);
+
+#if ENABLE(THREADED_ANIMATIONS)
+        if (layerProperties.changedProperties & LayerChange::AnimationExtentChanged) {
+            if (auto& animationExtent = layerProperties.animationExtent)
+                ts.dumpProperty("animationExtent"_s, *animationExtent);
+            else
+                ts.dumpProperty("animationExtent"_s, "unknown");
+        }
+#endif
+        if (layerProperties.changedProperties & LayerChange::PortalLayerSourceChanged)
+            ts.dumpProperty("portalSourceLayer"_s, layerProperties.portalSourceLayerID);
+
         if (auto displayOnlyImage = layerProperties.displayOnlyImage)
             ts.dumpProperty("displayOnlyImage"_s, *displayOnlyImage);
     }
@@ -257,7 +299,7 @@ static void dumpChangedLayers(TextStream& ts, const LayerPropertiesMap& changedL
 
 void RemoteLayerTreeTransaction::dump() const
 {
-    SAFE_WTFLOGALWAYS("%s", description().utf8());
+    SAFE_WTFLOGALWAYS("%s", description());
 }
 
 String RemoteLayerTreeTransaction::description() const

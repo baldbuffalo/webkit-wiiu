@@ -26,12 +26,10 @@
 #include "config.h"
 #include "RemoteXRProjectionLayerProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteGPUProxy.h"
 #include "RemoteXRProjectionLayerMessages.h"
-#include "WebGPUConvertToBackingContext.h"
-#include <WebCore/ImageBuffer.h>
 #include <WebCore/PlatformXR.h>
 #include <WebCore/WebGPUCppAPI.h>
 #include <wtf/MachSendRight.h>
@@ -40,9 +38,8 @@ namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteXRProjectionLayerProxy);
 
-RemoteXRProjectionLayerProxy::RemoteXRProjectionLayerProxy(Ref<RemoteGPUProxy>&& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteXRProjectionLayerProxy::RemoteXRProjectionLayerProxy(Ref<RemoteGPUProxy>&& parent, WebGPUXRProjectionLayerIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(WTF::move(parent))
 {
 }
@@ -56,7 +53,7 @@ RemoteXRProjectionLayerProxy::~RemoteXRProjectionLayerProxy()
 #if PLATFORM(COCOA)
 void RemoteXRProjectionLayerProxy::startFrame(size_t frameIndex, MachSendRight&& colorBuffer, MachSendRight&& depthBuffer, MachSendRight&& completionSyncEvent, size_t reusableTextureIndex, unsigned screenWidth, unsigned screenHeight, Vector<float>&& horizontalSamplesLeft, Vector<float>&& horizontalSamplesRight, Vector<float>&& verticalSamples)
 {
-#if PLATFORM(VISION)
+#if ENABLE(WEBXR) && HAVE(COMPOSITOR_SERVICES)
     PlatformXR::RateMapDescription rateMapDescription {
         .screenSize = { static_cast<int>(screenWidth), static_cast<int>(screenHeight) },
         .horizontalSamplesLeft = WTF::move(horizontalSamplesLeft),
@@ -86,6 +83,12 @@ void RemoteXRProjectionLayerProxy::endFrame()
     UNUSED_VARIABLE(sendResult);
 }
 
+void RemoteXRProjectionLayerProxy::destroy()
+{
+    auto sendResult = send(Messages::RemoteXRProjectionLayer::Destroy());
+    UNUSED_VARIABLE(sendResult);
+}
+
 bool RemoteXRProjectionLayerProxy::isValid() const
 {
     // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
@@ -94,4 +97,4 @@ bool RemoteXRProjectionLayerProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -128,7 +128,7 @@ RetainPtr<SecKeyRef> MockLocalConnection::createCredentialPrivateKey(LAContext *
         return nullptr;
 
     RetainPtr addQuery = @{
-        (id)kSecValueRef: (id)key.get(),
+        (id)kSecValueRef: bridge_id_cast(key.get()),
         (id)kSecClass: (id)kSecClassKey,
         (id)kSecAttrLabel: secAttrLabel.createNSString().get(),
         (id)kSecAttrApplicationTag: secAttrApplicationTag,
@@ -154,7 +154,7 @@ void MockLocalConnection::filterResponses(Vector<Ref<AuthenticatorAssertionRespo
     for (auto& response : borrow(responses)) {
         RefPtr rawId = response->rawId();
         ASSERT(rawId);
-        auto rawIdBase64 = base64EncodeToString(rawId->span());
+        String rawIdBase64 = base64EncodeToString(rawId->span());
         if (rawIdBase64 == preferredCredentialIdBase64) {
             matchingResponse = response.copyRef();
             break;

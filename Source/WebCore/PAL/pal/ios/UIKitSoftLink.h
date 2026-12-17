@@ -32,6 +32,7 @@
 
 #import <pal/spi/ios/UIKitSPI.h>
 #import <wtf/SoftLinking.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 @class CUICatalog;
 
@@ -44,20 +45,18 @@ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIApplicationDidBecomeActiveNotificati
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIApplicationDidEnterBackgroundNotification, NSNotificationName)
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIContentSizeCategoryDidChangeNotification, NSNotificationName)
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIApplicationDidChangeStatusBarOrientationNotification, NSNotificationName)
-SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIContentSizeCategoryLarge, UIContentSizeCategory)
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIFontTextStyleBody, UIFontTextStyle)
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIFontTextStyleCallout, UIFontTextStyle)
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UIPasteboardNameGeneral, UIPasteboardName)
-SOFT_LINK_CONSTANT_FOR_HEADER(PAL, UIKit, UITextEffectsBeneathStatusBarWindowLevel, UIWindowLevel)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, NSParagraphStyle)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, NSPresentationIntent)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, NSShadow)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, NSTextList)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIAccessibilityElement)
+SOFT_LINK_CLASS_FOR_HEADER(PAL, UIAction)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIApplication)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIColor)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIDevice)
-SOFT_LINK_CLASS_FOR_HEADER(PAL, UIDocumentInteractionController)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIFocusRingStyle)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIFont)
 SOFT_LINK_CLASS_FOR_HEADER(PAL, UIGraphicsImageRenderer)
@@ -96,6 +95,10 @@ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, UIKit, UIGraphicsPushContext, void, (CGContex
 #define UIGraphicsPushContext PAL::softLink_UIKit_UIGraphicsPushContext
 SOFT_LINK_FUNCTION_FOR_HEADER(PAL, UIKit, UIImagePNGRepresentation, NSData *, (UIImage *image), (image))
 #define UIImagePNGRepresentation PAL::softLink_UIKit_UIImagePNGRepresentation
+
+SPECIALIZE_OBJC_TYPE_TRAITS(NSParagraphStyle, PAL::getNSParagraphStyleClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(UIColor, PAL::getUIColorClassSingleton())
+SPECIALIZE_OBJC_TYPE_TRAITS(UIImageSymbolConfiguration, PAL::getUIImageSymbolConfigurationClassSingleton())
 
 #endif
 

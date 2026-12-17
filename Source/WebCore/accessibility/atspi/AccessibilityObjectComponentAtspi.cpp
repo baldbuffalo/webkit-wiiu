@@ -50,7 +50,7 @@ GDBusInterfaceVTable AccessibilityObjectAtspi::s_componentFunctions = {
             int x, y;
             uint32_t coordinateType;
             g_variant_get(parameters, "(iiu)", &x, &y, &coordinateType);
-            auto* wrapper = atspiObject->hitTest({ x, y }, static_cast<Atspi::CoordinateType>(coordinateType));
+            RefPtr wrapper = atspiObject->hitTest({ x, y }, static_cast<Atspi::CoordinateType>(coordinateType));
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(@(so))", wrapper ? wrapper->reference() : AccessibilityAtspi::singleton().nullReference()));
         } else if (!g_strcmp0(methodName, "GetExtents")) {
             uint32_t coordinateType;
@@ -95,7 +95,7 @@ GDBusInterfaceVTable AccessibilityObjectAtspi::s_componentFunctions = {
     { nullptr }
 };
 
-AccessibilityObjectAtspi* AccessibilityObjectAtspi::hitTest(const IntPoint& point, Atspi::CoordinateType coordinateType) const
+RefPtr<AccessibilityObjectAtspi> AccessibilityObjectAtspi::hitTest(const IntPoint& point, Atspi::CoordinateType coordinateType) const
 {
     if (!m_coreObject)
         return nullptr;
@@ -160,8 +160,11 @@ float AccessibilityObjectAtspi::opacity() const
     if (!m_coreObject)
         return 1;
 
-    if (auto* renderer = m_coreObject->renderer())
-        return Style::evaluate<float>(renderer->style().opacity());
+    if (auto* renderer = m_coreObject->renderer()) {
+        // Opacity isn't inherited. Text reads it from its parent.
+        auto& style = is<RenderText>(*renderer) && renderer->parent() ? renderer->parent()->style() : renderer->style();
+        return Style::evaluate<float>(style.opacity());
+    }
 
     return 1;
 }

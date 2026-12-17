@@ -28,6 +28,7 @@
 
 #include "config.h"
 #include "MediaKeySession.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(ENCRYPTED_MEDIA)
 
@@ -150,8 +151,9 @@ Ref<MediaKeyStatusMap> MediaKeySession::keyStatuses() const
     return m_keyStatuses.copyRef();
 }
 
-void MediaKeySession::generateRequest(const AtomString& initDataType, const BufferSource& initData, Ref<DeferredPromise>&& promise)
+void MediaKeySession::generateRequest(const AtomString& initDataType, const BufferSource& initData, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-generaterequest
     // W3C Editor's Draft 09 November 2016
 
@@ -289,8 +291,9 @@ void MediaKeySession::generateRequest(const AtomString& initDataType, const Buff
     // 11. Return promise.
 }
 
-void MediaKeySession::load(const String& sessionId, Ref<DeferredPromise>&& promise)
+void MediaKeySession::load(const String& sessionId, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-load
     // W3C Editor's Draft 09 November 2016
 
@@ -436,8 +439,9 @@ void MediaKeySession::load(const String& sessionId, Ref<DeferredPromise>&& promi
     // 9. Return promise.
 }
 
-void MediaKeySession::update(const BufferSource& response, Ref<DeferredPromise>&& promise)
+void MediaKeySession::update(const BufferSource& response, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-update
     // W3C Editor's Draft 09 November 2016
 
@@ -571,8 +575,9 @@ void MediaKeySession::update(const BufferSource& response, Ref<DeferredPromise>&
     // 7. Return promise.
 }
 
-void MediaKeySession::close(Ref<DeferredPromise>&& promise)
+void MediaKeySession::close(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-close
     // W3C Editor's Draft 09 November 2016
 
@@ -620,8 +625,9 @@ void MediaKeySession::close(Ref<DeferredPromise>&& promise)
     // 6. Return promise.
 }
 
-void MediaKeySession::remove(Ref<DeferredPromise>&& promise)
+void MediaKeySession::remove(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-remove
     // W3C Editor's Draft 09 November 2016
 
@@ -749,7 +755,7 @@ void MediaKeySession::updateKeyStatuses(CDMInstanceSession::KeyStatusVector&& in
     };
 
 #if !RELEASE_LOG_DISABLED
-    using StatusMap = HashMap<MediaKeyStatus, CDMKeyIDs, IntHash<MediaKeyStatus>, WTF::StrongEnumHashTraits<MediaKeyStatus>>;
+    using StatusMap = HashMap<MediaKeyStatus, CDMKeyIDs, IntHash<MediaKeyStatus>>;
     StatusMap statusMap;
 #endif
 
@@ -768,7 +774,7 @@ void MediaKeySession::updateKeyStatuses(CDMInstanceSession::KeyStatusVector&& in
     StringBuilder statusString;
     if (statusMap.size() > 1)
         statusString.append('\n');
-    statusString.append(interleave(statusMap, buildStatus, '\n'));
+    statusString.append(interleave(borrow(statusMap).get(), buildStatus, '\n'));
     ALWAYS_LOG(LOGIDENTIFIER, "statuses: {", statusString.toString(), "}");
 #endif
 
@@ -784,7 +790,7 @@ void MediaKeySession::updateKeyStatuses(CDMInstanceSession::KeyStatusVector&& in
 
 void MediaKeySession::sendMessage(CDMMessageType messageType, Ref<SharedBuffer>&& message)
 {
-    enqueueMessage(messageType, message);
+    enqueueMessage(messageType, Ref { WTF::move(message) });
 }
 
 void MediaKeySession::sessionIdChanged(const String& sessionId)
@@ -821,8 +827,8 @@ void MediaKeySession::sessionClosed()
     // W3C Editor's Draft 09 November 2016
     ALWAYS_LOG(LOGIDENTIFIER);
 
-    // close(), stop(), and a CDM-reported close during update() each queue a task that lands here. They guard on
-    // m_closed before enqueuing, but it is only set when the task runs, so more than one task can already be queued.
+    // close() and a CDM-reported close during update() each queue a task that lands here, and stop() calls this directly.
+    // They guard on m_closed before enqueuing, but it is only set when the task runs, so more than one task can already be queued.
     // Update m_closed here to ensure the promise is only resolved once, and avoid an assertion in DOMPromiseProxy.
     if (std::exchange(m_closed, true))
         return;
@@ -843,8 +849,8 @@ void MediaKeySession::sessionClosed()
 
     // 5. Let promise be the closed attribute of the session.
     // 6. Resolve promise.
-    // Skip if the context is stopping (e.g. a back/forward-cached page being pruned); otherwise resolving the
-    // promise trips DeferredPromise's suspended-context assertion.
+    // Skip if the context is stopping (e.g. a back/forward-cached page being pruned, or a removed iframe). When the CDM closes
+    // the session of a destroyed document, the spec runs Session Closed from a queued task, and destroying a document removes its tasks.
     RefPtr context = scriptExecutionContext();
     if (!context || context->activeDOMObjectsAreStopped()) {
         ALWAYS_LOG(LOGIDENTIFIER, "Context is stopping; not resolving closed promise");

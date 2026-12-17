@@ -51,8 +51,8 @@ public:
     bool directChildNeedsStyleRecalc() const { return hasStateFlag(StateFlag::DirectChildNeedsStyleResolution); }
     void setDirectChildNeedsStyleRecalc() { setStateFlag(StateFlag::DirectChildNeedsStyleResolution); }
 
-    WEBCORE_EXPORT unsigned LEGACY_NODELETE countChildNodes() const;
-    WEBCORE_EXPORT Node* LEGACY_NODELETE traverseToChildAt(unsigned) const;
+    NODELETE WEBCORE_EXPORT unsigned countChildNodes() const;
+    NODELETE WEBCORE_EXPORT Node* traverseToChildAt(unsigned) const;
 
     ExceptionOr<void> insertBefore(Node& newChild, RefPtr<Node>&& refChild);
     ExceptionOr<void> replaceChild(Node& newChild, Node& oldChild);
@@ -61,8 +61,8 @@ public:
     void stringReplaceAll(String&&);
     void replaceAll(Node*);
 
-    inline ContainerNode& rootNode() const; // Defined in ContainerNodeInlines.h
-    ContainerNode& LEGACY_NODELETE traverseToRootNode() const;
+    NODELETE inline ContainerNode& rootNode() const; // Defined in ContainerNodeInlines.h
+    NODELETE ContainerNode& traverseToRootNode() const;
 
     // These methods are only used during parsing.
     // They don't send DOM mutation events or handle reparenting.
@@ -77,8 +77,9 @@ public:
 
     void takeAllChildrenFrom(ContainerNode*);
 
-    void cloneChildNodes(Document&, CustomElementRegistry*, ContainerNode& clone, size_t currentDepth = 0) const;
-    void cloneSubtreeForFastParser(Document&, CustomElementRegistry*, ContainerNode& clone, size_t currentDepth = 0) const;
+    void cloneChildNodes(Document&, CustomElementRegistry*, ContainerNode& clone) const;
+    void cloneChildNodes(Document&, ContainerNode& clone, ShouldCloneChild) const;
+    void cloneSubtreeForFastParser(Document&, ContainerNode& clone, size_t currentDepth = 0) const;
     Vector<SerializedNode> serializeChildNodes(size_t currentDepth = 0) const;
 
     enum class CanDelayNodeDeletion : uint8_t { No, Yes, Unknown };
@@ -145,9 +146,9 @@ public:
 
     // From the ParentNode interface - https://dom.spec.whatwg.org/#interface-parentnode
     WEBCORE_EXPORT Ref<HTMLCollection> children();
-    WEBCORE_EXPORT Element* LEGACY_NODELETE firstElementChild() const;
-    WEBCORE_EXPORT Element* LEGACY_NODELETE lastElementChild() const;
-    WEBCORE_EXPORT unsigned LEGACY_NODELETE childElementCount() const;
+    NODELETE WEBCORE_EXPORT Element* firstElementChild() const;
+    NODELETE WEBCORE_EXPORT Element* lastElementChild() const;
+    NODELETE WEBCORE_EXPORT unsigned childElementCount() const;
     ExceptionOr<void> append(FixedVector<NodeOrString>&&);
     ExceptionOr<void> prepend(FixedVector<NodeOrString>&&);
 
@@ -159,6 +160,31 @@ public:
     ExceptionOr<void> ensurePreInsertionValidity(Node& newChild, Node* refChild);
     ExceptionOr<void> ensurePreInsertionValidityForPhantomDocumentFragment(NodeVector& newChildren, Node* refChild = nullptr, AcceptChildOperation = AcceptChildOperation::InsertOrAdd);
     ExceptionOr<void> insertChildrenBeforeWithoutPreInsertionValidityCheck(NodeVector&&, Node* nextChild = nullptr);
+
+    // Methods for indicating the style of element or shadow root children is affected by dynamic updates
+    bool childrenAffectedByFirstChildRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByFirstChildRules); }
+    bool childrenAffectedByLastChildRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByLastChildRules); }
+    bool childrenAffectedByForwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByForwardPositionalRules); }
+    bool descendantsAffectedByForwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::DescendantsAffectedByForwardPositionalRules); }
+    bool childrenAffectedByBackwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules); }
+    bool descendantsAffectedByBackwardPositionalRules() const { return hasStyleFlag(NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules); }
+    bool affectedByHasWithBackwardSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship); }
+    bool affectedByHasWithForwardSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship); }
+    bool affectedByHasWithAdjacentSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship); }
+
+    void setChildrenAffectedByFirstChildRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByFirstChildRules); }
+    void setChildrenAffectedByLastChildRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByLastChildRules); }
+    void setChildrenAffectedByForwardPositionalRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByForwardPositionalRules); }
+    void setDescendantsAffectedByForwardPositionalRules() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByForwardPositionalRules); }
+    void setChildrenAffectedByBackwardPositionalRules() { setStyleFlag(NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules); }
+    void setDescendantsAffectedByBackwardPositionalRules() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules); }
+    void setAffectedByHasWithBackwardSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship); }
+    void setAffectedByHasWithForwardSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship); }
+    void setAffectedByHasWithAdjacentSiblingRelationship() { setStyleFlag(NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship); }
+
+    void resetChildStyleRelations();
+    void resetAllDescendantStyleRelations();
+    void resetHasSiblingFlags();
 
 protected:
     explicit inline ContainerNode(Document&, NodeType, OptionSet<TypeFlag> = { });
@@ -190,8 +216,10 @@ private:
     void removeBetween(Node* previousChild, Node* nextChild, Node& oldChild);
     ExceptionOr<void> appendChildWithoutPreInsertionValidityCheck(Node&);
 
-    void LEGACY_NODELETE insertBeforeCommon(Node& nextChild, Node& oldChild);
-    void LEGACY_NODELETE appendChildCommon(Node&);
+    template<typename ShouldCloneChildFunction> void cloneChildNodesImpl(Document&, CustomElementRegistry*, ContainerNode& clone, ShouldCloneChildFunction, size_t currentDepth) const;
+
+    NODELETE void insertBeforeCommon(Node& nextChild, Node& oldChild);
+    NODELETE void appendChildCommon(Node&);
 
     void rebuildSVGExtensionsElementsIfNecessary();
 
@@ -201,7 +229,7 @@ private:
     CheckedPtr<Node> m_lastChild;
 };
 
-bool LEGACY_NODELETE containsIncludingHostElements(const Node& possibleAncestor, const Node&);
+NODELETE bool containsIncludingHostElements(const Node& possibleAncestor, const Node&);
 
 } // namespace WebCore
 

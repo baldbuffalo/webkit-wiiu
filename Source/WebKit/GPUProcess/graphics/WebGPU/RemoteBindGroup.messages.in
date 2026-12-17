@@ -21,7 +21,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 [
     DispatchedFrom=WebContent,
@@ -31,7 +31,7 @@
 messages -> RemoteBindGroup Stream {
     void Destruct()
     void SetLabel(String label)
-    void UpdateExternalTextures(WebKit::WebGPUIdentifier externalTextureIdentifier) -> (bool success) Synchronous
+    void UpdateExternalTextures(WebKit::WebGPUExternalTextureIdentifier externalTextureIdentifier) -> (bool success) Synchronous
 }
 
 #endif

@@ -30,7 +30,7 @@ class RenderSVGResourceContainer : public RenderSVGHiddenContainer {
 public:
     virtual ~RenderSVGResourceContainer();
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
+    void insertedIntoTree() final;
 
     void idChanged();
     virtual void repaintAllClients() const;
@@ -38,10 +38,10 @@ public:
     virtual void addReferencingCSSClient(const RenderElement&) { }
     virtual void removeReferencingCSSClient(const RenderElement&) { }
 
-protected:
-    RenderSVGResourceContainer(Type, SVGElement&, Style::ComputedStyle&&);
+    virtual void invalidateCache() { }
 
-    virtual void clearCacheBeforeLayout() { }
+protected:
+    RenderSVGResourceContainer(Type, SVGElement&, UniqueRef<Style::ComputedStyle>&&);
 
 private:
     void layout() override;

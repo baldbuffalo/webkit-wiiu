@@ -84,6 +84,8 @@ enum class UnvalidatedReason : uint8_t {
     RequestTarget,
     // Nothing the privileged process does with it depends on who may speak for it.
     NotSecuritySensitive,
+    // The security flag guarding its validation is disabled, so it is used as before the validation existed.
+    DisabledBySecurityFlag,
 #if ENABLE(IPC_TESTING_API)
     IPCTestingAPIIntrospection,
 #endif
@@ -192,11 +194,17 @@ public:
 template<typename Validator, typename T>
 struct IsValidationProcedureFor<Validator, std::optional<T>> : IsValidationProcedureFor<Validator, T> { };
 
-// HashSet's last template parameter is a non-type parameter, so it must be spelled out.
-template<typename Validator, typename T, typename HashArg, typename TraitsArg, typename TableTraitsArg, WTF::ShouldValidateKey shouldValidateKey>
-struct IsValidationProcedureFor<Validator, HashSet<T, HashArg, TraitsArg, TableTraitsArg, shouldValidateKey>> : IsValidationProcedureFor<Validator, T> { };
+template<typename Validator, typename T, typename HashArg, typename TraitsArg, typename TableTraitsArg>
+struct IsValidationProcedureFor<Validator, HashSet<T, HashArg, TraitsArg, TableTraitsArg>> : IsValidationProcedureFor<Validator, T> { };
 
 } // namespace IPC
+
+namespace WebKit {
+
+// Yes runs a validation procedure's check even when the sending process does not use site isolation.
+enum class ShouldCheckWithoutSiteIsolation : bool { No, Yes };
+
+} // namespace WebKit
 
 /* Validates an untrusted value and binds the plain one: MESSAGE_CHECKs if the value is
  * illegitimate; completes and returns if we can't be sure; continues past the macro

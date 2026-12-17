@@ -49,7 +49,7 @@ public:
         }
     }
 
-    GlyphData LEGACY_NODELETE glyphDataForCharacter(char32_t c) const
+    NODELETE GlyphData glyphDataForCharacter(char32_t c) const
     {
         unsigned index = GlyphPage::indexForCodePoint(c);
         return { m_glyphs[index], m_fonts[index].get() };
@@ -61,7 +61,7 @@ public:
     }
 
 private:
-    void LEGACY_NODELETE setGlyphDataForIndex(unsigned index, const GlyphData& glyphData)
+    NODELETE void setGlyphDataForIndex(unsigned index, const GlyphData& glyphData)
     {
         m_glyphs[index] = glyphData.glyph;
         m_fonts[index] = glyphData.font.get();
@@ -111,7 +111,7 @@ FontCascadeFonts::FontCascadeFonts()
     : m_cachedPrimaryFont(nullptr)
     , m_generation(FontCache::forCurrentThread().generation())
 {
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     if (!isMainThread())
         m_creationThreadID = currentThreadID();
 #endif
@@ -122,7 +122,7 @@ FontCascadeFonts::FontCascadeFonts(const FontPlatformData& platformData)
     , m_generation(FontCache::forCurrentThread().generation())
     , m_isForPlatformFont(true)
 {
-    m_realizedFallbackRanges.append(FontRanges(protect(FontCache::forCurrentThread())->fontForPlatformData(platformData)));
+    appendRealizedFallbackRanges(FontRanges(protect(FontCache::forCurrentThread())->fontForPlatformData(platformData)));
 }
 
 FontCascadeFonts::~FontCascadeFonts() = default;
@@ -139,24 +139,49 @@ void FontCascadeFonts::determinePitch(const FontCascadeDescription& description,
 
 void FontCascadeFonts::determineCanTakeFixedPitchFastContentMeasuring(const FontCascadeDescription& description, FontSelector* fontSelector)
 {
-#if PLATFORM(COCOA)
+    // Upright glyphs use their vertical advance, which differs from the space width that fixed pitch measuring uses for every character.
+    if (description.orientation() == FontOrientation::Vertical && description.nonCJKGlyphOrientation() == NonCJKGlyphOrientation::Upright) {
+        m_canTakeFixedPitchFastContentMeasuring = TriState::False;
+        return;
+    }
     auto& primaryRanges = realizeFallbackRangesAt(description, fontSelector, 0);
     unsigned numRanges = primaryRanges.size();
     if (numRanges == 1)
         m_canTakeFixedPitchFastContentMeasuring = triState(primaryRanges.fontForFirstRange().canTakeFixedPitchFastContentMeasuring());
     else
         m_canTakeFixedPitchFastContentMeasuring = TriState::False;
-#else
-    UNUSED_PARAM(description);
-    UNUSED_PARAM(fontSelector);
-    m_canTakeFixedPitchFastContentMeasuring = TriState::False;
-#endif
+}
+
+std::optional<float> FontCascadeFonts::ideogramWidth(const FontCascadeDescription& description, FontSelector* fontSelector)
+{
+    if (m_hasCachedIdeogramWidth)
+        return m_cachedIdeogramWidth;
+
+    // System fallback fonts aren't searched, so that ic falls back to 1em when no font in the font-family list has U+6C34.
+    for (unsigned fallbackIndex = 0; ; ++fallbackIndex) {
+        auto& fontRanges = realizeFallbackRangesAt(description, fontSelector, fallbackIndex);
+        if (fontRanges.isNull())
+            break;
+
+        auto glyphData = fontRanges.glyphDataForCharacter(cjkWater, ExternalResourceDownloadPolicy::Allow);
+        if (!glyphData.isValid() || !glyphData.glyph)
+            continue;
+
+        if (glyphData.font->isInterstitial())
+            return std::nullopt;
+
+        m_cachedIdeogramWidth = glyphData.font->fontMetrics().ideogramWidth();
+        break;
+    }
+
+    m_hasCachedIdeogramWidth = true;
+    return m_cachedIdeogramWidth;
 }
 
 bool FontCascadeFonts::isLoadingCustomFonts() const
 {
     for (auto& fontRanges : m_realizedFallbackRanges) {
-        if (fontRanges.isLoading())
+        if (fontRanges->isLoading())
             return true;
     }
     return false;
@@ -197,6 +222,12 @@ static FontRanges realizeNextFallback(const FontCascadeDescription& description,
     return { };
 }
 
+const FontRanges& FontCascadeFonts::appendRealizedFallbackRanges(FontRanges&& fontRanges)
+{
+    m_realizedFallbackRanges.append(makeUniqueRef<FontRanges>(WTF::move(fontRanges)));
+    return m_realizedFallbackRanges.last();
+}
+
 const FontRanges& FontCascadeFonts::realizeFallbackRangesAt(const FontCascadeDescription& description, FontSelector* fontSelector, unsigned index)
 {
     if (index < m_realizedFallbackRanges.size())
@@ -205,16 +236,16 @@ const FontRanges& FontCascadeFonts::realizeFallbackRangesAt(const FontCascadeDes
     ASSERT(index == m_realizedFallbackRanges.size());
     ASSERT(FontCache::forCurrentThread().generation() == m_generation);
 
-    m_realizedFallbackRanges.append(FontRanges());
-    auto& fontRanges = m_realizedFallbackRanges.last();
+    // Build the result in a local to avoid half-initialized entries in m_realizedFallbackRanges.
+    FontRanges fontRanges;
 
     if (!index) {
         fontRanges = realizeNextFallback(description, m_lastRealizedFallbackIndex, fontSelector);
         if (fontRanges.isNull() && fontSelector)
-            fontRanges = fontSelector->fontRangesForFamily(description, FontFamily { *familyNamesData->at(FamilyNamesIndex::StandardFamily), FontFamilyKind::Generic });
+            fontRanges = fontSelector->fontRangesForFamily(description, FontFamily { standardFamily.get(), FontFamilyKind::Generic });
         if (fontRanges.isNull())
             fontRanges = FontRanges(protect(FontCache::forCurrentThread())->lastResortFallbackFont(description));
-        return fontRanges;
+        return appendRealizedFallbackRanges(WTF::move(fontRanges));
     }
 
     if (m_lastRealizedFallbackIndex < description.effectiveFamilyCount())
@@ -225,20 +256,20 @@ const FontRanges& FontCascadeFonts::realizeFallbackRangesAt(const FontCascadeDes
 
         unsigned fontSelectorFallbackIndex = m_lastRealizedFallbackIndex - description.effectiveFamilyCount();
         if (fontSelectorFallbackIndex == fontSelector->fallbackFontCount())
-            return fontRanges;
+            return appendRealizedFallbackRanges({ });
         ++m_lastRealizedFallbackIndex;
         fontRanges = FontRanges(fontSelector->fallbackFontAt(description, fontSelectorFallbackIndex));
     }
 
-    return fontRanges;
+    return appendRealizedFallbackRanges(WTF::move(fontRanges));
 }
 
-static inline bool LEGACY_NODELETE isInRange(char32_t character, char32_t lowerBound, char32_t upperBound)
+NODELETE static inline bool isInRange(char32_t character, char32_t lowerBound, char32_t upperBound)
 {
     return character >= lowerBound && character <= upperBound;
 }
 
-static bool LEGACY_NODELETE shouldIgnoreRotation(char32_t character)
+NODELETE static bool shouldIgnoreRotation(char32_t character)
 {
     if (character == 0x000A7 || character == 0x000A9 || character == 0x000AE)
         return true;
@@ -383,7 +414,7 @@ GlyphData FontCascadeFonts::glyphDataForSystemFallback(char32_t character, const
         systemFallbackFont = const_cast<Font*>(&systemFallbackFont->invisibleFont());
     }
 
-    if (systemFallbackFont->platformData().orientation() == FontOrientation::Vertical && !systemFallbackFont->hasVerticalGlyphs() && FontCascade::isCJKIdeographOrSymbol(character))
+    if (systemFallbackFont->platformData().orientation() == FontOrientation::Vertical && !systemFallbackFont->hasVerticalGlyphs() && isCJKIdeographOrSymbol(character))
         variant = FontVariant::BrokenIdeograph;
 
     GlyphData fallbackGlyphData;
@@ -393,7 +424,7 @@ GlyphData FontCascadeFonts::glyphDataForSystemFallback(char32_t character, const
         fallbackGlyphData = protect(systemFallbackFont->variantFont(description, variant))->glyphDataForCharacter(character);
 
     if (fallbackGlyphData.font && fallbackGlyphData.font->platformData().orientation() == FontOrientation::Vertical && !fallbackGlyphData.font->isTextOrientationFallback()) {
-        if (variant == FontVariant::Normal && !FontCascade::isCJKIdeographOrSymbol(character))
+        if (variant == FontVariant::Normal && !isCJKIdeographOrSymbol(character))
             fallbackGlyphData = glyphDataForNonCJKCharacterWithGlyphOrientation(character, description.nonCJKGlyphOrientation(), fallbackGlyphData);
     }
 
@@ -439,14 +470,12 @@ GlyphData FontCascadeFonts::glyphDataForVariant(char32_t character, const FontCa
         if (!data.isValid())
             continue;
 
-#if PLATFORM(COCOA) || USE(SKIA)
         if (fontRanges.isGenericFontFamily()) {
             if (resolvedEmojiPolicy == ResolvedEmojiPolicy::RequireText && data.colorGlyphType == ColorGlyphType::Color)
                 continue;
             if (resolvedEmojiPolicy == ResolvedEmojiPolicy::RequireEmoji && data.colorGlyphType == ColorGlyphType::Outline)
                 continue;
         }
-#endif
 
         if (data.font->isInterstitial()) {
             policy = ExternalResourceDownloadPolicy::Forbid;
@@ -462,7 +491,7 @@ GlyphData FontCascadeFonts::glyphDataForVariant(char32_t character, const FontCa
 
         if (variant == FontVariant::Normal) {
             if (data.font->platformData().orientation() == FontOrientation::Vertical && !data.font->isTextOrientationFallback()) {
-                if (!FontCascade::isCJKIdeographOrSymbol(character))
+                if (!isCJKIdeographOrSymbol(character))
                     return glyphDataForNonCJKCharacterWithGlyphOrientation(character, description.nonCJKGlyphOrientation(), data);
 
                 if (!data.font->hasVerticalGlyphs()) {
@@ -486,7 +515,7 @@ GlyphData FontCascadeFonts::glyphDataForVariant(char32_t character, const FontCa
     // https://drafts.csswg.org/css-fonts-4/#char-handling-issues
     // "If a given character is a Private-Use Area Unicode codepoint, user agents must only match font families named in the font-family list that are not generic families. If none of the families named in the font-family list contain a glyph for that codepoint, user agents must display some form of missing glyph symbol for that character rather than attempting installed font fallback for that codepoint."
     bool shouldCheckForPrivateUseAreaCharacters = true;
-#if PLATFORM(COCOA)
+#if ENABLE(PRIVATE_USE_APPLE_LOGO_FALLBACK)
     // We make an exception for 0xF8FF in Apple platforms for compatibility with other browsers. This has traditionally being mapped on Apple platforms to the Apple logo glyph by some fonts like Times Roman.
     // http://www.unicode.org/Public/MAPPINGS/VENDORS/APPLE/CORPCHAR.TXT
     shouldCheckForPrivateUseAreaCharacters = character != 0xF8FF;
@@ -537,26 +566,36 @@ static RefPtr<GlyphPage> glyphPageFromFontRanges(unsigned pageNumber, const Font
 
 GlyphData FontCascadeFonts::glyphDataForCharacter(char32_t c, const FontCascadeDescription& description, FontSelector* fontSelector, FontVariant variant, ResolvedEmojiPolicy resolvedEmojiPolicy)
 {
-    ASSERT(m_creationThreadID ? *m_creationThreadID == currentThreadID() : isMainThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID ? *m_creationThreadID == currentThreadID() : isMainThread());
     ASSERT(variant != FontVariant::Auto);
 
     if (variant != FontVariant::Normal)
         return glyphDataForVariant(c, description, fontSelector, variant, resolvedEmojiPolicy);
 
     const unsigned pageNumber = GlyphPage::pageNumberForCodePoint(c);
+    auto& cachedPages = m_cachedPages[resolvedEmojiPolicy];
 
-    auto& cacheEntry = m_cachedPages[resolvedEmojiPolicy].ensure(pageNumber, [&] {
-        // Initialize cache with a full page of glyph mappings from a single font.
-        return GlyphPageCacheEntry { glyphPageFromFontRanges(pageNumber, realizeFallbackRangesAt(description, fontSelector, 0)) };
-    }).iterator->value;
+    auto glyphData = [&]() {
+        auto cacheEntry = cachedPages.find(pageNumber);
+        if (cacheEntry == cachedPages.end()) {
+            // We need to build the cache page. This can trigger font loading /
+            // cache changes, so build the entry on the stack, then insert.
+            GlyphPageCacheEntry newEntry { glyphPageFromFontRanges(pageNumber, realizeFallbackRangesAt(description, fontSelector, 0)) };
+            cacheEntry = cachedPages.add(pageNumber, WTF::move(newEntry)).iterator;
+        }
+        return cacheEntry->value.glyphDataForCharacter(c);
+    }();
 
-    GlyphData glyphData = cacheEntry.glyphDataForCharacter(c);
     if (!glyphData.isValid()) {
         // No glyph, resolve per-character.
         ASSERT(variant == FontVariant::Normal);
         glyphData = glyphDataForVariant(c, description, fontSelector, variant, resolvedEmojiPolicy);
-        // Cache the results.
-        cacheEntry.setGlyphDataForCharacter(c, glyphData);
+
+        // Since glyphDataForVariant() can itself trigger cache changes,
+        // do a fresh lookup for the cache page before storing.
+        auto cacheEntry = cachedPages.find(pageNumber);
+        if (cacheEntry != cachedPages.end() && !cacheEntry->value.glyphDataForCharacter(c).isValid())
+            cacheEntry->value.setGlyphDataForCharacter(c, glyphData);
     }
 
     return glyphData;
@@ -574,6 +613,7 @@ void FontCascadeFonts::pruneSystemFallbacks()
     }
     m_systemFallbackFontSet.clear();
     m_shapedTextCache.clear();
+    m_characterAdvancesCache.clear();
 }
 
 void FontCascadeFonts::addSystemFallbackFont(Ref<Font>&& font)
@@ -584,8 +624,8 @@ void FontCascadeFonts::addSystemFallbackFont(Ref<Font>&& font)
 void FontCascadeFonts::forEachRealizedFont(NOESCAPE const Function<void(const Font&)>& function) const
 {
     for (auto& ranges : m_realizedFallbackRanges) {
-        for (unsigned i = 0; i < ranges.size(); ++i) {
-            if (RefPtr font = ranges.rangeAt(i).font(ExternalResourceDownloadPolicy::Forbid))
+        for (unsigned i = 0; i < ranges->size(); ++i) {
+            if (RefPtr font = ranges->rangeAt(i).fontIfRealized())
                 function(*font);
         }
     }
@@ -598,9 +638,6 @@ TextShapingResultAndDisplayList* FontCascadeFonts::getOrCreateCachedShapedText(c
             return false;
         unsigned destination = to.value_or(run.length());
         if (from || destination != run.length() || forTextEmphasis == ForTextEmphasis::Yes)
-            return false;
-        // These properties are not keyed in the cache. We could add it directly to TextMeasurementCache but this is not relevant for width
-        if (run.rtl() || run.directionalOverride())
             return false;
         // Expansion distributes extra space across glyphs in the presence of expansion
         if (run.expansion())

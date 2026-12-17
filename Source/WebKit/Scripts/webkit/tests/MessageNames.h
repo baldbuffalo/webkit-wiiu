@@ -26,6 +26,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <span>
 #include <type_traits>
 #include <wtf/EnumTraits.h>
 #include <wtf/text/ASCIILiteral.h>
@@ -67,14 +69,16 @@ enum class ReceiverName : uint8_t {
     , TestWithSwift = 23
     , TestWithSwiftConditionally = 24
     , TestWithSwiftConditionallyAndEnabledBy = 25
-    , TestWithValidator = 26
-    , TestWithWantsAsyncDispatch = 27
-    , TestWithWantsDispatch = 28
-    , TestWithWantsDispatchNoSyncMessages = 29
-    , TestWithoutAttributes = 30
-    , TestWithoutUsingIPCConnection = 31
-    , IPC = 32
-    , Invalid = 33
+    , TestWithSwiftTypes = 26
+    , TestWithSwiftTypesOptIn = 27
+    , TestWithValidator = 28
+    , TestWithWantsAsyncDispatch = 29
+    , TestWithWantsDispatch = 30
+    , TestWithWantsDispatchNoSyncMessages = 31
+    , TestWithoutAttributes = 32
+    , TestWithoutUsingIPCConnection = 33
+    , IPC = 34
+    , Invalid = 35
 };
 
 enum class MessageName : uint16_t {
@@ -98,6 +102,7 @@ enum class MessageName : uint16_t {
     TestWithIfMessage_LoadURL,
 #endif
     TestWithImageData_ReceiveImageDataReply,
+    TestWithImageData_SendBitmapOrText,
     TestWithImageData_SendImageData,
 #if (ENABLE(TOUCH_EVENTS) && (NESTED_MESSAGE_CONDITION && SOME_OTHER_MESSAGE_CONDITION))
     TestWithLegacyReceiver_AddEvent,
@@ -164,6 +169,16 @@ enum class MessageName : uint16_t {
     TestWithSuperclass_TestMessageWithMessageName,
     TestWithSwiftConditionallyAndEnabledBy_TestAsyncMessageReply,
     TestWithSwiftConditionally_TestAsyncMessageReply,
+    TestWithSwiftTypesOptIn_CxxTypedMessageReply,
+    TestWithSwiftTypesOptIn_SwiftTypedMessageReply,
+    TestWithSwiftTypesOptIn_SwiftTypedMessageWithoutReply,
+    TestWithSwiftTypes_MessageWithCxxTypesReply,
+    TestWithSwiftTypes_MessageWithEmptyReplyReply,
+    TestWithSwiftTypes_MessageWithMultipleRepliesReply,
+    TestWithSwiftTypes_MessageWithRefsReply,
+    TestWithSwiftTypes_MessageWithReplyReply,
+    TestWithSwiftTypes_MessageWithoutParameters,
+    TestWithSwiftTypes_MessageWithoutReply,
     TestWithSwift_TestAsyncMessageReply,
     TestWithSwift_TestMessageWithAliasedParameter,
     TestWithSwift_TestMessageWithEmptyReplyReply,
@@ -255,6 +270,13 @@ enum class MessageName : uint16_t {
 #endif
     TestWithSwiftConditionallyAndEnabledBy_TestAsyncMessage,
     TestWithSwiftConditionally_TestAsyncMessage,
+    TestWithSwiftTypesOptIn_CxxTypedMessage,
+    TestWithSwiftTypesOptIn_SwiftTypedMessage,
+    TestWithSwiftTypes_MessageWithCxxTypes,
+    TestWithSwiftTypes_MessageWithEmptyReply,
+    TestWithSwiftTypes_MessageWithMultipleReplies,
+    TestWithSwiftTypes_MessageWithRefs,
+    TestWithSwiftTypes_MessageWithReply,
     TestWithSwift_TestAsyncMessage,
     TestWithSwift_TestMessageWithEmptyReply,
     TestWithValidator_MessageWithReply,
@@ -281,6 +303,10 @@ enum class MessageName : uint16_t {
     TestWithSuperclass_TestSynchronousMessage,
     TestWithSwiftConditionallyAndEnabledBy_TestSyncMessage,
     TestWithSwiftConditionally_TestSyncMessage,
+    TestWithSwiftTypesOptIn_CxxTypedSynchronousMessage,
+    TestWithSwiftTypesOptIn_SwiftTypedSynchronousMessage,
+    TestWithSwiftTypes_SynchronousMessage,
+    TestWithSwiftTypes_SynchronousMessageWithoutParameters,
     TestWithSwift_TestSyncMessage,
     TestWithSwift_TestThrowingMessageWithReply,
     TestWithWantsAsyncDispatch_TestSyncMessage,
@@ -295,7 +321,8 @@ enum class MessageName : uint16_t {
 
 namespace Detail {
 struct MessageDescription {
-    ASCIILiteral description;
+    const char* description;
+    MessageName name;
     ReceiverName receiverName;
     bool messageAllowedWhenWaitingForSyncReply : 1;
     bool messageAllowedWhenWaitingForUnboundedSyncReply : 1;
@@ -303,40 +330,62 @@ struct MessageDescription {
     ProcessName dispatchedFrom;
     ProcessName dispatchedTo;
 };
+}
 
-using MessageDescriptionsArray = std::array<MessageDescription, static_cast<size_t>(MessageName::Count) + 1>;
-extern const MessageDescriptionsArray messageDescriptions;
+// The messages that a process sends or receives, ending with the entry for MessageName::Invalid.
+struct MessageTable {
+    std::span<const Detail::MessageDescription> descriptions;
+    // The entry in descriptions for each MessageName. The complete table has none: its entries are in MessageName order.
+    std::span<const uint16_t> indices;
+};
 
+const MessageTable& completeMessageTable();
+const MessageTable& gpuProcessMessageTable();
+const MessageTable& networkProcessMessageTable();
+#if ENABLE(MODEL_PROCESS)
+const MessageTable& modelProcessMessageTable();
+#endif
+
+// Installs the table that this process looks messages up in. Until a process installs one, it uses the complete table.
+void setMessageTable(const MessageTable&);
+
+namespace Detail {
+extern std::atomic<const MessageTable*> installedMessageTable;
+const MessageTable& installCompleteMessageTableIfNoneInstalled();
+
+inline const MessageDescription& messageDescription(MessageName messageName)
+{
+    auto* table = installedMessageTable.load(std::memory_order_relaxed);
+    if (!table) [[unlikely]]
+        table = &installCompleteMessageTableIfNoneInstalled();
+    auto index = static_cast<size_t>(std::min(messageName, MessageName::Last));
+    return table->descriptions[table->indices.empty() ? index : table->indices[index]];
+}
 }
 
 inline ReceiverName receiverName(MessageName messageName)
 {
-    messageName = std::min(messageName, MessageName::Last);
-    return Detail::messageDescriptions[static_cast<size_t>(messageName)].receiverName;
+    return Detail::messageDescription(messageName).receiverName;
 }
 
 inline ASCIILiteral description(MessageName messageName)
 {
-    messageName = std::min(messageName, MessageName::Last);
-    return Detail::messageDescriptions[static_cast<size_t>(messageName)].description;
+    return ASCIILiteral::fromLiteralUnsafe(Detail::messageDescription(messageName).description);
 }
 
 inline bool messageAllowedWhenWaitingForSyncReply(MessageName messageName)
 {
-    messageName = std::min(messageName, MessageName::Last);
-    return Detail::messageDescriptions[static_cast<size_t>(messageName)].messageAllowedWhenWaitingForSyncReply;
+    return Detail::messageDescription(messageName).messageAllowedWhenWaitingForSyncReply;
 }
 
 inline bool messageAllowedWhenWaitingForUnboundedSyncReply(MessageName messageName)
 {
-    messageName = std::min(messageName, MessageName::Last);
-    return Detail::messageDescriptions[static_cast<size_t>(messageName)].messageAllowedWhenWaitingForUnboundedSyncReply;
+    return Detail::messageDescription(messageName).messageAllowedWhenWaitingForUnboundedSyncReply;
 }
 
 inline bool messageIsReplyToAsyncWithReply(MessageName messageName)
 {
-    messageName = std::min(messageName, MessageName::Last);
-    return Detail::messageDescriptions[static_cast<size_t>(messageName)].isAsyncReply;
+    return Detail::messageDescription(messageName).isAsyncReply;
 }
 
 constexpr bool messageIsSync(MessageName name)

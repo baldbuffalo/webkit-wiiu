@@ -124,16 +124,19 @@ static void configureLayerAsGuard(CALayer *layer, NSString *groupName)
     layer.remoteEffects = @[ group ];
 }
 
-static RetainPtr<NSString> interactionRegionGroupNameForRegion(const WebCore::PlatformLayerIdentifier& layerID, const WebCore::InteractionRegion& interactionRegion)
+static RetainPtr<NSString> interactionRegionGroupNameForRegion(const WebCore::InteractionRegion& interactionRegion)
 {
     return makeString("WKInteractionRegion-"_s, interactionRegion.nodeIdentifier.toUInt64()).createNSString();
 }
 
-static void configureRemoteEffect(CALayer *layer, WebCore::InteractionRegion::Type type, NSString *groupName)
+static void configureRemoteEffect(CALayer *layer, WebCore::InteractionRegion::Type type, NSString *groupName, ShouldDrawInteractionRegionGlow shouldDrawGlow)
 {
     switch (type) {
     case InteractionRegion::Type::Interaction:
-        configureLayerForInteractionRegion(layer, groupName);
+        if (shouldDrawGlow == ShouldDrawInteractionRegionGlow::Yes)
+            configureLayerForInteractionRegion(layer, groupName);
+        else
+            configureLayerAsGuard(layer, groupName);
         break;
     case InteractionRegion::Type::Guard:
         configureLayerAsGuard(layer, groupName);
@@ -166,9 +169,9 @@ static void applyBackgroundColorForDebuggingToLayer(CALayer *layer, const WebCor
     }
 }
 
-static CALayer *createInteractionRegionLayer(WebCore::InteractionRegion::Type type, WebCore::NodeIdentifier identifier, NSString *groupName)
+static CALayer *createInteractionRegionLayer(WebCore::InteractionRegion::Type type, WebCore::NodeIdentifier identifier, NSString *groupName, ShouldDrawInteractionRegionGlow shouldDrawGlow)
 {
-    CALayer *layer = type == InteractionRegion::Type::Interaction
+    CALayer *layer = type == InteractionRegion::Type::Interaction && shouldDrawGlow == ShouldDrawInteractionRegionGlow::Yes
         ? [[interactionRegionLayerClassSingleton() alloc] init]
         : [[CALayer alloc] init];
 
@@ -178,7 +181,7 @@ static CALayer *createInteractionRegionLayer(WebCore::InteractionRegion::Type ty
     [layer setValue:@(static_cast<uint8_t>(type)) forKey:interactionRegionTypeKey];
     [layer setValue:@(identifier.toUInt64()) forKey:interactionRegionElementIdentifierKey];
 
-    configureRemoteEffect(layer, type, groupName);
+    configureRemoteEffect(layer, type, groupName, shouldDrawGlow);
 
     return layer;
 }
@@ -215,7 +218,7 @@ static CACornerMask convertToCACornerMask(OptionSet<InteractionRegion::CornerMas
     return cornerMask;
 }
 
-void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
+void updateLayersForInteractionRegions(RemoteLayerTreeNode& node, RemoteLayerTreeHost* host)
 {
     ASSERT(node.uiView());
 
@@ -224,8 +227,13 @@ void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
         return;
     }
 
-    CALayer *container = node.ensureInteractionRegionsContainer();
+    // A layer without a visible rect shows none of its regions.
+    auto visibleRect = node.visibleRect();
+    updateLayersForInteractionRegions(node.ensureInteractionRegionsContainer(), node.eventRegion().interactionRegions(), visibleRect ? *visibleRect : FloatRect { }, host);
+}
 
+void updateLayersForInteractionRegions(CALayer *container, const Vector<WebCore::InteractionRegion>& interactionRegions, const FloatRect& visibleRect, RemoteLayerTreeHost* host, ShouldDrawInteractionRegionGlow shouldDrawGlow)
+{
     HashMap<std::pair<IntRect, InteractionRegion::Type>, RetainPtr<CALayer>> existingLayers;
     HashMap<std::pair<UInt64, InteractionRegion::Type>, RetainPtr<CALayer>> reusableLayers;
     for (CALayer *sublayer in container.sublayers) {
@@ -244,11 +252,18 @@ void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
 
     bool applyBackground = applyBackgroundColorForDebugging();
 
-    NSUInteger insertionPoint = 0;
+    struct RegionLayer {
+        const WebCore::InteractionRegion& region;
+        RetainPtr<CALayer> layer;
+        bool didReuseLayerBasedOnRect { false };
+    };
+    Vector<RegionLayer> regionLayers;
+    regionLayers.reserveInitialCapacity(interactionRegions.size());
+
     HashSet<std::pair<IntRect, InteractionRegion::Type>>dedupeSet;
-    for (const WebCore::InteractionRegion& region : node.eventRegion().interactionRegions()) {
+    for (const WebCore::InteractionRegion& region : interactionRegions) {
         auto rect = region.rectInLayerCoordinates;
-        if (!node.visibleRect() || !node.visibleRect()->intersects(rect))
+        if (!visibleRect.intersects(rect))
             continue;
 
         auto key = std::make_pair(enclosingIntRect(rect), region.type);
@@ -256,32 +271,16 @@ void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
             continue;
 
         auto reuseKey = std::make_pair(region.nodeIdentifier.toUInt64(), region.type);
-        RetainPtr interactionRegionGroupName = interactionRegionGroupNameForRegion(node.layerID(), region);
 
         RetainPtr<CALayer> regionLayer;
-        bool didReuseLayer = true;
         bool didReuseLayerBasedOnRect = false;
+        if (auto layerIterator = existingLayers.find(key); layerIterator != existingLayers.end()) {
+            didReuseLayerBasedOnRect = true;
+            regionLayer = layerIterator->value;
+        } else if (auto layerReuseIterator = reusableLayers.find(reuseKey); layerReuseIterator != reusableLayers.end())
+            regionLayer = layerReuseIterator->value;
 
-        auto findOrCreateLayer = [&]() {
-            auto layerIterator = existingLayers.find(key);
-            if (layerIterator != existingLayers.end()) {
-                didReuseLayerBasedOnRect = true;
-                regionLayer = layerIterator->value;
-                return;
-            }
-
-            auto layerReuseIterator = reusableLayers.find(reuseKey);
-            if (layerReuseIterator != reusableLayers.end()) {
-                regionLayer = layerReuseIterator->value;
-                return;
-            }
-
-            didReuseLayer = false;
-            regionLayer = adoptNS(createInteractionRegionLayer(region.type, region.nodeIdentifier, interactionRegionGroupName.get()));
-        };
-        findOrCreateLayer();
-
-        if (didReuseLayer) {
+        if (regionLayer) {
             auto layerIdentifier = interactionRegionElementIdentifierForLayer(regionLayer.get());
             auto layerKey = std::make_pair(enclosingIntRect([regionLayer frame]), region.type);
             auto layerReuseKey = std::make_pair(*layerIdentifier, region.type);
@@ -290,11 +289,35 @@ void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
 
             bool shouldReconfigureRemoteEffect = didReuseLayerBasedOnRect && layerIdentifier != region.nodeIdentifier.toUInt64();
             if (shouldReconfigureRemoteEffect)
-                configureRemoteEffect(regionLayer.get(), region.type, interactionRegionGroupName.get());
+                configureRemoteEffect(regionLayer.get(), region.type, interactionRegionGroupNameForRegion(region).get(), shouldDrawGlow);
+        }
+
+        regionLayers.append({ region, WTF::move(regionLayer), didReuseLayerBasedOnRect });
+    }
+
+    // Return the unneeded glow layers to the pool first for the regions below to reuse.
+    for (auto& sublayer : existingLayers.values()) {
+        [sublayer removeFromSuperlayer];
+        if (host && [sublayer isKindOfClass:getRCPGlowEffectLayerClassSingleton()])
+            host->reclaimInteractionRegionGlowLayer(WTF::move(sublayer));
+    }
+
+    NSUInteger insertionPoint = 0;
+    for (auto& [region, regionLayer, didReuseLayerBasedOnRect] : regionLayers) {
+        if (!regionLayer) {
+            RetainPtr interactionRegionGroupName = interactionRegionGroupNameForRegion(region);
+            if (host && region.type == InteractionRegion::Type::Interaction && shouldDrawGlow == ShouldDrawInteractionRegionGlow::Yes)
+                regionLayer = host->takeInteractionRegionGlowLayer();
+
+            if (regionLayer) {
+                [regionLayer setValue:@(region.nodeIdentifier.toUInt64()) forKey:interactionRegionElementIdentifierKey];
+                configureRemoteEffect(regionLayer.get(), region.type, interactionRegionGroupName.get(), shouldDrawGlow);
+            } else
+                regionLayer = adoptNS(createInteractionRegionLayer(region.type, region.nodeIdentifier, interactionRegionGroupName.get(), shouldDrawGlow));
         }
 
         if (!didReuseLayerBasedOnRect)
-            [regionLayer setFrame:rect];
+            [regionLayer setFrame:region.rectInLayerCoordinates];
 
         if (region.type == InteractionRegion::Type::Interaction) {
             [regionLayer setCornerRadius:region.cornerRadius];
@@ -337,9 +360,6 @@ void updateLayersForInteractionRegions(RemoteLayerTreeNode& node)
 
         insertionPoint++;
     }
-
-    for (auto& sublayer : existingLayers.values())
-        [sublayer removeFromSuperlayer];
 }
 
 } // namespace WebKit

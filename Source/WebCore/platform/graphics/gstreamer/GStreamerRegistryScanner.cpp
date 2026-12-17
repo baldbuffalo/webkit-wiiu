@@ -22,9 +22,9 @@
 #include "GStreamerQuirks.h"
 
 #if USE(GSTREAMER)
-#include "ContentType.h"
 #include "GStreamerCodecUtilities.h"
 #include "GStreamerCommon.h"
+#include "MIMEType.h"
 #include "PlatformScreen.h"
 #include "ScreenProperties.h"
 #include <fnmatch.h>
@@ -186,10 +186,6 @@ GStreamerRegistryScanner::ElementFactories::ElementFactories(OptionSet<ElementFa
         videoEncoderFactories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_ENCODER | GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO, GST_RANK_MARGINAL);
     if (types.contains(Type::Muxer))
         muxerFactories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_MUXER, GST_RANK_MARGINAL);
-    if (types.contains(Type::RtpPayloader))
-        rtpPayloaderFactories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_PAYLOADER, GST_RANK_MARGINAL);
-    if (types.contains(Type::RtpDepayloader))
-        rtpDepayloaderFactories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DEPAYLOADER, GST_RANK_MARGINAL);
     if (types.contains(Type::Decryptor))
         decryptorFactories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DECRYPTOR, GST_RANK_MARGINAL);
     if (types.contains(Type::CaptionEncoder))
@@ -206,8 +202,6 @@ GStreamerRegistryScanner::ElementFactories::~ElementFactories()
     gst_plugin_feature_list_free(audioEncoderFactories);
     gst_plugin_feature_list_free(videoEncoderFactories);
     gst_plugin_feature_list_free(muxerFactories);
-    gst_plugin_feature_list_free(rtpPayloaderFactories);
-    gst_plugin_feature_list_free(rtpDepayloaderFactories);
     gst_plugin_feature_list_free(decryptorFactories);
     gst_plugin_feature_list_free(captionEncoderFactories);
 }
@@ -232,10 +226,6 @@ ASCIILiteral GStreamerRegistryScanner::ElementFactories::elementFactoryTypeToStr
         return "video encoder"_s;
     case Type::Muxer:
         return "muxer"_s;
-    case Type::RtpPayloader:
-        return "RTP payloader"_s;
-    case Type::RtpDepayloader:
-        return "RTP depayloader"_s;
     case Type::Decryptor:
         return "Decryptor"_s;
     case Type::CaptionEncoder:
@@ -267,10 +257,6 @@ GList* GStreamerRegistryScanner::ElementFactories::factory(GStreamerRegistryScan
         return videoEncoderFactories;
     case GStreamerRegistryScanner::ElementFactories::Type::Muxer:
         return muxerFactories;
-    case GStreamerRegistryScanner::ElementFactories::Type::RtpPayloader:
-        return rtpPayloaderFactories;
-    case GStreamerRegistryScanner::ElementFactories::Type::RtpDepayloader:
-        return rtpDepayloaderFactories;
     case GStreamerRegistryScanner::ElementFactories::Type::Decryptor:
         return decryptorFactories;
     case GStreamerRegistryScanner::ElementFactories::Type::CaptionEncoder:
@@ -293,8 +279,7 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::Element
 
 static Vector<GRefPtr<GstElementFactory>> findCompatibleFactories(GList* list, const GRefPtr<GstCaps>& caps, GstPadDirection direction, std::optional<Vector<String>> disallowedList)
 {
-    Vector<GRefPtr<GstElementFactory>> results;
-    results.reserveInitialCapacity(g_list_length(list));
+    Vector<GRefPtr<GstElementFactory>> results(ReserveCapacityTag { }, g_list_length(list));
     for (; list; list = g_list_next(list)) {
         auto factory = GST_ELEMENT_FACTORY_CAST(list->data);
         const auto templates = gst_element_factory_get_static_pad_templates(factory);
@@ -330,7 +315,7 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::Element
     RELEASE_ASSERT(!gst_caps_is_any(caps.get()));
 
     GstPadDirection padDirection = GST_PAD_SINK;
-    if (factoryType == Type::AudioEncoder || factoryType == Type::VideoEncoder || factoryType == Type::Muxer || factoryType == Type::RtpDepayloader || factoryType == Type::CaptionEncoder)
+    if (factoryType == Type::AudioEncoder || factoryType == Type::VideoEncoder || factoryType == Type::Muxer || factoryType == Type::CaptionEncoder)
         padDirection = GST_PAD_SRC;
 
     // We can't use gst_element_factory_list_filter here because it would allow-list elements with
@@ -373,13 +358,7 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::Element
 GStreamerRegistryScanner::GStreamerRegistryScanner(bool isMediaSource)
     : m_isMediaSource(isMediaSource)
 {
-    if (isInWebProcess())
-        ensureGStreamerInitialized();
-    else {
-        // This is still needed, mostly because of the webkit_web_view_can_show_mime_type() public API (so
-        // running from UIProcess).
-        ensureGStreamerInitializedNonWebProcess();
-    }
+    ensureGStreamerInitialized();
 
     GST_DEBUG_CATEGORY_INIT(webkit_media_gst_registry_scanner_debug, "webkitregistryscanner", 0, "WebKit GStreamer registry scanner");
 
@@ -395,13 +374,13 @@ void GStreamerRegistryScanner::refresh()
 #ifndef GST_DISABLE_GST_DEBUG
     GST_DEBUG("%s registry scanner initialized", m_isMediaSource ? "MSE" : "Regular playback");
     for (auto& mimeType : m_decoderMimeTypeSet)
-        GST_DEBUG("Decoder mime-type registered: %s", mimeType.utf8());
+        GST_DEBUG("Decoder mime-type registered: %s", mimeType);
     for (auto& [codec, result] : m_decoderCodecMap)
-        GST_DEBUG("%s decoder codec pattern registered: %s", result.isUsingHardware ? "Hardware" : "Software", codec.utf8());
+        GST_DEBUG("%s decoder codec pattern registered: %s", result.isUsingHardware ? "Hardware" : "Software", codec);
     for (auto& mimeType : m_encoderMimeTypeSet)
-        GST_DEBUG("Encoder mime-type registered: %s", mimeType.utf8());
+        GST_DEBUG("Encoder mime-type registered: %s", mimeType);
     for (auto& [codec, result] : m_encoderCodecMap)
-        GST_DEBUG("%s encoder codec pattern registered: %s", result.isUsingHardware ? "Hardware" : "Software", codec.utf8());
+        GST_DEBUG("%s encoder codec pattern registered: %s", result.isUsingHardware ? "Hardware" : "Software", codec);
 #endif
 }
 
@@ -817,7 +796,7 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isHEVCCode
     }
 
     if (!GStreamerCodecUtilities::parseHEVCProfile(codec)) {
-        GST_ERROR("HEVC codec string is invalid: %s", codec.utf8());
+        GST_ERROR("HEVC codec string is invalid: %s", codec);
         return { false, nullptr };
     }
 
@@ -840,9 +819,9 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isCodecSup
         result = { false, nullptr };
     else {
         auto& codecMap = configuration == Configuration::Decoding ? m_decoderCodecMap : m_encoderCodecMap;
-        auto utf8CodecName = codecName.utf8();
+        auto utf8CodecName = makeUTF8CString(codecName);
         for (const auto& [codecId, lookupResult] : codecMap) {
-            if (!fnmatch(codecId.utf8().legacyCStringPointer(), utf8CodecName.legacyCStringPointer(), 0)) {
+            if (!fnmatch(makeUTF8CString(codecId).legacyCStringPointer(), utf8CodecName.legacyCStringPointer(), 0)) {
                 bool isSupported = shouldCheckForHardwareUse ? lookupResult.isUsingHardware : true;
                 if (isSupported) {
                     result.isSupported = true;
@@ -855,7 +834,7 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isCodecSup
 
 #ifndef GST_DISABLE_GST_DEBUG
     ASCIILiteral configLogString = configurationNameForLogging(configuration);
-    GST_LOG("Checked %s %s codec \"%s\" supported %s", shouldCheckForHardwareUse ? "hardware" : "software", configLogString.characters(), codec.utf8(), boolForPrinting(result.isSupported));
+    GST_LOG("Checked %s %s codec \"%s\" supported %s", shouldCheckForHardwareUse ? "hardware" : "software", configLogString.characters(), codec, boolForPrinting(result.isSupported));
 #endif
     return result;
 }
@@ -870,7 +849,7 @@ bool GStreamerRegistryScanner::supportsFeatures(const String& features) const
     return false;
 }
 
-MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(Configuration configuration, const ContentType& contentType, const Vector<ContentType>& contentTypesRequiringHardwareSupport, CaseSensitiveCodecName caseSensitive) const
+MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isMIMETypeSupported(Configuration configuration, const MIMEType& mimeType, const Vector<MIMEType>& mimeTypesRequiringHardwareSupport, CaseSensitiveCodecName caseSensitive) const
 {
     VideoDecodingLimits* videoDecodingLimits = nullptr;
     if (configuration == Configuration::Decoding)
@@ -878,25 +857,25 @@ MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(
 
     using SupportsType = MediaPlayerEnums::SupportsType;
 
-    const auto containerType = contentType.containerType().convertToASCIILowercase();
+    const auto& containerType = mimeType.essence();
     if (!isContainerTypeSupported(configuration, containerType))
         return SupportsType::IsNotSupported;
 
-    int channels = parseInteger<int>(contentType.parameter("channels"_s)).value_or(1);
-    String features = contentType.parameter("features"_s);
+    int channels = parseInteger<int>(mimeType.parameter("channels"_s)).value_or(1);
+    auto features = mimeType.parameter("features"_s);
     if (channels > MEDIA_MAX_AAC_CHANNELS || channels <= 0
         || !(features.isEmpty() || supportsFeatures(features)))
         return SupportsType::IsNotSupported;
 
     bool ok;
-    float width = contentType.parameter("width"_s).toFloat(&ok);
+    float width = mimeType.parameter("width"_s).toFloat(&ok);
     if (!ok)
         width = 0;
-    float height = contentType.parameter("height"_s).toFloat(&ok);
+    float height = mimeType.parameter("height"_s).toFloat(&ok);
     if (!ok)
         height = 0;
 
-    float frameRate = contentType.parameter("framerate"_s).toFloat(&ok);
+    float frameRate = mimeType.parameter("framerate"_s).toFloat(&ok);
     if (!ok)
         frameRate = 0;
 
@@ -904,10 +883,10 @@ MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(
         || frameRate > videoDecodingLimits->mediaMaxFrameRate))
         return SupportsType::IsNotSupported;
 
-    const auto& codecs = contentType.codecs();
+    const auto codecs = mimeType.codecs();
 
 #if ENABLE(ENCRYPTED_MEDIA)
-    String cryptoblockformat = contentType.parameter("cryptoblockformat"_s);
+    auto cryptoblockformat = mimeType.parameter("cryptoblockformat"_s);
     if (!cryptoblockformat.isEmpty()) {
         OptionSet<ElementFactories::Type> factoryTypes;
         factoryTypes.add(ElementFactories::Type::Decryptor);
@@ -934,9 +913,9 @@ MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(
                 else if (mimeCodec == "av1"_s)
                     mimeCodec = "av01"_s;
             }
-            GRefPtr codecCaps = adoptGRef(gst_codec_utils_caps_from_mime_codec(mimeCodec.ascii().data()));
+            GRefPtr codecCaps = adoptGRef(gst_codec_utils_caps_from_mime_codec(makeUTF8CString(mimeCodec).legacyCStringPointer()));
             if (!codecCaps) {
-                GST_WARNING("Unable to convert codec %s to caps", mimeCodec.ascii().data());
+                GST_WARNING("Unable to convert codec %s to caps", mimeCodec);
                 continue;
             }
             auto structure = gst_caps_get_structure(codecCaps.get(), 0);
@@ -957,16 +936,14 @@ MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(
         return SupportsType::MayBeSupported;
 
     for (const auto& codec : codecs) {
-        bool requiresHardwareSupport = contentTypesRequiringHardwareSupport
-            .findIf([containerType, codec](auto& hardwareContentType) -> bool {
-            auto hardwareContainer = hardwareContentType.containerType();
-            if (!hardwareContainer.isEmpty()
-                && fnmatch(hardwareContainer.utf8().legacyCStringPointer(), containerType.utf8().legacyCStringPointer(), 0))
+        bool requiresHardwareSupport = mimeTypesRequiringHardwareSupport
+            .findIf([containerType, codec](auto& hardwareMIMEType) -> bool {
+            if (fnmatch(makeUTF8CString(hardwareMIMEType.essence()).legacyCStringPointer(), makeUTF8CString(containerType).legacyCStringPointer(), 0))
                 return false;
-            auto hardwareCodecs = hardwareContentType.codecs();
+            auto hardwareCodecs = hardwareMIMEType.codecs();
             return hardwareCodecs.isEmpty()
                 || hardwareCodecs.findIf([codec](auto& hardwareCodec) -> bool {
-                    return !fnmatch(hardwareCodec.utf8().legacyCStringPointer(), codec.utf8().legacyCStringPointer(), 0);
+                    return !fnmatch(makeUTF8CString(hardwareCodec).legacyCStringPointer(), makeUTF8CString(codec).legacyCStringPointer(), 0);
             }) != notFound;
         }) != notFound;
         if (!isCodecSupported(configuration, codec, requiresHardwareSupport, caseSensitive))
@@ -976,7 +953,7 @@ MediaPlayerEnums::SupportsType GStreamerRegistryScanner::isContentTypeSupported(
     // The 'eotf' additional mime-type parameter must be supported to be compliant with
     // "YouTube TV HTML5 Technical Requirements"
     // (point 16.3.1 from https://developers.google.com/youtube/devices/living-room/files/pdf-guides/YouTube_TV_HTML5_Technical_Requirements_2018.pdf).
-    const auto eotf = contentType.parameter("eotf"_s);
+    const auto eotf = mimeType.parameter("eotf"_s);
     if (!eotf.isEmpty()) {
         if (eotf != "bt709"_s && eotf != "smpte2084"_s && eotf != "arib-std-b67"_s)
             return SupportsType::IsNotSupported;
@@ -1021,13 +998,13 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isAVC1Code
 
     auto [profile, level] = GStreamerCodecUtilities::parseH264ProfileAndLevel(codec);
     if (!profile || !level) {
-        GST_ERROR("H.264 profile / level was not recognised in codec %s", codec.utf8());
+        GST_ERROR("H.264 profile / level was not recognised in codec %s", codec);
         return { false, nullptr };
     }
 
-    auto levelAsCString = level.ascii();
+    auto levelAsCString = makeUTF8CString(level);
     if (auto maxVideoResolution = UTF8CStringView::unsafeFromUTF8(g_getenv("WEBKIT_GST_MAX_AVC1_RESOLUTION"))) {
-        uint8_t levelAsInteger = gst_codec_utils_h264_get_level_idc(levelAsCString.data());
+        uint8_t levelAsInteger = gst_codec_utils_h264_get_level_idc(levelAsCString.legacyCStringPointer());
         GST_DEBUG("Maximum video resolution requested: %s, supplied codec level IDC: %u", maxVideoResolution.utf8(), levelAsInteger);
         uint8_t maxLevel = 0;
         ASCIILiteral maxLevelString;
@@ -1052,7 +1029,7 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isAVC1Code
     }
 
     GST_DEBUG("Checking video decoders for constrained caps");
-    gst_caps_set_simple(h264Caps.get(), "level", G_TYPE_STRING, levelAsCString.data(), "profile", G_TYPE_STRING, profile.utf8(), nullptr);
+    gst_caps_set_simple(h264Caps.get(), "level", G_TYPE_STRING, levelAsCString.legacyCStringPointer(), "profile", G_TYPE_STRING, profile.utf8(), nullptr);
     return areCapsSupported(configuration, h264Caps, shouldCheckForHardwareUse);
 }
 
@@ -1076,7 +1053,7 @@ static bool parseAC4LevelAndProfile(const String& codec)
     // Full format requires exactly 4 components: ["ac-4", bitstream_version, presentation_version, mdcompat].
     // See ETSI TS 103 190-2 v1.3.1 Appendix E.13.
     if (parts.size() != 4) {
-        GST_WARNING("AC-4 codec string has wrong number of components: %s", codec.utf8());
+        GST_WARNING("AC-4 codec string has wrong number of components: %s", codec);
         return false;
     }
 
@@ -1086,14 +1063,14 @@ static bool parseAC4LevelAndProfile(const String& codec)
     // presentation_version must be 1 (stereo/5.1); value 2 denotes IMS which is assumed not supported.
     auto presentationVersion = parseInteger<unsigned>(parts[2]);
     if (!presentationVersion || *presentationVersion != 1) {
-        GST_DEBUG("AC-4 codec string has unsupported presentation_version: %s", codec.utf8());
+        GST_DEBUG("AC-4 codec string has unsupported presentation_version: %s", codec);
         return false;
     }
     // md_compat (level): only levels 0-3 are assumed supported.
     // Levels 4-6 are reserved by the AC-4 spec. Level 7 (unlimited number of tracks) is assumed unsupported.
     auto mdcompat = parseInteger<unsigned>(parts[3]);
     if (!mdcompat || *mdcompat > 3) {
-        GST_DEBUG("AC-4 codec string has unsupported mdcompat level: %s", codec.utf8());
+        GST_DEBUG("AC-4 codec string has unsupported mdcompat level: %s", codec);
         return false;
     }
     return true;
@@ -1112,7 +1089,7 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::isConfi
         auto& videoConfiguration = mediaConfiguration.video.value();
 #ifndef GST_DISABLE_GST_DEBUG
         GST_DEBUG("Checking %s support for video configuration: \"%s\" size: %ux%u bitrate: %" G_GUINT64_FORMAT " framerate: %f", configLogString.characters(),
-            videoConfiguration.contentType.utf8(),
+            videoConfiguration.contentType,
             videoConfiguration.width, videoConfiguration.height,
             videoConfiguration.bitrate, videoConfiguration.framerate);
 #endif
@@ -1148,11 +1125,11 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::isConfi
         }
 #endif
 
-        auto contentType = ContentType(videoConfiguration.contentType);
-        if (!isContainerTypeSupported(configuration, contentType.containerType()))
+        auto mimeType = MIMEType::parse(videoConfiguration.contentType);
+        if (!mimeType || !isContainerTypeSupported(configuration, mimeType->essence()))
             return { false, false, nullptr };
 
-        auto codecs = contentType.codecs();
+        auto codecs = mimeType->codecs();
         allCodecs.appendVector(codecs);
         videoCodecs.appendVector(WTF::move(codecs));
     }
@@ -1161,14 +1138,14 @@ GStreamerRegistryScanner::RegistryLookupResult GStreamerRegistryScanner::isConfi
         auto& audioConfiguration = mediaConfiguration.audio.value();
 #ifndef GST_DISABLE_GST_DEBUG
         GST_DEBUG("Checking %s support for audio configuration: \"%s\" %s channels, bitrate: %" G_GUINT64_FORMAT " samplerate: %u", configLogString.characters(),
-            audioConfiguration.contentType.utf8(), audioConfiguration.channels.utf8(),
+            audioConfiguration.contentType, audioConfiguration.channels,
             audioConfiguration.bitrate.value_or(0), audioConfiguration.samplerate.value_or(0));
 #endif
-        auto contentType = ContentType(audioConfiguration.contentType);
-        if (!isContainerTypeSupported(configuration, contentType.containerType()))
+        auto mimeType = MIMEType::parse(audioConfiguration.contentType);
+        if (!mimeType || !isContainerTypeSupported(configuration, mimeType->essence()))
             return { false, false, nullptr };
 
-        allCodecs.appendVector(contentType.codecs());
+        allCodecs.appendVector(mimeType->codecs());
     }
 
     bool isUsingHardware = false;

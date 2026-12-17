@@ -37,7 +37,7 @@ namespace WebKit {
     
 #if ENABLE(APPLE_PAY_REMOTE_UI)
 
-WebPaymentCoordinatorProxy& NetworkConnectionToWebProcess::paymentCoordinator()
+WebPaymentCoordinatorProxy& NetworkConnectionToWebProcess::paymentCoordinator() LIFETIME_BOUND
 {
     if (!m_paymentCoordinator)
         m_paymentCoordinator = WebPaymentCoordinatorProxy::create(*this);
@@ -114,6 +114,13 @@ Ref<PaymentAuthorizationPresenter> NetworkConnectionToWebProcess::paymentCoordin
     return PaymentAuthorizationController::create(coordinator, request);
 }
 
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+RefPtr<PaymentAuthorizationPresenter> NetworkConnectionToWebProcess::paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy& coordinator, const URL& originatingURL, const Vector<URL>& linkIconURLs)
+{
+    return PaymentAuthorizationController::createForDelegatedWebCheckout(coordinator, originatingURL, linkIconURLs);
+}
+#endif
+
 void NetworkConnectionToWebProcess::paymentCoordinatorAddMessageReceiver(WebPaymentCoordinatorProxy&, IPC::ReceiverName, IPC::MessageReceiver&)
 {
 }
@@ -121,6 +128,13 @@ void NetworkConnectionToWebProcess::paymentCoordinatorAddMessageReceiver(WebPaym
 void NetworkConnectionToWebProcess::paymentCoordinatorRemoveMessageReceiver(WebPaymentCoordinatorProxy&, IPC::ReceiverName)
 {
 }
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+bool NetworkConnectionToWebProcess::paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&)
+{
+    return NetworkProcess::singleton().parentProcessHasEntitlement("com.apple.developer.web-browser"_s);
+}
+#endif
 
 #endif // ENABLE(APPLE_PAY_REMOTE_UI)
 

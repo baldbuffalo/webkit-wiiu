@@ -39,6 +39,7 @@
 #include <wtf/persistence/PersistentDecoder.h>
 #include <wtf/persistence/PersistentEncoder.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace WebKit {
 
@@ -47,9 +48,9 @@ static constexpr auto versionDirectoryPrefix = "Version "_s;
 static constexpr auto recordsDirectoryName = "Records"_s;
 static constexpr auto blobsDirectoryName = "Blobs"_s;
 static constexpr auto blobSuffix = "-blob"_s;
-static const unsigned currentVersion = 16;
+static const unsigned currentVersion = 19;
 
-std::span<const uint8_t> CacheStorageDiskStore::SafeFileData::span() const
+std::span<const uint8_t> CacheStorageDiskStore::SafeFileData::span() const LIFETIME_BOUND
 {
     return WTF::switchOn(data,
         [](const std::monostate&) { return std::span<const uint8_t> { }; },
@@ -75,19 +76,19 @@ CacheStorageDiskStore::SafeFileData::operator bool() const
 CacheStorageDiskStore::SafeFileData CacheStorageDiskStore::SafeFileData::read(const String& filePath)
 {
     bool canMapFile = true;
-    if (!FileSystem::isSafeToUseMemoryMapForPath(filePath)) {
-        canMapFile = FileSystem::makeSafeToUseMemoryMapForPath(filePath);
-        RELEASE_LOG_ERROR_IF(!canMapFile, CacheStorage, "CacheStorageDiskStore::SafeFileData::read fails to mark file %" SENSITIVE_LOG_STRING " as safe to use for mmap", filePath.utf8());
+    if (!FileSystem::isSafeToUseMemoryMapForPath(filePath.impl())) {
+        canMapFile = FileSystem::makeSafeToUseMemoryMapForPath(filePath.impl());
+        RELEASE_LOG_ERROR_IF(!canMapFile, CacheStorage, "CacheStorageDiskStore::SafeFileData::read fails to mark file %" SENSITIVE_LOG_STRING " as safe to use for mmap", filePath);
     }
 
     // Try memory mapping first if it's safe to do so.
     if (canMapFile) {
-        if (auto mapped = FileSystem::mapFile(filePath, FileSystem::MappedFileMode::Private))
+        if (auto mapped = FileSystem::mapFile(filePath.impl(), FileSystem::MappedFileMode::Private))
             return { WTF::move(*mapped) };
     }
 
     // Fall back to reading entire file if mmap is not safe or failed.
-    if (auto readData = FileSystem::readEntireFile(filePath))
+    if (auto readData = FileSystem::readEntireFile(filePath.impl()))
         return { WTF::move(*readData) };
 
     return { std::monostate() };
@@ -157,7 +158,7 @@ Ref<CacheStorageDiskStore> CacheStorageDiskStore::create(const String& cacheName
 CacheStorageDiskStore::CacheStorageDiskStore(const String& cacheName, const String& path, Ref<WorkQueue>&& queue)
     : m_cacheName(cacheName)
     , m_path(path)
-    , m_salt(valueOrDefault(FileSystem::readOrMakeSalt(saltFilePath())))
+    , m_salt(valueOrDefault(FileSystem::readOrMakeSalt(saltFilePath().impl())))
     , m_callbackQueue(WTF::move(queue))
     , m_ioQueue(WorkQueue::create("com.apple.WebKit.CacheStorageCache"_s))
 {
@@ -391,19 +392,31 @@ std::optional<CacheStorageRecord> CacheStorageDiskStore::readRecordFromFileData(
     return CacheStorageRecord { storedInfo->info, storedInfo->header.requestHeadersGuard, storedInfo->header.request, storedInfo->header.options, storedInfo->header.referrer, storedInfo->header.responseHeadersGuard, WTF::move(storedInfo->header.responseData), storedInfo->header.responseBodySize, WTF::move(*responseBody) };
 }
 
+static void deleteOldVersionDirectories(const String& path)
+{
+    for (auto& name : FileSystem::listDirectory(path.impl())) {
+        if (!startsWith(name, versionDirectoryPrefix))
+            continue;
+        auto version = parseInteger<unsigned>(StringView { name }.substring(versionDirectoryPrefix.length()));
+        if (version && *version < currentVersion)
+            FileSystem::deleteNonEmptyDirectory(FileSystem::pathByAppendingComponent(path, name));
+    }
+}
+
 void CacheStorageDiskStore::readAllRecordInfosInternal(ReadAllRecordInfosCallback&& callback)
 {
-    m_ioQueue->dispatch([this, protectedThis = Ref { *this }, recordsDirectory = recordsDirectoryPath().isolatedCopy(), cacheName = m_cacheName.isolatedCopy(), salt = m_salt, callback = WTF::move(callback)]() mutable {
+    m_ioQueue->dispatch([this, protectedThis = Ref { *this }, path = m_path.isolatedCopy(), recordsDirectory = recordsDirectoryPath().isolatedCopy(), cacheName = m_cacheName.isolatedCopy(), salt = m_salt, callback = WTF::move(callback)] mutable {
+        deleteOldVersionDirectories(path);
         Vector<CacheStorageRecordInformation> recordInfos;
-        const auto partitionNames = FileSystem::listDirectory(recordsDirectory);
+        const auto partitionNames = FileSystem::listDirectory(recordsDirectory.impl());
         for (auto& partitionName : partitionNames) {
             auto partitionDirectoryPath = FileSystem::pathByAppendingComponent(recordsDirectory, partitionName);
             auto cacheDirectory = FileSystem::pathByAppendingComponent(partitionDirectoryPath, cacheName);
             for (auto& recordName : FileSystem::listDirectory(cacheDirectory)) {
-                if (recordName.endsWith(blobSuffix))
+                if (endsWith(recordName, blobSuffix))
                     continue;
 
-                auto recordFile = FileSystem::pathByAppendingComponent(cacheDirectory, recordName);
+                String recordFile = FileSystem::pathByAppendingComponent(cacheDirectory, recordName);
                 auto fileData = SafeFileData::read(recordFile);
                 if (!fileData)
                     continue;
@@ -473,11 +486,11 @@ void CacheStorageDiskStore::deleteRecords(const Vector<CacheStorageRecordInforma
 
     m_ioQueue->dispatch([this, protectedThis = Ref { *this }, recordFiles = crossThreadCopy(WTF::move(recordFiles)), callback = WTF::move(callback)]() mutable {
         bool result = true;
-        for (auto recordFile : recordFiles) {
-            FileSystem::deleteFile(recordBlobFilePath(recordFile));
-            FileSystem::deleteFile(recordFile);
+        for (auto recordFile : borrow(recordFiles)) {
+            FileSystem::deleteFile(recordBlobFilePath(recordFile).impl());
+            FileSystem::deleteFile(recordFile.impl());
             // FIXME: we should probably stop writing and revert changes when result becomes false.
-            if (FileSystem::fileExists(recordFile))
+            if (FileSystem::fileExists(recordFile.impl()))
                 result = false;
         }
 
@@ -575,14 +588,14 @@ void CacheStorageDiskStore::writeRecords(Vector<CacheStorageRecord>&& records, W
             auto recordFile = recordFiles[index];
             const auto recordData = borrow(recordDatas)[index];
             const auto recordBlobData = borrow(recordBlobDatas)[index];
-            FileSystem::makeAllDirectories(FileSystem::parentPath(recordFile));
+            FileSystem::makeAllDirectories(FileSystem::parentPath(recordFile.impl()));
             if (!recordBlobData.isEmpty())  {
-                if (!FileSystem::overwriteEntireFile(recordBlobFilePath(recordFile), recordBlobData)) {
+                if (!FileSystem::overwriteEntireFile(recordBlobFilePath(recordFile).impl(), recordBlobData)) {
                     result = false;
                     continue;
                 }
             }
-            if (!FileSystem::overwriteEntireFile(recordFile, recordData))
+            if (!FileSystem::overwriteEntireFile(recordFile.impl(), recordData))
                 result = false;
         }
 

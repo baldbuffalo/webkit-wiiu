@@ -31,6 +31,7 @@ from .commit import Commit
 from .branch import Branch
 from .install_hooks import InstallHooks
 from .squash import Squash
+from .stack import Stack
 
 from webkitbugspy import Tracker, radar
 from webkitcorepy import arguments, run, string_utils, Terminal, OutputCapture
@@ -45,10 +46,13 @@ class PullRequest(Command):
     SKIP_EWS_LABEL = 'skip-ews'
     MERGE_LABELS = ['merge-queue']
     UNSAFE_MERGE_LABELS = ['unsafe-merge-queue']
+    TITLE_STYLE_TOP_COMMIT = 'top-commit'
+    TITLE_STYLE_COMMON_PREFIX = 'common-prefix'
+    TITLE_STYLES = [TITLE_STYLE_TOP_COMMIT, TITLE_STYLE_COMMON_PREFIX]
 
     @classmethod
     def parser(cls, parser, loggers=None):
-        Branch.parser(parser, loggers=loggers)
+        Branch.parser(parser, loggers=loggers, stacking=False)
         Squash.parser(parser, loggers=loggers)
         parser.add_argument(
             '--add', '--no-add',
@@ -136,8 +140,13 @@ class PullRequest(Command):
         parser.add_argument(
             '--update-title', '--no-update-title',
             dest='update_title', default=None,
-            help="When updating a pull request, update (or don't update) its title with the commits' common prefix (also configurable via webkitscmpy.update-title).",
+            help="When updating a pull request, update (or don't update) its title (also configurable via webkitscmpy.update-title).",
             action=arguments.NoAction,
+        )
+        parser.add_argument(
+            '--title-style',
+            dest='title_style', default=None, choices=cls.TITLE_STYLES,
+            help="Derive the pull request's title from the top commit's title or from the prefix common to all commits' titles (also configurable via webkitscmpy.title-style).",
         )
         parser.add_argument(
             '--no-issue', '--no-bug',
@@ -207,11 +216,18 @@ class PullRequest(Command):
         return 0
 
     @classmethod
-    def title_for(cls, commits):
-        title = os.path.commonprefix([commit.message.splitlines()[0] for commit in commits if commit.message])
+    def title_style(cls, repository, args):
+        return getattr(args, 'title_style', None) or repository.config().get('webkitscmpy.title-style', cls.TITLE_STYLE_TOP_COMMIT)
+
+    @classmethod
+    def title_for(cls, commits, style=TITLE_STYLE_TOP_COMMIT):
+        # Commits are ordered newest first, so this is the top commit.
+        top_title = commits[0].message.splitlines()[0].strip() if commits[0].message else '???'
+        if style != cls.TITLE_STYLE_COMMON_PREFIX:
+            return top_title
+        title = os.path.commonprefix([commit.message.splitlines()[0] for commit in commits if commit.message]).strip()
         if not title:
-            title = commits[0].message.splitlines()[0] if commits[0].message else '???'
-        title = title.rstrip().lstrip()
+            return top_title
         return title[:-5].rstrip() if title.endswith('(Part') else title
 
     @classmethod
@@ -523,7 +539,7 @@ class PullRequest(Command):
             sys.stderr.write('Checks have failed, aborting pull request.\n')
             return 1
 
-        commits = list(repository.commits(begin=dict(hash=branch_point.hash), end=dict(branch=repository.branch)))
+        commits = list(repository.commits(begin=dict(hash=branch_point.hash), end=dict(branch=repository.branch), include_identifier=False))
         issues = [
             issue
             for commit in commits
@@ -548,7 +564,7 @@ class PullRequest(Command):
                 if run([repository.executable(), 'commit', '--amend', '-m', cleaned], cwd=repository.root_path).returncode:
                     sys.stderr.write("Failed to amend commit message\n")
                     return 1
-                commits = list(repository.commits(begin={'hash': branch_point.hash}, end={'branch': repository.branch}))
+                commits = list(repository.commits(begin={'hash': branch_point.hash}, end={'branch': repository.branch}, include_identifier=False))
 
         radar_issue = next(iter(filter(lambda issue: isinstance(issue.tracker, radar.Tracker), issues)), None)
         not_radar = next(iter(filter(lambda issue: not isinstance(issue.tracker, radar.Tracker), issues)), None)
@@ -788,7 +804,7 @@ class PullRequest(Command):
             log.info("Updating pull-request for '{}'...".format(repository.branch))
             pr = remote_repo.pull_requests.update(
                 pull_request=existing_pr,
-                title=cls.title_for(commits) if args.update_title else existing_pr.title,
+                title=cls.title_for(commits, cls.title_style(repository, args)) if args.update_title else existing_pr.title,
                 commits=commits,
                 base=branch_point.branch,
                 head=repository.branch,
@@ -805,7 +821,7 @@ class PullRequest(Command):
                 sys.stderr.write("'--no-update-title' cannot be used when creating a new pull-request.\n")
                 return 1
             pr = remote_repo.pull_requests.create(
-                title=cls.title_for(commits),
+                title=cls.title_for(commits, cls.title_style(repository, args)),
                 commits=commits,
                 base=branch_point.branch,
                 head=repository.branch,
@@ -878,6 +894,8 @@ class PullRequest(Command):
         if hooks and InstallHooks.hook_needs_update(repository, os.path.join(hooks, 'pre-push')):
             sys.stderr.write("Cannot run a command which invokes `git push` with an out-of-date pre-push hook\n")
             sys.stderr.write("Please re-run `git-webkit setup` to update all local hooks\n")
+            return 1
+        if Stack.refuse_if_stacked(repository, repository.branch):
             return 1
 
         branch_point = cls.pull_request_branch_point(repository, args, **kwargs)

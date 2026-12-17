@@ -17,8 +17,8 @@ setTimeout(async () => {
             getRequestDataToSerialize: {
                 variantType: 'WebCore::ResourceRequest::RequestData',
                 variant: {
-                    m_url: { string: url },
-                    m_firstPartyForCookies: { string: '' },
+                    m_url: { stringCopy: url },
+                    m_firstPartyForCookies: { stringCopy: '' },
                     m_timeoutInterval: 100,
                     m_httpMethod: '',
                     m_httpHeaderFields: {
@@ -33,7 +33,7 @@ setTimeout(async () => {
                     m_responseContentDispositionEncodingFallbackArray: ['', '', 'A', '', ''],
                     m_cachePolicy: 4,
                     m_sameSiteDisposition: 0,
-                    m_priority: 3,
+                    m_internalPriority: 3,
                     m_requester: 7,
                     m_allowCookies: false,
                     m_isTopSite: true,

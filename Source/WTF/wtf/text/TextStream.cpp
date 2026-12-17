@@ -40,7 +40,7 @@ namespace WTF {
 
 static constexpr size_t printBufferSize = 100; // large enough for any integer or floating point value in string format, including trailing null character
 
-static inline bool LEGACY_NODELETE hasFractions(double val)
+NODELETE static inline bool hasFractions(double val)
 {
     static constexpr double s_epsilon = 0.0001;
     int ival = truncateDoubleToInt32(val);
@@ -266,7 +266,7 @@ TextStream& operator<<(TextStream& ts, const ObjectIdentifierGenericBase& identi
 
 TextStream& operator<<(TextStream& ts, const URL& url)
 {
-    ts << url.string();
+    ts << protect(url.string());
     return ts;
 }
 

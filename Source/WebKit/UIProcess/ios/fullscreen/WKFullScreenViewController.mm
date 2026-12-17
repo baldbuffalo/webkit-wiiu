@@ -55,6 +55,7 @@
 
 #if ENABLE(LINEAR_MEDIA_PLAYER)
 #import "FullscreenClient.h"
+#import "PlaybackSessionInterfaceLMK.h"
 #import "WKSLinearMediaPlayer.h"
 #endif
 
@@ -590,7 +591,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     [self.delegate fullScreenViewController:self bestVideoPresentationInterfaceDidChange:videoPresentationInterface.get()];
 
-    if (RetainPtr mediaPlayer = playbackSessionInterface->linearMediaPlayer(); [mediaPlayer spatialVideoMetadata] || [mediaPlayer isImmersiveVideo]) {
+    if (RetainPtr mediaPlayer = downcast<WebKit::PlaybackSessionInterfaceLMK>(playbackSessionInterface)->linearMediaPlayer(); [mediaPlayer spatialVideoMetadata] || [mediaPlayer isImmersiveVideo]) {
         _isImmersiveVideo = [mediaPlayer isImmersiveVideo];
         [self _setTopButtonLabel:_isImmersiveVideo ? WebCore::fullscreenControllerViewImmersive() : WebCore::fullscreenControllerViewSpatial()];
         if (!_buttonState.contains(FullscreenVideo)) {
@@ -739,7 +740,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     // Otherwise, provide what is effectively a constant safeAreaInset.top by adding
     // an additional safeAreaInset at the top equal to the status bar height.
-    return UIEdgeInsetsAdd([self _additionalBottomInsets], UIEdgeInsetsMake(_nonZeroStatusBarHeight, 0, 0, 0), UIRectEdgeAll);
+    return WebKit::addEdgeInsets([self _additionalBottomInsets], UIEdgeInsetsMake(_nonZeroStatusBarHeight, 0, 0, 0), UIRectEdgeAll);
 }
 
 - (void)setPrefersStatusBarHidden:(BOOL)value
@@ -947,7 +948,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     _topGuide = adoptNS([[UILayoutGuide alloc] init]);
     [self.view addLayoutGuide:_topGuide.get()];
     NSLayoutYAxisAnchor *topAnchor = [_topGuide topAnchor];
-    NSLayoutConstraint *stackViewToTopGuideConstraint;
+    RetainPtr<NSLayoutConstraint> stackViewToTopGuideConstraint;
     if (alternateFullScreenControlDesignEnabled)
         stackViewToTopGuideConstraint = [[_stackView topAnchor] constraintEqualToSystemSpacingBelowAnchor:topAnchor multiplier:3];
     else
@@ -959,7 +960,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
     [NSLayoutConstraint activateConstraints:@[
         _topConstraint.get(),
-        stackViewToTopGuideConstraint,
+        stackViewToTopGuideConstraint.get(),
 #if ENABLE(FULLSCREEN_DISMISSAL_GESTURES)
         [[_banner topAnchor] constraintEqualToSystemSpacingBelowAnchor:[_stackView bottomAnchor] multiplier:3],
         [[_banner centerXAnchor] constraintEqualToAnchor:self.view.centerXAnchor],

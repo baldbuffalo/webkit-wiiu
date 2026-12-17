@@ -25,16 +25,16 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "WebGPUIdentifier.h"
 
 namespace WebKit::WebGPU {
 
 struct PresentationContextDescriptor {
-    WebGPUIdentifier compositorIntegration;
+    WebGPUCompositorIntegrationIdentifier compositorIntegration;
 };
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

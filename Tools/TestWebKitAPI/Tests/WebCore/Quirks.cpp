@@ -29,12 +29,10 @@
 
 #include <WebCore/DocumentQuirks.h>
 #include <WebCore/NodeInlines.h>
-#include <WebCore/QuirkBehaviorDefinitions.h>
-#include <WebCore/QuirkBehaviors.h>
 #include <WebCore/QuirkSelectors.h>
+#include <WebCore/QuirkTable.h>
 #include <WebCore/Quirks.h>
 #include <WebCore/ResourceRequest.h>
-#include <WebCore/RuntimeQuirkTable.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/Settings.h>
 #include <array>
@@ -45,6 +43,10 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
+
+#if PLATFORM(APPLETV)
+#include <pal/system/ios/Device.h>
+#endif
 
 #if PLATFORM(COCOA)
 #include <wtf/RetainPtr.h>
@@ -86,12 +88,12 @@ static Vector<WebCore::QuirkMatchPattern> patterns(const Vector<ASCIILiteral>& s
     });
 }
 
-static bool matchesTopURL(const WebCore::RuntimeQuirk& quirk, ASCIILiteral urlString)
+static bool matchesTopURL(const WebCore::Quirk& quirk, ASCIILiteral urlString)
 {
     return quirk.appliesTo(WebCore::URLMatchContext { URL { urlString } }, WebCore::URLMatchContext { URL { urlString } }, WebCore::IsTopDocument::Yes);
 }
 
-static bool matchesEmbeddedDocument(const WebCore::RuntimeQuirk& quirk, ASCIILiteral topURLString, ASCIILiteral documentURLString)
+static bool matchesEmbeddedDocument(const WebCore::Quirk& quirk, ASCIILiteral topURLString, ASCIILiteral documentURLString)
 {
     return quirk.appliesTo(WebCore::URLMatchContext { URL { topURLString } }, WebCore::URLMatchContext { URL { documentURLString } }, WebCore::IsTopDocument::No);
 }
@@ -100,7 +102,7 @@ static const Vector<ASCIILiteral> youTubeEmbedPatterns { "*://*.youtube.com/*"_s
 
 TEST_F(QuirksTest, TopURLMatchIgnoresTheDocumentURL)
 {
-    WebCore::RuntimeQuirk match { };
+    WebCore::Quirk match { };
     match.matches = patterns({ "*://*.theguardian.com/*"_s });
 
     EXPECT_TRUE(matchesTopURL(match, "https://www.theguardian.com/film"_s));
@@ -112,7 +114,7 @@ TEST_F(QuirksTest, TopURLMatchIgnoresTheDocumentURL)
 
 TEST_F(QuirksTest, EmbeddedDocumentMatchesTheDocumentURLNotTheTopURL)
 {
-    WebCore::RuntimeQuirk match { };
+    WebCore::Quirk match { };
     match.embeddedMatches = patterns(youTubeEmbedPatterns);
 
     EXPECT_TRUE(matchesEmbeddedDocument(match, "https://www.theguardian.com/film"_s, "https://www.youtube.com/embed/abc"_s));
@@ -128,7 +130,7 @@ TEST_F(QuirksTest, EmbeddedDocumentMatchesTheDocumentURLNotTheTopURL)
 
 TEST_F(QuirksTest, EmbeddedDocumentInTopMatchRequiresBothURLsToMatch)
 {
-    WebCore::RuntimeQuirk match { };
+    WebCore::Quirk match { };
     match.matches = patterns({ "*://*.theguardian.*/*"_s });
     match.embeddedMatches = patterns(youTubeEmbedPatterns);
 
@@ -142,7 +144,7 @@ TEST_F(QuirksTest, EmbeddedDocumentInTopMatchRequiresBothURLsToMatch)
 
 TEST_F(QuirksTest, EmbeddedMatchesNeverApplyToTheTopDocument)
 {
-    WebCore::RuntimeQuirk match { };
+    WebCore::Quirk match { };
     match.matches = patterns({ "*://*/*"_s });
     match.embeddedMatches = patterns({ "*://*.youtube.com/*"_s });
 
@@ -166,6 +168,51 @@ TEST_F(QuirksTest, EmbeddedQuirksResolveFromTheDocumentURL)
 
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.youtube-nocookie.com/embed/abc"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsYouTubeCaptionQuirk));
 }
+
+static bool cnameCloakingCookieCapExempt(ASCIILiteral firstPartyURLString, ASCIILiteral cnameHostName)
+{
+    auto patterns = WebCore::Quirks::cnameCloakingCookieCapExemptTargetPatterns(URL { firstPartyURLString });
+    return WebCore::Quirks::anyPatternMatchesCNAMETarget(patterns, String { cnameHostName });
+}
+
+TEST_F(QuirksTest, CNAMECloakingCookieCapIsSkippedOnlyBetweenDomainsOfOneOwner)
+{
+    EXPECT_TRUE(cnameCloakingCookieCapExempt("https://www.youtube.com/"_s, "www3.l.google.com"_s));
+    EXPECT_TRUE(cnameCloakingCookieCapExempt("https://www.youtube.com/"_s, "www3.l.google.com."_s));
+    EXPECT_TRUE(cnameCloakingCookieCapExempt("https://music.youtube.com/"_s, "www3.l.google.com"_s));
+    EXPECT_TRUE(cnameCloakingCookieCapExempt("https://www.google.com/"_s, "www3.l.google.com"_s));
+    EXPECT_TRUE(cnameCloakingCookieCapExempt("https://www.google.com/"_s, "youtube.com"_s));
+
+    EXPECT_FALSE(cnameCloakingCookieCapExempt("https://www.youtube.com/"_s, "tracker.example"_s));
+    EXPECT_FALSE(cnameCloakingCookieCapExempt("https://www.google.com/"_s, "tracker.example"_s));
+    EXPECT_FALSE(cnameCloakingCookieCapExempt("https://www.example.com/"_s, "www3.l.google.com"_s));
+    EXPECT_FALSE(cnameCloakingCookieCapExempt("https://www.youtube.com/"_s, "evilgoogle.com"_s));
+    EXPECT_FALSE(cnameCloakingCookieCapExempt("https://www.google.de/"_s, "www3.l.google.com"_s));
+}
+
+static bool isSingleOwnerLoginDomainPair(ASCIILiteral topFrameDomain, ASCIILiteral subResourceDomain)
+{
+    return WebCore::Quirks::isSingleOwnerLoginDomainPair(WebCore::RegistrableDomain::uncheckedCreateFromRegistrableDomainString(topFrameDomain), WebCore::RegistrableDomain::uncheckedCreateFromRegistrableDomainString(subResourceDomain));
+}
+
+TEST_F(QuirksTest, SingleOwnerLoginDomainPairsAreOnlyNestAndYouTubeUnderGoogle)
+{
+    EXPECT_TRUE(isSingleOwnerLoginDomainPair("nest.com"_s, "google.com"_s));
+    EXPECT_TRUE(isSingleOwnerLoginDomainPair("youtube.com"_s, "google.com"_s));
+
+    // The pair is directional: Google pages get nothing extra from nest.com.
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("google.com"_s, "nest.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("google.com"_s, "youtube.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("youtube.com"_s, "doubleclick.net"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "tracker.example"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("example.com"_s, "google.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "evilgoogle.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "google.de"_s));
+
+    EXPECT_TRUE(resolveQuirksForTopURL("https://home.nest.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
+    EXPECT_TRUE(resolveQuirksForTopURL("https://www.youtube.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
+}
 #endif
 
 static String shippedQuirkTableJSON()
@@ -183,9 +230,9 @@ static String shippedQuirkTableJSON()
         return { };
     String path = adoptCF(CFURLCopyFileSystemPath(url.get(), kCFURLPOSIXPathStyle)).get();
 #else
-    auto path = FileSystem::pathByAppendingComponents(StringView::fromLatin1(WEBKIT_SRC_DIR), std::array<StringView, 4> { "Source"_s, "WebCore"_s, "page"_s, "QuirkTable.json"_s });
+    String path = FileSystem::pathByAppendingComponents(StringView::fromLatin1(WEBKIT_SRC_DIR), std::array<StringView, 4> { "Source"_s, "WebCore"_s, "page"_s, "QuirkTable.json"_s });
 #endif
-    auto contents = FileSystem::readEntireFile(path);
+    auto contents = FileSystem::readEntireFile(path.impl());
     if (!contents)
         return { };
     return String::fromUTF8(contents->span());
@@ -235,7 +282,7 @@ static bool rowIsKept(ASCIILiteral rowJSON)
 
 TEST_F(QuirksTest, MalformedQuirkTablesAreRejected)
 {
-    for (auto json : { "{"_s, "[]"_s, R"({ "rows": [] })"_s, R"({ "quirks": {} })"_s, R"({ "quirks": [], "extra": 1 })"_s }) {
+    for (auto json : { "{"_s, "[]"_s, R"({ "rows": [] })"_s, R"({ "quirks": {} })"_s, R"({ "quirks": [], "extra": 1 })"_s, R"({ "quirks": [], "constants": [] })"_s, R"({ "constants": {} })"_s, R"({ "quirks": [], "constants": {}, "extra": 1 })"_s }) {
         auto result = WebCore::parseQuirkTable(json);
         EXPECT_TRUE(result.table.quirks.isEmpty()) << json.characters();
         ASSERT_EQ(result.errors.size(), 1u) << json.characters();
@@ -252,20 +299,20 @@ TEST_F(QuirksTest, RowsWithStructuralErrorsAreRejected)
     using enum WebCore::QuirkTableParseErrorKind;
 
     expectRowRejected(R"("not an object")"_s, InvalidRow);
-    expectRowRejected(R"({ "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, MissingMatches);
+    expectRowRejected(R"({ "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, MissingMatches);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [] })"_s, InvalidBehaviors, "behaviors"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "matchez": [], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, UnknownField, "matchez"_s);
-    expectRowRejected(R"({ "matches": [], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidStringArray, "matches"_s);
-    expectRowRejected(R"({ "matches": ["example.com"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidMatchPattern, "matches"_s, "example.com"_s);
-    expectRowRejected(R"({ "comment": 5, "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidString, "comment"_s);
-    expectRowRejected(R"({ "comment": ["two", "lines"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidString, "comment"_s);
-    expectRowRejected(R"({ "bugs": [], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://problem/123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["https://bugs.webkit.org/show_bug.cgi?id=123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://123", "rdar://123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, DuplicateBug, "bugs"_s, "rdar://123"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "queryContains": "", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidString, "queryContains"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "environment": "Toaster", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidEnvironment, "environment"_s, "Toaster"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "matchez": [], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, UnknownField, "matchez"_s);
+    expectRowRejected(R"({ "matches": [], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidStringArray, "matches"_s);
+    expectRowRejected(R"({ "matches": ["example.com"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidMatchPattern, "matches"_s, "example.com"_s);
+    expectRowRejected(R"({ "comment": 5, "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "comment"_s);
+    expectRowRejected(R"({ "comment": ["two", "lines"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "comment"_s);
+    expectRowRejected(R"({ "bugs": [], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://problem/123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["https://bugs.webkit.org/show_bug.cgi?id=123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://123", "rdar://123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, DuplicateBug, "bugs"_s, "rdar://123"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "queryContains": "", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "queryContains"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "environment": "Toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidEnvironment, "environment"_s, "Toaster"_s);
 }
 
 TEST_F(QuirksTest, RowsWithBehaviorErrorsAreRejected)
@@ -276,18 +323,105 @@ TEST_F(QuirksTest, RowsWithBehaviorErrorsAreRejected)
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "comment": "No id." }] })"_s, MissingField, "id"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": 5 }] })"_s, InvalidString, "id"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "" }] })"_s, InvalidString, "id"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }, { "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsAirIndiaExpressLayeringQuirk"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }, { "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, DuplicateBehavior, "behaviors"_s, "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "A" }, { "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "B" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsUserAgentStringOverrideQuirk"_s);
 
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsGoogleTranslateScrollingQuirk" }, { "id": "NeedsGoogleTranslateScrollingQuirk" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsGoogleTranslateScrollingQuirk"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk", "colour": "red" }] })"_s, UnknownField, "colour"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk", "bugs": ["nope"] }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "colour": "red" }] })"_s, UnknownField, "colour"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "bugs": ["nope"] }] })"_s, InvalidBugs);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk" }] })"_s, MissingField, "userAgent"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk", "script": "x" }] })"_s, DisallowedField, "script"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk", "elementSelector": ".x" }] })"_s, DisallowedField, "elementSelector"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "script": "x" }] })"_s, DisallowedField, "script"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "elementSelector": ".x" }] })"_s, DisallowedField, "elementSelector"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsMediaRewriteRangeRequestQuirk" }] })"_s, MissingField, "secondaryURL"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "" }] })"_s, InvalidString, "userAgent"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk", "script": "x", "secondaryURL": ["nope"] }] })"_s, InvalidMatchPattern, "secondaryURL"_s, "nope"_s);
+}
+
+TEST_F(QuirksTest, StyleDeclarationsAreValidated)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    const auto table = [](ASCIILiteral fields) {
+        return makeString(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", )"_s, fields, " }] }] }"_s);
+    };
+
+    const auto isKept = [&](ASCIILiteral fields) {
+        auto result = WebCore::parseQuirkTable(table(fields));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    const auto expectRejected = [&](ASCIILiteral fields, ASCIILiteral value = { }) {
+        auto result = WebCore::parseQuirkTable(table(fields));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << fields.characters();
+        EXPECT_TRUE(std::ranges::any_of(result.errors, [&](auto& error) {
+            return error.kind == InvalidStyleDeclarations && (value.isNull() || error.value == value);
+        })) << describeErrors(result.errors);
+    };
+
+    EXPECT_TRUE(isKept(R"json("computedStyle": { "background-color": "rgb(255, 255, 255)" }, "styleOverride": { "background-color": "transparent" })json"_s));
+    EXPECT_TRUE(isKept(R"("computedStyle": { "visibility": "hidden", "overflow-y": "hidden" }, "styleOverride": { "visibility": "visible" })"_s));
+
+    expectRejected(R"("computedStyle": { }, "styleOverride": { "visibility": "visible" })"_s);
+    expectRejected(R"("computedStyle": "hidden", "styleOverride": { "visibility": "visible" })"_s);
+    expectRejected(R"("computedStyle": { "visibility": 5 }, "styleOverride": { "visibility": "visible" })"_s, "visibility"_s);
+    expectRejected(R"("computedStyle": { "no-such-property": "x" }, "styleOverride": { "visibility": "visible" })"_s, "no-such-property"_s);
+    expectRejected(R"("computedStyle": { "margin": "0px" }, "styleOverride": { "visibility": "visible" })"_s, "margin"_s);
+    expectRejected(R"("computedStyle": { "--custom": "x" }, "styleOverride": { "visibility": "visible" })"_s, "--custom"_s);
+    expectRejected(R"("computedStyle": { "visibility": "hidden" }, "styleOverride": { "visibility": "not-a-visibility" })"_s, "visibility"_s);
+    expectRejected(R"("computedStyle": { "visibility": "hidden" }, "styleOverride": { "margin": "0px" })"_s, "margin"_s);
+
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", "styleOverride": { "visibility": "visible" } }] })"_s, MissingField, "computedStyle"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", "computedStyle": { "visibility": "hidden" } }] })"_s, MissingField, "styleOverride"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "computedStyle": { "visibility": "hidden" } }] })"_s, DisallowedField, "computedStyle"_s);
+}
+
+TEST_F(QuirksTest, StyleOverrideRowsAreCheckedAtParseTime)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    const auto row = [](ASCIILiteral behaviorFields) {
+        return makeString(R"json({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", )json"_s, behaviorFields, " }] }"_s);
+    };
+
+    const auto rejected = [&](ASCIILiteral behaviorFields, WebCore::QuirkTableParseErrorKind kind, ASCIILiteral field, ASCIILiteral value = { }) {
+        auto result = WebCore::parseQuirkTable(makeString(R"json({ "quirks": [)json"_s, row(behaviorFields), "] }"_s));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << behaviorFields.characters();
+        EXPECT_TRUE(std::ranges::any_of(result.errors, [&](auto& error) {
+            return error.kind == kind && error.field == field && (value.isNull() || error.value == value);
+        })) << behaviorFields.characters() << ": " << describeErrors(result.errors);
+    };
+
+    const auto kept = [&](ASCIILiteral behaviorFields) {
+        auto result = WebCore::parseQuirkTable(makeString(R"json({ "quirks": [)json"_s, row(behaviorFields), "] }"_s));
+        EXPECT_TRUE(result.errors.isEmpty()) << behaviorFields.characters() << ": " << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    rejected(R"json("elementSelector": "[role=navigation]", "styleOverride": { "overflow-y": "auto" })json"_s, MissingField, "computedStyle"_s);
+    rejected(R"json("elementSelector": "#guide-inner-content", "computedStyle": { "overflow-y": "hidden" })json"_s, MissingField, "styleOverride"_s);
+    rejected(R"json("computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s, MissingField, "elementSelector"_s);
+
+    EXPECT_TRUE(kept(R"json("elementSelector": "nothing", "computedStyle": { "scrollbar-width": "none" }, "styleOverride": { "scrollbar-width": "auto" })json"_s));
+    EXPECT_TRUE(kept(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s));
+
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "foobar" }, "styleOverride": { "overflow-y": "auto" })json"_s, InvalidStyleDeclarations, "computedStyle"_s, "overflow-y"_s);
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "foobar" })json"_s, InvalidStyleDeclarations, "styleOverride"_s, "overflow-y"_s);
+
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "foobar": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s, InvalidStyleDeclarations, "computedStyle"_s, "foobar"_s);
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "foobar": "auto" })json"_s, InvalidStyleDeclarations, "styleOverride"_s, "foobar"_s);
+}
+
+TEST_F(QuirksTest, ATableWithASyntaxErrorIsRejectedWhole)
+{
+    for (auto json : {
+        R"json({ "quirks": [{ "matches": ["*://*.a.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }, { "matches": ["*://*.b.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", }] }] })json"_s,
+        R"json({ "quirks": [{ "matches": ["*://*.a.com/*"] "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })json"_s }) {
+        auto result = WebCore::parseQuirkTable(json);
+        EXPECT_TRUE(result.table.quirks.isEmpty());
+        ASSERT_EQ(result.errors.size(), 1u);
+        EXPECT_EQ(result.errors[0].kind, WebCore::QuirkTableParseErrorKind::InvalidDocument);
+    }
 }
 
 TEST_F(QuirksTest, ParseErrorsDescribeWhereTheyAre)
@@ -298,11 +432,96 @@ TEST_F(QuirksTest, ParseErrorsDescribeWhereTheyAre)
         return result.errors.isEmpty() ? String { } : result.errors[0].description();
     };
 
-    EXPECT_EQ(onlyErrorDescription("[]"_s), "the top level must be an object whose only key is \"quirks\", an array of rows"_str);
+    EXPECT_EQ(onlyErrorDescription("[]"_s), "the top level must be an object with a \"quirks\" array of rows and an optional \"constants\" object"_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [5] })"_s), "quirks[0]: a row must be an object"_str);
-    EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["example.com"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] }] })"_s), "quirks[0] (example.com): invalid match pattern \"example.com\" in \"matches\""_str);
+    EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["example.com"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })"_s), "quirks[0] (example.com): invalid match pattern \"example.com\" in \"matches\""_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk" }] }] })"_s), "quirks[0] (*://*.example.com/*).behaviors[0] NeedsUserAgentStringOverrideQuirk: needs \"userAgent\""_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NoSuchQuirk" }] }] })"_s), "quirks[0] (*://*.example.com/*).behaviors[0]: \"id\" \"NoSuchQuirk\" is not a behavior in QuirkBehaviors.yaml"_str);
+}
+
+TEST_F(QuirksTest, ConstantsAreSubstitutedForReferences)
+{
+    auto result = WebCore::parseQuirkTable(R"({
+        "constants": { "agent": "Agent/1.0", "cdn": ["*://cdn.example.com/*"], "site": ["*://*.example.com/*"] },
+        "quirks": [
+            { "matches": { "constant": "site" }, "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "agent" } }] },
+            { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk", "script": "x", "secondaryURL": { "constant": "cdn" } }] }
+        ]
+    })"_s);
+
+    EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+    ASSERT_EQ(result.table.quirks.size(), 2u);
+    EXPECT_EQ(result.table.quirks[0].matches[0].string(), "*://*.example.com/*"_str);
+    EXPECT_EQ(result.table.quirks[0].behaviors[0].userAgent, "Agent/1.0"_str);
+    EXPECT_EQ(result.table.quirks[1].behaviors[0].secondaryURL[0].string(), "*://cdn.example.com/*"_str);
+}
+
+TEST_F(QuirksTest, NestedConstantsAreReferencedByDottedPath)
+{
+    auto result = WebCore::parseQuirkTable(R"({
+        "constants": {
+            "userAgents": { "chrome": { "mac": "Chrome/1.0" }, "safari": "Safari/1.0" },
+            "sites": { "example": ["*://*.example.com/*"] }
+        },
+        "quirks": [
+            { "matches": { "constant": "sites.example" }, "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "userAgents.chrome.mac" } }] },
+            { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "userAgents.safari" } }] }
+        ]
+    })"_s);
+
+    EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+    ASSERT_EQ(result.table.quirks.size(), 2u);
+    EXPECT_EQ(result.table.quirks[0].matches[0].string(), "*://*.example.com/*"_str);
+    EXPECT_EQ(result.table.quirks[0].behaviors[0].userAgent, "Chrome/1.0"_str);
+    EXPECT_EQ(result.table.quirks[1].behaviors[0].userAgent, "Safari/1.0"_str);
+}
+
+TEST_F(QuirksTest, BadConstantsAndReferencesAreRejected)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    auto unknown = WebCore::parseQuirkTable(R"({ "constants": {}, "quirks": [
+        { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "missing" } }] }
+    ] })"_s);
+    EXPECT_TRUE(unknown.table.quirks.isEmpty());
+    ASSERT_EQ(unknown.errors.size(), 1u) << describeErrors(unknown.errors);
+    EXPECT_EQ(unknown.errors[0].kind, UnknownConstant);
+    EXPECT_EQ(unknown.errors[0].description(), "quirks[0] (*://*.example.com/*).behaviors[0] NeedsUserAgentStringOverrideQuirk: \"userAgent\" refers to an unknown constant \"missing\""_str);
+
+    for (auto constants : { R"({ "empty": "" })"_s, R"({ "number": 5 })"_s, R"({ "list": [] })"_s, R"({ "mixed": ["a", 5] })"_s, R"({ "emptyNamespace": {} })"_s, R"({ "outer": { "inner": 5 } })"_s }) {
+        auto result = WebCore::parseQuirkTable(makeString("{ \"constants\": "_s, constants, ", \"quirks\": [] }"_s));
+        ASSERT_EQ(result.errors.size(), 1u) << constants.characters();
+        EXPECT_EQ(result.errors[0].kind, InvalidConstant) << constants.characters();
+    }
+    EXPECT_EQ(WebCore::parseQuirkTable(R"({ "constants": { "outer": { "inner": 5 } }, "quirks": [] })"_s).errors[0].value, "outer.inner"_str);
+
+    for (auto constants : { R"({ "": "A" })"_s, R"({ "a.b": "A" })"_s, R"({ "outer": { "a.b": "A" } })"_s }) {
+        auto result = WebCore::parseQuirkTable(makeString("{ \"constants\": "_s, constants, ", \"quirks\": [] }"_s));
+        ASSERT_EQ(result.errors.size(), 1u) << constants.characters();
+        EXPECT_EQ(result.errors[0].kind, InvalidConstantName) << constants.characters();
+    }
+
+    auto namespaceReference = WebCore::parseQuirkTable(R"({ "constants": { "userAgents": { "chrome": { "mac": "A" } } }, "quirks": [
+        { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "userAgents.chrome" } }] }
+    ] })"_s);
+    EXPECT_TRUE(namespaceReference.table.quirks.isEmpty());
+    ASSERT_EQ(namespaceReference.errors.size(), 1u) << describeErrors(namespaceReference.errors);
+    EXPECT_EQ(namespaceReference.errors[0].kind, NamespaceReference);
+    EXPECT_EQ(namespaceReference.errors[0].value, "userAgents.chrome"_str);
+
+    auto unknownNested = WebCore::parseQuirkTable(R"({ "constants": { "userAgents": { "chrome": { "mac": "A" } } }, "quirks": [
+        { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "userAgents.chrome.windows" } }] }
+    ] })"_s);
+    ASSERT_EQ(unknownNested.errors.size(), 1u) << describeErrors(unknownNested.errors);
+    EXPECT_EQ(unknownNested.errors[0].kind, UnknownConstant);
+    EXPECT_EQ(unknownNested.errors[0].value, "userAgents.chrome.windows"_str);
+
+    auto malformed = WebCore::parseQuirkTable(R"({ "constants": { "agent": "A" }, "quirks": [
+        { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": { "constant": "agent", "extra": 1 } }] }
+    ] })"_s);
+    EXPECT_TRUE(malformed.table.quirks.isEmpty());
+    ASSERT_EQ(malformed.errors.size(), 1u) << describeErrors(malformed.errors);
+    EXPECT_EQ(malformed.errors[0].kind, InvalidString);
 }
 
 TEST_F(QuirksTest, BugsAndCommentsAreAcceptedOnRowsAndBehaviors)
@@ -311,7 +530,7 @@ TEST_F(QuirksTest, BugsAndCommentsAreAcceptedOnRowsAndBehaviors)
         "bugs": ["rdar://123", "https://webkit.org/b/456"],
         "comment": "Why this row looks the way it does.",
         "matches": ["*://*.example.com/*"],
-        "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk", "bugs": ["rdar://789"], "comment": "Why this behavior applies." }]
+        "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "bugs": ["rdar://789"], "comment": "Why this behavior applies." }]
     })"_s));
 }
 
@@ -319,7 +538,7 @@ TEST_F(QuirksTest, ABadRowDoesNotAffectTheOtherRows)
 {
     auto result = WebCore::parseQuirkTable(R"({ "quirks": [
         { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NoSuchQuirk" }] },
-        { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] }
+        { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }
     ] })"_s);
 
     ASSERT_EQ(result.errors.size(), 1u);
@@ -334,53 +553,226 @@ TEST_F(QuirksTest, AvailableExpressionsFollowTheBuildConditions)
     using enum WebCore::BuildConditionID;
     using enum WebCore::QuirkTableParseErrorKind;
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(iOS));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS || vision", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(iOS) || isEnabled(vision));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOSFamily && touchEvents", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(iOSFamily) && isEnabled(touchEvents));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOS));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS || vision", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOS) || isEnabled(vision));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOSFamily && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOSFamily) && isEnabled(touchEvents));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "vision || iOSFamily && touchEvents", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(vision) || (isEnabled(iOSFamily) && isEnabled(touchEvents)));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "vision || iOSFamily && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(vision) || (isEnabled(iOSFamily) && isEnabled(touchEvents)));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mac", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mediaStream && webRTC", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(mediaStream) && isEnabled(webRTC));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mediaStream && webRTC", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mediaStream) && isEnabled(webRTC));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), !isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!!mac", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac && cocoa", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), !isEnabled(mac) && isEnabled(cocoa));
-    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "!(mac || iOS)", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })json"_s), !(isEnabled(mac) || isEnabled(iOS)));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "(iOS || vision) && touchEvents", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s), (isEnabled(iOS) || isEnabled(vision)) && isEnabled(touchEvents));
-    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "((mac))", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })json"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), !isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!!mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac && cocoa", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), !isEnabled(mac) && isEnabled(cocoa));
+    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "!(mac || iOS)", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s), !(isEnabled(mac) || isEnabled(iOS)));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "(iOS || vision) && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), (isEnabled(iOS) || isEnabled(vision)) && isEnabled(touchEvents));
+    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "((mac))", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s), isEnabled(mac));
 
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "(mac", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "mac)", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })json"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "()", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })json"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac iOS", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac ! iOS", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac & iOS", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac &", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac |", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!toaster", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "(mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "mac)", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "()", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac ! iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac & iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac &", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac |", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
 
     StringBuilder deeplyNested;
     deeplyNested.append("{ \"quirks\": [{ \"matches\": [\"*://*.example.com/*\"], \"available\": \""_s);
     for (size_t index = 0; index < 100000; ++index)
         deeplyNested.append('(');
-    deeplyNested.append("mac\", \"behaviors\": [{ \"id\": \"NeedsAirIndiaExpressLayeringQuirk\" }] }] }"_s);
+    deeplyNested.append("mac\", \"behaviors\": [{ \"id\": \"ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor\" }] }] }"_s);
     auto deeplyNestedResult = WebCore::parseQuirkTable(deeplyNested.toString());
     EXPECT_TRUE(deeplyNestedResult.table.quirks.isEmpty());
     ASSERT_EQ(deeplyNestedResult.errors.size(), 1u);
     EXPECT_EQ(deeplyNestedResult.errors[0].kind, InvalidAvailableExpression);
 
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "iOS &&", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "toaster", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "", "behaviors": [{ "id": "NeedsAirIndiaExpressLayeringQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "iOS &&", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+}
+
+static std::optional<WebCore::VersionRange> versionRange(ASCIILiteral minimum, ASCIILiteral maximum)
+{
+    auto bound = [](ASCIILiteral string) -> std::optional<WebCore::Version> {
+        if (string.isNull())
+            return std::nullopt;
+        auto parsed = WebCore::Version::parse(string);
+        EXPECT_TRUE(parsed.has_value()) << string.characters();
+        return parsed;
+    };
+    return WebCore::VersionRange::create(bound(minimum), bound(maximum));
+}
+
+static bool rangeContains(ASCIILiteral minimum, ASCIILiteral maximum, WebCore::Version version)
+{
+    auto range = versionRange(minimum, maximum);
+    EXPECT_TRUE(range.has_value());
+    return range && range->contains(version);
+}
+
+TEST_F(QuirksTest, VersionRangesCompareOnlyTheComponentsWrittenDown)
+{
+    EXPECT_TRUE(rangeContains("17"_s, { }, { 17, 0, 0 }));
+    EXPECT_TRUE(rangeContains("17"_s, { }, { 26, 0, 0 }));
+    EXPECT_FALSE(rangeContains("17"_s, { }, { 16, 9, 9 }));
+    EXPECT_TRUE(rangeContains("17.4"_s, { }, { 17, 4, 0 }));
+    EXPECT_FALSE(rangeContains("17.4"_s, { }, { 17, 3, 9 }));
+
+    EXPECT_TRUE(rangeContains({ }, "17"_s, { 17, 9, 9 }));
+    EXPECT_FALSE(rangeContains({ }, "17"_s, { 18, 0, 0 }));
+    EXPECT_TRUE(rangeContains({ }, "17.4.1"_s, { 17, 4, 1 }));
+    EXPECT_FALSE(rangeContains({ }, "17.4.1"_s, { 17, 4, 2 }));
+
+    EXPECT_TRUE(rangeContains("17"_s, "17"_s, { 17, 5, 0 }));
+    EXPECT_FALSE(rangeContains("17"_s, "17"_s, { 18, 0, 0 }));
+    EXPECT_TRUE(rangeContains("17.2"_s, "18.1"_s, { 18, 1, 7 }));
+    EXPECT_FALSE(rangeContains("17.2"_s, "18.1"_s, { 17, 1, 0 }));
+    EXPECT_FALSE(rangeContains("17.2"_s, "18.1"_s, { 18, 2, 0 }));
+    EXPECT_TRUE(rangeContains("17.2"_s, "17"_s, { 17, 2, 0 }));
+    EXPECT_FALSE(rangeContains("17.2"_s, "17"_s, { 17, 1, 0 }));
+
+    EXPECT_TRUE(rangeContains("10.0.22000"_s, { }, { 10, 0, 22631 }));
+}
+
+TEST_F(QuirksTest, MalformedVersionsAndEmptyRangesAreRejected)
+{
+    for (auto string : { ""_s, " "_s, " 17"_s, ">=17"_s, "17.x"_s, "x"_s, "17."_s, ".17"_s, "17..2"_s, "17.2.1.0"_s, "-1"_s, "+17"_s, "17 18"_s, "v17"_s, "4294967296"_s })
+        EXPECT_FALSE(WebCore::Version::parse(string).has_value()) << string.characters();
+
+    EXPECT_FALSE(WebCore::VersionRange::create(std::nullopt, std::nullopt).has_value());
+    EXPECT_FALSE(versionRange("18"_s, "17.9"_s).has_value());
+    EXPECT_FALSE(versionRange("17.3"_s, "17.2"_s).has_value());
+}
+
+TEST_F(QuirksTest, OSVersionConditionsOnlyConstrainTheOSesTheyName)
+{
+    WebCore::OSVersionCondition condition;
+    condition.add(WebCore::OSVersionCondition::OS::IOS, *versionRange("17"_s, "17"_s));
+    condition.add(WebCore::OSVersionCondition::OS::MacOS, *versionRange("14.2"_s, { }));
+
+    EXPECT_TRUE(condition.matches(WebCore::OSVersionCondition::OSVersion { WebCore::OSVersionCondition::OS::IOS, { 17, 4, 0 } }));
+    EXPECT_FALSE(condition.matches(WebCore::OSVersionCondition::OSVersion { WebCore::OSVersionCondition::OS::IOS, { 18, 0, 0 } }));
+    EXPECT_TRUE(condition.matches(WebCore::OSVersionCondition::OSVersion { WebCore::OSVersionCondition::OS::MacOS, { 15, 0, 0 } }));
+    EXPECT_FALSE(condition.matches(WebCore::OSVersionCondition::OSVersion { WebCore::OSVersionCondition::OS::MacOS, { 14, 1, 0 } }));
+    EXPECT_TRUE(condition.matches(WebCore::OSVersionCondition::OSVersion { WebCore::OSVersionCondition::OS::VisionOS, { 1, 0, 0 } }));
+    EXPECT_TRUE(condition.matches(std::nullopt));
+}
+
+TEST_F(QuirksTest, OSVersionRowsAreKeptOnlyWhenTheOSVersionMatches)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    auto rowWith = [](StringView osVersion) {
+        return makeString(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "osVersion": )"_s, osVersion, R"(, "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })"_s);
+    };
+    auto expectRejected = [&](ASCIILiteral osVersion, ASCIILiteral value) {
+        auto result = WebCore::parseQuirkTable(rowWith(osVersion));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << osVersion.characters();
+        ASSERT_EQ(result.errors.size(), 1u) << osVersion.characters();
+        EXPECT_EQ(result.errors[0].kind, InvalidOSVersion);
+        EXPECT_EQ(result.errors[0].field, "osVersion"_s);
+        EXPECT_EQ(result.errors[0].value, value) << osVersion.characters();
+    };
+
+    expectRejected(R"(">=17")"_s, { });
+    expectRejected(R"({ })"_s, { });
+    expectRejected(R"({ "toasterOS": { "min": "1" } })"_s, "toasterOS"_s);
+    expectRejected(R"({ "iOS": "17" })"_s, "iOS"_s);
+    expectRejected(R"({ "iOS": { } })"_s, "iOS"_s);
+    expectRejected(R"({ "iOS": { "minimum": "17" } })"_s, "minimum"_s);
+    expectRejected(R"({ "iOS": { "min": "~17" } })"_s, "~17"_s);
+    expectRejected(R"({ "iOS": { "min": 17 } })"_s, "iOS"_s);
+    expectRejected(R"({ "iOS": { "max": null } })"_s, "iOS"_s);
+    expectRejected(R"({ "iOS": { "min": "" } })"_s, "iOS"_s);
+    expectRejected(R"({ "iOS": { "min": "18", "max": "17" } })"_s, "iOS"_s);
+
+    auto current = WebCore::OSVersionCondition::current();
+    if (!current) {
+        auto result = WebCore::parseQuirkTable(rowWith(R"({ "iOS": { "max": "0" }, "mac": { "max": "0" } })"_s));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        EXPECT_EQ(result.table.quirks.size(), 1u);
+        return;
+    }
+
+    EXPECT_GT(current->version.majorVersion(), 0u);
+    auto nameOf = [](WebCore::OSVersionCondition::OS os) {
+        return String { std::ranges::find(WebCore::OSVersionCondition::osNames, os, &std::pair<WebCore::OSVersionCondition::OS, ASCIILiteral>::first)->second };
+    };
+    auto name = nameOf(current->os);
+    auto otherName = nameOf(current->os == WebCore::OSVersionCondition::OS::MacOS ? WebCore::OSVersionCondition::OS::IOS : WebCore::OSVersionCondition::OS::MacOS);
+    auto isKept = [&](const String& osVersion) {
+        auto result = WebCore::parseQuirkTable(rowWith(osVersion));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    EXPECT_TRUE(isKept(makeString("{ \""_s, name, "\": { \"min\": \"1\" } }"_s)));
+    EXPECT_FALSE(isKept(makeString("{ \""_s, name, "\": { \"max\": \"0\" } }"_s)));
+    EXPECT_TRUE(isKept(makeString("{ \""_s, otherName, "\": { \"max\": \"0\" } }"_s)));
+    EXPECT_FALSE(isKept(makeString("{ \""_s, otherName, "\": { \"min\": \"1\" }, \""_s, name, "\": { \"max\": \"0\" } }"_s)));
+
+    auto both = WebCore::parseQuirkTable(rowWith(makeString("{ \""_s, name, "\": { \"max\": \"0\" } }, \"available\": \"always\""_s)));
+    EXPECT_TRUE(both.table.quirks.isEmpty());
+    EXPECT_TRUE(both.errors.isEmpty());
+}
+
+TEST_F(QuirksTest, WebKitVersionRowsAreKeptOnlyWhenTheWebKitVersionMatches)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    auto rowWith = [](StringView webKitVersion) {
+        return makeString(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "webKitVersion": )"_s, webKitVersion, R"(, "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })"_s);
+    };
+    auto expectRejected = [&](ASCIILiteral webKitVersion, const String& value) {
+        auto result = WebCore::parseQuirkTable(rowWith(webKitVersion));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << webKitVersion.characters();
+        ASSERT_EQ(result.errors.size(), 1u) << webKitVersion.characters();
+        EXPECT_EQ(result.errors[0].kind, InvalidWebKitVersion);
+        EXPECT_EQ(result.errors[0].field, "webKitVersion"_s);
+        EXPECT_EQ(result.errors[0].value, value) << webKitVersion.characters();
+    };
+
+    expectRejected(R"("627")"_s, { });
+    expectRejected(R"({ })"_s, { });
+    expectRejected(R"({ "minimum": "627" })"_s, "minimum"_s);
+    expectRejected(R"({ "min": "~627" })"_s, "~627"_s);
+    expectRejected(R"({ "min": 627 })"_s, { });
+    expectRejected(R"({ "min": "628", "max": "627" })"_s, { });
+
+    auto current = WebCore::currentWebKitVersion();
+    if (!current) {
+        auto result = WebCore::parseQuirkTable(rowWith(R"({ "max": "0" })"_s));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        EXPECT_EQ(result.table.quirks.size(), 1u);
+        return;
+    }
+
+    EXPECT_GT(current->majorVersion(), 0u);
+    auto isKept = [&](StringView webKitVersion) {
+        auto result = WebCore::parseQuirkTable(rowWith(webKitVersion));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    EXPECT_TRUE(isKept(R"({ "min": "1" })"_s));
+    EXPECT_TRUE(isKept(R"({ "min": "1", "max": "4294967295" })"_s));
+    EXPECT_FALSE(isKept(R"({ "max": "0" })"_s));
+    EXPECT_FALSE(isKept(R"({ "min": "4294967295" })"_s));
+
+    auto both = WebCore::parseQuirkTable(rowWith(R"({ "max": "0" }, "available": "always")"_s));
+    EXPECT_TRUE(both.table.quirks.isEmpty());
+    EXPECT_TRUE(both.errors.isEmpty());
 }
 
 TEST_F(QuirksTest, BehaviorsUnavailableInThisBuildAreDroppedWithoutAnError)
 {
     auto result = parseRow(R"({ "matches": ["*://*.example.com/*"], "behaviors": [
         { "id": "NeedsGoogleTranslateScrollingQuirk" },
-        { "id": "NeedsAirIndiaExpressLayeringQuirk" }
+        { "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }
     ] })"_s);
 
     EXPECT_TRUE(result.errors.isEmpty());
@@ -392,7 +784,7 @@ TEST_F(QuirksTest, BehaviorsUnavailableInThisBuildAreDroppedWithoutAnError)
 
 TEST_F(QuirksTest, SiteSpecificQuirksResolveWithoutADocument)
 {
-    EXPECT_TRUE(resolveQuirksForTopURL("https://www.airindiaexpress.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsAirIndiaExpressLayeringQuirk));
+    EXPECT_TRUE(resolveQuirksForTopURL("https://open.spotify.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_TRUE(resolveQuirksForTopURL("https://www.scribd.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsReuseLiveRangeForSelectionUpdateQuirk));
 
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.example.com/"_s).hasBehaviors());
@@ -461,6 +853,20 @@ TEST_F(QuirksTest, BaiduChatInputScriptGetsAChromeTokenInTheUserAgent)
         EXPECT_TRUE(scriptsForScriptURL(resolveQuirksForTopURL(topURL), chatInputScriptURL).isEmpty()) << topURL.characters();
 }
 
+TEST_F(QuirksTest, DuolingoEnglishTestGetsAChromeTokenInTheUserAgent)
+{
+    for (auto url : { "https://englishtest.duolingo.com/practice"_s, "https://englishtest.duolingo.com/test/practice"_s, "https://englishtest.duolingo.cn/practice"_s }) {
+#if PLATFORM(COCOA)
+        EXPECT_EQ(customUserAgentFor(url), String { "TestBase/1.0 (KHTML, like Gecko, like Chrome/157.) Trailer/1.0"_s }) << url.characters();
+#else
+        EXPECT_FALSE(customUserAgentFor(url).has_value()) << url.characters();
+#endif
+    }
+
+    for (auto url : { "https://www.duolingo.com/"_s, "https://duolingo.com/"_s, "https://www.duolingo.cn/"_s, "https://englishtest.duolingo.com.attacker.com/"_s, "https://notenglishtest.duolingo.com/"_s })
+        EXPECT_FALSE(customUserAgentFor(url).has_value()) << url.characters();
+}
+
 TEST_F(QuirksTest, DocumentsWithoutAScriptQuirkGetNoParameters)
 {
     auto quirks = resolveQuirksForTopURL("https://www.example.com/"_s);
@@ -468,11 +874,24 @@ TEST_F(QuirksTest, DocumentsWithoutAScriptQuirkGetNoParameters)
     EXPECT_TRUE(scriptsForScriptURL(quirks, "https://www.example.com/app.js"_s).isEmpty());
 }
 
+static WebCore::QuirkBehavior behaviorWithScript(ASCIILiteral script, ASCIILiteral secondaryURL = { })
+{
+    WebCore::QuirkBehavior behavior { .id = WebCore::QuirkBehaviorID::NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk, .script = String { script } };
+    if (!secondaryURL.isNull())
+        behavior.secondaryURL = { *WebCore::QuirkMatchPattern::parse(secondaryURL) };
+    return behavior;
+}
+
+static WebCore::QuirkBehavior behaviorWithElementSelector(ASCIILiteral selector)
+{
+    return { .id = WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk, .elementSelector = String { selector } };
+}
+
 TEST_F(QuirksTest, ParametersAreOnlyReturnedForTheBehaviorThatSuppliedThem)
 {
-    static constexpr auto behaviors = WTF::toArray({
-        WebCore::QuirkBehaviors::needsAirIndiaExpressLayeringQuirk,
-        WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("script"_s)),
+    const auto behaviors = WTF::toArray({
+        WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor },
+        behaviorWithScript("script"_s),
     });
 
     WebCore::QuirksData quirks;
@@ -481,19 +900,18 @@ TEST_F(QuirksTest, ParametersAreOnlyReturnedForTheBehaviorThatSuppliedThem)
 
     WebCore::URLMatchContext context { URL { "https://www.example.com/app.js"_s } };
 
-    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsAirIndiaExpressLayeringQuirk));
+    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_EQ(scriptsForScriptURL(quirks, "https://www.example.com/app.js"_s), Vector<String> { "script"_str });
 }
 
 TEST_F(QuirksTest, OneQuirkCanCarryDifferentParametersForDifferentScriptURLs)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
     static constexpr auto firstScriptURL = "*://first.example.com/*"_s;
     static constexpr auto secondScriptURL = "*://second.example.com/*"_s;
 
-    static constexpr auto behaviors = WTF::toArray({
-        WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("firstScript"_s)).when(secondaryURLMatches(firstScriptURL)),
-        WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("secondScript"_s)).when(secondaryURLMatches(secondScriptURL)),
+    const auto behaviors = WTF::toArray({
+        behaviorWithScript("firstScript"_s, firstScriptURL),
+        behaviorWithScript("secondScript"_s, secondScriptURL),
     });
 
     WebCore::QuirksData quirks;
@@ -510,18 +928,17 @@ TEST_F(QuirksTest, OneQuirkCanCarryDifferentParametersForDifferentScriptURLs)
     EXPECT_TRUE(quirks.behaviorAppliesToURL(id, URL { "https://second.example.com/b.js"_s }));
     EXPECT_FALSE(quirks.behaviorAppliesToURL(id, URL { "https://third.example.com/c.js"_s }));
 
-    quirks.addBehavior(WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("unscopedScript"_s)));
+    quirks.addBehavior(behaviorWithScript("unscopedScript"_s));
     EXPECT_TRUE(quirks.behaviorAppliesToURL(id, URL { "https://third.example.com/c.js"_s }));
 }
 
 TEST_F(QuirksTest, EveryMatchingRowContributesWhenSeveralSupplyTheSameBehavior)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
     static constexpr auto anyScriptURL = "*://*/*"_s;
 
-    static constexpr auto behaviors = WTF::toArray({
-        WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("firstScript"_s)).when(secondaryURLMatches(anyScriptURL)),
-        WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("secondScript"_s)).when(secondaryURLMatches(anyScriptURL)),
+    const auto behaviors = WTF::toArray({
+        behaviorWithScript("firstScript"_s, anyScriptURL),
+        behaviorWithScript("secondScript"_s, anyScriptURL),
     });
 
     WebCore::QuirksData quirks;
@@ -534,9 +951,8 @@ TEST_F(QuirksTest, EveryMatchingRowContributesWhenSeveralSupplyTheSameBehavior)
 
 TEST_F(QuirksTest, IdenticalBehaviorsWithParametersAreRecordedOnce)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
     static constexpr auto anyScriptURL = "*://*/*"_s;
-    static constexpr auto behavior = WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("script"_s)).when(secondaryURLMatches(anyScriptURL));
+    const auto behavior = behaviorWithScript("script"_s, anyScriptURL);
 
     WebCore::QuirksData quirks;
     quirks.addBehavior(behavior);
@@ -577,40 +993,25 @@ static Vector<String> elementSelectorsFor(const WebCore::QuirksData& quirks, Web
     });
 }
 
-TEST_F(QuirksTest, AnElementSelectorConditionIsRecordedOnTheBehavior)
-{
-    using namespace WebCore::QuirkBehaviorConditions;
-    static constexpr auto behavior = WebCore::QuirkBehaviors::shouldDispatchSimulatedMouseEventsQuirk.when(elementMatchesSelector(".target, .target *"_s));
-
-    ASSERT_TRUE(behavior.conditions.elementSelector.has_value());
-    EXPECT_EQ(String { *behavior.conditions.elementSelector }, ".target, .target *"_str);
-    EXPECT_FALSE(behavior.parameters.has_value());
-}
-
 TEST_F(QuirksTest, ASecondaryURLConditionIsRecordedOnTheBehavior)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
-    static constexpr auto scriptURL = "*://cdn.example.com/*"_s;
-    static constexpr auto behavior = WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("script"_s)).when(secondaryURLMatches(scriptURL));
+    auto scoped = behaviorWithScript("script"_s, "*://cdn.example.com/*"_s);
+    ASSERT_FALSE(scoped.secondaryURL.isEmpty());
+    EXPECT_TRUE(scoped.secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://cdn.example.com/a.js"_s } }));
+    EXPECT_FALSE(scoped.secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://other.example.com/a.js"_s } }));
 
-    ASSERT_TRUE(behavior.parameters.has_value());
-    ASSERT_FALSE(behavior.conditions.secondaryURL.isEmpty());
-    auto resolved = WebCore::RuntimeQuirkBehavior::from(behavior);
-    EXPECT_TRUE(resolved.secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://cdn.example.com/a.js"_s } }));
-    EXPECT_FALSE(resolved.secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://other.example.com/a.js"_s } }));
-
-    static constexpr auto unscoped = WebCore::QuirkBehaviors::needsScriptToEvaluateBeforeRunningScriptFromURLQuirk(WebCore::QuirkParameters::fromScript("script"_s));
-    EXPECT_TRUE(unscoped.conditions.secondaryURL.isEmpty());
-    EXPECT_TRUE(WebCore::RuntimeQuirkBehavior::from(unscoped).secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://other.example.com/a.js"_s } }));
+    auto unscoped = behaviorWithScript("script"_s);
+    EXPECT_TRUE(unscoped.secondaryURL.isEmpty());
+    EXPECT_TRUE(unscoped.secondaryURLConditionMatches(WebCore::URLMatchContext { URL { "https://other.example.com/a.js"_s } }));
 }
 
 TEST_F(QuirksTest, BehaviorAppliesToURLRequiresTheBehaviorToBeEnabled)
 {
     WebCore::QuirksData quirks;
-    quirks.addBehavior(WebCore::QuirkBehaviors::needsAirIndiaExpressLayeringQuirk);
+    quirks.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor });
 
     EXPECT_FALSE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk, URL { "https://www.example.com/a.js"_s }));
-    EXPECT_TRUE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::NeedsAirIndiaExpressLayeringQuirk, URL { "https://www.example.com/a.js"_s }));
+    EXPECT_TRUE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor, URL { "https://www.example.com/a.js"_s }));
 }
 
 TEST_F(QuirksTest, MediaRangeRewriteAppliesOnlyToBingRequestURLs)
@@ -691,9 +1092,8 @@ TEST_F(QuirksTest, ChromeOSUserAgentAppliesOnlyToTheWordEditorScriptInItsFrame)
 
 TEST_F(QuirksTest, AddingAndRemovingBehaviorsKeepsTheEnabledFlagInSync)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
-    static constexpr auto onFirst = WebCore::QuirkBehaviors::shouldDispatchSimulatedMouseEventsQuirk.when(elementMatchesSelector(".first"_s));
-    static constexpr auto onSecond = WebCore::QuirkBehaviors::shouldDispatchSimulatedMouseEventsQuirk.when(elementMatchesSelector(".second"_s));
+    const auto onFirst = behaviorWithElementSelector(".first"_s);
+    const auto onSecond = behaviorWithElementSelector(".second"_s);
 
     WebCore::QuirksData quirks;
     EXPECT_FALSE(quirks.hasBehaviors());
@@ -705,33 +1105,32 @@ TEST_F(QuirksTest, AddingAndRemovingBehaviorsKeepsTheEnabledFlagInSync)
     EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk));
     EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk), (Vector<String> { ".first"_str, ".second"_str }));
 
-    quirks.setEnabled(onFirst, false);
+    quirks.setEnabled(onFirst.id, false);
     EXPECT_FALSE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk));
     EXPECT_TRUE(quirks.behaviors().isEmpty());
     EXPECT_FALSE(quirks.hasBehaviors());
 
-    quirks.setEnabled(onSecond, true);
+    quirks.addBehavior(onSecond);
     EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk));
     EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk), Vector<String> { ".second"_str });
 }
 
 TEST_F(QuirksTest, MergeUnionsFlagsAndConcatenatesBehaviors)
 {
-    using namespace WebCore::QuirkBehaviorConditions;
-    static constexpr auto onFirst = WebCore::QuirkBehaviors::shouldDispatchSimulatedMouseEventsQuirk.when(elementMatchesSelector(".first"_s));
-    static constexpr auto onSecond = WebCore::QuirkBehaviors::shouldDispatchSimulatedMouseEventsQuirk.when(elementMatchesSelector(".second"_s));
+    const auto onFirst = behaviorWithElementSelector(".first"_s);
+    const auto onSecond = behaviorWithElementSelector(".second"_s);
 
     WebCore::QuirksData quirks;
     quirks.addBehavior(onFirst);
 
     WebCore::QuirksData other;
     other.addBehavior(onSecond);
-    other.addBehavior(WebCore::QuirkBehaviors::needsAirIndiaExpressLayeringQuirk);
+    other.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor });
 
     quirks.merge(other);
 
     EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk));
-    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsAirIndiaExpressLayeringQuirk));
+    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk), (Vector<String> { ".first"_str, ".second"_str }));
 }
 
@@ -758,6 +1157,40 @@ TEST_F(QuirksTest, SitesThatNeedSimulatedMouseEventsEverywhereCarryNoSelector)
     }
 }
 #endif // ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
+
+// On iOS, ENABLE(TOUCH_EVENTS) and ENABLE(IOS_TOUCH_EVENTS) are on only with the Apple internal SDK, so
+// fast/quirks/active-quirks-by-domain.html leaves these quirks out and they are checked here instead.
+TEST_F(QuirksTest, TouchEventQuirksFollowTheirBuildConditions)
+{
+    constexpr auto nativeTaps = WebCore::QuirkBehaviorID::ShouldAllowNativeTapsOnMediaElementsQuirk;
+    constexpr auto pointerOut = WebCore::QuirkBehaviorID::ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick;
+    constexpr auto touchMove = WebCore::QuirkBehaviorID::ShouldPreventTouchMoveDispatchQuirk;
+    constexpr auto touchEnd = WebCore::QuirkBehaviorID::ShouldPreventTouchEndDispatchQuirk;
+
+    auto linkedIn = resolveQuirksForTopURL("https://www.linkedin.com/"_s);
+    auto outlook = resolveQuirksForTopURL("https://outlook.live.com/"_s);
+    auto netflix = resolveQuirksForTopURL("https://www.netflix.com/"_s);
+    auto soylent = resolveQuirksForTopURL("https://soylent.com/"_s);
+    auto yahoo = resolveQuirksForTopURL("https://www.yahoo.com/"_s);
+
+#if PLATFORM(IOS_FAMILY) && ENABLE(IOS_TOUCH_EVENTS)
+    EXPECT_EQ(elementSelectorsFor(linkedIn, nativeTaps), Vector<String> { "video.vjs-tech, audio.vjs-tech"_str });
+#else
+    EXPECT_FALSE(linkedIn.isBehaviorEnabled(nativeTaps));
+#endif
+
+#if ENABLE(TOUCH_EVENTS)
+    EXPECT_TRUE(netflix.isBehaviorEnabled(pointerOut));
+    EXPECT_TRUE(soylent.isBehaviorEnabled(pointerOut));
+    EXPECT_EQ(elementSelectorsFor(outlook, touchMove), Vector<String> { ".ms-Suggestions, .ms-Suggestions *"_str });
+    EXPECT_EQ(elementSelectorsFor(yahoo, touchEnd), Vector<String> { ".DPvwYc.sm8sCf, .vjs-subs-cap-button.vjs-menu-button"_str });
+#else
+    EXPECT_FALSE(netflix.isBehaviorEnabled(pointerOut));
+    EXPECT_FALSE(soylent.isBehaviorEnabled(pointerOut));
+    EXPECT_FALSE(outlook.isBehaviorEnabled(touchMove));
+    EXPECT_FALSE(yahoo.isBehaviorEnabled(touchEnd));
+#endif
+}
 
 static bool matchesSelector(ASCIILiteral selector, const WebCore::Node* node)
 {
@@ -977,9 +1410,6 @@ TEST_F(QuirksTest, OutlookSwatchPickerSelectorMatchesTheIDPrefix)
 TEST_F(QuirksTest, SingleSiteSelectorConditions)
 {
     EXPECT_EQ(selectorsFor("https://www.ea.com/"_s, WebCore::QuirkBehaviorID::ShouldPreventKeyframeEffectAccelerationQuirk), Vector<String> { String { onEANetworkNav } });
-
-    for (auto urlString : { "https://www.hotels.com/"_s, "https://www.expedia.fr/"_s, "https://www.ebookers.de/"_s })
-        EXPECT_EQ(selectorsFor(urlString, WebCore::QuirkBehaviorID::NeedsExpediaGroupAnimationQuirk), Vector<String> { String { onExpediaOpeningMenu } });
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -1012,6 +1442,23 @@ TEST_F(QuirksTest, StorageAccessQuirksCarrySignInSelectors)
         EXPECT_EQ(selectorsFor(urlString, kinjaID), Vector<String> { String { onKinjaLoginAvatar } });
 
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.example.com/"_s).isBehaviorEnabled(kinjaID));
+}
+
+TEST_F(QuirksTest, StorageAccessIframeQuirks)
+{
+    constexpr auto googleID = WebCore::QuirkBehaviorID::NeedsStorageAccessForGoogleMyAccountProfilePictureIframeQuirk;
+    auto profilePictureFrame = URL { "https://myaccount.google.com/?startPath=profile-picture&x=1"_s };
+    for (auto topURL : { "https://www.google.com/"_s, "https://accounts.google.co.uk/"_s })
+        EXPECT_TRUE(resolveQuirksForTopURL(topURL).behaviorAppliesToURL(googleID, profilePictureFrame));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.example.com/"_s).behaviorAppliesToURL(googleID, profilePictureFrame));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).behaviorAppliesToURL(googleID, URL { "https://myaccount.google.com/"_s }));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).behaviorAppliesToURL(googleID, URL { "https://other.google.com/?startPath=profile-picture"_s }));
+
+    constexpr auto skipID = WebCore::QuirkBehaviorID::ShouldSkipStorageAccessIframeDomainListQuirk;
+    EXPECT_TRUE(resolveQuirksForTopURL("https://login.microsoftonline.com/common/oauth2?client_id=1"_s).isBehaviorEnabled(skipID));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://login.microsoftonline.com/common/oauth2?redirect_uri=https%3A%2F%2Fteams.microsoft.com%2F"_s).isBehaviorEnabled(skipID));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://login.microsoftonline.com/common/oauth2"_s).isBehaviorEnabled(skipID));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.example.com/?client_id=1"_s).isBehaviorEnabled(skipID));
 }
 
 #if PLATFORM(COCOA)
@@ -1079,24 +1526,6 @@ TEST_F(QuirksTest, GoogleDocsPromotionSelectorStopsAtTheGrandparent)
     EXPECT_FALSE(matchesSelector(onGoogleDocsMLPromotion, page.getElementById("unrelated"_s).get()));
 }
 #endif
-
-TEST_F(QuirksTest, ExpediaMenuSelectorMatchesInEitherDocumentMode)
-{
-    for (auto doctype : { ""_s, "<!DOCTYPE html>"_s }) {
-        auto page = TestPageHarness::create();
-        page.loadHTML(makeString(doctype,
-            "<div class='uitk-menu-mounted'>"
-            "<div id='opening' class='uitk-menu-container uitk-menu-container-autoposition uitk-menu-container-has-intersection-root-el uitk-menu-open'></div>"
-            "<div id='closed' class='uitk-menu-container uitk-menu-container-autoposition uitk-menu-container-has-intersection-root-el'></div>"
-            "</div>"
-            "<div id='unmounted' class='uitk-menu-container uitk-menu-container-autoposition uitk-menu-container-has-intersection-root-el uitk-menu-open'></div>"_s));
-        ASSERT_EQ(page.document().inQuirksMode(), doctype.isEmpty());
-
-        EXPECT_TRUE(matchesSelector(onExpediaOpeningMenu, page.getElementById("opening"_s).get()));
-        EXPECT_FALSE(matchesSelector(onExpediaOpeningMenu, page.getElementById("closed"_s).get()));
-        EXPECT_FALSE(matchesSelector(onExpediaOpeningMenu, page.getElementById("unmounted"_s).get()));
-    }
-}
 
 TEST_F(QuirksTest, KinjaAvatarSelectorCoversTheSVGAndItsDirectPath)
 {
@@ -1207,10 +1636,14 @@ TEST_F(QuirksTest, NeedsPartitionedCookies)
     };
 
     EXPECT_TRUE(needsPartitionedCookies("https://biller.billpaysite.com/pay"_s, false));
+    EXPECT_TRUE(needsPartitionedCookies("https://www.gradescope.com/courses/1"_s, false));
 
     EXPECT_FALSE(needsPartitionedCookies("https://biller.billpaysite.com/pay"_s, true));
     EXPECT_FALSE(needsPartitionedCookies("https://notbillpaysite.com/"_s, false));
     EXPECT_FALSE(needsPartitionedCookies("https://billpaysite.com.example.com/"_s, false));
+    EXPECT_FALSE(needsPartitionedCookies("https://www.gradescope.com/courses/1"_s, true));
+    EXPECT_FALSE(needsPartitionedCookies("https://notgradescope.com/"_s, false));
+    EXPECT_FALSE(needsPartitionedCookies("https://gradescope.com.example.com/"_s, false));
     EXPECT_FALSE(needsPartitionedCookies("https://www.example.com/"_s, false));
 }
 
@@ -1332,7 +1765,7 @@ TEST_F(QuirksTest, NeedsCustomUserAgentOverrideHSBC)
 #if PLATFORM(MAC)
 TEST_F(QuirksTest, NeedsCustomUserAgentOverrideInstacartSafariWebApp)
 {
-    setApplicationBundleIdentifierOverride("com.apple.Safari.WebApp"_s);
+    setApplicationBundleIdentifierOverride("com.apple.Safari.WebApp"_si);
     auto agent = customUserAgentFor("https://www.instacart.com/"_s);
     clearApplicationBundleIdentifierTestingOverride();
 
@@ -1394,12 +1827,25 @@ TEST_F(QuirksTest, ClaudeSidebarQuirkCarriesTheSidebarSelector)
     EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::NeedsClaudeSidebarViewportUnitQuirk), Vector<String> { String { onClaudeSidebar } });
 }
 
+TEST_F(QuirksTest, OpenRiceAdPopupQuirkIsScopedToOpenRiceAndCarriesTheContainerSelector)
+{
+    auto quirks = resolveQuirksForTopURL("https://www.openrice.com/"_s);
+    EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::NeedsOpenRiceAdPopupHeightQuirk), Vector<String> { ".popup-ad-subview-container"_s });
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.notopenrice.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsOpenRiceAdPopupHeightQuirk));
+}
+
 TEST_F(QuirksTest, OnlyGoogleDocsOpensAboutURLsAsAboutBlank)
 {
     EXPECT_TRUE(resolveQuirksForTopURL("https://docs.google.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldOpenAsAboutBlankQuirk));
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldOpenAsAboutBlankQuirk));
 }
 #endif // PLATFORM(IOS_FAMILY)
+
+TEST_F(QuirksTest, OnlyGoogleDocsPrintsCanvasesFromDisplayLists)
+{
+    EXPECT_TRUE(resolveQuirksForTopURL("https://docs.google.com/document/d/1/edit"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsCanvasPrintDisplayListQuirk));
+    EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsCanvasPrintDisplayListQuirk));
+}
 
 TEST_F(QuirksTest, ClaudeSidebarSelectorMatchesTheAriaLabelExactly)
 {
@@ -1524,7 +1970,7 @@ TEST_F(QuirksTest, InstagramReelsGrowToFillTheirFlexContainerOnlyWhenTheyContain
 
 static bool hasActiveQuirk(WebCore::Document& document, ASCIILiteral quirkName)
 {
-    return document.quirks().activeQuirks().contains(String { quirkName });
+    return document.quirks().activeQuirkNames().contains(String { quirkName });
 }
 
 static TestPageHarness createPageWithQuirksEnabled()
@@ -1532,6 +1978,40 @@ static TestPageHarness createPageWithQuirksEnabled()
     return TestPageHarness::create({ .configureSettings = [](auto& settings) {
         settings.setNeedsSiteSpecificQuirks(true);
     } });
+}
+
+TEST_F(QuirksTest, StyleOverridesWithAnInvalidPropertyAreSkippedWhenTheTableDidNotComeFromTheParser)
+{
+    // Tables that arrive over IPC are never run through the parser's validation.
+    WebCore::Quirk quirk {
+        .matches = patterns({ "*://*.example.com/*"_s }),
+        .embeddedMatches = { },
+        .excludeMatches = { },
+        .queryContains = { },
+        .fragmentContains = { },
+        .environment = std::nullopt,
+        .behaviors = { {
+            .id = WebCore::QuirkBehaviorID::NeedsComputedStyleOverrideQuirk,
+            .styleOverride = {
+                { "no-such-property"_s, "inherit"_s },
+                { "margin"_s, "inherit"_s },
+                { "--custom"_s, "inherit"_s },
+                { "width"_s, "10px"_s },
+            },
+            .elementSelector = "#target"_s,
+            .computedStyle = { { "display"_s, "block"_s } },
+        } },
+    };
+    WebCore::setQuirkTable({ { WTF::move(quirk) } });
+
+    auto page = createPageWithQuirksEnabled();
+    page.loadHTML("<!DOCTYPE html><style>body { margin: 0 } #target { width: 100px }</style><div id='target'></div>"_s);
+
+    Ref document = page.document();
+    document->quirks().setTopDocumentURLForTesting(URL { "https://www.example.com/"_s });
+    document->scheduleFullStyleRebuild();
+
+    EXPECT_EQ(page.getElementById("target"_s)->offsetWidth(), 10);
 }
 
 TEST_F(QuirksTest, SameDocumentNavigationReresolvesQuirks)
@@ -1549,5 +2029,137 @@ TEST_F(QuirksTest, SameDocumentNavigationReresolvesQuirks)
     document->updateURLForPushOrReplaceState(URL { "https://www.apple.com/"_s });
     EXPECT_FALSE(hasActiveQuirk(document, "ShouldDisableScrollAnchoringQuirk"_s));
 }
+
+#if PLATFORM(APPLETV)
+
+class ScopedHomeViewOverride {
+public:
+    explicit ScopedHomeViewOverride(bool isHomeView)
+    {
+        PAL::setDeviceClassIsHomeViewForTesting(isHomeView);
+    }
+
+    ~ScopedHomeViewOverride()
+    {
+        PAL::setDeviceClassIsHomeViewForTesting(std::nullopt);
+    }
+};
+
+static bool hasBehavior(ASCIILiteral urlString, WebCore::QuirkBehaviorID id)
+{
+    return resolveQuirksForTopURL(urlString).isBehaviorEnabled(id);
+}
+
+TEST_F(QuirksTest, HomeViewTableQuirksApplyOnlyOnHomeView)
+{
+    using enum WebCore::QuirkBehaviorID;
+
+    {
+        ScopedHomeViewOverride homeView { true };
+        EXPECT_TRUE(hasBehavior("https://play.hbomax.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+        EXPECT_TRUE(hasBehavior("https://play.hbomax.com/"_s, ShouldSupportHoverMediaQueriesQuirk));
+        EXPECT_TRUE(hasBehavior("https://disneyplus.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+        EXPECT_TRUE(hasBehavior("https://www.disneyplus.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+        EXPECT_TRUE(hasBehavior("https://webex.com/"_s, NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk));
+        EXPECT_TRUE(hasBehavior("https://www.webex.com/"_s, NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk));
+        EXPECT_TRUE(hasBehavior("https://bing.com/"_s, ShouldPreventOrientationMediaQueryFromEvaluatingToLandscapeQuirk));
+        EXPECT_TRUE(hasBehavior("https://www.bing.com/"_s, ShouldPreventOrientationMediaQueryFromEvaluatingToLandscapeQuirk));
+        EXPECT_TRUE(hasBehavior("https://facebook.com/"_s, ShouldFlipScreenDimensionsQuirk));
+        EXPECT_TRUE(hasBehavior("https://www.facebook.com/"_s, ShouldFlipScreenDimensionsQuirk));
+    }
+
+    {
+        ScopedHomeViewOverride notHomeView { false };
+        EXPECT_FALSE(hasBehavior("https://play.hbomax.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+        EXPECT_FALSE(hasBehavior("https://play.hbomax.com/"_s, ShouldSupportHoverMediaQueriesQuirk));
+        EXPECT_FALSE(hasBehavior("https://www.disneyplus.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+        EXPECT_FALSE(hasBehavior("https://www.webex.com/"_s, NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk));
+        EXPECT_FALSE(hasBehavior("https://www.bing.com/"_s, ShouldPreventOrientationMediaQueryFromEvaluatingToLandscapeQuirk));
+        EXPECT_FALSE(hasBehavior("https://www.facebook.com/"_s, ShouldFlipScreenDimensionsQuirk));
+    }
+}
+
+TEST_F(QuirksTest, DesktopUserAgentAppliesOnlyOnHomeViewToTheListedSites)
+{
+    {
+        ScopedHomeViewOverride homeView { true };
+        for (auto url : { "https://netflix.com/"_s, "https://www.netflix.com/watch/1"_s, "https://www.messenger.com/"_s, "https://www.webex.com/"_s, "https://www.hulu.com/"_s, "https://zoom.us/"_s, "https://us02web.zoom.us/j/1"_s, "https://zoom.com/"_s, "https://www.tiktok.com/"_s, "https://www.disneyplus.com/"_s, "https://www.max.com/"_s, "https://meet.google.com/abc-defg-hij"_s, "https://apps.google.com/meet/"_s, "https://apps.google.com/meet/?authuser=0"_s, "https://apps.google.com/u/0/meet/"_s })
+            EXPECT_TRUE(WebCore::Quirks::needsDesktopUserAgent(URL { url })) << url.characters();
+
+        for (auto url : { "https://www.example.com/"_s, "https://notzoom.us/"_s, "https://mail.google.com/"_s, "https://apps.google.com/"_s, "https://apps.google.com/meet/settings"_s, "https://meet.example.com/"_s })
+            EXPECT_FALSE(WebCore::Quirks::needsDesktopUserAgent(URL { url })) << url.characters();
+    }
+
+    {
+        ScopedHomeViewOverride notHomeView { false };
+        EXPECT_FALSE(WebCore::Quirks::needsDesktopUserAgent(URL { "https://www.netflix.com/"_s }));
+        EXPECT_FALSE(WebCore::Quirks::needsDesktopUserAgent(URL { "https://meet.google.com/abc-defg-hij"_s }));
+    }
+}
+
+static Vector<String> injectedStyleSheetsForTopURL(ASCIILiteral urlString)
+{
+    Vector<String> styleSheets;
+    for (const auto& behavior : resolveQuirksForTopURL(urlString).behaviorsMatching(WebCore::QuirkBehaviorID::NeedsStyleSheetInjectedQuirk))
+        styleSheets.append(behavior.styleSheet);
+    return styleSheets;
+}
+
+TEST_F(QuirksTest, HomeViewPopupsAreHiddenByInjectedStyleSheetsOnlyOnHomeView)
+{
+    struct Site {
+        ASCIILiteral url;
+        ASCIILiteral selector;
+    };
+    static constexpr std::array sites {
+        Site { "https://accounts.google.com/signin/identifier"_s, "div[data-tag*='passkey_first_auth_factor_error'] iframe"_s },
+        Site { "https://accounts.google.com/v3/signin/identifier"_s, "div[data-tag*='passkey_first_auth_factor_error'] iframe"_s },
+        Site { "https://accounts.google.com/signin/identifier?continue=https%3A%2F%2Fwww.google.com%2F"_s, "div[data-tag*='passkey_first_auth_factor_error'] iframe"_s },
+        Site { "https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn"_s, "div[data-tag*='passkey_first_auth_factor_error'] iframe"_s },
+        Site { "https://goal.com/"_s, "div.modal_modal___IHnY.component-modal.modal_fade-in__PHe0E"_s },
+        Site { "https://www.goal.com/en-us/news?x=1"_s, "div.modal_modal___IHnY.component-modal.modal_fade-in__PHe0E"_s },
+        Site { "https://loveandlemons.com/"_s, "div#subscribe-popup"_s },
+        Site { "https://www.goal.com/"_s, "div.modal_modal___IHnY.component-modal.modal_fade-in__PHe0E"_s },
+        Site { "https://www.latimes.com/"_s, "modality-custom-element[name^=metering]"_s },
+        Site { "https://www.latimes.com/"_s, "DIV.modality-content"_s },
+        Site { "https://www.loveandlemons.com/"_s, "div#subscribe-popup"_s },
+    };
+
+    {
+        ScopedHomeViewOverride homeView { true };
+        for (auto& site : sites) {
+            auto styleSheets = injectedStyleSheetsForTopURL(site.url);
+            ASSERT_EQ(styleSheets.size(), 1u) << site.url.characters();
+            EXPECT_TRUE(styleSheets[0].contains(StringView { site.selector })) << site.url.characters();
+            EXPECT_TRUE(styleSheets[0].contains("visibility: hidden"_s)) << site.url.characters();
+            // Quirk style sheets are cascaded above every author origin, so !important would be redundant.
+            EXPECT_FALSE(styleSheets[0].contains("!important"_s)) << site.url.characters();
+        }
+
+        EXPECT_TRUE(injectedStyleSheetsForTopURL("https://accounts.google.com/signin/challenge"_s).isEmpty());
+        EXPECT_TRUE(injectedStyleSheetsForTopURL("https://mail.google.com/signin/identifier"_s).isEmpty());
+        EXPECT_TRUE(injectedStyleSheetsForTopURL("https://www.example.com/"_s).isEmpty());
+    }
+
+    {
+        ScopedHomeViewOverride notHomeView { false };
+        for (auto& site : sites)
+            EXPECT_TRUE(injectedStyleSheetsForTopURL(site.url).isEmpty()) << site.url.characters();
+    }
+}
+
+TEST_F(QuirksTest, HomeViewTableQuirksDoNotLeakOntoOtherSites)
+{
+    using enum WebCore::QuirkBehaviorID;
+
+    ScopedHomeViewOverride homeView { true };
+    EXPECT_FALSE(hasBehavior("https://www.example.com/"_s, NeedsZeroMaxTouchPointsQuirk));
+    EXPECT_FALSE(hasBehavior("https://www.example.com/"_s, ShouldSupportHoverMediaQueriesQuirk));
+    EXPECT_FALSE(hasBehavior("https://www.example.com/"_s, NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk));
+    EXPECT_FALSE(hasBehavior("https://www.example.com/"_s, ShouldPreventOrientationMediaQueryFromEvaluatingToLandscapeQuirk));
+    EXPECT_FALSE(hasBehavior("https://www.example.com/"_s, ShouldFlipScreenDimensionsQuirk));
+}
+
+#endif // PLATFORM(APPLETV)
 
 } // namespace TestWebKitAPI

@@ -31,10 +31,15 @@
 #include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "ElementTraversal.h"
 #include "EventNames.h"
 #include "HTMLDataListElement.h"
+#include "HTMLEmbedElement.h"
+#include "HTMLFrameElement.h"
 #include "HTMLHRElement.h"
+#include "HTMLIFrameElement.h"
 #include "HTMLNames.h"
+#include "HTMLObjectElement.h"
 #include "HTMLOptGroupElement.h"
 #include "HTMLSelectElement.h"
 #include "HTMLSelectedContentElement.h"
@@ -46,8 +51,10 @@
 #include "NodeRenderStyle.h"
 #include "PseudoClassChangeInvalidation.h"
 #include "ScriptDisallowedScope.h"
+#include "ScriptElement.h"
 #include "SelectPopoverElement.h"
 #include "Settings.h"
+#include "ShadowRoot.h"
 #include "StyleResolver.h"
 #include "Text.h"
 #include <wtf/Ref.h>
@@ -61,7 +68,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(HTMLOptionElement);
 using namespace HTMLNames;
 
 HTMLOptionElement::HTMLOptionElement(const QualifiedName& tagName, Document& document)
-    : HTMLElement(tagName, document, TypeFlag::HasCustomStyleResolveCallbacks)
+    : HTMLElement(tagName, document)
 {
     ASSERT(hasTagName(optionTag));
 }
@@ -171,10 +178,12 @@ auto HTMLOptionElement::insertionSteps(InsertionType insertionType, ContainerNod
             // default. This maintains m_isSelected incrementally so that
             // finishParsingChildren() can use selectedWithoutUpdate() (O(1))
             // instead of selected() which triggers O(n) recalcListItems().
-            // Only do this during parsing — for API insertions, the existing
-            // childrenChanged → optionToSelectFromChildChangeScope path handles it.
+            // Only do this during parsing — for API insertions, recalcListItems()
+            // handles it.
             if (!select->isFinishedParsingChildren() && !selectedWithoutUpdate() && !isDisabledFormControl())
                 select->selectDefaultOptionIfNeeded(*this);
+            if (selectedWithoutUpdate() && parentOfInsertedTree.isInclusiveDescendantOf(*select))
+                select->selectedOptionAdded(*this);
         }
     }
 
@@ -184,8 +193,7 @@ auto HTMLOptionElement::insertionSteps(InsertionType insertionType, ContainerNod
         if (m_shadowTreeNeedsUpdate)
             protect(document())->addElementWithPendingUserAgentShadowTreeUpdate(*this);
         if (newOwnerSelect) {
-            if (!newOwnerSelect->multiple())
-                newOwnerSelect->queueSelectedContentUpdate(*this);
+            newOwnerSelect->queueSelectedContentUpdate(*this);
             result = NeedsPostConnectionSteps::Yes;
         }
     }
@@ -199,12 +207,9 @@ void HTMLOptionElement::postConnectionSteps()
     if (!select || !select->hasSelectedContentDescendants())
         return;
 
-    if (select->multiple()) {
-        // The select clones its options once it finishes parsing them.
-        if (select->isFinishedParsingChildren())
-            select->queueSelectedContentUpdate(*this);
+    // Inserting options one by one would otherwise clone all of them each time.
+    if (select->shouldCloneOptionsToSelectedContent())
         return;
-    }
 
     if (!select->isFinishedParsingChildren()) {
         if (selectedWithoutUpdate())
@@ -249,8 +254,11 @@ void HTMLOptionElement::movingSteps(MovingType movingType, ContainerNode& oldPar
         if (newSelect) {
             newSelect->setRecalcListItems();
             newSelect->invalidateButtonText();
-            if (newSelect->multiple() && oldParent.isInclusiveDescendantOf(*newSelect))
-                newSelect->queueSelectedContentUpdate(*this);
+            if (newSelect->shouldCloneOptionsToSelectedContent()) {
+                if (oldParent.isInclusiveDescendantOf(*newSelect))
+                    newSelect->queueSelectedContentUpdate(*this);
+            } else if (selectedWithoutUpdate() && oldParent.isInclusiveDescendantOf(*newSelect))
+                newSelect->selectedOptionAdded(*this);
         }
         return;
     }
@@ -266,6 +274,8 @@ void HTMLOptionElement::movingSteps(MovingType movingType, ContainerNode& oldPar
     if (newSelect) {
         newSelect->setRecalcListItems();
         newSelect->invalidateButtonText();
+        if (selectedWithoutUpdate())
+            newSelect->selectedOptionAdded(*this);
         newSelect->queueSelectedContentUpdate(*this);
     }
 
@@ -284,14 +294,14 @@ void HTMLOptionElement::finishParsingChildren()
         return;
 
     RefPtr select = m_ownerSelect;
-    if (!select || select->multiple())
+    if (!select || select->shouldCloneOptionsToSelectedContent())
         return;
 
     // When the owning <select> is still being parsed, use selectedWithoutUpdate()
     // instead of selected() to avoid triggering recalcListItems() for each
     // option, which would be O(n²). The selection state (m_isSelected) is
     // maintained incrementally at insertion time — see insertionSteps() and
-    // optionToSelectFromChildChangeScope().
+    // HTMLSelectElement::selectedOptionAdded().
     bool isSelected = select->isFinishedParsingChildren() ? selected() : selectedWithoutUpdate();
     if (!isSelected)
         return;
@@ -470,6 +480,8 @@ void HTMLOptionElement::attributeChanged(const QualifiedName& name, const AtomSt
         break;
     }
     case AttributeNames::valueAttr:
+        if (RefPtr select = ownerSelectElement())
+            select->updateValidity();
         for (Ref dataList : ancestorsOfType<HTMLDataListElement>(*this))
             dataList->optionElementChildrenChanged();
         break;
@@ -492,8 +504,10 @@ void HTMLOptionElement::parseDisabledAttribute(const AtomString& value)
         m_disabled = newDisabled;
     }
 
-    if (select)
+    if (select) {
         select->resetSelectedness(oldSelectedOption.get());
+        select->invalidateListBoxRendererState();
+    }
 }
 
 String HTMLOptionElement::value() const
@@ -567,6 +581,12 @@ void HTMLOptionElement::setSelectedState(bool selected, AllowStyleInvalidation a
 
     m_isSelected = selected;
 
+    // Without style invalidation the select's list items are being recalculated, which invalidates the select.
+    if (allowStyleInvalidation == AllowStyleInvalidation::Yes) {
+        if (RefPtr select = ownerSelectElement())
+            select->invalidateListBoxRendererState();
+    }
+
     if (CheckedPtr cache = protect(document())->existingAXObjectCache())
         cache->onSelectedOptionChanged(*this);
 }
@@ -575,14 +595,6 @@ void HTMLOptionElement::descendantsChanged()
 {
     if (RefPtr select = ownerSelectElement())
         select->optionElementChildrenChanged();
-}
-
-void HTMLOptionElement::willResetComputedStyle()
-{
-    if (RefPtr select = ownerSelectElement()) {
-        if (CheckedPtr selectRenderer = select->renderer())
-            selectRenderer->repaint();
-    }
 }
 
 HTMLSelectElement* HTMLOptionElement::ownerSelectElement() const
@@ -655,22 +667,29 @@ bool HTMLOptionElement::isActuallyDisabled() const
     return select && select->isDisabledFormControl();
 }
 
+static bool shouldCloneIntoSelectedContent(const Node& node)
+{
+    return !isScriptElement(node) && !isAnyOf<HTMLEmbedElement, HTMLFrameElement, HTMLIFrameElement, HTMLObjectElement>(node);
+}
+
 void HTMLOptionElement::cloneIntoSelectedContent(HTMLSelectedContentElement& selectedContent)
 {
     ASSERT(document().settings().htmlEnhancedSelectEnabled());
     ASSERT(!selectedContent.document().settings().mutationEventsEnabled());
 
     NodeVector newChildren;
-    for (RefPtr child = firstChild(); child; child = child->nextSibling())
-        newChildren.append(child->cloneNode(CloneSubtree::Yes));
+    for (RefPtr child = firstChild(); child; child = child->nextSibling()) {
+        if (shouldCloneIntoSelectedContent(*child))
+            newChildren.append(child->cloneNodeWithSubtree(shouldCloneIntoSelectedContent));
+    }
     selectedContent.replaceChildrenWithoutValidityCheck(WTF::move(newChildren));
 }
 
 Ref<HTMLOptionElement> HTMLOptionElement::cloneForSelectedContent()
 {
-    ASSERT(document().settings().htmlEnhancedSelectMultipleSelectedContentEnabled());
+    ASSERT(document().settings().htmlEnhancedSelectMultipleAndListBoxEnabled());
 
-    Ref clone = downcast<HTMLOptionElement>(cloneNode(CloneSubtree::Yes));
+    Ref clone = downcast<HTMLOptionElement>(cloneNodeWithSubtree(shouldCloneIntoSelectedContent));
     clone->m_selectedContentSource = *this;
     clone->m_isSelected = selected();
     return clone;

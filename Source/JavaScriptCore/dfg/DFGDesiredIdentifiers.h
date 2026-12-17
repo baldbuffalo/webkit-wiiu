@@ -59,8 +59,8 @@ private:
     void processCodeBlockIdentifiersIfNeeded();
 
     CodeBlock* m_codeBlock;
-    Vector<UniquedStringImpl*> m_addedIdentifiers;
-    UncheckedKeyHashMap<UniquedStringImpl*, unsigned> m_identifierNumberForName;
+    Vector<Ref<UniquedStringImpl>> m_addedIdentifiers;
+    HashMap<UniquedStringImpl*, unsigned> m_identifierNumberForName;
     bool m_didProcessIdentifiers;
 };
 

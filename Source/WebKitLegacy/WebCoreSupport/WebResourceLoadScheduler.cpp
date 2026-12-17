@@ -29,15 +29,18 @@
 #include <WebCore/CachedResource.h>
 #include <WebCore/Document.h>
 #include <WebCore/DocumentLoader.h>
+#include <WebCore/DocumentPage.h>
 #include <WebCore/FetchOptions.h>
 #include <WebCore/FrameLoader.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/NetscapePlugInStreamLoader.h>
 #include <WebCore/NetworkStateNotifier.h>
 #include <WebCore/NetworkingContext.h>
+#include <WebCore/Page.h>
 #include <WebCore/PlatformStrategies.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SubresourceLoader.h>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -95,7 +98,8 @@ WebResourceLoadScheduler::~WebResourceLoadScheduler() = default;
 
 void WebResourceLoadScheduler::loadResource(LocalFrame& frame, CachedResource& resource, ResourceRequest&& request, const ResourceLoaderOptions& options, CompletionHandler<void(RefPtr<WebCore::SubresourceLoader>&&)>&& completionHandler)
 {
-    SubresourceLoader::create(frame, resource, WTF::move(request), options, [this, protectedThis = CheckedPtr { this }, completionHandler = WTF::move(completionHandler)] (RefPtr<WebCore::SubresourceLoader>&& loader) mutable {
+    SubresourceLoader::create(frame, resource, WTF::move(request), options, [this, protectedThis = CheckedPtr { this }, completionHandler = WTF::move(completionHandler)](RefPtr<WebCore::SubresourceLoader>&& loaderMoveIn) mutable {
+        RefPtr loader = WTF::move(loaderMoveIn);
         if (loader)
             scheduleLoad(loader.get());
 #if PLATFORM(IOS_FAMILY)
@@ -129,7 +133,8 @@ void WebResourceLoadScheduler::browsingContextRemoved(LocalFrame&)
 
 void WebResourceLoadScheduler::schedulePluginStreamLoad(LocalFrame& frame, NetscapePlugInStreamLoaderClient& client, ResourceRequest&& request, FetchOptions::Destination destination, CompletionHandler<void(RefPtr<WebCore::NetscapePlugInStreamLoader>&&)>&& completionHandler)
 {
-    NetscapePlugInStreamLoader::create(frame, client, WTF::move(request), destination, [this, protectedThis = CheckedPtr { this }, completionHandler = WTF::move(completionHandler)] (RefPtr<WebCore::NetscapePlugInStreamLoader>&& loader) mutable {
+    NetscapePlugInStreamLoader::create(frame, client, WTF::move(request), destination, [this, protectedThis = CheckedPtr { this }, completionHandler = WTF::move(completionHandler)](RefPtr<WebCore::NetscapePlugInStreamLoader>&& loaderMoveIn) mutable {
+        RefPtr loader = WTF::move(loaderMoveIn);
         if (loader)
             scheduleLoad(loader.get());
         completionHandler(WTF::move(loader));
@@ -159,7 +164,7 @@ void WebResourceLoadScheduler::scheduleLoad(ResourceLoader* resourceLoader)
     CheckedRef host = hostForURL(resourceLoader->url(), CreateIfNotFound).releaseNonNull();
 #endif
 
-    ResourceLoadPriority priority = resourceLoader->request().priority();
+    auto priority = resourceLoader->request().internalPriority();
 
     bool hadRequests = host->hasRequests();
     host->schedule(resourceLoader, priority);
@@ -254,10 +259,10 @@ void WebResourceLoadScheduler::servePendingRequests(ResourceLoadPriority minimum
     
     servePendingRequests(m_nonHTTPProtocolHost.get(), minimumPriority);
 
-    auto hosts = WTF::map(m_hosts.values(), [](auto&& host) {
+    auto hosts = WTF::map(borrow(m_hosts).values(), [](auto&& host) {
         return WeakPtr { host.get() };
     });
-    for (auto&& host : WTF::move(hosts)) {
+    for (auto&& host : borrow(hosts)) {
         if (!host)
             continue;
         if (host->hasRequests())
@@ -404,6 +409,57 @@ bool WebResourceLoadScheduler::startKeepAliveLoadForWebKitLegacy(FrameLoader& fr
     RefPtr networkingContext = frameLoader.networkingContext();
     PingHandle::start(networkingContext, request, options.credentials != FetchOptions::Credentials::Omit, options.redirect == FetchOptions::Redirect::Follow, WTF::move(completionHandler));
     return true;
+}
+
+std::pair<std::optional<DeferredFetchIdentifier>, uint64_t> WebResourceLoadScheduler::reserveDeferredFetchQuota(LocalFrame& frame, FrameIdentifier controlFrameIdentifier, const SecurityOriginData& reportingOrigin, uint64_t maximumQuota, bool isTopLevelControlFrame, uint64_t requestedBytes)
+{
+    RefPtr page = frame.page();
+    auto pageIdentifier = page ? page->identifier() : std::nullopt;
+    if (!pageIdentifier)
+        return { std::nullopt, 0 };
+
+    auto key = DeferredFetchQuotaKey { *pageIdentifier, controlFrameIdentifier };
+    auto& state = m_deferredFetchQuotas.ensure(key, [] {
+        return DeferredFetchQuotaState { };
+    }).iterator->value;
+    auto originBytesUsed = state.bytesUsedByOrigin.get(reportingOrigin);
+    auto availableForOrigin = originBytesUsed >= 64 * 1024 ? 0 : 64 * 1024 - originBytesUsed;
+    auto availableInReservation = state.totalBytesUsed >= maximumQuota ? 0 : maximumQuota - state.totalBytesUsed;
+    auto availableBytes = std::min(availableForOrigin, availableInReservation);
+    if (requestedBytes > availableBytes)
+        return { std::nullopt, availableBytes };
+
+    auto identifier = DeferredFetchIdentifier::generate();
+    state.bytesUsedByOrigin.add(reportingOrigin, 0).iterator->value += requestedBytes;
+    state.totalBytesUsed += requestedBytes;
+    m_deferredFetchQuotaReservations.add(identifier, DeferredFetchQuotaReservation { key, reportingOrigin, requestedBytes });
+    return { identifier, availableBytes };
+}
+
+void WebResourceLoadScheduler::releaseDeferredFetchQuota(DeferredFetchIdentifier identifier)
+{
+    auto takenReservation = m_deferredFetchQuotaReservations.takeOptional(identifier);
+    if (!takenReservation)
+        return;
+    auto reservation = WTF::move(*takenReservation);
+
+    ASSERT(reservation.key);
+    auto stateIterator = m_deferredFetchQuotas.find(*reservation.key);
+    if (stateIterator == m_deferredFetchQuotas.end())
+        return;
+
+    auto& state = stateIterator->value;
+    auto originIterator = state.bytesUsedByOrigin.find(reservation.reportingOrigin);
+    if (originIterator != state.bytesUsedByOrigin.end()) {
+        ASSERT(originIterator->value >= reservation.bytes);
+        originIterator->value -= reservation.bytes;
+        if (!originIterator->value)
+            state.bytesUsedByOrigin.remove(originIterator);
+    }
+    ASSERT(state.totalBytesUsed >= reservation.bytes);
+    state.totalBytesUsed -= reservation.bytes;
+    if (!state.totalBytesUsed)
+        m_deferredFetchQuotas.remove(stateIterator);
 }
 
 bool WebResourceLoadScheduler::isOnLine() const

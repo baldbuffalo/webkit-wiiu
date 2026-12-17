@@ -27,19 +27,23 @@
 #import "WKWebViewPrivateForTesting.h"
 
 #import "AudioSessionRoutingArbitratorProxy.h"
+#import "CALayerTreeAsText.h"
+#import "DisplayCaptureSessionManager.h"
 #import "EditingRange.h"
 #import "EndowmentStateTracker.h"
 #import "GPUProcessProxy.h"
 #import "LogStream.h"
-#import "MediaPermissionUtilities.h"
+#import "MediaPermissionPromptCustomization.h"
 #import "MediaSessionCoordinatorProxyPrivate.h"
 #import "NetworkProcessProxy.h"
 #import "PendingSnapshotDrawing.h"
 #import "PlaybackSessionManagerProxy.h"
 #import "PrintInfo.h"
 #import "RemoteLayerTreeDrawingAreaProxy.h"
+#import "RemoteLayerTreeNode.h"
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "SuspendedPageProxy.h"
+#import "TabCapturePicker.h"
 #import "UserMediaProcessManager.h"
 #import "VideoPresentationManagerProxy.h"
 #import "ViewGestureController.h"
@@ -61,15 +65,20 @@
 #import <WebCore/AttributedString.h>
 #import <WebCore/BoxSides.h>
 #import <WebCore/Color.h>
+#import <WebCore/HighlightVisibility.h>
 #import <WebCore/NowPlayingInfo.h>
 #import <WebCore/ScrollingNodeID.h>
+#import <WebCore/SharedBuffer.h>
 #import <WebCore/TextIndicator.h>
 #import <WebCore/ValidationBubble.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/Box.h>
+#import <wtf/CallbackAggregator.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/TZoneMallocInlines.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #if USE(APPLE_INTERNAL_SDK)
 #import <wtf/cocoa/Entitlements.h>
@@ -79,6 +88,9 @@
 
 #if HAVE(LIBPROC)
 #include <libproc.h>
+#else
+extern "C" int proc_pidpath(int pid, void* buffer, uint32_t bufferSize);
+#define PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN)
 #endif
 
 #if PLATFORM(MAC)
@@ -130,6 +142,16 @@
     _prompt = WTF::move(prompt);
     return self;
 }
+
+static RetainPtr<NSArray<NSDictionary<NSString *, NSString *> *>> devicesForTesting(const Vector<WebKit::MediaPermissionPromptForTesting::Device>& devices)
+{
+    return createNSArray(devices, [](auto& device) {
+        return @{
+            @"id": device.persistentID.createNSString(),
+            @"label": device.label.createNSString()
+        };
+    });
+}
 #endif
 
 - (NSString *)title
@@ -138,6 +160,15 @@
     return _prompt->title().createNSString().autorelease();
 #else
     return @"";
+#endif
+}
+
+- (NSString *)informativeText
+{
+#if ENABLE(MEDIA_STREAM)
+    return nsStringNilIfNull(_prompt->informativeText()).autorelease();
+#else
+    return nil;
 #endif
 }
 
@@ -150,23 +181,156 @@
 #endif
 }
 
-- (void)respondWithButtonIndex:(NSUInteger)index
+- (BOOL)showsPreview
 {
 #if ENABLE(MEDIA_STREAM)
-    protect(_prompt)->respond(index);
+    return _prompt->showsPreview();
+#else
+    return NO;
+#endif
+}
+
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)cameras
+{
+#if ENABLE(MEDIA_STREAM)
+    return devicesForTesting(protect(_prompt)->cameras()).autorelease();
+#else
+    return @[ ];
+#endif
+}
+
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)microphones
+{
+#if ENABLE(MEDIA_STREAM)
+    return devicesForTesting(protect(_prompt)->microphones()).autorelease();
+#else
+    return @[ ];
+#endif
+}
+
+- (NSString *)selectedCameraID
+{
+#if ENABLE(MEDIA_STREAM)
+    return nsStringNilIfEmpty(protect(_prompt)->selectedCameraID()).autorelease();
+#else
+    return nil;
+#endif
+}
+
+- (BOOL)cameraMenuEnabled
+{
+#if ENABLE(MEDIA_STREAM)
+    return protect(_prompt)->cameraMenuEnabled();
+#else
+    return NO;
+#endif
+}
+
+- (BOOL)microphoneMenuEnabled
+{
+#if ENABLE(MEDIA_STREAM)
+    return protect(_prompt)->microphoneMenuEnabled();
+#else
+    return NO;
+#endif
+}
+
+- (NSString *)selectedMicrophoneID
+{
+#if ENABLE(MEDIA_STREAM)
+    return nsStringNilIfEmpty(protect(_prompt)->selectedMicrophoneID()).autorelease();
+#else
+    return nil;
+#endif
+}
+
+- (NSUInteger)audioLevelUpdateCount
+{
+#if ENABLE(MEDIA_STREAM)
+    return protect(_prompt)->audioLevelUpdateCount();
+#else
+    return 0;
+#endif
+}
+
+- (NSUInteger)previewLayerCount
+{
+#if ENABLE(MEDIA_STREAM)
+    return protect(_prompt)->previewLayerCount();
+#else
+    return 0;
+#endif
+}
+
+- (BOOL)hasPreviewLayer
+{
+#if ENABLE(MEDIA_STREAM)
+    return protect(_prompt)->hasPreviewLayer();
+#else
+    return NO;
+#endif
+}
+
+- (void)selectCameraAtIndex:(NSUInteger)index
+{
+#if ENABLE(MEDIA_STREAM)
+    protect(_prompt)->selectCamera(index);
 #else
     UNUSED_PARAM(index);
+#endif
+}
+
+- (void)selectMicrophoneAtIndex:(NSUInteger)index
+{
+#if ENABLE(MEDIA_STREAM)
+    protect(_prompt)->selectMicrophone(index);
+#else
+    UNUSED_PARAM(index);
+#endif
+}
+
+- (void)respondWithButtonIndex:(NSUInteger)index cameraID:(NSString *)cameraID microphoneID:(NSString *)microphoneID
+{
+#if ENABLE(MEDIA_STREAM)
+    protect(_prompt)->respond({ .buttonIndex = index, .cameraPersistentID = cameraID, .microphonePersistentID = microphoneID });
+#else
+    UNUSED_PARAM(index);
+    UNUSED_PARAM(cameraID);
+    UNUSED_PARAM(microphoneID);
 #endif
 }
 
 - (void)dismissWithoutAnswer
 {
 #if ENABLE(MEDIA_STREAM)
-    protect(_prompt)->respond(std::nullopt);
+    protect(_prompt)->respond({ });
 #endif
 }
 
 @end
+
+#if PLATFORM(MAC)
+@implementation _WKTabCapturePickerForTesting {
+    WeakPtr<WebKit::TabCapturePicker> _picker;
+}
+
+- (instancetype)_initWithPicker:(WebKit::TabCapturePicker&)picker
+{
+    if (!(self = [super init]))
+        return nil;
+
+    _picker = picker;
+    return self;
+}
+
+- (void)cancel
+{
+    if (RefPtr picker = _picker)
+        picker->cancel();
+}
+
+@end
+#endif // PLATFORM(MAC)
 
 @implementation WKWebView (WKTesting)
 
@@ -202,103 +366,67 @@
 
 - (NSString *)_caLayerTreeAsTextForLayerWithID:(unsigned long long)layerID
 {
+    return [self _caLayerTreeAsTextForLayerWithID:layerID options:_WKCALayerTreeAsTextOptionsNone];
+}
+
+- (NSString *)_caLayerTreeAsTextForLayerWithID:(unsigned long long)layerID options:(_WKCALayerTreeAsTextOptions)options
+{
     if (!layerID)
         return nil;
     RetainPtr layer = downcast<WebKit::RemoteLayerTreeDrawingAreaProxy>(protect(_page->drawingArea()))->layerWithIDForTesting({ ObjectIdentifier<WebCore::PlatformLayerIdentifierType>(layerID), _page->legacyMainFrameProcess().coreProcessIdentifier() });
     if (!layer)
         return nil;
 
-    return [self _caLayerTreeAsTextForLayer:layer.get()];
+    return [self _caLayerTreeAsTextForLayer:layer.get() options:options];
 }
 
 - (NSString *)_caLayerTreeAsTextForLayer:(CALayer *)layer
 {
-    TextStream ts(TextStream::LineMode::MultipleLine);
+    return [self _caLayerTreeAsTextForLayer:layer options:_WKCALayerTreeAsTextOptionsNone];
+}
 
-    {
-        TextStream::GroupScope scope(ts);
-        ts << "CALayer tree root "_s;
-        dumpCALayer(ts, layer, true);
-    }
-
-    return ts.release().createNSString().autorelease();
+- (NSString *)_caLayerTreeAsTextForLayer:(CALayer *)layer options:(_WKCALayerTreeAsTextOptions)options
+{
+    return WebKit::caLayerTreeAsText(layer, options).createNSString().autorelease();
 }
 
 - (NSString *)_caLayerTreeAsText
 {
+    return [self _caLayerTreeAsTextWithOptions:_WKCALayerTreeAsTextOptionsNone];
+}
+
+- (NSString *)_caLayerTreeAsTextWithOptions:(_WKCALayerTreeAsTextOptions)options
+{
 #if PLATFORM(IOS_FAMILY)
-        return [self _caLayerTreeAsTextForLayer:[_contentView layer]];
+    return [self _caLayerTreeAsTextForLayer:[_contentView layer] options:options];
 #else
-        return [self _caLayerTreeAsTextForLayer:retainPtr(self.layer).get()];
+    return [self _caLayerTreeAsTextForLayer:retainPtr(self.layer).get() options:options];
 #endif
 }
 
-static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
+- (void)_enableMirrorLayerTreeForTesting:(void (^)(CALayer *))completionHandler
 {
-    auto rectToString = [] (auto rect) {
-        return makeString("[x: "_s, rect.origin.x, " y: "_s, rect.origin.y, " width: "_s, rect.size.width, " height: "_s, rect.size.height, ']');
-    };
-
-    auto pointToString = [] (auto point) {
-        return makeString("[x: "_s, point.x, " y: "_s, point.y, ']');
-    };
-
-#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
-    NSNumber *interactionRegionLayerType = [layer valueForKey:@"WKInteractionRegionType"];
-    if (interactionRegionLayerType) {
-        traverse = false;
-
-        ts.dumpProperty("type"_s, interactionRegionLayerType);
-
-        if (layer.mask) {
-            TextStream::GroupScope scope(ts);
-            ts << "mask"_s;
-            ts.dumpProperty("frame"_s, rectToString(layer.mask.frame));
-        }
+    RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea());
+    if (!drawingArea) {
+        completionHandler(nil);
+        return;
     }
-#endif
 
-    ts.dumpProperty("layer bounds"_s, rectToString(layer.bounds));
+    drawingArea->enableMirrorLayerTree()->whenSettled(RunLoop::mainSingleton(), [completionHandler = makeBlockPtr(completionHandler)](auto&& result) {
+        completionHandler(result ? result->layer.get() : nil);
+    });
+}
 
-    if (layer.position.x || layer.position.y)
-        ts.dumpProperty("layer position"_s, pointToString(layer.position));
+- (void)_mirrorLayerWasParentedForTesting
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
+        drawingArea->mirrorLayerWasParented();
+}
 
-    if (layer.zPosition)
-        ts.dumpProperty("layer zPosition"_s, makeString(layer.zPosition));
-
-    if (layer.anchorPoint.x != 0.5 || layer.anchorPoint.y != 0.5)
-        ts.dumpProperty("layer anchorPoint"_s, pointToString(layer.anchorPoint));
-
-    if (layer.anchorPointZ)
-        ts.dumpProperty("layer anchorPointZ"_s, makeString(layer.anchorPointZ));
-
-#if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
-    if (layer.separated)
-        ts.dumpProperty("separated"_s, true);
-#endif
-
-    if (layer.opacity != 1.0)
-        ts.dumpProperty("layer opacity"_s, makeString(layer.opacity));
-
-    if (layer.backgroundColor)
-        ts.dumpProperty("layer background color"_s, WebCore::Color::createAndPreserveColorSpace(RetainPtr { layer.backgroundColor }.get()));
-
-    if (layer.cornerRadius != 0.0)
-        ts.dumpProperty("layer cornerRadius"_s, makeString(layer.cornerRadius));
-
-    constexpr CACornerMask allCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    if (layer.maskedCorners != allCorners)
-        ts.dumpProperty("layer masked corners"_s, makeString(layer.maskedCorners));
-    
-    if (traverse && layer.sublayers.count > 0) {
-        TextStream::GroupScope scope(ts);
-        ts << "sublayers"_s;
-        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
-        for (SUPPRESS_UNRETAINED_LOCAL CALayer *sublayer in layer.sublayers) {
-            TextStream::GroupScope scope(ts);
-            dumpCALayer(ts, sublayer, true);
-        }
-    }
+- (void)_disableMirrorLayerTreeForTesting
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
+        drawingArea->disableMirrorLayerTree();
 }
 
 - (void)_addEventAttributionWithSourceID:(uint8_t)sourceID destinationURL:(NSURL *)destination sourceDescription:(NSString *)sourceDescription purchaser:(NSString *)purchaser reportEndpoint:(NSURL *)reportEndpoint optionalNonce:(NSString *)nonce applicationBundleID:(NSString *)bundleID ephemeral:(BOOL)ephemeral
@@ -358,6 +486,15 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 - (void)_setUseDarkAppearanceForTesting:(BOOL)useDarkAppearance
 {
     _page->setUseDarkAppearanceForTesting(useDarkAppearance);
+}
+
+- (void)_setAppHighlightsVisibleForTesting:(BOOL)visible
+{
+#if ENABLE(APP_HIGHLIGHTS)
+    _page->setAppHighlightsVisibility(visible ? WebCore::HighlightVisibility::Visible : WebCore::HighlightVisibility::Hidden);
+#else
+    UNUSED_PARAM(visible);
+#endif
 }
 
 - (NSDictionary *)_contentsOfUserInterfaceItem:(NSString *)userInterfaceItem
@@ -432,7 +569,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 
 - (NSString *)_scrollingTreeAsText
 {
-    CheckedPtr coordinator = _page->scrollingCoordinatorProxy();
+    RefPtr coordinator = _page->scrollingCoordinatorProxy();
     if (!coordinator)
         return @"";
 
@@ -441,7 +578,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 
 - (NSString *)_scrollingTreeIncludingNodeIDsAsText
 {
-    CheckedPtr coordinator = _page->scrollingCoordinatorProxy();
+    RefPtr coordinator = _page->scrollingCoordinatorProxy();
     if (!coordinator)
         return @"";
 
@@ -450,10 +587,85 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 
 - (double)_rubberbandHyperbolicCoefficientForTesting
 {
-    if (CheckedPtr coordinator = _page->scrollingCoordinatorProxy())
+    if (RefPtr coordinator = _page->scrollingCoordinatorProxy())
         return coordinator->rubberbandHyperbolicCoefficientForTesting();
 
     return 0;
+}
+
+- (void)_findOverlayStatisticsForTesting:(void (^)(NSDictionary<NSString *, NSNumber *> *))completionHandler
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea())) {
+        drawingArea->findOverlayStatisticsForTesting([completionHandler = makeBlockPtr(completionHandler)](auto&& statistics) {
+            completionHandler(@{
+                @"tileLayers": @(statistics.tileLayers),
+                @"paintedTiles": @(statistics.paintedTiles),
+                @"dimmingLayers": @(statistics.dimmingLayers),
+                @"backingBytes": @(statistics.backingBytes),
+                @"paintCount": @(statistics.paintCount),
+                @"mappingPasses": @(statistics.mappingPasses),
+                @"skippedUpdates": @(statistics.skippedUpdates),
+                @"layerQueriesUnderLock": @(statistics.layerQueriesUnderLock),
+                @"contentsScale": @(statistics.contentsScale),
+                @"heldPaintCount": @(statistics.heldPaintCount),
+                @"visibleTilesWerePaintedAtFadeIn": @(statistics.visibleTilesWerePaintedAtFadeIn),
+                @"textIndicatorLayers": @(statistics.textIndicatorLayers),
+                @"textIndicatorPaintCount": @(statistics.textIndicatorPaintCount),
+                @"receivedTextIndicatorCount": @(statistics.receivedTextIndicatorCount),
+                @"textIndicatorWasPaintedAtFadeIn": @(statistics.textIndicatorWasPaintedAtFadeIn),
+            });
+        });
+        return;
+    }
+    completionHandler(@{ });
+}
+
+- (void)_setFindOverlayHoldsTilePaintsForTesting:(BOOL)holdsTilePaints
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
+        drawingArea->setFindOverlayHoldsTilePaintsForTesting(holdsTilePaints);
+}
+
+- (NSArray<NSValue *> *)_findOverlayHoleRectsForTesting
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
+        return createNSArray(drawingArea->findOverlayHoleRectsForTesting()).autorelease();
+    return @[ ];
+}
+
+- (CGRect)_findOverlayTextIndicatorRectForTesting
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea())) {
+        if (auto rect = drawingArea->findOverlayTextIndicatorRectForTesting())
+            return *rect;
+    }
+    return CGRectNull;
+}
+
+- (NSDictionary<NSNumber *, NSDictionary<NSString *, id> *> *)_findMatchRectsByFrameForTesting
+{
+    RetainPtr result { adoptNS([[NSMutableDictionary alloc] init]) };
+    for (RefPtr frame = _page->mainFrame(); frame; frame = frame->traverseNext().frame) {
+        auto& findOverlayData { frame->findOverlayData() };
+        if (!findOverlayData)
+            continue;
+
+        RetainPtr rects { createNSArray(findOverlayData->matchRects) };
+        [result setObject:@{
+            @"rects": rects.get(),
+            @"layerID": @(findOverlayData->rootContentsLayerID.object().toUInt64()),
+            @"generation": @(frame->findOverlayDataGeneration().toUInt64()),
+        } forKey:@(frame->frameID().toUInt64())];
+    }
+    return result.autorelease();
+}
+
+- (NSDictionary<NSNumber *, NSNumber *> *)_receivedFindOverlayDataCountsByFrameForTesting
+{
+    RetainPtr result { adoptNS([[NSMutableDictionary alloc] init]) };
+    for (RefPtr frame = _page->mainFrame(); frame; frame = frame->traverseNext().frame)
+        [result setObject:@(frame->receivedFindOverlayDataCountForTesting()) forKey:@(frame->frameID().toUInt64())];
+    return result.autorelease();
 }
 
 - (pid_t)_networkProcessIdentifier
@@ -579,6 +791,38 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
 }
 
+- (NSString *)_processAssertionTypeForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return nil;
+
+    std::optional<WebKit::ProcessAssertionType> assertionType;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            assertionType = process.throttler().assertionTypeForTesting();
+    });
+    if (!assertionType)
+        return nil;
+
+    return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
+}
+
+- (BOOL)_hasDropNearSuspendedAssertionTimerForTesting
+{
+    return _page && protect(protect(_page->legacyMainFrameProcess())->throttler())->isDropNearSuspendedAssertionTimerActiveForTesting();
+}
+
+- (void)_forceWebProcessToTaskSuspendForTesting:(pid_t)processIdentifier
+{
+    if (!_page)
+        return;
+
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            protect(process.throttler())->invalidateAllActivitiesAndDropAssertion();
+    });
+}
+
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled
 {
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -621,24 +865,40 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 #endif
 }
 
-- (void)_setMediaCapturePermissionPromptHandlerForTesting:(void (^)(_WKMediaCapturePermissionPromptForTesting *))handler
+- (void)_setMediaCapturePermissionPromptHandlerForTesting:(void (^)(_WKMediaCapturePermissionPromptForTesting *))handler runsPreview:(BOOL)runsPreview
 {
 #if ENABLE(MEDIA_STREAM)
     if (!_page)
         return;
 
     if (!handler) {
-        _page->setMediaPermissionPromptHandlerForTesting(nullptr);
+        _page->setMediaPermissionPromptHandlerForTesting(nullptr, false);
         return;
     }
 
     _page->setMediaPermissionPromptHandlerForTesting([handler = makeBlockPtr(handler)](Ref<WebKit::MediaPermissionPromptForTesting>&& prompt) {
         handler(adoptNS([[_WKMediaCapturePermissionPromptForTesting alloc] _initWithPrompt:WTF::move(prompt)]).get());
-    });
+    }, runsPreview);
 #else
     UNUSED_PARAM(handler);
+    UNUSED_PARAM(runsPreview);
 #endif
 }
+
+#if PLATFORM(MAC)
+- (_WKTabCapturePickerForTesting *)_showTabCapturePickerForTesting:(void (^)(WKWebView *))completionHandler
+{
+    if (!_page) {
+        completionHandler(nil);
+        return nil;
+    }
+
+    Ref picker = WebKit::DisplayCaptureSessionManager::singleton().showTabPickerForTesting(*_page, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebKit::WebPageProxy>&& pickedPage) {
+        completionHandler(pickedPage ? pickedPage->cocoaView().get() : nil);
+    });
+    return adoptNS([[_WKTabCapturePickerForTesting alloc] _initWithPicker:picker]).autorelease();
+}
+#endif // PLATFORM(MAC)
 
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt
 {
@@ -651,6 +911,31 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 #endif
 }
 
+- (void)_setTabPickedForGetDisplayMediaForTesting:(WKWebView *)capturedWebView
+{
+#if ENABLE(MEDIA_STREAM)
+    if (!_page)
+        return;
+
+    if (RefPtr pageForTesting = _page->pageForTesting())
+        pageForTesting->setTabPickedForGetDisplayMediaForTesting(capturedWebView ? capturedWebView->_page.get() : nullptr);
+#else
+    UNUSED_PARAM(capturedWebView);
+#endif
+}
+
+- (NSValue *)_tabCaptureCursorLocationForTesting
+{
+#if HAVE(WINDOW_CAPTURE)
+    if (!_page)
+        return nil;
+
+    if (auto location = _page->tabCaptureWindowCursorLocationForTesting())
+        return [NSValue valueWithPoint:*location];
+#endif
+    return nil;
+}
+
 - (double)_mediaCaptureReportingDelayForTesting
 {
     return _page->mediaCaptureReportingDelay().value();
@@ -659,6 +944,16 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 - (void)_setMediaCaptureReportingDelayForTesting:(double)captureReportingDelay
 {
     _page->setMediaCaptureReportingDelay(Seconds(captureReportingDelay));
+}
+
+- (double)_geolocationUsageRecentIntervalForTesting
+{
+    return _page->geolocationUsageRecentInterval().value();
+}
+
+- (void)_setGeolocationUsageRecentIntervalForTesting:(double)interval
+{
+    _page->setGeolocationUsageRecentInterval(Seconds(interval));
 }
 
 - (BOOL)_wirelessVideoPlaybackDisabled
@@ -682,6 +977,37 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     return std::numeric_limits<double>::quiet_NaN();
 }
 
+- (double)_playbackControlsManagerDuration
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (RefPtr playbackSessionManager = _page->playbackSessionManager()) {
+        if (RefPtr model = playbackSessionManager->controlsManagerModel())
+            return static_cast<WebCore::PlaybackSessionModel&>(*model).duration();
+    }
+#endif
+    return 0;
+}
+
+- (double)_playbackControlsManagerVolume
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (RefPtr playbackSessionManager = _page->playbackSessionManager()) {
+        if (RefPtr model = playbackSessionManager->controlsManagerModel())
+            return static_cast<WebCore::PlaybackSessionModel&>(*model).volume();
+    }
+#endif
+    return 0;
+}
+
+- (NSUInteger)_textExtractionTextRecognitionCountForTesting
+{
+#if ENABLE(TEXT_EXTRACTION_FILTER)
+    return _textExtractionTextRecognitionCount;
+#else
+    return 0;
+#endif
+}
+
 - (CGRect)_lastVideoPresentationSetupRectForTesting
 {
 #if ENABLE(VIDEO_PRESENTATION_MODE)
@@ -689,6 +1015,24 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
         return videoPresentationManager->lastSetupFullscreenRectForTesting();
 #endif
     return CGRectZero;
+}
+
+- (NSDictionary<NSString *, id> *)_videoProjectionStateForTesting
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (RefPtr videoPresentationManager = _page->videoPresentationManager())
+        return videoPresentationManager->projectionStateForTesting().autorelease();
+#endif
+    return nil;
+}
+
+- (BOOL)_setSpatialVideoCameraForTesting:(CGFloat)yaw pitch:(CGFloat)pitch fieldOfView:(CGFloat)fieldOfView
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (RefPtr videoPresentationManager = _page->videoPresentationManager())
+        return videoPresentationManager->setSpatialCameraForTesting(yaw, pitch, fieldOfView);
+#endif
+    return NO;
 }
 
 - (void)_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)action
@@ -707,7 +1051,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 
 + (void)_setApplicationBundleIdentifier:(NSString *)bundleIdentifier
 {
-    setApplicationBundleIdentifierOverride(String(bundleIdentifier));
+    setApplicationBundleIdentifierOverride(StringImpl::create(bundleIdentifier).get());
 }
 
 + (void)_clearApplicationBundleIdentifierTestingOverride
@@ -761,6 +1105,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 - (void)_doAfterActivityStateUpdate:(void (^)(void))completionHandler
 {
     _page->addActivityStateUpdateCompletionHandler(makeBlockPtr(completionHandler));
+}
+
+- (BOOL)_hasAudibleMediaActivityForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return NO;
+
+    bool hasAudibleMediaActivity = false;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            hasAudibleMediaActivity = process.hasAudibleMediaActivityForTesting();
+    });
+    return hasAudibleMediaActivity;
 }
 
 - (NSNumber *)_suspendMediaPlaybackCounter
@@ -921,6 +1278,18 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     });
 }
 
+- (void)_isLayerTreeFrozenForFrame:(_WKFrameHandle *)frameHandle completionHandler:(void (^)(BOOL frozen))completionHandler
+{
+    RefPtr pageForTesting = _page->pageForTesting();
+    auto frameID = frameHandle->_frameHandle->frameID();
+    if (!pageForTesting || !frameID)
+        return completionHandler(NO);
+
+    pageForTesting->isLayerTreeFrozen(*frameID, [completionHandler = makeBlockPtr(completionHandler)](bool isFrozen) {
+        completionHandler(isFrozen);
+    });
+}
+
 - (void)_numberOfLiveDocumentsForTesting:(void (^)(NSUInteger count))completionHandler
 {
     RefPtr pageForTesting = _page->pageForTesting();
@@ -932,11 +1301,30 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     });
 }
 
+- (void)_enabledJSCTiersForTesting:(void (^)(NSArray<NSString *> *tiers))completionHandler
+{
+    RefPtr pageForTesting = _page->pageForTesting();
+    if (!pageForTesting)
+        return completionHandler(@[]);
+
+    pageForTesting->enabledJSCTiers([completionHandler = makeBlockPtr(completionHandler)](Vector<String>&& tiers) {
+        completionHandler(createNSArray(tiers).get());
+    });
+}
+
 - (void)_setDisplayForTesting:(uint32_t)displayID nominalFramesPerSecond:(unsigned)nominalFramesPerSecond
 {
     if (RefPtr pageForTesting = _page->pageForTesting())
         pageForTesting->setDisplayForTesting(displayID, nominalFramesPerSecond);
 }
+
+#if PLATFORM(MAC)
+- (void)_simulateDisplayRefreshRateChangeForTesting:(unsigned)nominalFramesPerSecond
+{
+    if (auto displayID = _page->displayID())
+        protect(_page->configuration().processPool())->setDisplayNominalFramesPerSecondForTesting(*displayID, nominalFramesPerSecond ? std::optional { nominalFramesPerSecond } : std::nullopt);
+}
+#endif
 
 - (void)_preferredRenderingUpdateIntervalsForTesting:(void (^)(NSArray<NSNumber *> *))completionHandler
 {
@@ -985,6 +1373,50 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     return result->autorelease();
 }
 
+- (void)_printProcessIdentifierForTesting:(void(^)(pid_t))completionHandler
+{
+    auto lockdownMode = protect(_page->legacyMainFrameProcess())->lockdownMode();
+    protect(_page->configuration().processPool())->whenPrintProcessReady(lockdownMode, [completionHandler = makeBlockPtr(completionHandler)](WebKit::WebProcessProxy* process) {
+        completionHandler(process ? process->processID() : 0);
+    });
+}
+
+- (void)_setPrintProcessIdleTimeoutForTesting:(NSTimeInterval)timeout
+{
+    protect(_page->configuration().processPool())->setPrintProcessIdleTimeoutForTesting(Seconds { timeout });
+}
+
+- (void)_setAlwaysUsePrintProcessForRemoteSnapshottingForTesting:(BOOL)alwaysUse
+{
+    _page->setAlwaysUsePrintProcessForRemoteSnapshottingForTesting(alwaysUse);
+}
+
+- (void)_printProcessDrawingCountsForTesting:(void(^)(NSUInteger, NSUInteger))completionHandler
+{
+    Ref gpuProcess = WebKit::GPUProcessProxy::getOrCreate();
+    gpuProcess->printProcessDrawingCountsForTesting([completionHandler = makeBlockPtr(completionHandler)](uint64_t drawnInPrintProcess, uint64_t drawnAfterPrintProcessFailed) {
+        completionHandler(drawnInPrintProcess, drawnAfterPrintProcessFailed);
+    });
+}
+
+- (NSString *)_printProcessAssertionTypeForTesting
+{
+    auto lockdownMode = protect(_page->legacyMainFrameProcess())->lockdownMode();
+    auto identifier = protect(_page->configuration().processPool())->readyPrintProcessIdentifier(lockdownMode);
+    if (!identifier)
+        return nil;
+
+    RefPtr process = WebKit::WebProcessProxy::processForIdentifier(*identifier);
+    if (!process)
+        return nil;
+
+    auto assertionType = process->throttler().assertionTypeForTesting();
+    if (!assertionType)
+        return nil;
+
+    return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
+}
+
 - (void)_endPrintingForTesting:(void(^)(void))completionHandler
 {
     _page->endPrinting([completionHandler = makeBlockPtr(completionHandler)] {
@@ -1005,12 +1437,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     });
 }
 
-- (void)_runDisplayListDataTestsInGPUProcessForTesting:(void(^)(NSArray<NSString *> *))completionHandler
+- (void)_runDisplayListDataTestsInGPUProcessWithWebFonts:(NSArray<NSData *> *)webFonts completionHandler:(void(^)(NSArray<NSString *> *))completionHandler
 {
 #if ENABLE(GPU_PROCESS)
     Ref gpuProcess = WebKit::GPUProcessProxy::getOrCreate();
-    gpuProcess->runDisplayListDataTestsForTesting([completionHandler = makeBlockPtr(completionHandler)](Vector<String>&& failures) {
-        completionHandler(createNSArray(failures).get());
+    auto fonts = makeVector(webFonts, [](NSData *data) -> std::optional<Ref<WebCore::SharedBuffer>> {
+        return WebCore::SharedBuffer::create(data);
+    });
+    gpuProcess->runDisplayListDataTestsForTesting(WTF::move(fonts), [completionHandler = makeBlockPtr(completionHandler)](std::optional<Vector<String>>&& failures) {
+        if (!failures) {
+            completionHandler(@[ @"The GPU process did not finish the tests" ]);
+            return;
+        }
+        completionHandler(createNSArray(*failures).get());
     });
 #else
     completionHandler(@[ @"The GPU process is not enabled" ]);
@@ -1097,7 +1536,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
                 coordinatorClient->coordinatorStateChanged(state);
         }
 
-        std::optional<WebCore::ExceptionData> LEGACY_NODELETE result(bool success) const
+        NODELETE std::optional<WebCore::ExceptionData> result(bool success) const
         {
             if (!success)
                 return { WebCore::ExceptionData { WebCore::ExceptionCode::InvalidStateError, String() } };
@@ -1245,6 +1684,20 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     RefPtr networkProcess = store ? store->networkProcessIfExists() : nullptr;
     if (networkProcess)
         networkProcess->terminateIdleServiceWorkers(protectedProcessProxy->coreProcessIdentifier(), [] { });
+}
+
+- (void)_flushScriptSourceProfilerForTesting:(void(^)(void))completionHandler
+{
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    Ref aggregator = CallbackAggregator::create(makeBlockPtr(completionHandler));
+    if (!_page)
+        return;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        process.flushScriptSourceProfilerForTesting([aggregator] { });
+    });
+#else
+    completionHandler();
+#endif
 }
 
 - (void)_getNotifyStateForTesting:(NSString *)notificationName completionHandler:(void(^)(NSNumber *))completionHandler
@@ -1406,6 +1859,11 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     return textIndicator->textBoundingRectInRootViewCoordinates();
 }
 
+- (void)_setTextIndicatorFadeSuspendedForTesting:(BOOL)suspended
+{
+    _page->setIsTextIndicatorFadeSuspendedForTesting(suspended);
+}
+
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
 - (void)_enableColorExtensionBehaviorForHorizontalBannerViewOverlaysForTesting
 {
@@ -1528,9 +1986,8 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 
     Ref connection = process->connection();
 
-#if HAVE(LIBPROC)
-    // This approach should work on macOS outside of Apple Internal builds.
-    if (auto pid = connection->remoteProcessID()) {
+    // The connection's peer pid is unavailable for ExtensionKit processes.
+    if (auto pid = process->processID()) {
         char path[PROC_PIDPATHINFO_MAXSIZE] = "\0";
         int length = proc_pidpath(pid, path, sizeof(path));
         if (length > 0) {
@@ -1545,7 +2002,6 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
                 return @"standard";
         }
     }
-#endif // HAVE(LIBPROC)
 
 #if USE(APPLE_INTERNAL_SDK)
 
@@ -1596,7 +2052,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
             if (RefPtr nodeStack = drawingAreaProxy->animationStackForNodeWithIDForTesting(platformLayerID))
                 return nodeStack->toJSONForTesting()->toJSONString();
         }
-        if (CheckedPtr scrollingCoordinator = _page->scrollingCoordinatorProxy())
+        if (RefPtr scrollingCoordinator = _page->scrollingCoordinatorProxy())
             return scrollingCoordinator->animationStackJSONForNodeWithIDForTesting(platformLayerID);
         return emptyString();
     }();
@@ -1610,7 +2066,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
             || !ObjectIdentifier<WebCore::ScrollingNodeIDType>::isValidIdentifier(scrollingNodeID))
             return { };
 
-        CheckedPtr scrollingCoordinator = _page->scrollingCoordinatorProxy();
+        RefPtr scrollingCoordinator = _page->scrollingCoordinatorProxy();
         if (!scrollingCoordinator)
             return { };
 
@@ -1635,7 +2091,7 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
         if (!ObjectIdentifier<WebCore::ProcessIdentifierType>::isValidIdentifier(processID))
             return { };
 
-        CheckedPtr scrollingCoordinator = _page->scrollingCoordinatorProxy();
+        RefPtr scrollingCoordinator = _page->scrollingCoordinatorProxy();
         if (!scrollingCoordinator)
             return { };
 
@@ -1650,6 +2106,11 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     object->setArray("timelines"_s, WTF::move(convertedTimelines));
     return object->toJSONString().createNSString().autorelease();
 }
+
+- (bool)_schedulesUpdatesForMonotonicAnimations
+{
+    return downcast<WebKit::RemoteLayerTreeDrawingAreaProxy>(protect(_page->drawingArea()))->schedulesUpdatesForMonotonicAnimationsForTesting();
+}
 #endif
 
 - (bool)_displayLinkWantsHighFrameRate
@@ -1662,6 +2123,34 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     protect(protect(_page->websiteDataStore())->networkProcess())->lastPageLoadNetworkActivityCompletionCodeForTesting(_page->sessionID(), _page->webPageIDInMainFrameProcess(), [completionHandlerCopy = WTF::move(completionHandlerCopy)](std::optional<WebKit::NetworkActivityTracker::CompletionCode> code) {
         completionHandlerCopy(code ? @(static_cast<uint8_t>(*code)) : nil);
+    });
+}
+
+- (void)_setNavigationResponseProcessSwapReplyHandlerForTesting:(void (^)(_WKNavigationResponseProcessSwapDecision, void (^)(void)))handler
+{
+    RefPtr pageForTesting = _page->pageForTesting();
+    if (!pageForTesting)
+        return;
+
+    if (!handler) {
+        pageForTesting->setNavigationResponseProcessSwapReplyHandler(nullptr);
+        return;
+    }
+
+    pageForTesting->setNavigationResponseProcessSwapReplyHandler([handler = makeBlockPtr(handler)](const WebKit::NavigationResponseProcessSwapResult& result, CompletionHandler<void()>&& sendReply) {
+        // Keeps the block alive if it clears the handler.
+        auto protectedHandler = handler;
+        auto decision = WTF::switchOn(result,
+            [](WebCore::ProcessIdentifier) {
+                return _WKNavigationResponseProcessSwapDecisionSwap;
+            }, [](WebKit::NavigationResponseWithoutProcessSwap withoutProcessSwap) {
+                return withoutProcessSwap == WebKit::NavigationResponseWithoutProcessSwap::ResumeLoad ? _WKNavigationResponseProcessSwapDecisionResumeLoad : _WKNavigationResponseProcessSwapDecisionCancelLoad;
+            }
+        );
+        protectedHandler(decision, makeBlockPtr([sendReply = WTF::move(sendReply)] mutable {
+            if (sendReply)
+                sendReply();
+        }).get());
     });
 }
 
@@ -1700,6 +2189,16 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
 #endif
 }
 #endif
+
+- (void)_setSiteIsolationPageLoadTelemetryDelayForTesting:(NSTimeInterval)delay
+{
+    _page->setSiteIsolationPageLoadTelemetryDelayForTesting(Seconds { delay });
+}
+
+- (BOOL)_isSiteIsolationPageLoadTelemetryScheduledForTesting
+{
+    return _page->isSiteIsolationPageLoadTelemetryScheduledForTesting();
+}
 
 @end
 

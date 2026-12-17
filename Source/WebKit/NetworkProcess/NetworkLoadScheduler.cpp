@@ -29,6 +29,7 @@
 #include "Logging.h"
 #include "NetworkLoad.h"
 #include <WebCore/ResourceError.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WeakHashSet.h>
 #include <wtf/WeakListHashSet.h>
@@ -62,7 +63,7 @@ void NetworkLoadScheduler::HostContext::schedule(NetworkLoad& load)
 {
     auto startImmediately = [&] {
         auto& request = load.currentRequest();
-        if (request.priority() > WebCore::ResourceLoadPriority::Low)
+        if (request.internalPriority() > WebCore::ResourceLoadPriority::Low)
             return true;
         
         if (request.isConditional())
@@ -96,7 +97,7 @@ void NetworkLoadScheduler::HostContext::unschedule(NetworkLoad& load)
 
 void NetworkLoadScheduler::HostContext::prioritize(NetworkLoad& load)
 {
-    auto priority = load.parameters().request.priority();
+    auto priority = load.parameters().request.internalPriority();
     load.reprioritizeRequest(++priority);
 
     if (!m_pendingLoads.remove(load))
@@ -174,21 +175,19 @@ void NetworkLoadScheduler::scheduleMainResourceLoad(NetworkLoad& load)
         return;
     }
 
-    auto iter = m_pendingMainResourcePreconnects.find(mainResourceLoadKey(protocolHostAndPort, load.parameters().request.httpUserAgent()));
-    if (iter == m_pendingMainResourcePreconnects.end()) {
-        load.start();
-        return;
+    {
+        Borrow pendingMainResourcePreconnects { m_pendingMainResourcePreconnects };
+        auto iter = pendingMainResourcePreconnects->find(mainResourceLoadKey(protocolHostAndPort, load.parameters().request.httpUserAgent()));
+        if (iter != pendingMainResourcePreconnects->end() && iter->value.pendingPreconnects) {
+            auto& info = iter->value;
+            --info.pendingPreconnects;
+            info.pendingLoads.add(load);
+            RELEASE_LOG(Network, "%p - NetworkLoadScheduler::scheduleMainResourceLoad deferring load %p; %u pending preconnects; %u pending loads", this, &load, info.pendingPreconnects, info.pendingLoads.computeSize());
+            return;
+        }
     }
 
-    auto& info = iter->value;
-    if (!info.pendingPreconnects) {
-        load.start();
-        return;
-    }
-
-    --info.pendingPreconnects;
-    info.pendingLoads.add(load);
-    RELEASE_LOG(Network, "%p - NetworkLoadScheduler::scheduleMainResourceLoad deferring load %p; %u pending preconnects; %u pending loads", this, &load, info.pendingPreconnects, info.pendingLoads.computeSize());
+    load.start();
 }
 
 void NetworkLoadScheduler::unscheduleMainResourceLoad(NetworkLoad& load, const WebCore::NetworkLoadMetrics* metrics)
@@ -210,15 +209,9 @@ void NetworkLoadScheduler::unscheduleMainResourceLoad(NetworkLoad& load, const W
 void NetworkLoadScheduler::startedPreconnectForMainResource(const URL& url, const String& userAgent)
 {
     auto key = mainResourceLoadKey(url.protocolHostAndPort(), userAgent);
-    auto iter = m_pendingMainResourcePreconnects.find(key);
-    if (iter != m_pendingMainResourcePreconnects.end()) {
-        PendingMainResourcePreconnectInfo& info = iter->value;
-        info.pendingPreconnects++;
-        return;
-    }
-
-    PendingMainResourcePreconnectInfo info;
-    m_pendingMainResourcePreconnects.add(key, WTF::move(info));
+    ++m_pendingMainResourcePreconnects.ensure(key, [] {
+        return PendingMainResourcePreconnectInfo { 0, { } };
+    }).iterator->value.pendingPreconnects;
 }
 
 void NetworkLoadScheduler::finishedPreconnectForMainResource(const URL& url, const String& userAgent, const WebCore::ResourceError& error)
@@ -228,7 +221,7 @@ void NetworkLoadScheduler::finishedPreconnectForMainResource(const URL& url, con
         return;
 
     PendingMainResourcePreconnectInfo& info = iter->value;
-    if (!info.pendingLoads.isEmptyIgnoringNullReferences()) {
+    if (!info.pendingLoads.computeIsEmpty()) {
         Ref load = info.pendingLoads.takeFirst();
         RELEASE_LOG(Network, "%p - NetworkLoadScheduler::finishedPreconnectForMainResource (error: %d) starting delayed main resource load %p; %u pending preconnects; %u total pending loads", this, static_cast<int>(error.type()), load.ptr(), info.pendingPreconnects, info.pendingLoads.computeSize());
         load->start();
@@ -241,7 +234,7 @@ void NetworkLoadScheduler::finishedPreconnectForMainResource(const URL& url, con
 void NetworkLoadScheduler::maybePrunePreconnectInfo(PendingPreconnectMap::iterator& iter)
 {
     PendingMainResourcePreconnectInfo& info = iter->value;
-    if (!info.pendingPreconnects && info.pendingLoads.isEmptyIgnoringNullReferences())
+    if (!info.pendingPreconnects && info.pendingLoads.computeIsEmpty())
         m_pendingMainResourcePreconnects.remove(iter);
 }
 
@@ -280,7 +273,7 @@ void NetworkLoadScheduler::setResourceLoadSchedulingMode(WebCore::PageIdentifier
 
 void NetworkLoadScheduler::prioritizeLoads(const Vector<Ref<NetworkLoad>>& loads)
 {
-    for (Ref load : loads) {
+    for (Ref load : borrow(loads)) {
         if (auto* context = contextForLoad(load))
             context->prioritize(load);
     }
@@ -296,7 +289,8 @@ auto NetworkLoadScheduler::contextForLoad(const NetworkLoad& load) -> HostContex
     if (!load.url().protocolIsInHTTPFamily())
         return nullptr;
 
-    auto* pageContext = m_pageContexts.get(*load.parameters().webPageID);
+    Borrow pageContexts { m_pageContexts };
+    auto* pageContext = pageContexts->get(*load.parameters().webPageID);
     if (!pageContext)
         return nullptr;
 

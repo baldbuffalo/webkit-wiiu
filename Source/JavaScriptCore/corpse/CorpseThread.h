@@ -29,13 +29,11 @@
 
 #include <JavaScriptCore/CorpseAddress.h>
 #include <JavaScriptCore/CorpseRegion.h>
-#include <mach/mach.h>
 #include <stdint.h>
 #include <string>
 #include <wtf/Vector.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 class Snapshot;
 
@@ -47,7 +45,7 @@ public:
     uint64_t id() const { return m_id; }
 
     // The pthread name, empty if the thread was never named.
-    const std::string& name() const { return m_name; }
+    const std::string& name() const LIFETIME_BOUND { return m_name; }
 
     int runState() const { return m_runState; }
     int suspendCount() const { return m_suspendCount; }
@@ -56,7 +54,7 @@ public:
 
     Address stackPointer() const { return m_stackPointer; }
 
-    const Region& stackRegion() const { return m_stackRegion; }
+    const Region& stackRegion() const LIFETIME_BOUND { return m_stackRegion; }
     bool hasStack() const { return m_stackRegion.size(); }
 
     const char* runStateDescription() const;
@@ -76,7 +74,6 @@ private:
     friend class Snapshot;
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 #endif // ENABLE(LIB_JSC_TOOLS)
