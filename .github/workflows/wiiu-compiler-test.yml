@@ -1,0 +1,93 @@
+name: Wii U compiler toolchain test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-wiiu-compiler:
+    name: Verify devkitPPC compiler in build image
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/baldbuffalo/webkit-wiiu-cache:latest
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITPPC: /opt/devkitpro/devkitPPC
+      WUT_ROOT: /opt/devkitpro/wut
+    steps:
+      - name: Check compiler and SDK paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
+          test -x "$GXX" || { echo "::error::Missing compiler: $GXX"; exit 1; }
+          test -d "$WUT_ROOT/include" || { echo "::error::Missing WUT headers: $WUT_ROOT/include"; exit 1; }
+          echo "Compiler: $GXX"
+          "$GXX" --version | head -n 1
+          echo "DEVKITPRO=$DEVKITPRO"
+          echo "DEVKITPPC=$DEVKITPPC"
+          echo "WUT_ROOT=$WUT_ROOT"
+
+      - name: Verify compiler target and native byte order
+        shell: bash
+        run: |
+          set -euo pipefail
+          GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
+          MACROS="$("$GXX" -dM -E -x c++ /dev/null)"
+          printf '%s\n' "$MACROS" | grep -E '^#define (__powerpc__|__PPC__|__BYTE_ORDER__|__ORDER_BIG_ENDIAN__|__ORDER_LITTLE_ENDIAN__)'
+          printf '%s\n' "$MACROS" | grep -q '^#define __BYTE_ORDER__ __ORDER_BIG_ENDIAN__$' || {
+            echo "::error::Compiler is not reporting native big-endian byte order"
+            exit 1
+          }
+
+      - name: Compile a native Wii U C++23 smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/wiiu-compiler-smoke.cpp <<'EOF'
+          #include <atomic>
+          #include <cstdint>
+          #include <bit>
+
+          static_assert(__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__);
+          static_assert(std::endian::native == std::endian::big);
+
+          int main()
+          {
+              std::uint32_t value = 0x12345678;
+              std::atomic<std::uint32_t> state { value };
+              return state.load() == value ? 0 : 1;
+          }
+          EOF
+
+          "$DEVKITPPC/bin/powerpc-eabi-g++" \
+            -mcpu=750 -meabi -mhard-float -std=c++23 \
+            -I"$WUT_ROOT/include" \
+            -c /tmp/wiiu-compiler-smoke.cpp \
+            -o /tmp/wiiu-compiler-smoke.o
+          file /tmp/wiiu-compiler-smoke.o || true
+          echo "Native big-endian C++23 compile: PASS"
+
+      - name: Report 64-bit atomic capability
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/wiiu-atomic-probe.cpp <<'EOF'
+          #include <atomic>
+          #include <cstdint>
+          #include <iostream>
+
+          int main()
+          {
+              std::cout << "std::atomic<uint64_t>::is_always_lock_free="
+                        << std::atomic<std::uint64_t>::is_always_lock_free << '\\n';
+          }
+          EOF
+
+          "$DEVKITPPC/bin/powerpc-eabi-g++" \
+            -mcpu=750 -meabi -mhard-float -std=c++23 \
+            -I"$WUT_ROOT/include" \
+            /tmp/wiiu-atomic-probe.cpp -o /tmp/wiiu-atomic-probe
+          /tmp/wiiu-atomic-probe
