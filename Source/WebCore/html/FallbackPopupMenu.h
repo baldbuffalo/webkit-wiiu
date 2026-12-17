@@ -19,7 +19,7 @@
 
 #pragma once
 
-#include <WebCore/PopupMenu.h>
+#include "PopupMenu.h"
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
