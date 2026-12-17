@@ -49,6 +49,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/JSGenericTypedArrayViewInlines.h>
 #include <JavaScriptCore/TypedArrayType.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -215,7 +216,7 @@ ExceptionOr<void> ReadableByteStreamController::start(JSDOMGlobalObject& globalO
             return Exception { ExceptionCode::ExistingExceptionError };
         }
         Ref vm = globalObject.vm();
-        auto scope = DECLARE_THROW_SCOPE(vm.get());
+        auto scope = DECLARE_THROW_SCOPE(vm);
         auto* promise = JSC::JSPromise::resolvedPromise(&globalObject, startResult.releaseReturnValue());
         if (scope.exception())
             promise = JSC::JSPromise::rejectedPromise(&globalObject, JSC::jsUndefined());
@@ -275,7 +276,7 @@ bool ReadableByteStreamController::close(JSDOMGlobalObject& globalObject, Should
         auto& pullInto = m_pendingPullIntos.first();
         if (pullInto.bytesFilled % pullInto.elementSize) {
             Ref vm = globalObject.vm();
-            auto scope = DECLARE_THROW_SCOPE(vm.get());
+            auto scope = DECLARE_THROW_SCOPE(vm);
 
             auto error = createDOMException(&globalObject, ExceptionCode::TypeError, "controller has pending pull intos"_s);
             scope.assertNoExceptionExceptTermination();
@@ -400,7 +401,7 @@ ExceptionOr<void> ReadableByteStreamController::enqueue(JSDOMGlobalObject& globa
     } else if (RefPtr byobReader = stream->byobReader()) {
         enqueueChunkToQueue(transferredBufferOrException.releaseReturnValue(), byteOffset, byteLength);
         auto filledPullIntos = processPullIntoDescriptorsUsingQueue();
-        for (auto& pullInto : filledPullIntos)
+        for (auto& pullInto : borrow(filledPullIntos))
             commitPullIntoDescriptor(globalObject, pullInto);
     } else {
         ASSERT(!stream->isLocked());
@@ -687,8 +688,9 @@ void ReadableByteStreamController::clearAlgorithms()
 }
 
 // https://streams.spec.whatwg.org/#readable-byte-stream-controller-pull-into
-void ReadableByteStreamController::pullInto(JSDOMGlobalObject& globalObject, JSC::ArrayBufferView& view, uint64_t min, Ref<ReadableStreamReadIntoRequest>&& readIntoRequest)
+void ReadableByteStreamController::pullInto(JSDOMGlobalObject& globalObject, JSC::ArrayBufferView& view, uint64_t min, Ref<ReadableStreamReadIntoRequest>&& readIntoRequestMoveIn)
 {
+    Ref readIntoRequest = WTF::move(readIntoRequestMoveIn);
     Ref stream = m_stream.get();
     size_t elementSize = 1;
     auto viewType = view.getType();
@@ -797,8 +799,9 @@ void ReadableByteStreamController::runReleaseSteps()
 }
 
 // https://streams.spec.whatwg.org/#abstract-opdef-readablebytestreamcontrollerfillreadrequestfromqueue
-void ReadableByteStreamController::fillReadRequestFromQueue(JSDOMGlobalObject& globalObject, Ref<ReadableStreamReadRequest>&& readRequest)
+void ReadableByteStreamController::fillReadRequestFromQueue(JSDOMGlobalObject& globalObject, Ref<ReadableStreamReadRequest>&& readRequestMoveIn)
 {
+    const Ref readRequest = WTF::move(readRequestMoveIn);
     ASSERT(m_queueTotalSize);
     auto entry = m_queue.takeFirst();
     m_queueTotalSize -= entry.byteLength;
@@ -934,7 +937,7 @@ void ReadableByteStreamController::respondInReadableState(JSDOMGlobalObject& glo
     if (pullIntoDescriptor.readerType == ReaderType::None) {
         enqueueDetachedPullIntoToQueue(globalObject, pullIntoDescriptor);
         auto filledPullIntos = processPullIntoDescriptorsUsingQueue();
-        for (auto& pullInto : filledPullIntos)
+        for (auto& pullInto : borrow(filledPullIntos))
             commitPullIntoDescriptor(globalObject, pullInto);
         return;
     }
@@ -952,7 +955,7 @@ void ReadableByteStreamController::respondInReadableState(JSDOMGlobalObject& glo
     pullInto.bytesFilled -= remainderSize;
     commitPullIntoDescriptor(globalObject, pullInto);
     auto filledPullIntos = processPullIntoDescriptorsUsingQueue();
-    for (auto& pullInto : filledPullIntos)
+    for (auto& pullInto : borrow(filledPullIntos))
         commitPullIntoDescriptor(globalObject, pullInto);
 }
 
