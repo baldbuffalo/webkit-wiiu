@@ -35,8 +35,7 @@
 
 using namespace WebCore;
 
-namespace JSC {
-namespace Bindings {
+namespace JSC::Bindings {
 
 WEBCORE_EXPORT const ClassInfo RuntimeObject::s_info = { "RuntimeObject"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(RuntimeObject) };
 
@@ -58,7 +57,7 @@ void RuntimeObject::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
-    putDirect(vm, vm.propertyNames->toPrimitiveSymbol,
+    putDirect(vm, JSC::Identifiers::toPrimitiveSymbol(),
         JSFunction::create(vm, realm(), 1, "[Symbol.toPrimitive]"_s, convertRuntimeObjectToPrimitive, ImplementationVisibility::Public),
         std::to_underlying(PropertyAttribute::DontEnum));
 }
@@ -140,7 +139,7 @@ JSC_DEFINE_CUSTOM_GETTER(methodGetter, (JSGlobalObject* lexicalGlobalObject, Enc
 bool RuntimeObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* lexicalGlobalObject, PropertyName propertyName, PropertySlot& slot)
 {
     Ref vm = lexicalGlobalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm.get());
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     RuntimeObject* thisObject = uncheckedDowncast<RuntimeObject>(object);
     if (!thisObject->m_instance) {
@@ -148,7 +147,7 @@ bool RuntimeObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* lexical
         return false;
     }
 
-    if (propertyName.uid() == vm->propertyNames->toPrimitiveSymbol.impl())
+    if (propertyName.uid() == JSC::Identifiers::toPrimitiveSymbol().impl())
         return JSObject::getOwnPropertySlot(thisObject, lexicalGlobalObject, propertyName, slot);
     
     RefPtr<Instance> instance = thisObject->m_instance;
@@ -319,5 +318,4 @@ JSC::GCClient::IsoSubspace* RuntimeObject::subspaceForImpl(JSC::VM& vm)
     return &downcast<JSVMClientData>(vm.clientData)->runtimeObjectSpace();
 }
 
-}
 }
