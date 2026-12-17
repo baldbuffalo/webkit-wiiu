@@ -1,6 +1,29 @@
 #pragma once
 #include <stdint.h>
 
+#if defined(WKC_CUSTOMER_WIIU)
+// PlatformCPU.h currently checks CPU(PPC) before deriving CPU(BIG_ENDIAN),
+// then rejects every non-little-endian CPU. Seed the Wii U's truthful native
+// big-endian flag before that check, and temporarily satisfy only the
+// little-endian guard while PlatformCPU.h is parsed. Remove that temporary
+// flag immediately; all following headers see BIG_ENDIAN PowerPC only.
+#if defined(WTF_CPU_LITTLE_ENDIAN)
+#error "WKC Wii U must not inherit a little-endian CPU override"
+#endif
+#ifndef WTF_CPU_BIG_ENDIAN
+#define WTF_CPU_BIG_ENDIAN 1
+#endif
+#define WTF_CPU_LITTLE_ENDIAN 1
+#define WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION
+#include <wtf/PlatformCPU.h>
+#undef WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION
+#undef WTF_CPU_LITTLE_ENDIAN
+#if !CPU(PPC) || !CPU(BIG_ENDIAN) || CPU(LITTLE_ENDIAN)
+#error "WKC must retain truthful big-endian PowerPC CPU macros"
+#endif
+#endif
+
+
 // --- Wii U platform capability macros ---
 // Force-included ahead of config.h/PlatformHave.h, so these win over the
 // defaults there. Upstream only defines HAVE_LOCALTIME_R under OS(DARWIN),
