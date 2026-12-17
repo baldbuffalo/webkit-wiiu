@@ -26,7 +26,7 @@
 #pragma once
 
 #include "ActiveDOMObject.h"
-#include <WebCore/Exception.h>
+#include "Exception.h"
 #include "ScriptWrappable.h"
 #include <wtf/RefCounted.h>
 #include <wtf/text/WTFString.h>
@@ -52,7 +52,7 @@ public:
 private:
     FileSystemDirectoryReader(ScriptExecutionContext&, FileSystemDirectoryEntry&);
 
-    Document* LEGACY_NODELETE document() const;
+    NODELETE Document* document() const;
 
     const Ref<FileSystemDirectoryEntry> m_directory;
     std::optional<Exception> m_error;
