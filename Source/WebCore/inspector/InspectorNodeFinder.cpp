@@ -37,7 +37,7 @@
 #include "ElementInlines.h"
 #include "HTMLFrameOwnerElement.h"
 #include "LocalFrame.h"
-#include "dom/NodeList.h"
+#include "NodeList.h"
 #include "NodeTraversal.h"
 #include "XPathNSResolver.h"
 #include "XPathResult.h"
