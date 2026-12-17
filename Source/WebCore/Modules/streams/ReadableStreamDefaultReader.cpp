@@ -98,8 +98,9 @@ void ReadableStreamDefaultReader::readForBindings(JSDOMGlobalObject& globalObjec
     read(globalObject, ReadableStreamReadRequest::create(WTF::move(promise)));
 }
 
-void ReadableStreamDefaultReader::read(JSDOMGlobalObject& globalObject, Ref<ReadableStreamReadRequest>&& readRequest)
+void ReadableStreamDefaultReader::read(JSDOMGlobalObject& globalObject, Ref<ReadableStreamReadRequest>&& readRequestMoveIn)
 {
+    Ref readRequest = WTF::move(readRequestMoveIn);
     if (RefPtr internalReader = this->internalDefaultReader()) {
         auto value = internalReader->readForBindings(globalObject);
         if (!value)
@@ -119,7 +120,7 @@ void ReadableStreamDefaultReader::read(JSDOMGlobalObject& globalObject, Ref<Read
                 return;
 
             Ref vm = globalObject->vm();
-            auto scope = DECLARE_THROW_SCOPE(vm.get());
+            auto scope = DECLARE_THROW_SCOPE(vm);
             auto resultOrException = convertDictionary<ReadableStreamReadResult>(*globalObject, promiseResult);
             ASSERT(!resultOrException.hasException(scope) || vm->hasPendingTerminationException());
             if (resultOrException.hasException(scope)) {
@@ -170,15 +171,21 @@ ExceptionOr<void> ReadableStreamDefaultReader::releaseLock(JSDOMGlobalObject& gl
         Locker locker { m_streamLock };
         if (!m_stream)
             return { };
+    }
 
-        if (RefPtr internalReader = this->internalDefaultReader()) {
-            auto result = internalReader->releaseLock();
-            if (!result.hasException()) {
-                RefPtr stream = std::exchange(m_stream, nullptr);
-                stream->setDefaultReader(nullptr);
-            }
+    if (RefPtr internalReader = this->internalDefaultReader()) {
+        auto result = internalReader->releaseLock();
+        if (result.hasException())
             return result;
+
+        RefPtr<ReadableStream> stream;
+        {
+            Locker locker { m_streamLock };
+            stream = std::exchange(m_stream, nullptr);
         }
+        if (stream)
+            stream->setDefaultReader(nullptr);
+        return result;
     }
 
     genericRelease(globalObject);
