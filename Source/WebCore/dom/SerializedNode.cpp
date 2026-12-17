@@ -36,9 +36,8 @@
 #include "HTMLAttachmentElement.h"
 #include "HTMLScriptElement.h"
 #include "HTMLTemplateElement.h"
+#include "JSNode.h"
 #include "NodeDocument.h"
-#include "JSDOMBindingFacade.h"
-#include "JSNodeCustom.h"
 #include "ProcessingInstruction.h"
 #include "QualifiedName.h"
 #include "SVGScriptElement.h"
@@ -73,8 +72,8 @@ static void addShadowRootIfNecessary(Element& element, std::optional<SerializedN
         WebCore::ShadowRoot::Clonable::Yes,
         serializedRoot->serializable,
         serializedRoot->availableToElementInternals,
-        nullptr,
-        serializedRoot->hasScopedCustomElementRegistry
+        serializedRoot->usesNullCustomElementRegistry ? nullptr : element.document().effectiveGlobalCustomElementRegistry(),
+        serializedRoot->keepsCustomElementRegistryNull
     ));
 }
 
@@ -89,7 +88,7 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
     Ref node = WTF::switchOn(WTF::move(serializedNode.data), [&] (SerializedNode::Text&& text) -> Ref<Node> {
         return WebCore::Text::create(document, WTF::move(text.data));
     }, [&] (SerializedNode::ProcessingInstruction&& instruction) -> Ref<Node> {
-        return WebCore::ProcessingInstruction::create(document, AtomString { WTF::move(instruction.target) }, WTF::move(instruction.data));
+        return WebCore::ProcessingInstruction::createWithoutValidation(document, AtomString { WTF::move(instruction.target) }, WTF::move(instruction.data));
     }, [&] (SerializedNode::DocumentType&& type) -> Ref<Node> {
         return WebCore::DocumentType::create(document, type.name, type.publicId, type.systemId);
     }, [&] (SerializedNode::Comment&& comment) -> Ref<Node> {
@@ -101,10 +100,9 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
     }, [&] (SerializedNode::Document&& serializedDocument) -> Ref<Node> {
         return WebCore::Document::createCloned(
             serializedDocument.type,
-            document.settings(),
             serializedDocument.url,
             serializedDocument.baseURL,
-            serializedDocument.baseURLOverride,
+            serializedDocument.aboutBaseURL,
             serializedDocument.documentURI,
             document.compatibilityMode(),
             document.parserContentPolicy(),
@@ -153,8 +151,7 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
 
 JSC::JSValue SerializedNode::deserialize(SerializedNode&& serializedNode, JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* domGlobalObject, WebCore::Document& document)
 {
-    auto node = deserialize(WTF::move(serializedNode), document);
-    return toJS(lexicalGlobalObject, domGlobalObject, node.get());
+    return toJSNewlyCreated(lexicalGlobalObject, domGlobalObject, deserialize(WTF::move(serializedNode), document));
 }
 
 SerializedNode::QualifiedName::QualifiedName(const WebCore::QualifiedName& name)
