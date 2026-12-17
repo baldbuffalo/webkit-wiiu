@@ -30,10 +30,6 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ParsingUtilities.h>
 
-#if defined(WTF_PLATFORM_WKC)
-#include <cstdlib>
-#endif
-
 namespace WebCore {
 
 bool isMemoryAttributionDisabled()
@@ -71,17 +67,46 @@ RefPtr<SharedMemory> SharedMemory::copyBuffer(const FragmentedSharedBuffer& buff
     return sharedMemory;
 }
 
-Ref<SharedBuffer> SharedMemory::createSharedBuffer(size_t dataSize) const
+Ref<SharedBuffer> SharedMemory::createSharedBuffer(size_t dataSize, std::optional<MemoryLedger> ledger) const
 {
-    ASSERT(dataSize <= size());
-    return SharedBuffer::create(DataSegment::Provider {
-        [protectedThis = Ref { *this }, dataSize]() {
-            return protectedThis->span().first(dataSize);
-        }
-    });
+    Ref<const DataSegment> segment = DataSegment::create(Ref { const_cast<SharedMemory&>(*this) }, dataSize, ledger);
+    return SharedBuffer::create(WTF::move(segment));
+}
+
+std::optional<SharedMemoryHandle> SharedMemory::tryDonate(RefPtr<SharedMemory>& memory, std::optional<MemoryLedger> ledger)
+{
+    if (!memory || !memory->hasOneRef())
+        return { };
+    auto handle = memory->createHandle(Protection::ReadOnly);
+    if (!handle)
+        return { };
+    if (ledger)
+        handle->takeOwnershipOfMemory(*ledger);
+    memory = nullptr;
+    return handle;
+}
+
+RefPtr<SharedMemory> SharedMemory::mapTransfer(Handle&& handle)
+{
+    RefPtr memory = map(Handle { WTF::move(handle) }, Protection::ReadOnly);
+    if (memory)
+        memory->m_isTransferred = true;
+    return memory;
+}
+
+Ref<SharedBuffer> SharedMemory::createIsolatedSharedBuffer(size_t dataSize) const
+{
+    if (isExclusive())
+        return createSharedBuffer(dataSize);
+    return SharedBuffer::create(span().first(dataSize));
 }
 
 #if !PLATFORM(COCOA)
+bool SharedMemory::isExclusive() const
+{
+    return false;
+}
+
 void SharedMemoryHandle::takeOwnershipOfMemory(MemoryLedger) const
 {
 }
@@ -114,43 +139,5 @@ std::optional<SharedMemoryHandle> SharedMemoryHandle::createCopy(std::span<const
     memcpySpan(memory->mutableSpan(), data);
     return handle;
 }
-
-#if defined(WTF_PLATFORM_WKC)
-// WKC is a single-process port. Keep shared-memory handles as ref-counted
-// references to the same allocation instead of requiring an OS IPC handle.
-RefPtr<SharedMemory> SharedMemory::allocate(size_t size)
-{
-    if (!size)
-        return nullptr;
-
-    void* data = std::malloc(size);
-    if (!data)
-        return nullptr;
-
-    RefPtr<SharedMemory> memory = adoptRef(new SharedMemory());
-    memory->m_data = data;
-    memory->m_size = size;
-    return memory;
-}
-
-RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection, CopyOnWrite)
-{
-    if (!handle.m_handle)
-        return nullptr;
-    return WTFMove(handle.m_handle);
-}
-
-SharedMemory::~SharedMemory()
-{
-    std::free(m_data);
-}
-
-std::optional<SharedMemory::Handle> SharedMemory::createHandle(Protection)
-{
-    if (!m_data || !m_size)
-        return std::nullopt;
-    return Handle { RefPtr<SharedMemory> { this }, m_size };
-}
-#endif
 
 } // namespace WebCore
