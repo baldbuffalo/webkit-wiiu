@@ -29,15 +29,14 @@
 
 #include "CacheQueryOptions.h"
 #include "CrossOriginAccessControl.h"
-#include <WebCore/dom/Exception.h>
+#include "Exception.h"
 #include "HTTPParsers.h"
 #include "ScriptExecutionContext.h"
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 
-namespace WebCore {
-
-namespace DOMCacheEngine {
+namespace WebCore::DOMCacheEngine {
 
 Exception convertToException(Error error)
 {
@@ -65,7 +64,7 @@ Exception convertToExceptionAndLog(ScriptExecutionContext* context, Error error)
 {
     auto exception = convertToException(error);
     if (context)
-        context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Cache API operation failed: "_s, exception.message()));
+        context->addConsoleMessage(MessageSource::Storage, MessageLevel::Error, makeString("Cache API operation failed: "_s, exception.message()));
     return exception;
 }
 
@@ -121,7 +120,7 @@ bool queryCacheMatch(const ResourceRequest& request, const URL& url, bool hasVar
     if (hasVaryStar)
         return false;
 
-    for (const auto& pair : varyHeaders) {
+    for (const auto& pair : borrow(varyHeaders)) {
         if (pair.value != request.httpHeaderField(pair.key))
             return false;
     }
@@ -203,7 +202,4 @@ CrossThreadRecord CrossThreadRecord::isolatedCopy() &&
     };
 }
 
-} // namespace DOMCacheEngine
-
-} // namespace WebCore
-
+} // namespace WebCore::DOMCacheEngine
