@@ -78,7 +78,7 @@ static ExceptionOr<bool> isReadableByteSource(JSC::ThrowScope& throwScope, JSDOM
         return false;
 
     Ref vm = globalObject.vm();
-    auto typeValue = object->get(&globalObject, JSC::Identifier::fromString(vm, "type"_s));
+    auto typeValue = object->get(&globalObject, JSC::Identifiers::typeAtom());
     RETURN_IF_EXCEPTION(throwScope, Exception { ExceptionCode::ExistingExceptionError });
 
     if (typeValue.isUndefined())
@@ -101,7 +101,7 @@ ExceptionOr<Ref<ReadableStream>> ReadableStream::create(JSDOMGlobalObject& globa
         strategy = strategyValue.get();
 
     Ref vm = globalObject.vm();
-    auto throwScope = DECLARE_THROW_SCOPE(vm.get());
+    auto throwScope = DECLARE_THROW_SCOPE(vm);
     RefPtr context = globalObject.scriptExecutionContext();
     if (context->settingsValues().readableByteStreamAPIEnabled) {
         // FIXME: We convert strategy twice for regular readable streams.
@@ -176,9 +176,9 @@ Ref<ReadableStream> ReadableStream::create(Ref<InternalReadableStream>&& interna
 
 class AsyncIteratorSource : public ReadableStreamSource, public RefCountedAndCanMakeWeakPtr<AsyncIteratorSource> {
 public:
-    static Ref<AsyncIteratorSource> LEGACY_NODELETE create(Ref<DOMAsyncIterator>&& iterator) { return adoptRef(*new AsyncIteratorSource(WTF::move(iterator))); }
+    static Ref<AsyncIteratorSource> create(Ref<DOMAsyncIterator>&& iterator) { return adoptRef(*new AsyncIteratorSource(WTF::move(iterator))); }
 
-    void LEGACY_NODELETE ref() const { return RefCounted::ref(); }
+    NODELETE void ref() const { return RefCounted::ref(); }
     void deref() const { return RefCounted::deref(); }
 
 private:
@@ -187,8 +187,8 @@ private:
     {
     }
 
-    void LEGACY_NODELETE setActive() final { }
-    void LEGACY_NODELETE setInactive() final { }
+    NODELETE void setActive() final { }
+    NODELETE void setInactive() final { }
 
     void doStart() final { startFinished(); }
 
@@ -361,7 +361,7 @@ void ReadableStream::cancel(Exception&& exception)
 
     Ref vm = globalObject->vm();
     JSC::JSLockHolder lock(vm);
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm.get());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     auto jsException = createDOMException(globalObject, exception.code(), exception.message());
 
     if (scope.exception()) [[unlikely]] {
@@ -605,8 +605,9 @@ void ReadableStream::addReadRequest(Ref<ReadableStreamReadRequest>&& readRequest
 }
 
 // https://streams.spec.whatwg.org/#rs-pipe-to
-void ReadableStream::pipeTo(JSDOMGlobalObject& globalObject, WritableStream& destination, StreamPipeOptions&& options, Ref<DeferredPromise>&& promise)
+void ReadableStream::pipeTo(JSDOMGlobalObject& globalObject, WritableStream& destination, StreamPipeOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (isLocked()) {
         promise->reject(Exception { ExceptionCode::TypeError, "stream is locked"_s }, RejectAsHandled::Yes);
         return;
@@ -718,7 +719,7 @@ ReadableStream::Iterator::~Iterator() = default;
 
 class ReadableStreamIteratorReadRequest : public ReadableStreamReadRequest {
 public:
-    static Ref<ReadableStreamIteratorReadRequest> LEGACY_NODELETE create(ReadableStreamDefaultReader& reader, Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamIteratorReadRequest(reader,  WTF::move(promise))); }
+    NODELETE static Ref<ReadableStreamIteratorReadRequest> create(ReadableStreamDefaultReader& reader, Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamIteratorReadRequest(reader,  WTF::move(promise))); }
 
     ~ReadableStreamIteratorReadRequest() = default;
 
