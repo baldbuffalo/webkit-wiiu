@@ -37,7 +37,7 @@ namespace WebCore {
 
 class ReadableStreamDefaultReadRequest : public ReadableStreamReadRequest {
 public:
-    static Ref<ReadableStreamDefaultReadRequest> LEGACY_NODELETE create(Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamDefaultReadRequest(WTF::move(promise))); }
+    NODELETE static Ref<ReadableStreamDefaultReadRequest> create(Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamDefaultReadRequest(WTF::move(promise))); }
 
 private:
     explicit ReadableStreamDefaultReadRequest(Ref<DeferredPromise>&& promise)
@@ -77,7 +77,7 @@ private:
 
 class ReadableStreamDefaultReadIntoRequest : public ReadableStreamReadIntoRequest {
 public:
-    static Ref<ReadableStreamDefaultReadIntoRequest> LEGACY_NODELETE create(Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamDefaultReadIntoRequest(WTF::move(promise))); }
+    NODELETE static Ref<ReadableStreamDefaultReadIntoRequest> create(Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamDefaultReadIntoRequest(WTF::move(promise))); }
 
 private:
     explicit ReadableStreamDefaultReadIntoRequest(Ref<DeferredPromise>&& promise)
@@ -123,7 +123,7 @@ void ReadableStreamReadRequestBase::runErrorSteps(Exception&& exception)
 
     Ref vm = globalObject->vm();
     JSC::JSLockHolder locker(vm);
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm.get());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     auto jsException = createDOMException(*globalObject, WTF::move(exception));
     if (scope.exception()) [[unlikely]] {
         scope.clearException();
