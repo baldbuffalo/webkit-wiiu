@@ -24,10 +24,7 @@
  */
 
 #include "config.h"
-// Resolve WebCore's generated DOM wrapper explicitly. JavaScriptCore also has a
-// generated header with this basename, so an unqualified include can select
-// the wrong JSNodeList declarations when its include directory appears first.
-#include "../../WebCore/JSNodeList.h"
+#include "JSNodeList.h"
 
 #include "ChildNodeList.h"
 #include "LiveNodeList.h"
@@ -44,7 +41,7 @@ using namespace JSC;
 
 bool JSNodeListOwner::isReachableFromOpaqueRoots(JSC::Handle<JSC::Unknown> handle, void*, AbstractSlotVisitor& visitor, ASCIILiteral* reason)
 {
-    auto* jsNodeList = uncheckedDowncast<JSNodeList>(handle.slot()->asCell());
+    JSNodeList* jsNodeList = downcast<JSNodeList>(handle.slot()->asCell());
     if (!jsNodeList->hasCustomProperties())
         return false;
 
@@ -74,8 +71,9 @@ bool JSNodeListOwner::isReachableFromOpaqueRoots(JSC::Handle<JSC::Unknown> handl
     return false;
 }
 
-JSC::JSValue createWrapper(JSDOMGlobalObject& globalObject, Ref<NodeList>&& nodeList)
+JSC::JSValue createWrapper(JSDOMGlobalObject& globalObject, Ref<NodeList>&& nodeListMoveIn)
 {
+    Ref nodeList = WTF::move(nodeListMoveIn);
     // FIXME: Adopt reportExtraMemoryVisited, and switch to reportExtraMemoryAllocated.
     // https://bugs.webkit.org/show_bug.cgi?id=142595
     globalObject.vm().heap.deprecatedReportExtraMemory(nodeList->memoryCost());
