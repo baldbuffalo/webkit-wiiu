@@ -38,7 +38,6 @@
 #include "JSDOMConvertInterface.h"
 #include "JSDOMConvertNullable.h"
 #include "JSDOMConvertSequences.h"
-#include "JSDOMWrapperCache.h"
 #include "JSHTMLElementWrapperFactory.h"
 #include "JSMathMLElementWrapperFactory.h"
 #include "JSNodeCustom.h"
@@ -76,8 +75,9 @@ JSValue toJS(JSGlobalObject*, JSDOMGlobalObject* globalObject, Element& element)
     return createNewElementWrapper(globalObjectForNode(element, globalObject), element);
 }
 
-JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<Element>&& element)
+JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<Element>&& elementMoveIn)
 {
+    Ref element = WTF::move(elementMoveIn);
     if (element->isDefinedCustomElement()) {
         JSValue result = getCachedWrapper(globalObject->world(), element);
         if (result)
