@@ -35,20 +35,6 @@
 
 namespace OpenSSL {
 
-// Convert an ASN1_STRING (subject entry / dNSName) to a WTF::String.
-static String toString(const ASN1_STRING* string)
-{
-    if (!string)
-        return String();
-    unsigned char* utf8 = nullptr;
-    int length = ASN1_STRING_to_UTF8(&utf8, string);
-    if (length < 0 || !utf8)
-        return String();
-    String result = String::fromUTF8(std::span<const char8_t>(reinterpret_cast<const char8_t*>(utf8), static_cast<size_t>(length)));
-    OPENSSL_free(utf8);
-    return result;
-}
-
 template<typename> struct deleter;
 template<> struct deleter<X509> {
     void operator()(X509* x509)
@@ -259,7 +245,7 @@ static String getSubjectName(const X509* x509)
     return bio.getDataAsString();
 }
 
-static std::optional<Seconds> convertASN1TimeToSeconds(const ASN1_TIME* ans1Time)
+std::optional<Seconds> convertASN1TimeToSeconds(const ASN1_TIME* ans1Time)
 {
     if (!ans1Time)
         return std::nullopt;
@@ -302,9 +288,8 @@ static std::optional<Seconds> convertASN1TimeToSeconds(const ASN1_TIME* ans1Time
     if ((ans1Time->length >= digitLength + 2) && isASCIIDigit(data[8]) && isASCIIDigit(data[9]))
         time.tm_sec = (data[8] - '0') * 10 + (data[9] - '0');
 
-    auto gmtTime = mktime(&time);
-    auto localTimeOffset = calculateLocalTimeOffset(gmtTime * 1000.0);
-    return Seconds(gmtTime + (localTimeOffset.offset / 1000.0));
+    auto days = dateToDaysFrom1970(time.tm_year + 1900, time.tm_mon, time.tm_mday);
+    return Seconds(days * secondsPerDay + timeToMS(time.tm_hour, time.tm_min, time.tm_sec, 0) / msPerSecond);
 }
 
 static void getSubjectAltName(const X509* x509, Vector<String>& dnsNames, Vector<String>& ipAddresses)
@@ -320,7 +305,7 @@ static void getSubjectAltName(const X509* x509, Vector<String>& dnsNames, Vector
             continue;
 
         if (value->type == GEN_DNS) {
-            auto dnsName = toString(value->d.dNSName);
+            String dnsName = toString(value->d.dNSName);
             if (!dnsName.isNull())
                 dnsNames.append(WTF::move(dnsName));
         } else if (value->type == GEN_IPADD) {
@@ -361,6 +346,8 @@ String canonicalizeIPv6Address(std::span<uint8_t, 16> data)
 
     size_t minimum = 1;
     StringBuilder ipAddress;
+    String oldSection = ""_s;
+    StringBuilder newSection;
     for (int j = 0; j < 8; j++) {
         if (j == start && maxZeros > minimum) {
             if (ipAddress.isEmpty())
@@ -370,19 +357,13 @@ String canonicalizeIPv6Address(std::span<uint8_t, 16> data)
             j = end.value();
             continue;
         }
-        const unsigned section = (static_cast<unsigned>(data[2 * j]) << 8) | data[2 * j + 1];
-        constexpr char hexDigits[] = "0123456789abcdef";
-        const char sectionCharacters[4] {
-            hexDigits[(section >> 12) & 0xF],
-            hexDigits[(section >> 8) & 0xF],
-            hexDigits[(section >> 4) & 0xF],
-            hexDigits[section & 0xF]
-        };
-        unsigned firstNonZero = 0;
-        while (firstNonZero < 3 && sectionCharacters[firstNonZero] == '0')
-            ++firstNonZero;
-        for (unsigned k = firstNonZero; k < 4; ++k)
-            ipAddress.append(sectionCharacters[k]);
+        oldSection = makeString(hex(data[2 * j] << 8 | data[2 * j + 1], 4, Lowercase));
+        newSection = StringBuilder();
+        for (int k = 0; k < 4; k++) {
+            if (oldSection[k] != '0' || !newSection.isEmpty() || k == 3)
+                newSection.append(oldSection[k]);
+        }
+        ipAddress.append(newSection.toString());
 
         if (j != 7)
             ipAddress.append(':');
