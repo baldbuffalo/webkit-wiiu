@@ -6,7 +6,6 @@ permissions:
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 # The toolchain and all persistent cache families live together in the
@@ -44,18 +43,12 @@ jobs:
         shell: bash
         env:
           GHCR_IMAGE: ghcr.io/baldbuffalo/webkit-wiiu-cache:latest
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
 
           if docker manifest inspect "$GHCR_IMAGE" >/dev/null 2>&1; then
             echo "Runnable image already exists; leaving its layers untouched."
             exit 0
-          fi
-
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            echo "::error::The runnable GHCR image is missing. A pull-request token cannot safely recreate and publish it. Run this workflow on main first."
-            exit 1
           fi
 
           echo "The GHCR image is missing. Rebuilding its clean toolchain-only base from the existing Dockerfile."
