@@ -95,7 +95,6 @@ enum class MediaPlayerMediaEngineIdentifier : uint8_t {
     MockMSE,
     CocoaWebM,
     WirelessPlayback,
-    WKC,
 };
 
 enum class MediaPlayerWirelessPlaybackTargetType : uint8_t {
@@ -172,6 +171,7 @@ enum class VideoRendererPreference : uint8_t {
 #if PLATFORM(IOS_FAMILY)
     CanShowWhileLocked = 1 << 4,
 #endif
+    RequiresHardwareDecoder = 1 << 5,
 };
 using VideoRendererPreferences = OptionSet<VideoRendererPreference>;
 
@@ -188,6 +188,13 @@ enum class MediaPlayerScope : uint8_t {
     Supports,
 };
 
+enum class MediaPlatformType {
+    Mock,
+    AVFObjC,
+    GStreamer,
+    Remote
+};
+
 } // namespace WebCore
 
 
@@ -198,33 +205,33 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::MediaPlayerEnums::ReadyState> {
-    static String toString(const WebCore::MediaPlayerEnums::ReadyState state)
+    static RefPtr<StringImpl> toString(const WebCore::MediaPlayerEnums::ReadyState state)
     {
-        return convertEnumerationToString(state);
+        return convertEnumerationToString(state).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::MediaPlayerEnums::NetworkState> {
-    static String toString(const WebCore::MediaPlayerEnums::NetworkState state)
+    static RefPtr<StringImpl> toString(const WebCore::MediaPlayerEnums::NetworkState state)
     {
-        return convertEnumerationToString(state);
+        return convertEnumerationToString(state).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::MediaPlayerEnums::BufferingPolicy> {
-    static String toString(const WebCore::MediaPlayerEnums::BufferingPolicy policy)
+    static RefPtr<StringImpl> toString(const WebCore::MediaPlayerEnums::BufferingPolicy policy)
     {
-        return convertEnumerationToString(policy);
+        return convertEnumerationToString(policy).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::MediaPlayerEnums::ViewportVisibility> {
-    static String toString(const WebCore::MediaPlayerEnums::ViewportVisibility visibility)
+    static RefPtr<StringImpl> toString(const WebCore::MediaPlayerEnums::ViewportVisibility visibility)
     {
-        return convertEnumerationToString(visibility);
+        return convertEnumerationToString(visibility).releaseImpl();
     }
 };
 
