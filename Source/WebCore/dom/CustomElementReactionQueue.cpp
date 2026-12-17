@@ -378,7 +378,7 @@ void CustomElementQueue::processQueue(JSC::JSGlobalObject* state)
 
     JSC::Exception* previousException = nullptr;
     {
-        auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm.get());
+        auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         previousException = catchScope.exception();
         if (previousException)
             catchScope.clearException();
@@ -387,7 +387,7 @@ void CustomElementQueue::processQueue(JSC::JSGlobalObject* state)
     invokeAll();
 
     if (previousException) {
-        auto throwScope = DECLARE_THROW_SCOPE(vm.get());
+        auto throwScope = DECLARE_THROW_SCOPE(vm);
         throwException(state, throwScope, previousException);
     }
 }
