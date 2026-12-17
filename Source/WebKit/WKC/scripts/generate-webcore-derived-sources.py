@@ -128,8 +128,8 @@ def validate_and_copy_generated_outputs() -> int:
         "JSEventTarget.h",
         "QuirkBehaviorDeclarations.cpp",
         "QuirkBehaviorDeclarations.h",
-        "QuirkBehaviorDefinitions.h",
         "QuirkBehaviorID.h",
+        "QuirkBehaviorID.serialization.in",
         "QuirksAccessors.cpp",
         "QuirksAccessors.h",
     )
@@ -403,7 +403,6 @@ def main() -> int:
     quirk_template_names = (
         "QuirkBehaviorDeclarations.cpp.erb",
         "QuirkBehaviorDeclarations.h.erb",
-        "QuirkBehaviorDefinitions.h.erb",
         "QuirkBehaviorID.h.erb",
         "QuirkBehaviorID.serialization.in.erb",
         "QuirksAccessors.cpp.erb",
