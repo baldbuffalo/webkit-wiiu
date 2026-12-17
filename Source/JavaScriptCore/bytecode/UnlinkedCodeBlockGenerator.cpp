@@ -28,7 +28,6 @@
 
 #include "BytecodeRewriter.h"
 #include "ExpressionInfoInlines.h"
-#include "IdentifierInlines.h"
 #include "InstructionStream.h"
 #include "JSCJSValueInlines.h"
 #include "StrongInlines.h"
@@ -133,7 +132,7 @@ void UnlinkedCodeBlockGenerator::applyModification(BytecodeRewriter& rewriter)
         m_opProfileControlFlowBytecodeOffsets[i] = rewriter.adjustAbsoluteOffset(m_opProfileControlFlowBytecodeOffsets[i]);
 
     if (!m_typeProfilerInfoMap.isEmpty()) {
-        UncheckedKeyHashMap<unsigned, UnlinkedCodeBlock::RareData::TypeProfilerExpressionRange> adjustedTypeProfilerInfoMap;
+        HashMap<unsigned, UnlinkedCodeBlock::RareData::TypeProfilerExpressionRange> adjustedTypeProfilerInfoMap;
         for (auto& entry : m_typeProfilerInfoMap)
             adjustedTypeProfilerInfoMap.set(rewriter.adjustAbsoluteOffset(entry.key), entry.value);
         m_typeProfilerInfoMap.swap(adjustedTypeProfilerInfoMap);
