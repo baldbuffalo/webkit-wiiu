@@ -252,10 +252,8 @@ jobs:
 
       # ccache makes the WKC modernization loop fast: object files are keyed on
       # preprocessed content, not mtime, so a fresh checkout (which re-stamps every
-      # file) and the geometry-header injection (which rewrites headers included
-      # everywhere) no longer force a full 40-min JSC/WTF rebuild. Only the WKC
-      # translation units that actually changed get recompiled; everything else is
-      # served from the cache.
+      # file) does not force a full JSC/WTF rebuild. Only changed WKC translation
+      # units are recompiled; everything else is served from the cache.
       - name: Restore ccache
         id: cache-ccache
         shell: bash
