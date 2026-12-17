@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
           MACROS="$("$GXX" -dM -E -x c++ /dev/null)"
-          printf '%s\\n' "$MACROS" | grep -E '^#define (__powerpc__|__PPC__|__BYTE_ORDER__|__ORDER_BIG_ENDIAN__|__ORDER_LITTLE_ENDIAN__)'
-          printf '%s\\n' "$MACROS" | grep -q '^#define __BYTE_ORDER__ __ORDER_BIG_ENDIAN__$' || {
+          printf '%s\n' "$MACROS" | grep -E '^#define (__powerpc__|__PPC__|__BYTE_ORDER__|__ORDER_BIG_ENDIAN__|__ORDER_LITTLE_ENDIAN__)'
+          printf '%s\n' "$MACROS" | grep -q '^#define __BYTE_ORDER__ __ORDER_BIG_ENDIAN__$' || {
             echo "::error::Compiler is not reporting native big-endian byte order"
             exit 1
           }
@@ -62,10 +62,10 @@ jobs:
           }
           EOF
 
-          "$DEVKITPPC/bin/powerpc-eabi-g++" \\
-            -mcpu=750 -meabi -mhard-float -std=c++23 \\
-            -I"$WUT_ROOT/include" \\
-            -c /tmp/wiiu-compiler-smoke.cpp \\
+          "$DEVKITPPC/bin/powerpc-eabi-g++" \
+            -mcpu=750 -meabi -mhard-float -std=c++23 \
+            -I"$WUT_ROOT/include" \
+            -c /tmp/wiiu-compiler-smoke.cpp \
             -o /tmp/wiiu-compiler-smoke.o
           file /tmp/wiiu-compiler-smoke.o || true
           echo "Native big-endian C++23 compile: PASS"
@@ -84,9 +84,9 @@ jobs:
               atomic64_is_always_lock_free ? 1 : -1];
           EOF
 
-          if "$DEVKITPPC/bin/powerpc-eabi-g++" \\
-              -mcpu=750 -meabi -mhard-float -std=c++23 \\
-              -I"$WUT_ROOT/include" \\
+          if "$DEVKITPPC/bin/powerpc-eabi-g++" \
+              -mcpu=750 -meabi -mhard-float -std=c++23 \
+              -I"$WUT_ROOT/include" \
               -c /tmp/wiiu-atomic-probe.cpp -o /tmp/wiiu-atomic-probe.o; then
             echo "std::atomic<uint64_t>::is_always_lock_free: true"
           else
