@@ -26,7 +26,6 @@
 #pragma once
 
 #include "DatagramSource.h"
-#include <WebCore/Exception.h>
 #include <wtf/RefCounted.h>
 
 namespace JSC {
@@ -37,6 +36,7 @@ namespace WebCore {
 
 class WebTransport;
 class DeferredPromise;
+class Exception;
 class JSDOMGlobalObject;
 class ReadableByteStreamController;
 
@@ -51,6 +51,7 @@ public:
     void pull(JSDOMGlobalObject&, ReadableByteStreamController&, Ref<DeferredPromise>&&);
     void cancel(Ref<DeferredPromise>&&);
     void error(JSC::JSGlobalObject&, JSC::JSValue) final;
+    void close() final;
 
 private:
     DatagramByteSource();
