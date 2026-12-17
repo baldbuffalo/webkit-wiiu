@@ -29,7 +29,6 @@
 #include "ContextDestructionObserverInlines.h"
 
 #include "DOMException.h"
-#include "EventLoop.h"
 #include "ExceptionOr.h"
 #include "JSDOMConvertBufferSource.h"
 #include "JSDOMGlobalObject.h"
@@ -44,7 +43,7 @@ namespace WebCore {
 
 class SinkReadRequest : public ReadableStreamReadRequest {
 public:
-    static Ref<SinkReadRequest> LEGACY_NODELETE create(ReadableStreamToSharedBufferSink& sink, ScriptExecutionContext& context) { return adoptRef(*new SinkReadRequest(sink, context)); }
+    NODELETE static Ref<SinkReadRequest> create(ReadableStreamToSharedBufferSink& sink, ScriptExecutionContext& context) { return adoptRef(*new SinkReadRequest(sink, context)); }
     ~SinkReadRequest() = default;
 
     JSDOMGlobalObject* globalObject() final
@@ -53,7 +52,7 @@ public:
         return context ? downcast<JSDOMGlobalObject>(context->globalObject()): nullptr;
     }
 
-    ScriptExecutionContext* LEGACY_NODELETE context() const { return m_context.get(); }
+    NODELETE ScriptExecutionContext* context() const { return m_context.get(); }
 
 private:
     SinkReadRequest(ReadableStreamToSharedBufferSink& sink, ScriptExecutionContext& context)
@@ -73,7 +72,7 @@ private:
             return;
 
         Ref vm = globalObject->vm();
-        auto scope = DECLARE_THROW_SCOPE(vm.get());
+        auto scope = DECLARE_THROW_SCOPE(vm);
         auto chunkOrException = convert<IDLUint8Array>(*globalObject, value);
         if (chunkOrException.hasException(scope)) [[unlikely]] {
             TRY_CLEAR_EXCEPTION(scope, void());
@@ -161,7 +160,7 @@ void ReadableStreamToSharedBufferSink::scheduleKeepReading()
     if (!context)
         return;
 
-    protect(context->eventLoop())->queueMicrotask(context->vm(), [weakThis = WeakPtr { *this }] {
+    context->queueMicrotask([weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis)
             protectedThis->keepReading();
     });
