@@ -23,6 +23,38 @@ namespace WKC {
 namespace GLGX2 {
 namespace {
 
+// WebGL element buffers contain the target's native typed-array byte order.
+// The Wii U target is big-endian, so decode source indices explicitly and
+// write every staged GX2 U32 index in big-endian byte order.
+uint16_t readBigEndian16(const uint8_t* bytes)
+{
+    return static_cast<uint16_t>(
+        (static_cast<uint16_t>(bytes[0]) << 8)
+        | static_cast<uint16_t>(bytes[1]));
+}
+
+uint32_t readBigEndian32(const uint8_t* bytes)
+{
+    return (static_cast<uint32_t>(bytes[0]) << 24)
+        | (static_cast<uint32_t>(bytes[1]) << 16)
+        | (static_cast<uint32_t>(bytes[2]) << 8)
+        | static_cast<uint32_t>(bytes[3]);
+}
+
+void writeBigEndian16(uint8_t* bytes, uint16_t value)
+{
+    bytes[0] = static_cast<uint8_t>(value >> 8);
+    bytes[1] = static_cast<uint8_t>(value);
+}
+
+void writeBigEndian32(uint8_t* bytes, uint32_t value)
+{
+    bytes[0] = static_cast<uint8_t>(value >> 24);
+    bytes[1] = static_cast<uint8_t>(value >> 16);
+    bytes[2] = static_cast<uint8_t>(value >> 8);
+    bytes[3] = static_cast<uint8_t>(value);
+}
+
 bool getBufferCapacity(const GX2RBuffer& buffer, size_t& capacity)
 {
     const size_t elementSize = buffer.elemSize;
@@ -740,11 +772,9 @@ bool drawVertexArrayIndexed(void* context, const IndexedDraw& draw, BufferName e
         if (draw.indexBytes == 1) {
             index = bytes[i];
         } else if (draw.indexBytes == 2) {
-            uint16_t value;
-            std::memcpy(&value, bytes + static_cast<size_t>(i) * 2, sizeof(value));
-            index = value;
+            index = readBigEndian16(bytes + static_cast<size_t>(i) * 2);
         } else {
-            std::memcpy(&index, bytes + static_cast<size_t>(i) * 4, sizeof(index));
+            index = readBigEndian32(bytes + static_cast<size_t>(i) * 4);
         }
         const int64_t adjusted = static_cast<int64_t>(index) + draw.baseVertex;
         if (adjusted < 0 || adjusted > UINT32_MAX) {
@@ -932,15 +962,13 @@ bool drawVertexArrayIndexed(void* context, const IndexedDraw& draw, BufferName e
             uint8_t* output = destinationBytes + vertex * outputStride;
             std::memcpy(output, input, elementSize);
             if (attribute.sourceType == AttributeType::HalfFloat) {
-                const uint16_t one = 0x3c00;
-                std::memcpy(output + elementSize, &one, sizeof(one));
+                writeBigEndian16(output + elementSize, 0x3c00);
             } else if (scalarSize == 1) {
                 output[elementSize] = static_cast<uint8_t>(fourthComponent);
             } else if (scalarSize == 2) {
-                const uint16_t one = static_cast<uint16_t>(fourthComponent);
-                std::memcpy(output + elementSize, &one, sizeof(one));
+                writeBigEndian16(output + elementSize, static_cast<uint16_t>(fourthComponent));
             } else {
-                std::memcpy(output + elementSize, &fourthComponent, sizeof(fourthComponent));
+                writeBigEndian32(output + elementSize, fourthComponent);
             }
         }
         GX2RUnlockBufferEx(&staged.buffer,
@@ -1077,10 +1105,11 @@ bool drawVertexArrayIndexed(void* context, const IndexedDraw& draw, BufferName e
         destroyStagedAttributes();
         return false;
     }
-    // GX2_INDEX_TYPE_U32 consumes native-endian index words. The Wii U CPU
-    // is big-endian, so copy the decoded host uint32_t values without
-    // little-endian serialization; GX2 reads the same big-endian representation.
-    std::memcpy(stagedIndexMemory, indices.data(), indices.size() * sizeof(uint32_t));
+    // GX2_INDEX_TYPE_U32 consumes the native big-endian index stream. Serialize
+    // each decoded index explicitly rather than depending on host integer layout.
+    auto* stagedIndexBytes = static_cast<uint8_t*>(stagedIndexMemory);
+    for (size_t index = 0; index < indices.size(); ++index)
+        writeBigEndian32(stagedIndexBytes + index * sizeof(uint32_t), indices[index]);
     GX2RUnlockBufferEx(&stagedIndices,
         static_cast<GX2RResourceFlags>(GX2R_RESOURCE_USAGE_CPU_WRITE));
 
@@ -1248,9 +1277,9 @@ bool drawVertexArrayArrays(void* context, Primitive primitive, uint32_t first,
         return false;
     }
 
-    auto* indices = static_cast<uint32_t*>(indexMemory);
+    auto* indexBytes = static_cast<uint8_t*>(indexMemory);
     for (uint32_t i = 0; i < count; ++i)
-        indices[i] = first + i;
+        writeBigEndian32(indexBytes + static_cast<size_t>(i) * sizeof(uint32_t), first + i);
     GX2RUnlockBufferEx(&sequentialIndices,
         static_cast<GX2RResourceFlags>(GX2R_RESOURCE_USAGE_CPU_WRITE));
 
