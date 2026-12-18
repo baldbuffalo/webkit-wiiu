@@ -61,6 +61,11 @@ struct result {
     size_t count { 0 }; // On success: code units written/validated. On error: input position of the error.
 };
 
+struct full_result {
+    size_t input_count { 0 };
+    size_t output_count { 0 };
+};
+
 // Matches the vendored simdutf bit layout: bit0 = URL alphabet, bit1 = reverse
 // the alphabet's default padding (default alphabet pads by default; URL does not).
 enum base64_options {
@@ -80,7 +85,18 @@ enum class last_chunk_handling_options {
 // ---- real scalar backend (defined in wtf/wiiu/SIMDUTFWKC.cpp) ----
 namespace detail {
 size_t convert_utf8_to_utf16(const char8_t*, size_t, char16_t*) noexcept;
-result convert_utf16_to_utf8_with_errors(const char16_t*, size_t, char8_t*, bool inputIsLittleEndian) noexcept;
+result convert_utf8_to_utf16_with_errors(const char8_t*, size_t, char16_t*, size_t outputCapacity) noexcept;
+size_t convert_valid_utf8_to_utf16(const char8_t*, size_t, char16_t*) noexcept;
+result convert_utf16_to_utf8_with_errors(const char16_t*, size_t, char8_t*, size_t outputCapacity, bool inputIsLittleEndian) noexcept;
+size_t convert_valid_utf16le_to_utf8(const char16_t*, size_t, char8_t*) noexcept;
+result convert_utf8_to_latin1_with_errors(const char8_t*, size_t, char*, size_t outputCapacity) noexcept;
+size_t convert_valid_utf8_to_latin1(const char8_t*, size_t, char*) noexcept;
+size_t convert_latin1_to_utf8(const uint8_t*, size_t, char8_t*) noexcept;
+full_result convert_latin1_to_utf8_safe_with_details(const uint8_t*, size_t, char8_t*, size_t outputCapacity) noexcept;
+full_result convert_utf16_to_utf8_with_replacement_safe(const char16_t*, size_t, char8_t*, size_t outputCapacity) noexcept;
+size_t convert_utf16le_to_utf8_with_replacement(const char16_t*, size_t, char8_t*) noexcept;
+size_t utf8_length_from_latin1(const uint8_t*, size_t) noexcept;
+size_t utf8_length_from_utf16_with_replacement(const char16_t*, size_t, bool inputIsLittleEndian) noexcept;
 size_t utf8_length_from_utf16(const char16_t*, size_t, bool inputIsLittleEndian) noexcept;
 bool validate_utf16(const char16_t*, size_t) noexcept;
 void to_well_formed_utf16(const char16_t*, size_t, char16_t*) noexcept;
@@ -100,14 +116,20 @@ inline size_t convert_utf8_to_utf16(In&& input, Out&& output) noexcept
     return detail::convert_utf8_to_utf16(reinterpret_cast<const char8_t*>(std::data(input)), std::size(input), reinterpret_cast<char16_t*>(std::data(output)));
 }
 
+template<typename In, typename Out>
+inline size_t convert_valid_utf8_to_utf16(In&& input, Out&& output) noexcept
+{
+    return detail::convert_valid_utf8_to_utf16(reinterpret_cast<const char8_t*>(std::data(input)), std::size(input), reinterpret_cast<char16_t*>(std::data(output)));
+}
+
 inline result convert_utf16be_to_utf8_with_errors(std::span<const char16_t> input, std::span<char8_t> output) noexcept
 {
-    return detail::convert_utf16_to_utf8_with_errors(input.data(), input.size(), output.data(), /* little-endian input */ false);
+    return detail::convert_utf16_to_utf8_with_errors(input.data(), input.size(), output.data(), output.size(), /* little-endian input */ false);
 }
 
 inline result convert_utf16le_to_utf8_with_errors(std::span<const char16_t> input, std::span<char8_t> output) noexcept
 {
-    return detail::convert_utf16_to_utf8_with_errors(input.data(), input.size(), output.data(), /* little-endian input */ true);
+    return detail::convert_utf16_to_utf8_with_errors(input.data(), input.size(), output.data(), output.size(), /* little-endian input */ true);
 }
 
 inline size_t utf8_length_from_utf16be(std::span<const char16_t> input) noexcept
@@ -118,6 +140,16 @@ inline size_t utf8_length_from_utf16be(std::span<const char16_t> input) noexcept
 inline size_t utf8_length_from_utf16le(std::span<const char16_t> input) noexcept
 {
     return detail::utf8_length_from_utf16(input.data(), input.size(), true);
+}
+
+inline result utf8_length_from_utf16le_with_replacement(std::span<const char16_t> input) noexcept
+{
+    return { SUCCESS, detail::utf8_length_from_utf16_with_replacement(input.data(), input.size(), true) };
+}
+
+inline size_t utf8_length_from_latin1(std::span<const uint8_t> input) noexcept
+{
+    return detail::utf8_length_from_latin1(input.data(), input.size());
 }
 
 inline bool validate_utf16(std::span<const char16_t> input) noexcept
@@ -132,23 +164,46 @@ inline void to_well_formed_utf16(std::span<const char16_t> input, std::span<char
 
 inline result convert_utf8_to_utf16_with_errors(std::span<const char8_t> input, std::span<char16_t> output) noexcept
 {
-    if (input.empty())
-        return { SUCCESS, 0 };
+    return detail::convert_utf8_to_utf16_with_errors(input.data(), input.size(), output.data(), output.size());
+}
 
-    // Validate first so malformed input follows simdutf's with-errors contract.
-    // The caller (StringImpl) falls back to WTF's replacement-character path.
-    result validation = detail::validate_utf8_with_errors(input.data(), input.size());
-    if (validation.error != SUCCESS)
-        return validation;
+template<typename Out>
+inline result convert_utf8_to_latin1_with_errors(std::span<const char8_t> input, Out&& output) noexcept
+{
+    return detail::convert_utf8_to_latin1_with_errors(input.data(), input.size(), reinterpret_cast<char*>(std::data(output)), std::size(output));
+}
 
-    const size_t required = detail::utf16_length_from_utf8(input.data(), input.size());
-    if (required > output.size())
-        return { OUTPUT_BUFFER_TOO_SMALL, 0 };
+template<typename In, typename Out>
+inline size_t convert_valid_utf8_to_latin1(In&& input, Out&& output) noexcept
+{
+    return detail::convert_valid_utf8_to_latin1(reinterpret_cast<const char8_t*>(std::data(input)), std::size(input), reinterpret_cast<char*>(std::data(output)));
+}
 
-    const size_t written = detail::convert_utf8_to_utf16(input.data(), input.size(), output.data());
-    if (written != required)
-        return { OTHER, written };
-    return { SUCCESS, written };
+inline size_t convert_valid_utf16le_to_utf8(std::span<const char16_t> input, std::span<char8_t> output) noexcept
+{
+    return detail::convert_valid_utf16le_to_utf8(input.data(), input.size(), output.data());
+}
+
+template<typename In, typename Out>
+inline size_t convert_latin1_to_utf8(In&& input, Out&& output) noexcept
+{
+    return detail::convert_latin1_to_utf8(reinterpret_cast<const uint8_t*>(std::data(input)), std::size(input), reinterpret_cast<char8_t*>(std::data(output)));
+}
+
+template<typename In, typename Out>
+inline full_result convert_latin1_to_utf8_safe_with_details(In&& input, Out&& output) noexcept
+{
+    return detail::convert_latin1_to_utf8_safe_with_details(reinterpret_cast<const uint8_t*>(std::data(input)), std::size(input), reinterpret_cast<char8_t*>(std::data(output)), std::size(output));
+}
+
+inline full_result convert_utf16_to_utf8_with_replacement_safe(std::span<const char16_t> input, std::span<char8_t> output) noexcept
+{
+    return detail::convert_utf16_to_utf8_with_replacement_safe(input.data(), input.size(), output.data(), output.size());
+}
+
+inline size_t convert_utf16le_to_utf8_with_replacement(std::span<const char16_t> input, std::span<char8_t> output) noexcept
+{
+    return detail::convert_utf16le_to_utf8_with_replacement(input.data(), input.size(), output.data());
 }
 
 inline result validate_utf8_with_errors(std::span<const char8_t> input) noexcept
