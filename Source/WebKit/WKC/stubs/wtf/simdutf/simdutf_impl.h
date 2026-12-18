@@ -130,6 +130,27 @@ inline void to_well_formed_utf16(std::span<const char16_t> input, std::span<char
     detail::to_well_formed_utf16(input.data(), input.size(), output.data());
 }
 
+inline result convert_utf8_to_utf16_with_errors(std::span<const char8_t> input, std::span<char16_t> output) noexcept
+{
+    if (input.empty())
+        return { SUCCESS, 0 };
+
+    // Validate first so malformed input follows simdutf's with-errors contract.
+    // The caller (StringImpl) falls back to WTF's replacement-character path.
+    result validation = detail::validate_utf8_with_errors(input.data(), input.size());
+    if (validation.error != SUCCESS)
+        return validation;
+
+    const size_t required = detail::utf16_length_from_utf8(input.data(), input.size());
+    if (required > output.size())
+        return { OUTPUT_BUFFER_TOO_SMALL, 0 };
+
+    const size_t written = detail::convert_utf8_to_utf16(input.data(), input.size(), output.data());
+    if (written != required)
+        return { OTHER, written };
+    return { SUCCESS, written };
+}
+
 inline result validate_utf8_with_errors(std::span<const char8_t> input) noexcept
 {
     return detail::validate_utf8_with_errors(input.data(), input.size());
