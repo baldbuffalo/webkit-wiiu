@@ -911,14 +911,26 @@ add_library(WebKitWKC STATIC
     ${WEBCORE_BUILTINS_SOURCES}
 )
 
-# These two upstream translation units rely on inline/type definitions that
+# These upstream translation units rely on inline/type definitions that
 # are not pulled in by their normal headers in the Wii U WKC target. Apply the
 # missing includes only to the affected files so other bootstrap objects keep
 # their existing dependency signatures and remain reusable from cache.
 set_property(SOURCE "${JSC_DIR}/bytecode/Repatch.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "-include;${JSC_DIR}/bytecode/CallLinkInfo.h")
-set_property(SOURCE "${JSC_DIR}/bytecode/BytecodeDumper.cpp"
+set_property(SOURCE
+    "${JSC_DIR}/bytecode/BytecodeDumper.cpp"
+    "${JSC_DIR}/bytecode/UnlinkedCodeBlockGenerator.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "-include;${JSC_DIR}/runtime/IdentifierInlines.h")
+
+# GCC's 32-bit PowerPC optimizer reports a false positive in WTF::Vector's
+# pointer-difference memset length when these typed-array paths instantiate
+# dynamically sized byte buffers. Keep the suppression restricted to the
+# three translation units that emit it; all other WKC warnings stay enabled.
+set_property(SOURCE
+    "${JSC_DIR}/runtime/JSTypedArrayViewPrototypeFunctions1.cpp"
+    "${JSC_DIR}/runtime/JSTypedArrayViewPrototypeFunctions4.cpp"
+    "${JSC_DIR}/runtime/JSTypedArrays.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "-Wno-stringop-overflow")
 
 # Host development headers belong only to the WebKit/WKC target. A directory-
 # wide include_directories() would leak host OpenSSL headers into nested
