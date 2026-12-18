@@ -1475,7 +1475,7 @@ jobs:
       # dependency refresh. Only successful clean outputs are carried forward.
       - name: Save successful CMake outputs after WKC attempt
         id: save-wkc-cmake-cache
-        if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success' && (steps.build-wkc.outputs.wkc_cache_mode != 'full-profile' || steps.build-wkc.outputs.wkc_deps_migration == 'true') && hashFiles('build/.ninja_log', 'build/compile_commands.json') != ''
+        if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success' && (steps.build-wkc.outputs.wkc_cache_mode != 'full-profile' || steps.build-wkc.outputs.wkc_deps_migration == 'true') && hashFiles('build/build.ninja') != '' && hashFiles('build/.ninja_log', 'build/compile_commands.json') != ''
         shell: bash
         run: |
           set -euo pipefail

@@ -9,64 +9,52 @@ set(BMALLOC_DIR ${CMAKE_SOURCE_DIR}/../../bmalloc)
 
 get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 
-# Wii U PPC32 has no lock-free 64-bit atomic operation. Verify that this
-# toolchain's libatomic can link the real std::atomic<uint64_t> operations used
-# by StringImpl. The probe is cross-compiled and linked, never executed here.
-include(CheckCXXSourceCompiles)
-set(_WKC_SAVED_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES}")
-set(CMAKE_REQUIRED_LIBRARIES atomic)
-check_cxx_source_compiles([=[
-#include <atomic>
-#include <cstdint>
-
-static_assert(!std::atomic<std::uint64_t>::is_always_lock_free,
-    "Expected Wii U PPC32 to use the 64-bit atomic fallback");
-
-extern "C" __attribute__((noinline, used))
-std::uint64_t wkcAtomic64LinkProbe(std::atomic<std::uint64_t>* value, std::uint64_t expected)
-{
-    value->fetch_add(1, std::memory_order_seq_cst);
-    value->compare_exchange_strong(expected, 2, std::memory_order_seq_cst);
-    return value->load(std::memory_order_seq_cst);
-}
-
-int main()
-{
-    std::atomic<std::uint64_t> value { 0 };
-    return static_cast<int>(wkcAtomic64LinkProbe(&value, 0));
-}
-]=] WKC_HAS_LINKABLE_LIBATOMIC_64BIT)
-set(CMAKE_REQUIRED_LIBRARIES "${_WKC_SAVED_REQUIRED_LIBRARIES}")
-if (NOT WKC_HAS_LINKABLE_LIBATOMIC_64BIT)
-    message(FATAL_ERROR
-        "The Wii U toolchain cannot link 64-bit std::atomic operations with libatomic. "
-        "WKC cannot build StringImpl's combined 64-bit state without this fallback.")
-endif ()
-
-# Generate a build-only view of the current upstream StringImpl.h. The single
-# transformed line is only its lock-free-only assertion; the std::atomic<uint64_t>
-# state and all upstream operations remain intact. The tracked upstream header
-# is never changed. Fail closed if upstream changes the assertion.
+# Wii U's devkitPPC target is a bare-metal powerpc-eabi toolchain and does not
+# provide GCC's libatomic fallback. Keep StringImpl's upstream packed 64-bit
+# state layout, but expose it through a WKC-only wrapper whose operations are
+# serialized by a native 32-bit PPC reservation lock. Generate this view only
+# in the build tree; the tracked upstream StringImpl.h is never modified.
 set(_WKC_COMPAT_INCLUDE_ROOT "${CMAKE_BINARY_DIR}/wkc-compat-include")
 set(_WKC_STRING_IMPL_SOURCE "${WTF_DIR}/wtf/text/StringImpl.h")
 set(_WKC_STRING_IMPL_OVERLAY "${_WKC_COMPAT_INCLUDE_ROOT}/wtf/text/StringImpl.h")
 set(_WKC_STRING_IMPL_ASSERT "static_assert(std::atomic<uint64_t>::is_always_lock_free);")
+set(_WKC_STRING_IMPL_STATE_MEMBER "mutable Atomic<uint64_t> m_state;")
+set(_WKC_STRING_IMPL_COMPAT_STATE_MEMBER "mutable WKCStringAtomic64 m_state;")
 file(READ "${_WKC_STRING_IMPL_SOURCE}" _WKC_STRING_IMPL_CONTENT)
-string(FIND "${_WKC_STRING_IMPL_CONTENT}" "${_WKC_STRING_IMPL_ASSERT}" _WKC_STRING_IMPL_ASSERT_INDEX)
-if (_WKC_STRING_IMPL_ASSERT_INDEX LESS 0)
-    message(FATAL_ERROR
-        "The expected StringImpl 64-bit atomic assertion changed upstream. "
-        "Review the WKC atomic fallback before updating this compatibility view.")
+foreach (_required_fragment IN ITEMS
+    "${_WKC_STRING_IMPL_ASSERT}"
+    "${_WKC_STRING_IMPL_STATE_MEMBER}"
+    "#include <wtf/Atomics.h>")
+    string(FIND "${_WKC_STRING_IMPL_CONTENT}" "${_required_fragment}" _required_fragment_index)
+    if (_required_fragment_index LESS 0)
+        message(FATAL_ERROR "StringImpl.h no longer matches the expected WKC atomic compatibility inputs; review the port overlay.")
+    endif ()
+endforeach ()
+string(REGEX MATCHALL "Atomic<unsigned long long>" _WKC_STRING_STATS_ATOMIC_FIELDS "${_WKC_STRING_IMPL_CONTENT}")
+list(LENGTH _WKC_STRING_STATS_ATOMIC_FIELDS _WKC_STRING_STATS_ATOMIC_FIELD_COUNT)
+if (NOT _WKC_STRING_STATS_ATOMIC_FIELD_COUNT EQUAL 2)
+    message(FATAL_ERROR "StringImpl.h no longer has the two expected 64-bit statistics atomics; review the WKC atomic compatibility overlay.")
 endif ()
 string(REPLACE
     "${_WKC_STRING_IMPL_ASSERT}"
-    "// WKC: libatomic supplies the lock-backed 64-bit std::atomic fallback."
+    "// WKC: 64-bit state uses the WKC lock-backed atomic compatibility type."
     _WKC_STRING_IMPL_OVERLAY_CONTENT
     "${_WKC_STRING_IMPL_CONTENT}")
-string(FIND "${_WKC_STRING_IMPL_OVERLAY_CONTENT}" "${_WKC_STRING_IMPL_ASSERT}" _WKC_REMAINING_ASSERT_INDEX)
-if (NOT _WKC_REMAINING_ASSERT_INDEX EQUAL -1)
-    message(FATAL_ERROR "StringImpl.h contains multiple matching assertions; refusing an ambiguous compatibility patch.")
-endif ()
+string(REPLACE
+    "${_WKC_STRING_IMPL_STATE_MEMBER}"
+    "${_WKC_STRING_IMPL_COMPAT_STATE_MEMBER}"
+    _WKC_STRING_IMPL_OVERLAY_CONTENT
+    "${_WKC_STRING_IMPL_OVERLAY_CONTENT}")
+string(REPLACE
+    "Atomic<unsigned long long>"
+    "WKCStringAtomic64"
+    _WKC_STRING_IMPL_OVERLAY_CONTENT
+    "${_WKC_STRING_IMPL_OVERLAY_CONTENT}")
+string(REPLACE
+    "#include <wtf/Atomics.h>"
+    "#include <wtf/Atomics.h>\n#include <wtf/wiiu/WKCStringAtomic64.h>"
+    _WKC_STRING_IMPL_OVERLAY_CONTENT
+    "${_WKC_STRING_IMPL_OVERLAY_CONTENT}")
 file(MAKE_DIRECTORY "${_WKC_COMPAT_INCLUDE_ROOT}/wtf/text")
 file(WRITE "${_WKC_STRING_IMPL_OVERLAY}" "${_WKC_STRING_IMPL_OVERLAY_CONTENT}")
 message(STATUS "Generated WKC StringImpl atomic compatibility view; upstream source remains untouched.")
@@ -854,8 +842,6 @@ add_library(WebKitWKC STATIC
     ${JSC_BUILTINS_SOURCES}
     ${WEBCORE_BUILTINS_SOURCES}
 )
-# Propagate the verified 64-bit atomic fallback to final static-library consumers.
-target_link_libraries(WebKitWKC PUBLIC atomic)
 
 # Host development headers belong only to the WebKit/WKC target. A directory-
 # wide include_directories() would leak host OpenSSL headers into nested
