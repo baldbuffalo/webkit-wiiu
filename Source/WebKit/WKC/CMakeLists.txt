@@ -511,11 +511,15 @@ endif ()
 #  - JSStringRefCF.cpp    : Apple CoreFoundation API
 #  - LLIntOffsetsExtractor / LLIntSettingsExtractor : build-time TOOLS with their
 #    own main(); they generate offsets, they are not engine code.
+#  - SideEffectCheckScope.cpp : optional evaluation-preview implementation. It
+#    is not part of JavaScriptCore's canonical Sources.txt list and requires VM
+#    hooks that are not present in the Wii U CLoop configuration.
 list(REMOVE_ITEM JSC_CORE_SOURCES
     ${JSC_DIR}/API/JSStringRefBSTR.cpp
     ${JSC_DIR}/API/JSStringRefCF.cpp
     ${JSC_DIR}/llint/LLIntOffsetsExtractor.cpp
     ${JSC_DIR}/llint/LLIntSettingsExtractor.cpp
+    ${JSC_DIR}/runtime/SideEffectCheckScope.cpp
 )
 
 # JavaScript Inspector is portable enough to use with the CLoop interpreter,
