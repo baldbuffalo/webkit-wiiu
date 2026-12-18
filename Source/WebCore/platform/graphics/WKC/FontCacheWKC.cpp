@@ -7,6 +7,8 @@
 #include "FontPlatformDataWKC.h"
 #include "FontCreationContext.h"
 #include <wtf/text/AtomString.h>
+#include <wtf/text/CString.h>
+#include <wtf/text/StringView.h>
 #include <wkc/wkcpeer.h>
 #include <wkc/wkcgpeer.h>
 
