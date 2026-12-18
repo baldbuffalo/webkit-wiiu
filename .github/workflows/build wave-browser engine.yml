@@ -1462,6 +1462,15 @@ jobs:
             cp build/.wkc-bootstrap-objects .cache-manifests/wkc-bootstrap-objects
             echo "Carried the previously validated WKC object manifest outside the active build tree."
           else
+            # CMake may fail before generating the Ninja graph (for example,
+            # during compiler/link capability checks). In that case there are
+            # no build outputs to inspect and no new object manifest to create.
+            # Leave the restored cache untouched; the following snapshot step
+            # is already gated on build/build.ninja existing.
+            if [ ! -s build/build.ninja ] || [ ! -s build/compile_commands.json ]; then
+              echo "CMake did not generate a Ninja graph; skipping the WKC object-manifest snapshot."
+              exit 0
+            fi
             SNAPSHOT_ARGS=()
             if [ "$BUILD_OUTCOME" = "failure" ]; then
               SNAPSHOT_ARGS+=(--require-failures)
