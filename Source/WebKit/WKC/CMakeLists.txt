@@ -869,6 +869,15 @@ add_library(WebKitWKC STATIC
     ${WEBCORE_BUILTINS_SOURCES}
 )
 
+# These two upstream translation units rely on inline/type definitions that
+# are not pulled in by their normal headers in the Wii U WKC target. Apply the
+# missing includes only to the affected files so other bootstrap objects keep
+# their existing dependency signatures and remain reusable from cache.
+set_property(SOURCE "${JSC_DIR}/bytecode/Repatch.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "-include;${JSC_DIR}/bytecode/CallLinkInfo.h")
+set_property(SOURCE "${JSC_DIR}/bytecode/BytecodeDumper.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "-include;${JSC_DIR}/runtime/IdentifierInlines.h")
+
 # Host development headers belong only to the WebKit/WKC target. A directory-
 # wide include_directories() would leak host OpenSSL headers into nested
 # third-party targets (notably BoringSSL in libwebrtc), where <openssl/...>
