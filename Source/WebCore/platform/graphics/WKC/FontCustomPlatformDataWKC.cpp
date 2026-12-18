@@ -28,6 +28,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
+#include <wtf/text/StringView.h>
 #include <wkc/wkcpeer.h>
 #include <wkc/wkcgpeer.h>
 
@@ -116,9 +117,10 @@ FontPlatformData FontCustomPlatformData::fontPlatformData(const FontDescription&
 
 bool FontCustomPlatformData::supportsFormat(const String& format)
 {
+    auto utf8Format = WTF::makeUTF8CString(WTF::StringView { format });
     return wkcFontEngineCanSupportByFormatNamePeer(
-        reinterpret_cast<const unsigned char*>(format.utf8().data()),
-        format.utf8().length());
+        reinterpret_cast<const unsigned char*>(utf8Format.data()),
+        utf8Format.length());
 }
 
 bool FontCustomPlatformData::supportsTechnology(const FontTechnology&)
