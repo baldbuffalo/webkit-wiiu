@@ -66,12 +66,3 @@
 #include "WebCore/PlatformPath.h"
 
 #include <wtf/StdLibExtras.h>
-
-#if defined(WKC_CUSTOMER_WIIU)
-// Repatch.cpp needs the complete CallLinkInfo / PolymorphicCallStubRoutine
-// definitions; its normal include chain exposes only forward declarations in
-// the Wii U WKC build. BytecodeDumper.cpp also needs the inline Identifier
-// implementation declared by Identifier.h.
-#include "CallLinkInfo.h"
-#include "IdentifierInlines.h"
-#endif
