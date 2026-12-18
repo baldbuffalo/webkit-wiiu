@@ -616,6 +616,27 @@ endif ()
 list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_UPSTREAM_SOURCE}")
 list(APPEND WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
 
+# The upstream mouse and pasteboard peers predate the current WebCore event
+# and WTF string APIs. Compile their fork-only compatibility implementations
+# instead of modifying upstream-owned platform sources.
+set(_WKC_MOUSE_EVENT_UPSTREAM_SOURCE "${WEBCORE_DIR}/platform/WKC/MouseEventWKC.cpp")
+set(_WKC_MOUSE_EVENT_COMPAT_SOURCE "${WKC_DIR}/compat/MouseEventWKC.cpp")
+set(_WKC_PASTEBOARD_UPSTREAM_SOURCE "${WEBCORE_DIR}/platform/WKC/PasteboardWKC.cpp")
+set(_WKC_PASTEBOARD_COMPAT_SOURCE "${WKC_DIR}/compat/PasteboardWKC.cpp")
+foreach (_WKC_COMPAT_SOURCE IN ITEMS "${_WKC_MOUSE_EVENT_COMPAT_SOURCE}" "${_WKC_PASTEBOARD_COMPAT_SOURCE}")
+    if (NOT EXISTS "${_WKC_COMPAT_SOURCE}")
+        message(FATAL_ERROR "A required fork-only WKC compatibility source is missing: ${_WKC_COMPAT_SOURCE}")
+    endif ()
+endforeach ()
+list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES
+    "${_WKC_MOUSE_EVENT_UPSTREAM_SOURCE}"
+    "${_WKC_PASTEBOARD_UPSTREAM_SOURCE}"
+)
+list(APPEND WEBCORE_PLATFORM_SOURCES
+    "${_WKC_MOUSE_EVENT_COMPAT_SOURCE}"
+    "${_WKC_PASTEBOARD_COMPAT_SOURCE}"
+)
+
 # DragImageWKC.cpp implements the removed DragImageRef API. The current
 # platform/DragImage.cpp already provides the generic non-native fallback.
 list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES
