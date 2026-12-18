@@ -605,6 +605,23 @@ file(GLOB_RECURSE WEBCORE_PLATFORM_SOURCES CONFIGURE_DEPENDS
     ${WEBCORE_DIR}/platform/text/WKC/*.cpp
 )
 
+# The upstream WKC filesystem peer still uses the removed String::utf8() API.
+# Keep the Wii U implementation in this fork-only path, where it uses the
+# current UTF-8 conversion helpers without editing upstream-owned WebCore files.
+set(_WKC_FILESYSTEM_UPSTREAM_SOURCE "${WEBCORE_DIR}/platform/WKC/FileSystemWKC.cpp")
+set(_WKC_FILESYSTEM_COMPAT_SOURCE "${WKC_DIR}/compat/FileSystemWKC.cpp")
+if (NOT EXISTS "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
+    message(FATAL_ERROR "The fork-only Wii U filesystem adapter is missing: ${_WKC_FILESYSTEM_COMPAT_SOURCE}")
+endif ()
+list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_UPSTREAM_SOURCE}")
+list(APPEND WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
+
+# DragImageWKC.cpp implements the removed DragImageRef API. The current
+# platform/DragImage.cpp already provides the generic non-native fallback.
+list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES
+    "${WEBCORE_DIR}/platform/WKC/DragImageWKC.cpp"
+)
+
 # The current GraphicsContextGL base class is normally selected from Sources.txt
 # only in the full-WebCore profile. The WKC WebGL adapter depends on its common
 # error mapping, context-attribute storage and pixel-buffer helpers even during
