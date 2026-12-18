@@ -2,6 +2,10 @@
 #include "OpenGLToGX2VertexArrays.h"
 
 #if defined(__WUT__)
+#if !defined(__BYTE_ORDER__) || !defined(__ORDER_BIG_ENDIAN__) || (__BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
+#error "The Wii U GX2 backend requires the compiler's native big-endian target"
+#endif
+
 #include <gx2r/resource.h>
 #include <gx2/draw.h>
 #include <gx2/event.h>
@@ -1073,18 +1077,10 @@ bool drawVertexArrayIndexed(void* context, const IndexedDraw& draw, BufferName e
         destroyStagedAttributes();
         return false;
     }
-    // GX2_INDEX_TYPE_U32_LE explicitly consumes little-endian index words.
-    // The Wii U CPU is big-endian, so copying uint32_t values directly from
-    // host memory would reverse every index as seen by the GPU. Encode the
-    // staged stream byte-by-byte to keep the native GX2 index format correct.
-    auto* stagedIndexBytes = static_cast<uint8_t*>(stagedIndexMemory);
-    for (size_t index = 0; index < indices.size(); ++index) {
-        const uint32_t value = indices[index];
-        stagedIndexBytes[index * sizeof(uint32_t)] = static_cast<uint8_t>(value);
-        stagedIndexBytes[index * sizeof(uint32_t) + 1] = static_cast<uint8_t>(value >> 8);
-        stagedIndexBytes[index * sizeof(uint32_t) + 2] = static_cast<uint8_t>(value >> 16);
-        stagedIndexBytes[index * sizeof(uint32_t) + 3] = static_cast<uint8_t>(value >> 24);
-    }
+    // GX2_INDEX_TYPE_U32 consumes native-endian index words. The Wii U CPU
+    // is big-endian, so copy the decoded host uint32_t values without
+    // little-endian serialization; GX2 reads the same big-endian representation.
+    std::memcpy(stagedIndexMemory, indices.data(), indices.size() * sizeof(uint32_t));
     GX2RUnlockBufferEx(&stagedIndices,
         static_cast<GX2RResourceFlags>(GX2R_RESOURCE_USAGE_CPU_WRITE));
 
@@ -1106,7 +1102,7 @@ bool drawVertexArrayIndexed(void* context, const IndexedDraw& draw, BufferName e
             staged.stride, staged.buffer.buffer);
     }
 
-    GX2DrawIndexedEx(mode, draw.count, GX2_INDEX_TYPE_U32_LE,
+    GX2DrawIndexedEx(mode, draw.count, GX2_INDEX_TYPE_U32,
         stagedIndices.buffer, 0, draw.instances);
 
     // The index stream is always staged into a fresh GX2R buffer, even when
