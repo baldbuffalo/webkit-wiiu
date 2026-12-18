@@ -253,10 +253,12 @@ public:
         m_data->save();
     }
 
-    void restore(GraphicsContextState::Purpose purpose = GraphicsContextState::Purpose::SaveRestore) override
+    bool restore(GraphicsContextState::Purpose purpose = GraphicsContextState::Purpose::SaveRestore) override
     {
-        GraphicsContext::restore(purpose);
+        if (!GraphicsContext::restore(purpose))
+            return false;
         m_data->restore(true);
+        return true;
     }
 
     void didUpdateState(GraphicsContextState& state) override
@@ -454,12 +456,12 @@ public:
         fillRect(rect, color);
     }
 
-    void fillRect(const FloatRect&, Gradient&, const AffineTransform&, RequiresClipToRect = RequiresClipToRect::Yes) override
+    void fillRect(const FloatRect&, const Gradient&, const AffineTransform&, RequiresClipToRect = RequiresClipToRect::Yes) override
     {
         notImplemented();
     }
 
-    void fillRect(const FloatRect& rect, Gradient& g) override
+    void fillRect(const FloatRect& rect, const Gradient& g) override
     {
         fillRect(rect, g, AffineTransform());
     }
@@ -617,7 +619,7 @@ public:
         wkcDrawContextClearClipPolygonPeer(m_data->m_drawcontext);
     }
 
-    void clipToImageBuffer(ImageBuffer&, const FloatRect&) override { notImplemented(); }
+    void clipToNativeImage(const NativeImage&, const FloatRect&) override { notImplemented(); }
 
     // --- Transparency layers ---
 
@@ -680,9 +682,9 @@ public:
 
     // --- Image drawing ---
 
-    void drawNativeImage(const NativeImage&, const FloatRect&, const FloatRect&, ImageDrawingOptions = { }) override { notImplemented(); }
+    void drawNativeImage(const NativeImage&, const FloatRect&, const FloatRect&, RasterDrawingOptions = { }) override { notImplemented(); }
 
-    void drawPattern(const NativeImage&, const FloatRect&, const FloatRect&, const AffineTransform&, const FloatPoint&, const FloatSize&, ImageDrawingOptions = { }) override { notImplemented(); }
+    void drawPattern(const NativeImage&, const FloatRect&, const FloatRect&, const AffineTransform&, const FloatPoint&, const FloatSize&, RasterDrawingOptions = { }) override { notImplemented(); }
 
     // --- Line style ---
 
@@ -762,7 +764,7 @@ PlatformPatternPtr Pattern::createPlatformPattern(const AffineTransform&) const
     WKCPeerPattern* pattern = &s_pattern;
     ::memset(pattern, 0, sizeof(WKCPeerPattern));
 
-    auto* ni = tileImage().nativeImage();
+    auto* ni = tileImage().platformImage();
     if (!ni) return nullptr;
 
     auto* img = reinterpret_cast<ImageWKC*>(ni);
