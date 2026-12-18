@@ -45,9 +45,9 @@
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/URL.h>
+#include <wtf/text/StringToIntegerConversion.h>
 #include <algorithm>
 #include <climits>
-#include <cstdlib>
 #include <mutex>
 #include <span>
 #include <variant>
@@ -241,7 +241,7 @@ public:
         auto location = response.httpHeaderField(HTTPHeaderName::Location);
 
         if (isRedirectStatus(status) && !location.isEmpty()) {
-            URL redirectedURL { request.resourceRequest().url(), location };
+            URL redirectedURL { request.resourceRequest().url(), location.impl() };
             auto redirectSourceURL = request.resourceRequest().url();
 
             // This in-process browser backend deliberately follows only HTTP(S).
@@ -572,12 +572,9 @@ void ResourceHandle::platformLoadResourceSynchronously(NetworkingContext* contex
         long long expectedContentLength = static_cast<long long>(data.size());
         auto contentLength = response.httpHeaderField(HTTPHeaderName::ContentLength);
         if (!contentLength.isEmpty()) {
-            auto contentLengthCString = contentLength.utf8();
-            const char* contentLengthData = contentLengthCString.legacyCStringPointer();
-            char* endOfContentLength = nullptr;
-            auto parsedContentLength = std::strtoll(contentLengthData, &endOfContentLength, 10);
-            if (endOfContentLength != contentLengthData && !*endOfContentLength && parsedContentLength >= 0)
-                expectedContentLength = parsedContentLength;
+            auto parsedContentLength = WTF::parseInteger<long long>(WTF::StringView { contentLength });
+            if (parsedContentLength && *parsedContentLength >= 0)
+                expectedContentLength = *parsedContentLength;
         }
         response.setExpectedContentLength(expectedContentLength);
 
@@ -602,7 +599,7 @@ void ResourceHandle::platformLoadResourceSynchronously(NetworkingContext* contex
             return;
         }
 
-        URL redirectedURL { currentRequest.url(), location };
+        URL redirectedURL { currentRequest.url(), location.impl() };
         if (!redirectedURL.isValid() || !redirectedURL.protocolIsInHTTPFamily()) {
             data.clear();
             error = ResourceError(CURLE_UNSUPPORTED_PROTOCOL, currentRequest.url(), ResourceError::Type::General);
