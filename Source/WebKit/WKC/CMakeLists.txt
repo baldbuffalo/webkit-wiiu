@@ -59,6 +59,32 @@ file(MAKE_DIRECTORY "${_WKC_COMPAT_INCLUDE_ROOT}/wtf/text")
 file(WRITE "${_WKC_STRING_IMPL_OVERLAY}" "${_WKC_STRING_IMPL_OVERLAY_CONTENT}")
 message(STATUS "Generated WKC StringImpl atomic compatibility view; upstream source remains untouched.")
 
+# Identifiers.h includes WTF's generated AtomStrings.h. The standalone WKC
+# build does not run WTF's normal CMake generation graph, so generate both
+# upstream-derived headers into the same build-only compatibility include
+# root. AtomStrings.cpp includes AtomStringsData.h by its short filename,
+# therefore keep that generated data header at the include root.
+set(_WKC_ATOM_STRINGS_HEADER "${_WKC_COMPAT_INCLUDE_ROOT}/wtf/text/AtomStrings.h")
+set(_WKC_ATOM_STRINGS_DATA "${_WKC_COMPAT_INCLUDE_ROOT}/AtomStringsData.h")
+find_program(_WKC_RUBY_EXECUTABLE ruby)
+if (NOT _WKC_RUBY_EXECUTABLE)
+    message(FATAL_ERROR "Ruby is required to generate WTF AtomStrings for the standalone WKC build.")
+endif ()
+file(MAKE_DIRECTORY "${_WKC_COMPAT_INCLUDE_ROOT}/wtf/text")
+execute_process(
+    COMMAND "${_WKC_RUBY_EXECUTABLE}" "${WTF_DIR}/Scripts/GenerateAtomStrings.rb"
+        --input "${WTF_DIR}/wtf/text/AtomStrings.yaml"
+        --header "${_WKC_ATOM_STRINGS_HEADER}"
+        --data "${_WKC_ATOM_STRINGS_DATA}"
+    RESULT_VARIABLE _WKC_ATOM_STRINGS_RESULT
+)
+if (NOT _WKC_ATOM_STRINGS_RESULT EQUAL 0
+    OR NOT EXISTS "${_WKC_ATOM_STRINGS_HEADER}"
+    OR NOT EXISTS "${_WKC_ATOM_STRINGS_DATA}")
+    message(FATAL_ERROR "Failed to generate WTF AtomStrings headers for the WKC build.")
+endif ()
+message(STATUS "Generated WTF AtomStrings headers in the build-only compatibility include root.")
+
 # The normal browser profile must include WebCore's DOM, HTML, CSS, loader and
 # rendering sources; without them WKC can build a platform library but cannot
 # display real webpages. Keep OFF available only for explicit bootstrap/diagnostic
