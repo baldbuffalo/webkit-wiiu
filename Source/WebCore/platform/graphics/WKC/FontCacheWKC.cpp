@@ -58,7 +58,7 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
     bool italic = slope && slope.value() >= italicThreshold();
     bool horizontal = desc.orientation() == FontOrientation::Horizontal;
 
-    auto familyUTF8 = family.string().utf8();
+    auto familyUTF8 = WTF::makeUTF8CString(WTF::StringView { family.string() });
     WKC::WKCFontInfo* info = WKC::WKCFontInfo::create(
         desc.usedSize(), wkcWeight, italic, horizontal, false,
         WKC_FONT_FAMILY_NONE, reinterpret_cast<const char*>(familyUTF8.data()));
