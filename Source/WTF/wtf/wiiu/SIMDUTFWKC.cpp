@@ -41,17 +41,135 @@ static inline uint16_t loadUnit(char16_t c, bool littleEndian)
     return v;
 }
 
-size_t convert_utf8_to_utf16(const char8_t* input, size_t length, char16_t* output) noexcept
+static inline error_code decodeUTF8(const char8_t* input, size_t length, size_t& offset, uint32_t& codePoint)
 {
-    // The char8_t -> char16_t overload of WTF::Unicode::convert is a pure scalar
-    // path (it does not route back through simdutf), so delegating is safe.
-    auto result = WTF::Unicode::convert(std::span<const char8_t> { input, length }, std::span<char16_t> { output, length });
-    if (result.code != WTF::Unicode::ConversionResultCode::Success)
-        return 0;
-    return result.buffer.size();
+    const size_t start = offset;
+    const uint8_t first = static_cast<uint8_t>(input[offset]);
+    if (first < 0x80) {
+        codePoint = first;
+        ++offset;
+        return SUCCESS;
+    }
+
+    size_t extra = 0;
+    uint32_t minimum = 0;
+    if (first >= 0xC2 && first <= 0xDF) {
+        extra = 1;
+        minimum = 0x80;
+        codePoint = first & 0x1F;
+    } else if (first >= 0xE0 && first <= 0xEF) {
+        extra = 2;
+        minimum = 0x800;
+        codePoint = first & 0x0F;
+    } else if (first >= 0xF0 && first <= 0xF4) {
+        extra = 3;
+        minimum = 0x10000;
+        codePoint = first & 0x07;
+    } else {
+        return (first >= 0xF5 && first <= 0xF7) ? TOO_LARGE : HEADER_BITS;
+    }
+
+    if (extra > length - start - 1)
+        return TOO_SHORT;
+
+    for (size_t index = 1; index <= extra; ++index) {
+        uint8_t continuation = static_cast<uint8_t>(input[start + index]);
+        if ((continuation & 0xC0) != 0x80)
+            return TOO_SHORT;
+        codePoint = (codePoint << 6) | (continuation & 0x3F);
+    }
+
+    if (codePoint < minimum)
+        return OVERLONG;
+    if (codePoint >= 0xD800 && codePoint <= 0xDFFF)
+        return SURROGATE;
+    if (codePoint > 0x10FFFF)
+        return TOO_LARGE;
+
+    offset += extra + 1;
+    return SUCCESS;
 }
 
-result convert_utf16_to_utf8_with_errors(const char16_t* input, size_t length, char8_t* output, bool littleEndian) noexcept
+static inline size_t writeUTF8(uint32_t codePoint, char8_t* output)
+{
+    if (codePoint < 0x80) {
+        output[0] = static_cast<char8_t>(codePoint);
+        return 1;
+    }
+    if (codePoint < 0x800) {
+        output[0] = static_cast<char8_t>(0xC0 | (codePoint >> 6));
+        output[1] = static_cast<char8_t>(0x80 | (codePoint & 0x3F));
+        return 2;
+    }
+    if (codePoint < 0x10000) {
+        output[0] = static_cast<char8_t>(0xE0 | (codePoint >> 12));
+        output[1] = static_cast<char8_t>(0x80 | ((codePoint >> 6) & 0x3F));
+        output[2] = static_cast<char8_t>(0x80 | (codePoint & 0x3F));
+        return 3;
+    }
+    output[0] = static_cast<char8_t>(0xF0 | (codePoint >> 18));
+    output[1] = static_cast<char8_t>(0x80 | ((codePoint >> 12) & 0x3F));
+    output[2] = static_cast<char8_t>(0x80 | ((codePoint >> 6) & 0x3F));
+    output[3] = static_cast<char8_t>(0x80 | (codePoint & 0x3F));
+    return 4;
+}
+
+static inline uint32_t readUtf16(const char16_t* input, size_t index, bool littleEndian)
+{
+    return loadUnit(input[index], littleEndian);
+}
+
+size_t convert_utf8_to_utf16(const char8_t* input, size_t length, char16_t* output) noexcept
+{
+    size_t inputOffset = 0;
+    size_t outputOffset = 0;
+    while (inputOffset < length) {
+        uint32_t codePoint = 0;
+        if (decodeUTF8(input, length, inputOffset, codePoint) != SUCCESS)
+            return 0;
+        if (codePoint <= 0xFFFF)
+            output[outputOffset++] = static_cast<char16_t>(codePoint);
+        else {
+            codePoint -= 0x10000;
+            output[outputOffset++] = static_cast<char16_t>(0xD800 + (codePoint >> 10));
+            output[outputOffset++] = static_cast<char16_t>(0xDC00 + (codePoint & 0x3FF));
+        }
+    }
+    return outputOffset;
+}
+
+result convert_utf8_to_utf16_with_errors(const char8_t* input, size_t length, char16_t* output, size_t outputCapacity) noexcept
+{
+    size_t inputOffset = 0;
+    size_t outputOffset = 0;
+    while (inputOffset < length) {
+        const size_t errorOffset = inputOffset;
+        uint32_t codePoint = 0;
+        error_code error = decodeUTF8(input, length, inputOffset, codePoint);
+        if (error != SUCCESS)
+            return { error, errorOffset };
+
+        size_t required = codePoint <= 0xFFFF ? 1 : 2;
+        if (required > outputCapacity - outputOffset)
+            return { OUTPUT_BUFFER_TOO_SMALL, errorOffset };
+
+        if (required == 1)
+            output[outputOffset++] = static_cast<char16_t>(codePoint);
+        else {
+            codePoint -= 0x10000;
+            output[outputOffset++] = static_cast<char16_t>(0xD800 + (codePoint >> 10));
+            output[outputOffset++] = static_cast<char16_t>(0xDC00 + (codePoint & 0x3FF));
+        }
+    }
+    return { SUCCESS, outputOffset };
+}
+
+size_t convert_valid_utf8_to_utf16(const char8_t* input, size_t length, char16_t* output) noexcept
+{
+    return convert_utf8_to_utf16(input, length, output);
+}
+
+result convert_utf16_to_utf8_with_errors(const char16_t* input, size_t length, char8_t* output, size_t outputCapacity, bool littleEndian) noexcept
 {
     size_t o = 0;
     for (size_t i = 0; i < length; ++i) {
@@ -67,23 +185,172 @@ result convert_utf16_to_utf8_with_errors(const char16_t* input, size_t length, c
         } else if (c >= 0xDC00 && c <= 0xDFFF)
             return { SURROGATE, i };
 
-        if (c < 0x80)
-            output[o++] = static_cast<char8_t>(c);
-        else if (c < 0x800) {
-            output[o++] = static_cast<char8_t>(0xC0 | (c >> 6));
-            output[o++] = static_cast<char8_t>(0x80 | (c & 0x3F));
-        } else if (c < 0x10000) {
-            output[o++] = static_cast<char8_t>(0xE0 | (c >> 12));
-            output[o++] = static_cast<char8_t>(0x80 | ((c >> 6) & 0x3F));
-            output[o++] = static_cast<char8_t>(0x80 | (c & 0x3F));
-        } else {
-            output[o++] = static_cast<char8_t>(0xF0 | (c >> 18));
-            output[o++] = static_cast<char8_t>(0x80 | ((c >> 12) & 0x3F));
-            output[o++] = static_cast<char8_t>(0x80 | ((c >> 6) & 0x3F));
-            output[o++] = static_cast<char8_t>(0x80 | (c & 0x3F));
-        }
+        size_t required = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (required > outputCapacity - o)
+            return { OUTPUT_BUFFER_TOO_SMALL, i };
+        o += writeUTF8(c, output + o);
     }
     return { SUCCESS, o };
+}
+
+size_t convert_valid_utf16le_to_utf8(const char16_t* input, size_t length, char8_t* output) noexcept
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = readUtf16(input, i, true);
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF && i + 1 < length) {
+            uint32_t low = readUtf16(input, i + 1, true);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            }
+        }
+        out += writeUTF8(codePoint, output + out);
+    }
+    return out;
+}
+
+result convert_utf8_to_latin1_with_errors(const char8_t* input, size_t length, char* output, size_t outputCapacity) noexcept
+{
+    size_t in = 0;
+    size_t out = 0;
+    while (in < length) {
+        size_t start = in;
+        uint32_t codePoint = 0;
+        error_code error = decodeUTF8(input, length, in, codePoint);
+        if (error != SUCCESS)
+            return { error, start };
+        if (codePoint > 0xFF)
+            return { TOO_LARGE, start };
+        if (out == outputCapacity)
+            return { OUTPUT_BUFFER_TOO_SMALL, start };
+        output[out++] = static_cast<char>(codePoint);
+    }
+    return { SUCCESS, out };
+}
+
+size_t convert_valid_utf8_to_latin1(const char8_t* input, size_t length, char* output) noexcept
+{
+    size_t in = 0;
+    size_t out = 0;
+    while (in < length) {
+        uint32_t codePoint = 0;
+        if (decodeUTF8(input, length, in, codePoint) != SUCCESS || codePoint > 0xFF)
+            break;
+        output[out++] = static_cast<char>(codePoint);
+    }
+    return out;
+}
+
+size_t convert_latin1_to_utf8(const uint8_t* input, size_t length, char8_t* output) noexcept
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = input[i];
+        if (codePoint < 0x80)
+            output[out++] = static_cast<char8_t>(codePoint);
+        else {
+            output[out++] = static_cast<char8_t>(0xC0 | (codePoint >> 6));
+            output[out++] = static_cast<char8_t>(0x80 | (codePoint & 0x3F));
+        }
+    }
+    return out;
+}
+
+full_result convert_latin1_to_utf8_safe_with_details(const uint8_t* input, size_t length, char8_t* output, size_t outputCapacity) noexcept
+{
+    size_t in = 0;
+    size_t out = 0;
+    while (in < length) {
+        size_t required = input[in] < 0x80 ? 1 : 2;
+        if (required > outputCapacity - out)
+            break;
+        uint32_t codePoint = input[in++];
+        if (required == 1)
+            output[out++] = static_cast<char8_t>(codePoint);
+        else {
+            output[out++] = static_cast<char8_t>(0xC0 | (codePoint >> 6));
+            output[out++] = static_cast<char8_t>(0x80 | (codePoint & 0x3F));
+        }
+    }
+    return { in, out };
+}
+
+full_result convert_utf16_to_utf8_with_replacement_safe(const char16_t* input, size_t length, char8_t* output, size_t outputCapacity) noexcept
+{
+    size_t in = 0;
+    size_t out = 0;
+    while (in < length) {
+        uint32_t codePoint = static_cast<uint16_t>(input[in]);
+        size_t consumed = 1;
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF) {
+            if (in + 1 < length) {
+                uint32_t low = static_cast<uint16_t>(input[in + 1]);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
+                    consumed = 2;
+                } else
+                    codePoint = 0xFFFD;
+            } else
+                codePoint = 0xFFFD;
+        } else if (codePoint >= 0xDC00 && codePoint <= 0xDFFF)
+            codePoint = 0xFFFD;
+
+        size_t required = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+        if (required > outputCapacity - out)
+            break;
+        out += writeUTF8(codePoint, output + out);
+        in += consumed;
+    }
+    return { in, out };
+}
+
+size_t convert_utf16le_to_utf8_with_replacement(const char16_t* input, size_t length, char8_t* output) noexcept
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = readUtf16(input, i, true);
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF) {
+            if (i + 1 < length) {
+                uint32_t low = readUtf16(input, i + 1, true);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
+                    ++i;
+                } else
+                    codePoint = 0xFFFD;
+            } else
+                codePoint = 0xFFFD;
+        } else if (codePoint >= 0xDC00 && codePoint <= 0xDFFF)
+            codePoint = 0xFFFD;
+        out += writeUTF8(codePoint, output + out);
+    }
+    return out;
+}
+
+size_t utf8_length_from_latin1(const uint8_t* input, size_t length) noexcept
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i)
+        out += input[i] < 0x80 ? 1 : 2;
+    return out;
+}
+
+size_t utf8_length_from_utf16_with_replacement(const char16_t* input, size_t length, bool littleEndian) noexcept
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = readUtf16(input, i, littleEndian);
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF && i + 1 < length) {
+            uint32_t low = readUtf16(input, i + 1, littleEndian);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                out += 4;
+                ++i;
+                continue;
+            }
+        }
+        out += codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : 3;
+    }
+    return out;
 }
 
 size_t utf8_length_from_utf16(const char16_t* input, size_t length, bool littleEndian) noexcept
@@ -150,45 +417,13 @@ void to_well_formed_utf16(const char16_t* input, size_t length, char16_t* output
 
 result validate_utf8_with_errors(const char8_t* input, size_t length) noexcept
 {
-    size_t i = 0;
-    while (i < length) {
-        uint8_t b = static_cast<uint8_t>(input[i]);
-        size_t extra;
-        uint32_t cp;
-        uint32_t minimum;
-        if (b < 0x80) {
-            ++i;
-            continue;
-        } else if ((b & 0xE0) == 0xC0) {
-            extra = 1;
-            cp = b & 0x1F;
-            minimum = 0x80;
-        } else if ((b & 0xF0) == 0xE0) {
-            extra = 2;
-            cp = b & 0x0F;
-            minimum = 0x800;
-        } else if ((b & 0xF8) == 0xF0) {
-            extra = 3;
-            cp = b & 0x07;
-            minimum = 0x10000;
-        } else
-            return { TOO_LONG, i };
-
-        if (i + extra >= length)
-            return { TOO_SHORT, i };
-        for (size_t k = 1; k <= extra; ++k) {
-            uint8_t cb = static_cast<uint8_t>(input[i + k]);
-            if ((cb & 0xC0) != 0x80)
-                return { TOO_SHORT, i };
-            cp = (cp << 6) | (cb & 0x3F);
-        }
-        if (cp < minimum)
-            return { OVERLONG, i };
-        if (cp > 0x10FFFF)
-            return { TOO_LARGE, i };
-        if (cp >= 0xD800 && cp <= 0xDFFF)
-            return { SURROGATE, i };
-        i += extra + 1;
+    size_t offset = 0;
+    while (offset < length) {
+        size_t start = offset;
+        uint32_t codePoint = 0;
+        error_code error = decodeUTF8(input, length, offset, codePoint);
+        if (error != SUCCESS)
+            return { error, start };
     }
     return { SUCCESS, length };
 }
