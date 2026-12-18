@@ -17,6 +17,7 @@
 
 #include "GCGLSpan.h"
 #include "GraphicsContextGL.h"
+#include "NativeImage.h"
 #include "NotImplemented.h"
 #if ENABLE(VIDEO)
 #include "VideoFrame.h"
@@ -966,7 +967,7 @@ public:
     void simulateEventForTesting(SimulatedEventForTesting) override { notImplemented(); }
 
 #if (ENABLE(VIDEO))
-    bool copyTextureFromVideoFrame(VideoFrame&, PlatformGLObject texture, GCGLenum target, GCGLint level, GCGLenum internalFormat, GCGLenum  format, GCGLenum type, bool premultiplyAlpha, bool flipY) override { notImplemented(); return {}; }
+    bool copyTextureFromVideoFrame(VideoFrame&, PlatformGLObject texture, GCGLenum target, GCGLint level, GCGLenum internalFormat, GCGLenum type, bool unpackFlipY, bool unpackPremultiplyAlpha) override { notImplemented(); return {}; }
 #endif
 
 private:
