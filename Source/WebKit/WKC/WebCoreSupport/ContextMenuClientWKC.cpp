@@ -40,6 +40,7 @@
 #include "helpers/ContextMenuClientIf.h"
 #include "helpers/WKCString.h"
 #include "helpers/WKCURL.h"
+#include <wkc/WKCInterop.h>
 
 #include "helpers/privates/WKCContextMenuPrivate.h"
 #include "helpers/privates/WKCContextMenuItemPrivate.h"
@@ -87,7 +88,7 @@ ContextMenuClientWKC::construct()
 void
 ContextMenuClientWKC::downloadURL(const WTF::URL& url)
 {
-    m_appClient->downloadURL(url);
+    m_appClient->downloadURL(WKCInterop::toWKCURL(url));
 }
 void
 ContextMenuClientWKC::searchWithGoogle(const WebCore::LocalFrame* frame)
@@ -104,7 +105,7 @@ ContextMenuClientWKC::lookUpInDictionary(WebCore::LocalFrame* frame)
 void
 ContextMenuClientWKC::speak(const WTF::String& string)
 {
-    m_appClient->speak(string);
+    m_appClient->speak(WKCInterop::toWKCString(string));
 }
 void
 ContextMenuClientWKC::stopSpeaking()
