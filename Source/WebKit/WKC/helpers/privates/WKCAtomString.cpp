@@ -25,6 +25,7 @@
 #include "helpers/WKCString.h"
 
 #include <wtf/text/AtomString.h>
+#include <wtf/text/StringView.h>
 /*
 namespace WKC {
     //const AtomString nullAtom;
@@ -75,7 +76,8 @@ AtomStringPrivate::operator =(const AtomStringPrivate& other)
 String&
 AtomStringPrivate::string()
 {
-    m_wkc_string = m_webcore->string();
+    auto utf8 = WTF::makeUTF8CString(m_webcore->string());
+    m_wkc_string = String::fromUTF8(reinterpret_cast<const char*>(utf8.data()), utf8.length());
     return m_wkc_string;
 }
 
