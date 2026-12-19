@@ -21,6 +21,7 @@
 
 #include "helpers/WKCCachedResourceLoader.h"
 #include "helpers/privates/WKCCachedResourceLoaderPrivate.h"
+#include "helpers/WKCString.h"
 
 #include "CachedResourceLoader.h"
 #include "helpers/privates/WKCCachedResourcePrivate.h"

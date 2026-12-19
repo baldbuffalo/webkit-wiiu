@@ -27,6 +27,14 @@
 
 #include "helpers/WKCString.h"
 
+
+static WTF::String toWebCoreString(const String& value)
+{
+    const auto& utf8 = value.utf8();
+    return WTF::String::fromUTF8(std::span<const char>(utf8.data(), static_cast<size_t>(utf8.length())));
+}
+
+
 namespace WKC {
 CredentialPrivate::CredentialPrivate(const Credential& cred)
     : m_wkc(cred)
@@ -34,7 +42,7 @@ CredentialPrivate::CredentialPrivate(const Credential& cred)
 {
 }
 
-CredentialPrivate::CredentialPrivate(const Credential& cred, const String& user, const String& password, CredentialPersistence pers)
+CredentialPrivate::CredentialPrivate(const Credential& cred, const WTF::String& user, const WTF::String& password, CredentialPersistence pers)
     : m_wkc(cred)
     , m_webcore(user, password, (WebCore::CredentialPersistence)pers)
 {
@@ -50,7 +58,7 @@ Credential::Credential()
 }
 
 Credential::Credential(const String& user, const String& password, CredentialPersistence pers)
-    : m_private(new CredentialPrivate(*this, user, password, pers))
+    : m_private(new CredentialPrivate(*this, toWebCoreString(user), toWebCoreString(password), pers))
 {
 }
 

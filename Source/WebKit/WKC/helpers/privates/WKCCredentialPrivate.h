@@ -34,7 +34,7 @@ class Credential;
 class CredentialPrivate {
 public:
     CredentialPrivate(const Credential&);
-    CredentialPrivate(const Credential&, const String& user, const String& password, CredentialPersistence pers);
+    CredentialPrivate(const Credential&, const WTF::String& user, const WTF::String& password, CredentialPersistence pers);
     ~CredentialPrivate();
     const Credential& wkc() const { return m_wkc; }
     const WebCore::Credential& webcore() const { return m_webcore; }
