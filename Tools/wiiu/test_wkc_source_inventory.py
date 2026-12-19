@@ -26,7 +26,9 @@ def write_build(build_dir: Path, outputs: list[str], *, full_profile: bool) -> N
     )
     entries = []
     for output in outputs:
-        source = output.replace("CMakeFiles/WebKitWKC.dir/", "").replace(".obj", ".cpp")
+        source = output.replace("CMakeFiles/WebKitWKC.dir/", "")
+        if source.endswith(".obj"):
+            source = source[:-4]
         entries.append({
             "directory": str(build_dir),
             "file": str(Path(source)),
@@ -44,8 +46,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             bootstrap = root / "bootstrap"
             output = root / "cache" / ".wkc-bootstrap-inventory.json"
             outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/HTMLExample.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHTMLExample.cpp.obj",
             ]
             write_build(bootstrap, outputs, full_profile=False)
 
@@ -75,8 +77,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             progress_file = root / "progress.json"
             targets_file = root / "targets.txt"
             wkc_outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/HTMLExample.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHTMLExample.cpp.obj",
             ]
             write_build(bootstrap, wkc_outputs, full_profile=False)
             capture_inventory(bootstrap, inventory_file)
@@ -101,6 +103,51 @@ class WKCSourceInventoryTests(unittest.TestCase):
             self.assertEqual(
                 targets_file.read_text(encoding="utf-8"),
                 "".join(f"{value}\n" for value in wkc_outputs),
+            )
+
+    def test_only_wkc_owned_sources_are_counted(self) -> None:
+        from wkc_source_inventory import is_wkc_source_file
+
+        self.assertTrue(is_wkc_source_file("Source/WebKit/WKC/helpers/WKCHelper.cpp"))
+        self.assertTrue(is_wkc_source_file("Source/WebCore/platform/graphics/WKC/GraphicsContextGLWKC.cpp"))
+        self.assertTrue(is_wkc_source_file("Source/WebCore/platform/network/wkc/ResourceHandleWKC.cpp"))
+        self.assertTrue(is_wkc_source_file("Source/WTF/wtf/wiiu/ThreadingWKC.cpp"))
+        self.assertTrue(is_wkc_source_file("Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp"))
+        self.assertFalse(is_wkc_source_file("Source/WTF/wtf/ASCIICType.cpp"))
+        self.assertFalse(is_wkc_source_file("Source/JavaScriptCore/runtime/CodeBlock.cpp"))
+        self.assertFalse(is_wkc_source_file("Source/WebCore/dom/Document.cpp"))
+
+    def test_progress_inventory_excludes_shared_engine_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bootstrap = root / "bootstrap"
+            full = root / "full"
+            inventory_file = root / ".wkc-bootstrap-inventory.json"
+            progress_file = root / "progress.json"
+            targets_file = root / "targets.txt"
+            wkc_outputs = [
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHelper.cpp.obj",
+            ]
+            shared_output = "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/ASCIICType.cpp.obj"
+            write_build(bootstrap, wkc_outputs + [shared_output], full_profile=False)
+            capture_inventory(bootstrap, inventory_file)
+            write_build(
+                full,
+                wkc_outputs + [shared_output, "CMakeFiles/WebKitWKC.dir/Source/WebCore/dom/Document.cpp.obj"],
+                full_profile=True,
+            )
+
+            prepared = prepare_inventory(full, inventory_file, progress_file, targets_file)
+
+            self.assertEqual(prepared, sorted(wkc_outputs + [shared_output]))
+            self.assertEqual(
+                json.loads(progress_file.read_text(encoding="utf-8")),
+                [str(full / value) for value in sorted(wkc_outputs)],
+            )
+            self.assertEqual(
+                targets_file.read_text(encoding="utf-8"),
+                "".join(f"{value}\\n" for value in sorted(wkc_outputs + [shared_output])),
             )
 
     def test_prepare_rejects_saved_objects_missing_from_active_graph(self) -> None:
@@ -132,8 +179,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             build = root / "build"
             inventory_file = root / "inventory.json"
             outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/HTMLExample.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHTMLExample.cpp.obj",
             ]
             write_build(build, outputs, full_profile=True)
             inventory_file.write_text(

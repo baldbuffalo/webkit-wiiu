@@ -84,6 +84,100 @@ def read_target_object_inventory(build_dir: Path) -> list[str]:
     return sorted(objects)
 
 
+ 
+_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
+
+
+def is_wkc_source_file(source_path: str | Path) -> bool:
+    """Identify WKC-owned/platform implementation sources, not shared engine TUs."""
+    normalized = str(source_path).replace("\\", "/")
+    path = PurePosixPath(normalized)
+    parts = tuple(part.casefold() for part in path.parts)
+
+    def has_sequence(sequence: tuple[str, ...]) -> bool:
+        width = len(sequence)
+        return any(parts[index:index + width] == sequence for index in range(len(parts) - width + 1))
+
+    if path.suffix.casefold() not in _SOURCE_SUFFIXES:
+        return False
+    if has_sequence(("source", "webkit", "wkc")):
+        return True
+    if has_sequence(("source", "wtf", "wtf", "wiiu")):
+        return True
+    if has_sequence(("source", "webcore")):
+        webcore_index = next(
+            index for index in range(len(parts) - 1)
+            if parts[index:index + 2] == ("source", "webcore")
+        )
+        if "wkc" in parts[webcore_index + 2:]:
+            return True
+    return path.stem.casefold().endswith("wkc")
+
+
+def read_wkc_source_object_inventory(build_dir: Path) -> list[str]:
+    """Return only target objects whose translation units are WKC implementations."""
+    build_dir = build_dir.resolve()
+    compile_commands = build_dir / "compile_commands.json"
+    if not compile_commands.is_file():
+        raise ValueError(f"Compile commands database is missing: {compile_commands}")
+    try:
+        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Could not read compile commands database: {error}") from error
+    if not isinstance(entries, list):
+        raise ValueError("Compile commands database must contain a JSON array.")
+
+    objects: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        arguments = _arguments(entry)
+        if not arguments:
+            continue
+
+        output_value = None
+        for index, argument in enumerate(arguments):
+            if argument == "-o" and index + 1 < len(arguments):
+                output_value = arguments[index + 1]
+                break
+            if argument.startswith("-o") and argument != "-o":
+                output_value = argument[2:]
+                break
+        if not output_value:
+            continue
+
+        directory_value = entry.get("directory") or str(build_dir)
+        directory = Path(directory_value)
+        if not directory.is_absolute():
+            directory = build_dir / directory
+        output = Path(output_value)
+        if not output.is_absolute():
+            output = directory / output
+        output = Path(os.path.abspath(str(output)))
+        try:
+            relative_output = output.relative_to(build_dir).as_posix()
+        except ValueError:
+            continue
+        if output.suffix not in (".obj", ".o") or _TARGET_MARKER not in relative_output:
+            continue
+
+        source_value = entry.get("file")
+        if not isinstance(source_value, str) or not source_value:
+            continue
+        source = Path(source_value)
+        if not source.is_absolute():
+            source = directory / source
+        source = Path(os.path.abspath(str(source)))
+        if is_wkc_source_file(source):
+            objects.add(relative_output)
+
+    if not objects:
+        raise ValueError(
+            f"No WKC-specific source objects were found in {compile_commands}."
+        )
+    return sorted(objects)
+
+
 def _validate_object_paths(values: object) -> list[str]:
     if not isinstance(values, list) or not values:
         raise ValueError("The WKC-only object inventory must be a non-empty JSON array.")
@@ -161,15 +255,23 @@ def prepare_inventory(
             f"{len(missing)} saved WKC object(s) are absent from the active CMake graph:\n{preview}"
         )
 
+    wkc_source_objects = set(read_wkc_source_object_inventory(build_dir))
+    progress_objects = [value for value in objects if value in wkc_source_objects]
+    if not progress_objects:
+        raise ValueError(
+            "The saved WebKitWKC build inventory contains no WKC-specific implementation sources."
+        )
+
     absolute_inventory = [
-        os.path.abspath(str(build_dir / PurePosixPath(value))) for value in objects
+        os.path.abspath(str(build_dir / PurePosixPath(value))) for value in progress_objects
     ]
     _write_json(progress_inventory, absolute_inventory)
     target_list.parent.mkdir(parents=True, exist_ok=True)
     target_list.write_text("".join(f"{value}\n" for value in objects), encoding="utf-8")
     print(
-        f"Validated WKC-only source inventory: {len(objects)} objects "
-        f"(full-profile objects excluded)."
+        f"Prepared WKC source progress inventory: {len(progress_objects)} WKC source files; "
+        f"{len(objects) - len(progress_objects)} shared WTF/WebCore/JavaScriptCore source files "
+        "remain part of the build but are excluded from the WKC counter."
     )
     return objects
 
