@@ -134,6 +134,9 @@ def read_initial_outputs(manifest_path: Path, build_dir: Path, inventory: set[st
     """Read trusted successful output paths without checking the output files."""
     try:
         values = manifest_path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        # The first build has no prior successful-output manifest.
+        return set()
     except OSError as error:
         raise ValueError(f"Could not read successful-output manifest {manifest_path}: {error}") from error
     return {

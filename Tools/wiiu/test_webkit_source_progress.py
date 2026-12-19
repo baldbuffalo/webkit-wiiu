@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from webkit_source_progress import prepare_full_target_inventory, rewrite_ninja_lines
+from webkit_source_progress import prepare_full_target_inventory, read_initial_outputs, rewrite_ninja_lines
 
 
 class WebKitSourceProgressTests(unittest.TestCase):
@@ -140,6 +140,14 @@ class WebKitSourceProgressTests(unittest.TestCase):
                 output[1],
                 "WebKit source files processed: 2/2 — Building Source/WebCore/html/NewElement.cpp",
             )
+
+    def test_missing_successful_manifest_is_an_empty_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build_dir = root / "build"
+            cached_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Cached.cpp.obj"
+            result = read_initial_outputs(root / "missing-manifest.txt", build_dir, {str(cached_object)})
+            self.assertEqual(result, set())
 
     def test_handles_carriage_return_separated_ninja_updates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
