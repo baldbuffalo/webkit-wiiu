@@ -35,6 +35,7 @@
 
 #include "helpers/WKCURL.h"
 #include "helpers/WKCString.h"
+#include <wkc/WKCInterop.h>
 
 #include "DragData.h"
 #include "DataTransfer.h"
@@ -97,13 +98,13 @@ void
 DragClientWKC::willPerformDragSourceAction(WebCore::DragSourceAction action, const WebCore::IntPoint& pos, WebCore::DataTransfer& dataTransfer)
 {
     DataTransferPrivate dt(&dataTransfer);
-    m_appClient->willPerformDragSourceAction(static_cast<WKC::DragSourceAction>(static_cast<unsigned>(action)), pos, &dt.wkc());
+    m_appClient->willPerformDragSourceAction(static_cast<WKC::DragSourceAction>(static_cast<unsigned>(action)), WKCInterop::toWKCPoint(pos), &dt.wkc());
 }
 
 OptionSet<WebCore::DragSourceAction>
 DragClientWKC::dragSourceActionMaskForPoint(const WebCore::IntPoint& rootViewPoint)
 {
-    unsigned mask = static_cast<unsigned>(m_appClient->dragSourceActionMaskForPoint(rootViewPoint));
+    unsigned mask = static_cast<unsigned>(m_appClient->dragSourceActionMaskForPoint(WKCInterop::toWKCPoint(rootViewPoint)));
     OptionSet<WebCore::DragSourceAction> result;
     if (mask & WKC::DragSourceActionDHTML)
         result.add(WebCore::DragSourceAction::DHTML);
@@ -121,7 +122,8 @@ DragClientWKC::startDrag(WebCore::DragItem item, WebCore::DataTransfer& dataTran
 {
     FramePrivate fp(&frame);
     DataTransferPrivate dt(&dataTransfer);
-    m_appClient->startDrag(reinterpret_cast<WKC::DragImageRef>(item.image.get()), item.dragLocationInContentCoordinates, item.eventPositionInContentCoordinates, &dt.wkc(), &fp.wkc(), false);
+    auto* dragImage = item.image ? reinterpret_cast<WKC::DragImageRef>(&item.image) : nullptr;
+    m_appClient->startDrag(dragImage, WKCInterop::toWKCPoint(item.dragLocationInContentCoordinates), WKCInterop::toWKCPoint(item.eventPositionInContentCoordinates), &dt.wkc(), &fp.wkc(), false);
 }
 
 } // namespace
