@@ -1079,21 +1079,49 @@ jobs:
           GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
           GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
           TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
-          # Key LLInt artifacts by only the JSC compiler flags that the
-          # LLInt extractor command below actually consumes. Hashing the entire
-          # compile_commands.json made unrelated WKC source-list changes invalidate
-          # this cache even when LLInt inputs, flags, and toolchain were unchanged.
+
+          # Hash only the JSC compiler flags actually passed to the LLInt extractor.
+          # The full compile_commands.json also contains every WKC source command;
+          # adding a WKC file must not invalidate unchanged LLInt outputs.
           LLINT_FLAGS="$(python3 -c 'import json,shlex,sys; cc=json.load(open(sys.argv[1])); entries=sorted((e for e in cc if "/JavaScriptCore/" in e.get("file","") and e.get("file","").endswith(".cpp")), key=lambda e:e["file"]); e=entries[0] if entries else None; e or sys.exit("No JavaScriptCore C++ compile command is available for LLInt flags."); a=list(e.get("arguments") or shlex.split(e["command"])); skip=("-c","-o","-MT","-MF","-MD"); print(" ".join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith((".cpp",".obj",".d"))))' build/compile_commands.json)"
           LLINT_FLAGS_HASH="$(printf '%s' "$LLINT_FLAGS" | sha256sum | awk '{print $1}')"
           FLAGS_BASE64="$(printf '%s' "$LLINT_FLAGS" | base64 -w0)"
           CACHE_KEY="${SOURCE_CACHE_KEY}-${LLINT_FLAGS_HASH}-${TOOLCHAIN_FINGERPRINT}"
+
+          # Compatibility restore for the last cache snapshot, which used the
+          # entire compile_commands.json hash. This lets us reuse the already
+          # saved LLIntAssembly.h and migrate its metadata without regenerating it.
+          COMMANDS_HASH="$(sha256sum build/compile_commands.json | awk '{print $1}')"
+          LEGACY_CACHE_KEY="${SOURCE_CACHE_KEY}-${COMMANDS_HASH}-${TOOLCHAIN_FINGERPRINT}"
+          NEW_CACHE_OUTPUT="$RUNNER_TEMP/llint-new-cache-output"
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-llint --destination .llint \
-            --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
-          {
-            echo "cache-key=$CACHE_KEY"
-            echo "flags-base64=$FLAGS_BASE64"
-          } >> "$GITHUB_OUTPUT"
+            --key "$CACHE_KEY" --github-output "$NEW_CACHE_OUTPUT"
+          NEW_HIT="$(sed -n 's/^cache-hit=//p' "$NEW_CACHE_OUTPUT" | tail -n 1)"
+
+          if [ "$NEW_HIT" = "true" ]; then
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+            echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
+            echo "Restored the exact LLInt cache key."
+          else
+            LEGACY_CACHE_OUTPUT="$RUNNER_TEMP/llint-legacy-cache-output"
+            python3 Tools/wiiu/persistent_oci_cache.py restore \
+              --root .ghcr-cache --name generated-llint --destination .llint \
+              --key "$LEGACY_CACHE_KEY" --github-output "$LEGACY_CACHE_OUTPUT"
+            LEGACY_HIT="$(sed -n 's/^cache-hit=//p' "$LEGACY_CACHE_OUTPUT" | tail -n 1)"
+            if [ "$LEGACY_HIT" = "true" ]; then
+              echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+              echo "cache-legacy-hit=true" >> "$GITHUB_OUTPUT"
+              echo "Restored the previous exact LLInt cache; it will be migrated to the precise flags key."
+            else
+              echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+              echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
+              echo "No exact LLInt cache exists for the current source, flags, and compiler."
+            fi
+          fi
+
+          echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+          echo "flags-base64=$FLAGS_BASE64" >> "$GITHUB_OUTPUT"
 
       - name: Generate LLIntAssembly.h
         if: steps.cache-llint.outputs.cache-hit != 'true'
@@ -1154,7 +1182,7 @@ jobs:
           cp -f "$GENERATED" "$DEST"
 
       - name: Save generated LLInt cache
-        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-llint.outputs.cache-hit != 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-llint.outputs.cache-hit != 'true' || steps.cache-llint.outputs.cache-legacy-hit == 'true')
         shell: bash
         env:
           CACHE_KEY: ${{ steps.cache-llint.outputs.cache-key }}
