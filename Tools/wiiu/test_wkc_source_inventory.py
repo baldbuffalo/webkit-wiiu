@@ -147,7 +147,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 targets_file.read_text(encoding="utf-8"),
-                "".join(f"{value}\\n" for value in sorted(wkc_outputs + [shared_output])),
+                "".join(f"{value}\n" for value in sorted(wkc_outputs + [shared_output])),
             )
 
     def test_prepare_rejects_saved_objects_missing_from_active_graph(self) -> None:
