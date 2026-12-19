@@ -118,11 +118,12 @@ def prepare_full_target_inventory(
             if output in inventory:
                 pending_outputs.add(output)
 
+    # Ninja's success log and the current target dry-run are authoritative here:
+    # a missing or stale output is scheduled in pending_outputs. Do not stat every
+    # cached object individually before the page build.
     cached_outputs = {
         output for output in inventory
-        if Path(output).is_file()
-        and output in successful_outputs
-        and output not in pending_outputs
+        if output in successful_outputs and output not in pending_outputs
     }
     initial_count = len(cached_outputs)
     initial_count_output.parent.mkdir(parents=True, exist_ok=True)

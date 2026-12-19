@@ -12,7 +12,7 @@ from webkit_source_progress import pending_outputs_from_lines, prepare_full_targ
 
 
 class WebKitSourceProgressTests(unittest.TestCase):
-    def test_full_profile_inventory_includes_wkc_and_counts_clean_cached_objects(self) -> None:
+    def test_full_profile_inventory_counts_cached_objects_without_statting_each_output(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             build_dir = root / "build"
@@ -53,6 +53,9 @@ class WebKitSourceProgressTests(unittest.TestCase):
             )
             inventory_path = root / "inventory.json"
             initial_count_path = root / "initial-count"
+            # Ninja's dry-run is the source of truth for missing/dirty outputs;
+            # the progress preparation must not stat every saved object.
+            wkc_object.unlink()
 
             total, initial = prepare_full_target_inventory(
                 build_dir=build_dir,
