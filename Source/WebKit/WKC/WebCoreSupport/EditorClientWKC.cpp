@@ -39,6 +39,7 @@
 
 #include "helpers/EditorClientIf.h"
 #include "helpers/WKCString.h"
+#include <wkc/WKCInterop.h>
 
 #include "helpers/privates/WKCFramePrivate.h"
 #include "helpers/privates/WKCElementPrivate.h"
@@ -173,7 +174,7 @@ EditorClientWKC::shouldInsertText(const WTF::String& string, const std::optional
 {
     RefPtr<WebCore::Range> liveRange = WebCore::createLiveRange(range);
     RangePrivate r(liveRange.get());
-    return m_appClient->shouldInsertText(string, &r.wkc(), (WKC::EditorInsertAction)action);
+    return m_appClient->shouldInsertText(WKCInterop::toWKCString(string), &r.wkc(), (WKC::EditorInsertAction)action);
 }
 
 bool
@@ -335,7 +336,7 @@ EditorClientWKC::textDidChangeInTextArea(WebCore::Element& element)
 void
 EditorClientWKC::updateSpellingUIWithMisspelledWord(const WTF::String& string)
 {
-    m_appClient->updateSpellingUIWithMisspelledWord(string);
+    m_appClient->updateSpellingUIWithMisspelledWord(WKCInterop::toWKCString(string));
 }
 
 void
