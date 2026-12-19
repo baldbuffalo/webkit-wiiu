@@ -112,6 +112,35 @@ class WebKitSourceProgressTests(unittest.TestCase):
             self.assertFalse(any("[100/6557]" in line for line in output))
             self.assertFalse(any("[101/6557]" in line for line in output))
 
+    def test_cached_object_rebuilt_by_ninja_is_not_counted_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            build_dir = Path(temporary) / "build"
+            cached_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Cached.cpp.obj"
+            new_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/NewElement.cpp.obj"
+            inventory = {str(cached_object), str(new_object)}
+            output = list(
+                rewrite_ninja_lines(
+                    [
+                        "[1/2] Building CXX object CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Cached.cpp.obj",
+                        "[2/2] Building CXX object CMakeFiles/WebKitWKC.dir/Source/WebCore/html/NewElement.cpp.obj",
+                    ],
+                    build_dir=build_dir,
+                    inventory=inventory,
+                    total_count=2,
+                    initial_count=1,
+                    initial_outputs={str(cached_object)},
+                )
+            )
+
+            self.assertEqual(
+                output[0],
+                "WebKit source files processed: 1/2 — Building Source/WebCore/html/Cached.cpp",
+            )
+            self.assertEqual(
+                output[1],
+                "WebKit source files processed: 2/2 — Building Source/WebCore/html/NewElement.cpp",
+            )
+
     def test_handles_carriage_return_separated_ninja_updates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             build_dir = Path(temporary) / "build"

@@ -932,6 +932,25 @@ set_property(SOURCE
     "${JSC_DIR}/runtime/JSTypedArrays.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "-Wno-stringop-overflow")
 
+# devkitPPC's strict C++23 feature profile hides the BSD IPv6 address structure
+# unless the default newlib feature set is enabled. Keep this define local to
+# the DNS translation unit so unrelated cached compiler commands stay stable.
+set_property(SOURCE "${WEBCORE_DIR}/platform/network/curl/DNSResolveQueueCurl.cpp"
+    APPEND PROPERTY COMPILE_DEFINITIONS "_DEFAULT_SOURCE")
+
+# The upstream CURL OpenSSL helper only defines its ASN.1 string converter on
+# Windows. Supply the same conversion from a WKC-only force-include instead of
+# changing the upstream source file.
+set_property(SOURCE "${WEBCORE_DIR}/platform/network/curl/OpenSSLHelper.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "-include;${WKC_DIR}/stubs/WKCOpenSSLHelperCompat.h")
+
+# CurlProxySettings handles all current IPC modes; suppress GCC's missing
+# fallback-return warning only for that exhaustive upstream switch.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE "${WEBCORE_DIR}/platform/network/curl/CurlProxySettings.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS "-Wno-return-type")
+endif ()
+
 # Host development headers belong only to the WebKit/WKC target. A directory-
 # wide include_directories() would leak host OpenSSL headers into nested
 # third-party targets (notably BoringSSL in libwebrtc), where <openssl/...>

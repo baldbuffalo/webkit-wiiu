@@ -130,6 +130,19 @@ def prepare_full_target_inventory(
     return len(inventory), initial_count
 
 
+def read_initial_outputs(manifest_path: Path, build_dir: Path, inventory: set[str]) -> set[str]:
+    """Read trusted successful output paths without checking the output files."""
+    try:
+        values = manifest_path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ValueError(f"Could not read successful-output manifest {manifest_path}: {error}") from error
+    return {
+        normalize_output(value.strip(), build_dir)
+        for value in values
+        if value.strip()
+    } & inventory
+
+
 def source_name(object_output: str) -> str:
     source = object_output
     if source.endswith(".obj"):
@@ -149,10 +162,11 @@ def rewrite_ninja_lines(
     inventory: set[str],
     total_count: int,
     initial_count: int,
+    initial_outputs: set[str] | None = None,
 ) -> Iterator[str]:
     """Strip Ninja counters and count unique WebKit object outputs only."""
     processed = initial_count
-    seen: set[str] = set()
+    seen: set[str] = set(initial_outputs or ())
 
     for raw_line in lines:
         for line in re.split(r"[\r\n]+", raw_line):
@@ -189,7 +203,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, help="CMake/Ninja build directory")
     parser.add_argument("--inventory", required=True, help="JSON array of absolute object-output paths")
-    parser.add_argument("--initial-count", type=int, help="Verified cached object outputs")
+    parser.add_argument("--initial-count", type=int, help="Successful cached object outputs")
+    parser.add_argument("--initial-manifest", help="newline-separated successful-output manifest")
     parser.add_argument(
         "--prepare-full-target",
         action="store_true",
@@ -239,6 +254,15 @@ def main() -> int:
 
     inventory = {normalize_output(value, build_dir) for value in values}
     total_count = len(inventory)
+    initial_outputs: set[str] = set()
+    if args.initial_manifest:
+        try:
+            initial_outputs = read_initial_outputs(Path(args.initial_manifest), build_dir, inventory)
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        # The manifest, not a second file walk, defines the starting count.
+        args.initial_count = len(initial_outputs)
     if args.initial_count < 0 or args.initial_count > total_count:
         print(
             f"Cached WebKit source-file count {args.initial_count} is outside the inventory "
@@ -253,6 +277,7 @@ def main() -> int:
         inventory=inventory,
         total_count=total_count,
         initial_count=args.initial_count,
+        initial_outputs=initial_outputs,
     ):
         print(line, flush=True)
     return 0

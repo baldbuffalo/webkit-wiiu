@@ -1285,7 +1285,8 @@ jobs:
               python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
                 --build-dir build \
                 --inventory build/.wkc-build-progress-objects.json \
-                --initial-count "$CACHED_SOURCE_FILE_COUNT" |
+                --initial-count "$CACHED_SOURCE_FILE_COUNT" \
+                --initial-manifest build/.wkc-bootstrap-objects |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
@@ -1304,7 +1305,8 @@ jobs:
               python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
                 --build-dir build \
                 --inventory build/.wkc-build-progress-objects.json \
-                --initial-count "$CACHED_SOURCE_FILE_COUNT" |
+                --initial-count "$CACHED_SOURCE_FILE_COUNT" \
+                --initial-manifest build/.wkc-bootstrap-objects |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
