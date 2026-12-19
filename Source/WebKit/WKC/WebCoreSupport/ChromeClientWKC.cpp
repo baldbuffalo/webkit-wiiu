@@ -465,8 +465,7 @@ ChromeClientWKC::exitFullScreenForElement(WebCore::Element*, CompletionHandler<v
 #if ENABLE(JAVASCRIPT_DEBUGGER)
 static WKC::String toWKCInspectorString(const WTF::String& value)
 {
-    auto utf8 = value.utf8();
-    return WKC::String::fromUTF8(utf8.legacyCStringPointer(), utf8.length());
+    return WKCInterop::toWKCString(value);
 }
 
 void
@@ -493,8 +492,7 @@ ChromeClientWKC::bringInspectorFrontendToFront()
 
 static WKC::String toWKCAccessibilityString(const WTF::String& value)
 {
-    auto utf8 = value.utf8();
-    return WKC::String::fromUTF8(utf8.legacyCStringPointer(), utf8.length());
+    return WKCInterop::toWKCString(value);
 }
 
 static WKC::String toWKCAccessibilityNotificationName(WebCore::AXNotification notification)
@@ -556,8 +554,7 @@ void ChromeClientWKC::postAccessibilityFrameLoadingEventNotification(WebCore::Ac
 #if ENABLE(NOTIFICATIONS)
 static WKC::String toWKCNotificationString(const WTF::String& value)
 {
-    auto utf8 = value.utf8();
-    return WKC::String::fromUTF8(utf8.legacyCStringPointer(), utf8.length());
+    return WKCInterop::toWKCString(value);
 }
 
 int
