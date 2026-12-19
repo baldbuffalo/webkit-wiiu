@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -146,6 +147,65 @@ def read_initial_outputs(manifest_path: Path, build_dir: Path, inventory: set[st
     } & inventory
 
 
+
+
+def pending_outputs_from_lines(
+    lines: Iterable[str],
+    *,
+    build_dir: Path,
+    inventory: set[str],
+) -> set[str]:
+    """Return WebKit object outputs Ninja schedules in the current build."""
+    pending: set[str] = set()
+    for raw_line in lines:
+        for line in re.split(r"[\\r\\n]+", raw_line):
+            match = _PROGRESS.match(line)
+            if not match:
+                continue
+            object_match = _BUILD_OBJECT.match(match.group(1))
+            if not object_match:
+                continue
+            output = normalize_output(object_match.group(1), build_dir)
+            if output in inventory:
+                pending.add(output)
+    return pending
+
+
+def read_pending_outputs_from_ninja(
+    build_dir: Path,
+    target_list_path: Path,
+    inventory: set[str],
+) -> set[str]:
+    """Ask Ninja which inventory objects it will build; do not inspect cache files."""
+    try:
+        targets = [
+            line.strip()
+            for line in target_list_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except OSError as error:
+        raise ValueError(f"Could not read WKC target list {target_list_path}: {error}") from error
+    if not targets:
+        raise ValueError(f"WKC target list is empty: {target_list_path}")
+
+    result = subprocess.run(
+        ["ninja", "-C", str(build_dir), "-n", *targets],
+        cwd=build_dir.parent,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise ValueError(f"Could not query pending WKC object targets with Ninja: {detail}")
+
+    return pending_outputs_from_lines(
+        (result.stdout + "\\n" + result.stderr).splitlines(),
+        build_dir=build_dir,
+        inventory=inventory,
+    )
+
+
 def source_name(object_output: str) -> str:
     source = object_output
     if source.endswith(".obj"):
@@ -208,6 +268,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--inventory", required=True, help="JSON array of absolute object-output paths")
     parser.add_argument("--initial-count", type=int, help="Successful cached object outputs")
     parser.add_argument("--initial-manifest", help="newline-separated successful-output manifest")
+    parser.add_argument("--target-list", help="WKC object-target list used to identify objects Ninja will rebuild")
     parser.add_argument(
         "--prepare-full-target",
         action="store_true",
@@ -264,7 +325,20 @@ def main() -> int:
         except ValueError as error:
             print(str(error), file=sys.stderr)
             return 2
-        # The manifest, not a second file walk, defines the starting count.
+        if args.target_list and initial_outputs:
+            pending_outputs = read_pending_outputs_from_ninja(
+                build_dir,
+                Path(args.target_list),
+                inventory,
+            )
+            pending_cached_outputs = initial_outputs & pending_outputs
+            initial_outputs -= pending_outputs
+            print(
+                f"Saved successful WKC objects: {len(initial_outputs) + len(pending_cached_outputs)}; "
+                f"scheduled for rebuild: {len(pending_cached_outputs)}; "
+                f"unchanged cached objects: {len(initial_outputs)}."
+            )
+        # Only cached outputs Ninja will leave untouched belong in the starting count.
         args.initial_count = len(initial_outputs)
     if args.initial_count < 0 or args.initial_count > total_count:
         print(

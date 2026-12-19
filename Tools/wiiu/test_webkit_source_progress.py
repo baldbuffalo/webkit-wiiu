@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from webkit_source_progress import prepare_full_target_inventory, read_initial_outputs, rewrite_ninja_lines
+from webkit_source_progress import pending_outputs_from_lines, prepare_full_target_inventory, read_initial_outputs, rewrite_ninja_lines
 
 
 class WebKitSourceProgressTests(unittest.TestCase):
@@ -112,12 +112,27 @@ class WebKitSourceProgressTests(unittest.TestCase):
             self.assertFalse(any("[100/6557]" in line for line in output))
             self.assertFalse(any("[101/6557]" in line for line in output))
 
-    def test_cached_object_rebuilt_by_ninja_is_not_counted_twice(self) -> None:
+    def test_cached_objects_scheduled_by_ninja_are_recounted_as_current_work(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             build_dir = Path(temporary) / "build"
             cached_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Cached.cpp.obj"
+            clean_cached_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/CleanCached.cpp.obj"
             new_object = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebCore/html/NewElement.cpp.obj"
-            inventory = {str(cached_object), str(new_object)}
+            inventory = {str(cached_object), str(clean_cached_object), str(new_object)}
+            saved_manifest = {str(cached_object), str(clean_cached_object)}
+            pending = pending_outputs_from_lines(
+                [
+                    "[1/2] Building CXX object CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Cached.cpp.obj",
+                    "[2/2] Building CXX object CMakeFiles/WebKitWKC.dir/Source/WebCore/html/NewElement.cpp.obj",
+                ],
+                build_dir=build_dir,
+                inventory=inventory,
+            )
+            unchanged_cached = saved_manifest - pending
+
+            self.assertEqual(pending, {str(cached_object), str(new_object)})
+            self.assertEqual(unchanged_cached, {str(clean_cached_object)})
+
             output = list(
                 rewrite_ninja_lines(
                     [
@@ -126,19 +141,19 @@ class WebKitSourceProgressTests(unittest.TestCase):
                     ],
                     build_dir=build_dir,
                     inventory=inventory,
-                    total_count=2,
-                    initial_count=1,
-                    initial_outputs={str(cached_object)},
+                    total_count=3,
+                    initial_count=len(unchanged_cached),
+                    initial_outputs=unchanged_cached,
                 )
             )
 
             self.assertEqual(
                 output[0],
-                "WebKit source files processed: 1/2 — Building Source/WebCore/html/Cached.cpp",
+                "WebKit source files processed: 2/3 — Building Source/WebCore/html/Cached.cpp",
             )
             self.assertEqual(
                 output[1],
-                "WebKit source files processed: 2/2 — Building Source/WebCore/html/NewElement.cpp",
+                "WebKit source files processed: 3/3 — Building Source/WebCore/html/NewElement.cpp",
             )
 
     def test_missing_successful_manifest_is_an_empty_cache(self) -> None:

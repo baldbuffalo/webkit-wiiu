@@ -1301,26 +1301,24 @@ jobs:
             --progress-inventory build/.wkc-build-progress-objects.json \
             --target-list build/.wkc-bootstrap-targets.txt
 
-          # Trust the successful-only WKC manifest for progress accounting.
-          # Do not stat, hash, or dry-run individual restored object files.
           if [ -s build/.wkc-bootstrap-objects ]; then
-            CACHED_SOURCE_FILE_COUNT="$(awk 'NF { count++ } END { print count+0 }' build/.wkc-bootstrap-objects)"
+            SAVED_WKC_OBJECT_COUNT="$(awk 'NF { count++ } END { print count+0 }' build/.wkc-bootstrap-objects)"
           else
-            CACHED_SOURCE_FILE_COUNT=0
+            SAVED_WKC_OBJECT_COUNT=0
           fi
-          printf '%s\n' "$CACHED_SOURCE_FILE_COUNT" > build/.wkc-build-progress-cache-count
-          echo "Restored successful WKC object entries: $CACHED_SOURCE_FILE_COUNT"
+          echo "Restored successful WKC object entries: $SAVED_WKC_OBJECT_COUNT"
           # Reset counters so the following report measures WKC only.
           ccache --zero-stats
+
+          mapfile -t BOOTSTRAP_TARGETS < build/.wkc-bootstrap-targets.txt
+          if [ "${#BOOTSTRAP_TARGETS[@]}" -eq 0 ]; then
+            echo "::error::The WKC-only object inventory is empty."
+            exit 1
+          fi
 
           if [ "$FULL_PROFILE_CACHE" = "true" ]; then
             if [ ! -s build/libWebKitWKC.a ]; then
               echo "::notice::The cached bootstrap archive is missing; Ninja will recreate it from the WKC-only object inventory."
-            fi
-            mapfile -t BOOTSTRAP_TARGETS < build/.wkc-bootstrap-targets.txt
-            if [ "${#BOOTSTRAP_TARGETS[@]}" -eq 0 ]; then
-              echo "::error::The WKC-only object inventory is empty."
-              exit 1
             fi
             echo "Refreshing Ninja dependencies for ${#BOOTSTRAP_TARGETS[@]} WKC-only object targets; up-to-date outputs remain cached."
             set +e
@@ -1331,8 +1329,9 @@ jobs:
               python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
                 --build-dir build \
                 --inventory build/.wkc-build-progress-objects.json \
-                --initial-count "$CACHED_SOURCE_FILE_COUNT" \
-                --initial-manifest build/.wkc-bootstrap-objects |
+                --initial-count 0 \
+                --initial-manifest build/.wkc-bootstrap-objects \
+                --target-list build/.wkc-bootstrap-targets.txt |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
@@ -1351,8 +1350,9 @@ jobs:
               python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
                 --build-dir build \
                 --inventory build/.wkc-build-progress-objects.json \
-                --initial-count "$CACHED_SOURCE_FILE_COUNT" \
-                --initial-manifest build/.wkc-bootstrap-objects |
+                --initial-count 0 \
+                --initial-manifest build/.wkc-bootstrap-objects \
+                --target-list build/.wkc-bootstrap-targets.txt |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
