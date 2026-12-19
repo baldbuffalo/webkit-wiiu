@@ -92,7 +92,6 @@ public:
     void didReplaceMultipartContent() override { }
     void didRestoreFromBackForwardCache() override { }
     void dispatchGoToBackForwardItemAtIndex(int) override { }
-    void dispatchEnqueueHistoryTraversalDelta(int) override { }
     void dispatchEnqueueHistoryTraversalToItem(WebCore::BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&& completionHandler) override { completionHandler(false); }
     void dispatchLoadEventToOwnerElementInAnotherProcess() override { }
     void loadStorageAccessQuirksIfNeeded() override { }
@@ -109,7 +108,7 @@ public:
     void detachedFromParent2() override;
     void detachedFromParent3() override;
     void assignIdentifierToInitialRequest(WebCore::ResourceLoaderIdentifier identifier, WebCore::DocumentLoader*, const WebCore::ResourceRequest&) override;
-    void dispatchWillSendRequest(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest&, const WebCore::ResourceResponse& redirectResponse) override;
+    void dispatchWillSendRequest(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest&, const WebCore::ResourceResponse& redirectResponse, const std::optional<WebCore::NetworkRequestDetails>&) override;
     bool shouldUseCredentialStorage(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier) override;
     void dispatchDidReceiveAuthenticationChallenge(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier, const WebCore::AuthenticationChallenge&) override;
     void dispatchDidReceiveResponse(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier, const WebCore::ResourceResponse&) override;
@@ -118,7 +117,7 @@ public:
     void dispatchDidFailLoading(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier identifier, const WebCore::ResourceError&) override;
     bool dispatchDidLoadResourceFromMemoryCache(WebCore::DocumentLoader*, const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, int length) override;
 
-    void dispatchDidDispatchOnloadEvents() override;
+    void dispatchDidDispatchOnloadEvents(WebCore::DocumentWasOpenedByScript) override;
     void dispatchDidReceiveServerRedirectForProvisionalLoad() override;
     void dispatchDidCancelClientRedirect() override;
     void dispatchWillPerformClientRedirect(const WTF::URL&, double interval, WallTime fireDate, WebCore::LockBackForwardList) override;
@@ -126,7 +125,7 @@ public:
     void dispatchDidChangeLocationWithinPage() override;
     void dispatchDidPushStateWithinPage() override;
     void dispatchDidReplaceStateWithinPage() override;
-    void dispatchDidPopStateWithinPage() override;
+    void dispatchDidPopStateWithinPage(WebCore::IsNavigationToCurrentFragment) override;
     void dispatchWillClose() override;
     void dispatchDidReceiveIcon() override;
     void dispatchDidStartProvisionalLoad() override;
