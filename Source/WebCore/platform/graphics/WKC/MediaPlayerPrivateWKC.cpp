@@ -21,6 +21,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/CString.h>
+#include <wtf/text/StringView.h>
 #include <wtf/text/WTFString.h>
 #include <utility>
 
@@ -88,15 +89,19 @@ void MediaPlayerPrivateWKC::getSupportedTypes(HashSet<String>& types)
 
 MediaPlayer::SupportsType MediaPlayerPrivateWKC::supportsType(const MediaEngineSupportParameters& parameters)
 {
-    auto containerType = parameters.type.containerType();
+    if (!parameters.type)
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    const auto& mimeType = *parameters.type;
+    const auto& containerType = mimeType.essence();
     if (containerType.isEmpty())
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto codecs = parameters.type.parameter("codecs"_s);
-    auto containerTypeUTF8 = containerType.utf8();
-    auto codecsUTF8 = codecs.utf8();
-    int support = wkcMediaPlayerIsSupportedMIMETypePeer(containerTypeUTF8.legacyCStringPointer(),
-        codecs.isEmpty() ? nullptr : codecsUTF8.legacyCStringPointer());
+    const auto& codecs = mimeType.parameter("codecs"_s);
+    auto containerTypeUTF8 = WTF::makeUTF8CString(WTF::StringView { containerType });
+    auto codecsUTF8 = WTF::makeUTF8CString(WTF::StringView { codecs });
+    int support = wkcMediaPlayerIsSupportedMIMETypePeer(containerTypeUTF8.data(),
+        codecs.isEmpty() ? nullptr : codecsUTF8.data());
 
     switch (support) {
     case WKC_MEDIA_SUPPORT_SUPPORTED:      return MediaPlayer::SupportsType::IsSupported;
@@ -115,8 +120,8 @@ void MediaPlayerPrivateWKC::load(const String& url)
             player->networkStateChanged();
         return;
     }
-    auto urlUTF8 = url.utf8();
-    wkcMediaPlayerLoadPeer(m_peer, urlUTF8.legacyCStringPointer());
+    auto urlUTF8 = WTF::makeUTF8CString(WTF::StringView { url });
+    wkcMediaPlayerLoadPeer(m_peer, urlUTF8.data());
 }
 
 void MediaPlayerPrivateWKC::cancelLoad()
@@ -356,7 +361,7 @@ class MediaPlayerFactoryWKC final : public MediaPlayerFactory {
 private:
     MediaPlayerEnums::MediaEngineIdentifier identifier() const final
     {
-        return MediaPlayerEnums::MediaEngineIdentifier::WKC;
+        return MediaPlayerEnums::MediaEngineIdentifier::GStreamer;
     }
 
     Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer& player) const final
