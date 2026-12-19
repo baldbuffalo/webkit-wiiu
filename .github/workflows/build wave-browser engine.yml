@@ -1083,32 +1083,7 @@ jobs:
           # LLInt extractor command below actually consumes. Hashing the entire
           # compile_commands.json made unrelated WKC source-list changes invalidate
           # this cache even when LLInt inputs, flags, and toolchain were unchanged.
-          LLINT_FLAGS="$(python3 - build/compile_commands.json <<'PY'
-import json
-import shlex
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as source:
-    commands = json.load(source)
-entries = sorted(
-    (entry for entry in commands
-     if "/JavaScriptCore/" in entry.get("file", "") and entry.get("file", "").endswith(".cpp")),
-    key=lambda entry: entry["file"],
-)
-if not entries:
-    raise SystemExit("No JavaScriptCore C++ compile command is available for LLInt flags.")
-entry = entries[0]
-arguments = entry.get("arguments")
-argv = list(arguments) if arguments else shlex.split(entry["command"])
-skip = ("-c", "-o", "-MT", "-MF", "-MD")
-flags = [
-    token for index, token in enumerate(argv)
-    if index >= 2 and token not in skip
-    and not token.endswith((".cpp", ".obj", ".d"))
-]
-print(" ".join(flags))
-PY
-)"
+          LLINT_FLAGS="$(python3 -c 'import json,shlex,sys; cc=json.load(open(sys.argv[1])); entries=sorted((e for e in cc if "/JavaScriptCore/" in e.get("file","") and e.get("file","").endswith(".cpp")), key=lambda e:e["file"]); e=entries[0] if entries else None; e or sys.exit("No JavaScriptCore C++ compile command is available for LLInt flags."); a=list(e.get("arguments") or shlex.split(e["command"])); skip=("-c","-o","-MT","-MF","-MD"); print(" ".join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith((".cpp",".obj",".d"))))' build/compile_commands.json)"
           LLINT_FLAGS_HASH="$(printf '%s' "$LLINT_FLAGS" | sha256sum | awk '{print $1}')"
           FLAGS_BASE64="$(printf '%s' "$LLINT_FLAGS" | base64 -w0)"
           CACHE_KEY="${SOURCE_CACHE_KEY}-${LLINT_FLAGS_HASH}-${TOOLCHAIN_FINGERPRINT}"
