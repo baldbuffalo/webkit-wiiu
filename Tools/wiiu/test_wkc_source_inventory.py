@@ -7,8 +7,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
-from unittest.mock import patch
 
 from wkc_source_inventory import (
     capture_inventory,
@@ -188,11 +186,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 output.write_bytes(b"compiled WKC object")
             manifest = build / ".wkc-bootstrap-objects"
 
-            with patch(
-                "wkc_source_inventory.subprocess.run",
-                return_value=CompletedProcess([], 0, "ninja: no work to do.\n", ""),
-            ):
-                finalize_inventory(build, inventory_file, manifest)
+            finalize_inventory(build, inventory_file, manifest)
 
             cache = root / ".wkc-build-cache"
             self.assertEqual(snapshot_wkc_cache(build, inventory_file, cache), len(wkc_objects))

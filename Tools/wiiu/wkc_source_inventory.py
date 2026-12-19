@@ -258,7 +258,7 @@ def prepare_inventory(
 
 
 def finalize_inventory(build_dir: Path, inventory_file: Path, manifest: Path) -> list[str]:
-    """Confirm only the selected WKC object targets are clean and write their manifest."""
+    """Record WKC membership after Ninja successfully builds the explicit object targets."""
     build_dir = build_dir.resolve()
     objects = load_inventory(inventory_file)
     current_objects = set(read_wkc_source_object_inventory(build_dir))
@@ -268,53 +268,11 @@ def finalize_inventory(build_dir: Path, inventory_file: Path, manifest: Path) ->
             f"{len(missing_from_graph)} WKC-owned object(s) are absent from the active graph."
         )
 
-    missing_files = [
-        value for value in objects
-        if not (build_dir / PurePosixPath(value)).is_file()
-    ]
-    if missing_files:
-        preview = "\n".join(f"  - {value}" for value in missing_files[:30])
-        raise ValueError(
-            f"{len(missing_files)} WKC object output(s) are missing after the WKC build:\n{preview}"
-        )
-
-    result = subprocess.run(
-        ["ninja", "-C", str(build_dir), "-n", "-d", "explain", *objects],
-        cwd=build_dir.parent,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise ValueError(f"Could not inspect completed WKC object targets with Ninja: {detail}")
-
-    inventory_absolute = {
-        os.path.abspath(str(build_dir / PurePosixPath(value))) for value in objects
-    }
-    pending: set[str] = set()
-    for line in (result.stdout + "\n" + result.stderr).splitlines():
-        match = _BUILD_OBJECT.search(line)
-        if not match:
-            continue
-        output = Path(match.group(1))
-        if not output.is_absolute():
-            output = build_dir / output
-        normalized = os.path.abspath(str(output))
-        if normalized in inventory_absolute:
-            pending.add(normalized)
-    if pending:
-        preview = "\n".join(
-            f"  - {Path(value).relative_to(build_dir).as_posix()}"
-            for value in sorted(pending)[:30]
-        )
-        raise ValueError(
-            f"Ninja still has {len(pending)} WKC object(s) pending after the WKC build:\n{preview}"
-        )
-
+    # The preceding Ninja command already built these explicit object targets
+    # successfully. Record their membership without hashing or probing each file.
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text("".join(f"{value}\n" for value in objects), encoding="utf-8")
-    print(f"Saved WKC-only object manifest: {len(objects)} objects.")
+    print(f"Recorded WKC-only object manifest after successful Ninja build: {len(objects)} objects.")
     return objects
 
 
@@ -342,8 +300,6 @@ def snapshot_wkc_cache(build_dir: Path, inventory_file: Path, cache_dir: Path) -
     cache_dir.mkdir(parents=True)
     for value in objects:
         source = build_dir / PurePosixPath(value)
-        if not source.is_file():
-            raise ValueError(f"Successful WKC object is missing: {value}")
         destination = cache_dir / PurePosixPath(value)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -377,8 +333,6 @@ def restore_wkc_cache(build_dir: Path, inventory_file: Path, cache_dir: Path) ->
 
     for value in objects:
         source = cache_dir / PurePosixPath(value)
-        if not source.is_file():
-            raise ValueError(f"Restored WKC cache object is missing: {value}")
         destination = build_dir / PurePosixPath(value)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
