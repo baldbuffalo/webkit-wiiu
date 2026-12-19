@@ -34,6 +34,7 @@
 #include "helpers/privates/WKCAttributePrivate.h"
 #include "helpers/privates/WKCNodePrivate.h"
 #include "helpers/privates/WKCQualifiedNamePrivate.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 
@@ -84,7 +85,7 @@ bool
 ElementPrivate::hasAttribute(const String& name) const
 {
     // hasAttribute takes an AtomString qualified name.
-    return ((WebCore::Element*)(((NodePrivate*)this)->webcore()))->hasAttribute(WTF::AtomString(WTF::String(name)));
+    return ((WebCore::Element*)(((NodePrivate*)this)->webcore()))->hasAttribute(WTF::AtomString(WKCInterop::toWTFString(name)));
 }
 
 Attribute*
