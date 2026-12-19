@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_WKC_DEVICEORIENTATION_H_
 #define _WKC_HELPERS_WKC_DEVICEORIENTATION_H_
 
+#include <wkc/wkcbase.h>
+
 #include <memory>
 
 namespace WKC {

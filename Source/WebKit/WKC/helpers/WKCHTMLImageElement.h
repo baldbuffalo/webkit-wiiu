@@ -24,6 +24,8 @@
 #ifndef _WKC_HELPERS_WKC_HTMLIMAGEELEMENT_H_
 #define _WKC_HELPERS_WKC_HTMLIMAGEELEMENT_H_
 
+#include <wkc/wkcbase.h>
+
 #include "WKCElement.h"
 
 namespace WKC {

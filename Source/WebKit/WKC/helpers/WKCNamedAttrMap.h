@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_NAMEDNODEMAP_H_
 #define _WKC_HELPERS_NAMEDNODEMAP_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 class NamedNodeMapPrivate;
 } // namespace

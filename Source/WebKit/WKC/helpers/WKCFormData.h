@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_WKC_FORMDATA_H_
 #define _WKC_HELPERS_WKC_FORMDATA_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 
 class FormDataPrivate;

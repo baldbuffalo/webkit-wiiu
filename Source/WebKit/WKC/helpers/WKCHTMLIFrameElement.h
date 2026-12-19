@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_WKC_HTMLIFRAMEELEMENT_H_
 #define _WKC_HELPERS_WKC_HTMLIFRAMEELEMENT_H_
 
+#include <wkc/wkcbase.h>
+
 #include "helpers/WKCHTMLFrameOwnerElement.h"
 
 namespace WKC {

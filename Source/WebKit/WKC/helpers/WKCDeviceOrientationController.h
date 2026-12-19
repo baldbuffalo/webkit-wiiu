@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_WKC_DEVICEORIENTATIONCONTROLLER_H_
 #define _WKC_HELPERS_WKC_DEVICEORIENTATIONCONTROLLER_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 class DeviceOrientation;
 

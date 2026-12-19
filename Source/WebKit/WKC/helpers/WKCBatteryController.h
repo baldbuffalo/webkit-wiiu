@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_WKC_BATTERYCONTROLLER_H_
 #define _WKC_HELPERS_WKC_BATTERYCONTROLLER_H_
 
+#include <wkc/wkcbase.h>
+
 #include "WKCString.h"
 
 namespace WKC {

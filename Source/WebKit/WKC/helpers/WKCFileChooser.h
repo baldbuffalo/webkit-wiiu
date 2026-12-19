@@ -31,6 +31,8 @@
 #ifndef _WKC_HELPER_WKC_FILECHOOSER_H_
 #define _WKC_HELPER_WKC_FILECHOOSER_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 class String;
 class FileChooserPrivate;

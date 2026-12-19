@@ -45,6 +45,8 @@
 #ifndef _WKC_HELPERS_WKC_RENDERLAYER_H_
 #define _WKC_HELPERS_WKC_RENDERLAYER_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 class RenderLayerPrivate;
 class HitTestRequest;

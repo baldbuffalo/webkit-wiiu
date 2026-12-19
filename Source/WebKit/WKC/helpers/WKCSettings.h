@@ -28,6 +28,8 @@
 #ifndef WKCSetting_h
 #define WKCSetting_h
 
+#include <wkc/wkcbase.h>
+
 #include <stddef.h>
 
 namespace WKC {
