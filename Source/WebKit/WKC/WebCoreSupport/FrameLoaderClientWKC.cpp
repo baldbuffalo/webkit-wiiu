@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <wtf/text/StringView.h>
+
 #include "FrameLoaderClientWKC.h"
 #include "HistoryItem.h"
 #include "Frame.h"
@@ -217,8 +219,9 @@ FrameLoaderClientWKC::updateFrameURI()
     if (!frame)
         return;
     if (auto* loader = frame->loader().activeDocumentLoader()) {
-        auto uri = WTF::String(loader->url().string()).utf8();
-        m_frame->m_uri = fastStrDup(uri.legacyCStringPointer());
+        auto urlString = WTF::String(loader->url().string());
+        auto utf8 = WTF::makeUTF8CString(urlString);
+        m_frame->m_uri = fastStrDup(utf8.legacyCStringPointer());
     }
 }
 
