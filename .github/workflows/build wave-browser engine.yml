@@ -1079,16 +1079,52 @@ jobs:
           GXX="$DEVKITPPC/bin/powerpc-eabi-g++"
           GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
           TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
-          COMMANDS_HASH="$(sha256sum build/compile_commands.json | awk '{print $1}')"
-          CACHE_KEY="${SOURCE_CACHE_KEY}-${COMMANDS_HASH}-${TOOLCHAIN_FINGERPRINT}"
+          # Key LLInt artifacts by only the JSC compiler flags that the
+          # LLInt extractor command below actually consumes. Hashing the entire
+          # compile_commands.json made unrelated WKC source-list changes invalidate
+          # this cache even when LLInt inputs, flags, and toolchain were unchanged.
+          LLINT_FLAGS="$(python3 - build/compile_commands.json <<'PY'
+import json
+import shlex
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    commands = json.load(source)
+entries = sorted(
+    (entry for entry in commands
+     if "/JavaScriptCore/" in entry.get("file", "") and entry.get("file", "").endswith(".cpp")),
+    key=lambda entry: entry["file"],
+)
+if not entries:
+    raise SystemExit("No JavaScriptCore C++ compile command is available for LLInt flags.")
+entry = entries[0]
+arguments = entry.get("arguments")
+argv = list(arguments) if arguments else shlex.split(entry["command"])
+skip = ("-c", "-o", "-MT", "-MF", "-MD")
+flags = [
+    token for index, token in enumerate(argv)
+    if index >= 2 and token not in skip
+    and not token.endswith((".cpp", ".obj", ".d"))
+]
+print(" ".join(flags))
+PY
+)"
+          LLINT_FLAGS_HASH="$(printf '%s' "$LLINT_FLAGS" | sha256sum | awk '{print $1}')"
+          FLAGS_BASE64="$(printf '%s' "$LLINT_FLAGS" | base64 -w0)"
+          CACHE_KEY="${SOURCE_CACHE_KEY}-${LLINT_FLAGS_HASH}-${TOOLCHAIN_FINGERPRINT}"
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-llint --destination .llint \
             --key "$CACHE_KEY" --github-output "$GITHUB_OUTPUT"
-          echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+          {
+            echo "cache-key=$CACHE_KEY"
+            echo "flags-base64=$FLAGS_BASE64"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate LLIntAssembly.h
         if: steps.cache-llint.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          LLINT_FLAGS_BASE64: ${{ steps.cache-llint.outputs.flags-base64 }}
         run: |
           set -euo pipefail
           JSC="$GITHUB_WORKSPACE/Source/JavaScriptCore"
@@ -1111,7 +1147,7 @@ jobs:
           ruby "$JSC/offlineasm/generate_settings_extractor.rb" -I"$GEN/" "$JSC/llint/LowLevelInterpreter.asm" "$GEN/LLIntDesiredSettings.h" C_LOOP
 
           # Reuse CMake's exact flags for a JSC TU (minus per-file -c/-o/-M* and the compiler).
-          FLAGS="$(python3 -c "import json,shlex; cc=json.load(open('build/compile_commands.json')); e=next(x for x in cc if '/JavaScriptCore/' in x['file'] and x['file'].endswith('.cpp')); a=shlex.split(e['command']); skip=('-c','-o','-MT','-MF','-MD'); print(' '.join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith(('.cpp','.obj','.d'))))")"
+          FLAGS="$(printf '%s' "$LLINT_FLAGS_BASE64" | base64 -d)"
 
           echo "=== LLInt 2/5: compile LLIntSettingsExtractor.o ==="
           "$GXX" $FLAGS -I"$GEN" -c "$JSC/llint/LLIntSettingsExtractor.cpp" -o "$GEN/LLIntSettingsExtractor.o"
