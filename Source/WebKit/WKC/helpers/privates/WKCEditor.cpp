@@ -28,6 +28,7 @@
 #include "Frame.h"
 #include "Document.h"
 #include "WTFString.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 
@@ -88,7 +89,7 @@ Editor::Command
 EditorPrivate::command(const String& commandName)
 {
     delete m_command;
-    WebCore::Editor::Command cmd = m_webcore->command(commandName);
+    WebCore::Editor::Command cmd = m_webcore->command(WKCInterop::toWTFString(commandName));
     m_command = new Editor::CommandPrivate(cmd);
     return m_command->wkc();
 }
@@ -97,9 +98,9 @@ bool
 EditorPrivate::insertText(const String& text, Event* triggeringEvent)
 {
     if (triggeringEvent) {
-        return m_webcore->insertText(text, triggeringEvent->priv().webcore());
+        return m_webcore->insertText(WKCInterop::toWTFString(text), triggeringEvent->priv().webcore());
     } else {
-        return m_webcore->insertText(text, 0);
+        return m_webcore->insertText(WKCInterop::toWTFString(text), 0);
     }
 }
 

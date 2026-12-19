@@ -36,6 +36,7 @@
 #include "helpers/privates/WKCRenderViewPrivate.h"
 #include "helpers/privates/WKCFramePrivate.h"
 #include "helpers/WKCURL.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 
@@ -84,7 +85,7 @@ URL
 DocumentPrivate::completeURL(const String& url) const
 {
     // 2026: Document::completeURL was renamed to encodingParseURL (ScriptExecutionContext).
-    return m_webcore->encodingParseURL(url);
+    return WKCInterop::toWKCURL(m_webcore->encodingParseURL(WKCInterop::toWTFString(url)));
 }
 
 Node*

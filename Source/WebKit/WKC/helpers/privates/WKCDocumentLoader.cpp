@@ -26,6 +26,7 @@
 #include "helpers/WKCDocumentLoader.h"
 #include "helpers/privates/WKCResourceRequestPrivate.h"
 #include "helpers/privates/WKCResourceResponsePrivate.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 DocumentLoaderPrivate::DocumentLoaderPrivate(WebCore::DocumentLoader* parent)
@@ -69,14 +70,14 @@ DocumentLoaderPrivate::isLoadingSubresources() const
 const String&
 DocumentLoaderPrivate::responseMIMEType()
 {
-    m_responseMIMEType = m_webcore->responseMIMEType();
+    m_responseMIMEType = WKCInterop::toWKCString(m_webcore->responseMIMEType());
     return m_responseMIMEType;
 }
 
 const URL&
 DocumentLoaderPrivate::url()
 {
-    m_url = m_webcore->url();
+    m_url = WKCInterop::toWKCURL(m_webcore->url());
     return m_url;
 }
 
@@ -105,13 +106,13 @@ DocumentLoaderPrivate::request()
 
 URL DocumentLoaderPrivate::urlForHistory()
 {
-	m_urlForHistory = m_webcore->urlForHistory();
+	m_urlForHistory = WKCInterop::toWKCURL(m_webcore->urlForHistory());
 	return m_urlForHistory;
 }
 
 void DocumentLoaderPrivate::replaceRequestURLForSameDocumentNavigation(const URL& url)
 {
-    m_webcore->replaceRequestURLForSameDocumentNavigation(url);
+    m_webcore->replaceRequestURLForSameDocumentNavigation(WKCInterop::toWTFURL(url));
 }
 
 DocumentLoader::DocumentLoader(DocumentLoaderPrivate& parent)
