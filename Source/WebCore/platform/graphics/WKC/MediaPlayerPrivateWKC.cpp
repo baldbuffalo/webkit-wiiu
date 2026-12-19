@@ -100,8 +100,8 @@ MediaPlayer::SupportsType MediaPlayerPrivateWKC::supportsType(const MediaEngineS
     const auto& codecs = mimeType.parameter("codecs"_s);
     auto containerTypeUTF8 = WTF::makeUTF8CString(WTF::StringView { containerType });
     auto codecsUTF8 = WTF::makeUTF8CString(WTF::StringView { codecs });
-    int support = wkcMediaPlayerIsSupportedMIMETypePeer(containerTypeUTF8.data(),
-        codecs.isEmpty() ? nullptr : codecsUTF8.data());
+    int support = wkcMediaPlayerIsSupportedMIMETypePeer(reinterpret_cast<const char*>(containerTypeUTF8.data()),
+        codecs.isEmpty() ? nullptr : reinterpret_cast<const char*>(codecsUTF8.data()));
 
     switch (support) {
     case WKC_MEDIA_SUPPORT_SUPPORTED:      return MediaPlayer::SupportsType::IsSupported;
@@ -121,7 +121,7 @@ void MediaPlayerPrivateWKC::load(const String& url)
         return;
     }
     auto urlUTF8 = WTF::makeUTF8CString(WTF::StringView { url });
-    wkcMediaPlayerLoadPeer(m_peer, urlUTF8.data());
+    wkcMediaPlayerLoadPeer(m_peer, reinterpret_cast<const char*>(urlUTF8.data()));
 }
 
 void MediaPlayerPrivateWKC::cancelLoad()
