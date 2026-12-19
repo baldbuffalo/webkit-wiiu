@@ -53,7 +53,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
 
             captured = capture_inventory(bootstrap, output)
 
-            self.assertEqual(captured, outputs)
+            self.assertEqual(captured, sorted(outputs))
             self.assertEqual(load_inventory(output), outputs)
 
     def test_capture_rejects_full_profile_compile_database(self) -> None:
@@ -95,7 +95,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 full, inventory_file, progress_file, targets_file
             )
 
-            self.assertEqual(prepared, wkc_outputs)
+            self.assertEqual(prepared, sorted(wkc_outputs))
             self.assertEqual(
                 json.loads(progress_file.read_text(encoding="utf-8")),
                 [str(full / value) for value in wkc_outputs],
@@ -203,7 +203,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             ):
                 finalized = finalize_inventory(build, inventory_file, manifest)
 
-            self.assertEqual(finalized, outputs)
+            self.assertEqual(finalized, sorted(outputs))
             self.assertEqual(
                 manifest.read_text(encoding="utf-8"),
                 "".join(f"{value}\n" for value in outputs),

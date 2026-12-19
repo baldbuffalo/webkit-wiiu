@@ -1343,7 +1343,8 @@ jobs:
                 --inventory build/.wkc-build-progress-objects.json \
                 --initial-count 0 \
                 --initial-manifest build/.wkc-bootstrap-objects \
-                --pending-log "$WKC_PENDING_DRY_RUN" |
+                --pending-log "$WKC_PENDING_DRY_RUN" \
+                --label WKC |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
@@ -1364,7 +1365,8 @@ jobs:
                 --inventory build/.wkc-build-progress-objects.json \
                 --initial-count 0 \
                 --initial-manifest build/.wkc-bootstrap-objects \
-                --pending-log "$WKC_PENDING_DRY_RUN" |
+                --pending-log "$WKC_PENDING_DRY_RUN" \
+                --label WKC |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"

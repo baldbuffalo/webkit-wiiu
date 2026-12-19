@@ -164,6 +164,25 @@ class WebKitSourceProgressTests(unittest.TestCase):
             result = read_initial_outputs(root / "missing-manifest.txt", build_dir, {str(cached_object)})
             self.assertEqual(result, set())
 
+    def test_wkc_counter_uses_wkc_label(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            build_dir = Path(temporary) / "build"
+            object_output = build_dir / "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHelper.cpp.obj"
+            output = list(
+                rewrite_ninja_lines(
+                    ["[1/1] Building CXX object CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHelper.cpp.obj"],
+                    build_dir=build_dir,
+                    inventory={str(object_output)},
+                    total_count=1,
+                    initial_count=0,
+                    label="WKC",
+                )
+            )
+            self.assertEqual(
+                output[0],
+                "WKC source files processed: 1/1 — Building Source/WebKit/WKC/helpers/WKCHelper.cpp",
+            )
+
     def test_handles_carriage_return_separated_ninja_updates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             build_dir = Path(temporary) / "build"

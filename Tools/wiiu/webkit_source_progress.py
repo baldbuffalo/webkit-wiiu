@@ -204,8 +204,9 @@ def rewrite_ninja_lines(
     total_count: int,
     initial_count: int,
     initial_outputs: set[str] | None = None,
+    label: str = "WebKit",
 ) -> Iterator[str]:
-    """Strip Ninja counters and count unique WebKit object outputs only."""
+    """Strip Ninja counters and count unique source outputs from the selected inventory."""
     processed = initial_count
     seen: set[str] = set(initial_outputs or ())
 
@@ -231,7 +232,7 @@ def rewrite_ninja_lines(
                         seen.add(output)
                         processed += 1
                     yield (
-                        f"WebKit source files processed: {processed}/{total_count} "
+                        f"{label} source files processed: {processed}/{total_count} "
                         f"— Building {source_name(output)}"
                     )
                     continue
@@ -247,6 +248,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--initial-count", type=int, help="Successful cached object outputs")
     parser.add_argument("--initial-manifest", help="newline-separated successful-output manifest")
     parser.add_argument("--pending-log", help="Ninja dry-run log captured before the build starts")
+    parser.add_argument("--label", choices=("WebKit", "WKC"), default="WebKit", help="progress counter label")
     parser.add_argument(
         "--prepare-full-target",
         action="store_true",
@@ -312,15 +314,15 @@ def main() -> int:
             pending_cached_outputs = initial_outputs & pending_outputs
             initial_outputs -= pending_outputs
             print(
-                f"Saved successful WKC objects: {len(initial_outputs) + len(pending_cached_outputs)}; "
+                f"Saved {args.label} source files: {len(initial_outputs) + len(pending_cached_outputs)}; "
                 f"scheduled for rebuild: {len(pending_cached_outputs)}; "
-                f"unchanged cached objects: {len(initial_outputs)}."
+                f"unchanged cached files: {len(initial_outputs)}."
             )
         # Only cached outputs Ninja will leave untouched belong in the starting count.
         args.initial_count = len(initial_outputs)
     if args.initial_count < 0 or args.initial_count > total_count:
         print(
-            f"Cached WebKit source-file count {args.initial_count} is outside the inventory "
+            f"Cached {args.label} source-file count {args.initial_count} is outside the inventory "
             f"of {total_count} files.",
             file=sys.stderr,
         )
@@ -333,6 +335,7 @@ def main() -> int:
         total_count=total_count,
         initial_count=args.initial_count,
         initial_outputs=initial_outputs,
+        label=args.label,
     ):
         print(line, flush=True)
     return 0
