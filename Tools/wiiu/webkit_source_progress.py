@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -158,7 +157,7 @@ def pending_outputs_from_lines(
     """Return WebKit object outputs Ninja schedules in the current build."""
     pending: set[str] = set()
     for raw_line in lines:
-        for line in re.split(r"[\\r\\n]+", raw_line):
+        for line in raw_line.splitlines():
             match = _PROGRESS.match(line)
             if not match:
                 continue
@@ -171,39 +170,18 @@ def pending_outputs_from_lines(
     return pending
 
 
-def read_pending_outputs_from_ninja(
+def read_pending_outputs_from_log(
+    pending_log_path: Path,
+    *,
     build_dir: Path,
-    target_list_path: Path,
     inventory: set[str],
 ) -> set[str]:
-    """Ask Ninja which inventory objects it will build; do not inspect cache files."""
+    """Read Ninja's pre-build dry-run to identify objects scheduled in this run."""
     try:
-        targets = [
-            line.strip()
-            for line in target_list_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        lines = pending_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as error:
-        raise ValueError(f"Could not read WKC target list {target_list_path}: {error}") from error
-    if not targets:
-        raise ValueError(f"WKC target list is empty: {target_list_path}")
-
-    result = subprocess.run(
-        ["ninja", "-C", str(build_dir), "-n", *targets],
-        cwd=build_dir.parent,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise ValueError(f"Could not query pending WKC object targets with Ninja: {detail}")
-
-    return pending_outputs_from_lines(
-        (result.stdout + "\\n" + result.stderr).splitlines(),
-        build_dir=build_dir,
-        inventory=inventory,
-    )
+        raise ValueError(f"Could not read Ninja pending-object log {pending_log_path}: {error}") from error
+    return pending_outputs_from_lines(lines, build_dir=build_dir, inventory=inventory)
 
 
 def source_name(object_output: str) -> str:
@@ -268,7 +246,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--inventory", required=True, help="JSON array of absolute object-output paths")
     parser.add_argument("--initial-count", type=int, help="Successful cached object outputs")
     parser.add_argument("--initial-manifest", help="newline-separated successful-output manifest")
-    parser.add_argument("--target-list", help="WKC object-target list used to identify objects Ninja will rebuild")
+    parser.add_argument("--pending-log", help="Ninja dry-run log captured before the build starts")
     parser.add_argument(
         "--prepare-full-target",
         action="store_true",
@@ -325,11 +303,11 @@ def main() -> int:
         except ValueError as error:
             print(str(error), file=sys.stderr)
             return 2
-        if args.target_list and initial_outputs:
-            pending_outputs = read_pending_outputs_from_ninja(
-                build_dir,
-                Path(args.target_list),
-                inventory,
+        if args.pending_log and initial_outputs:
+            pending_outputs = read_pending_outputs_from_log(
+                Path(args.pending_log),
+                build_dir=build_dir,
+                inventory=inventory,
             )
             pending_cached_outputs = initial_outputs & pending_outputs
             initial_outputs -= pending_outputs

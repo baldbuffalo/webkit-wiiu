@@ -1316,6 +1316,18 @@ jobs:
             exit 1
           fi
 
+          # Use Ninja's own pending-target plan for progress only. This does not
+          # hash or individually validate cache files and is not persisted.
+          WKC_PENDING_DRY_RUN="$RUNNER_TEMP/wkc-pending-objects.log"
+          : > "$WKC_PENDING_DRY_RUN"
+          if [ -s build/.wkc-bootstrap-objects ]; then
+            if ! ninja -C build -n "${BOOTSTRAP_TARGETS[@]}" > "$WKC_PENDING_DRY_RUN" 2>&1; then
+              cat "$WKC_PENDING_DRY_RUN"
+              echo "::error::Could not obtain Ninja's pending WKC target list for progress accounting."
+              exit 1
+            fi
+          fi
+
           if [ "$FULL_PROFILE_CACHE" = "true" ]; then
             if [ ! -s build/libWebKitWKC.a ]; then
               echo "::notice::The cached bootstrap archive is missing; Ninja will recreate it from the WKC-only object inventory."
@@ -1331,7 +1343,7 @@ jobs:
                 --inventory build/.wkc-build-progress-objects.json \
                 --initial-count 0 \
                 --initial-manifest build/.wkc-bootstrap-objects \
-                --target-list build/.wkc-bootstrap-targets.txt |
+                --pending-log "$WKC_PENDING_DRY_RUN" |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
@@ -1352,7 +1364,7 @@ jobs:
                 --inventory build/.wkc-build-progress-objects.json \
                 --initial-count 0 \
                 --initial-manifest build/.wkc-bootstrap-objects \
-                --target-list build/.wkc-bootstrap-targets.txt |
+                --pending-log "$WKC_PENDING_DRY_RUN" |
               tee build.log
             PIPELINE_STATUS=("${PIPESTATUS[@]}")
             BUILD_STATUS="${PIPELINE_STATUS[0]}"
