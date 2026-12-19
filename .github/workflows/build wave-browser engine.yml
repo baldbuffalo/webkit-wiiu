@@ -1154,7 +1154,7 @@ jobs:
             --root .ghcr-cache --name generated-llint --source .llint \
             --key "$CACHE_KEY"
 
-      - name: Publish generated LLInt cache before preflight
+      - name: Publish generated LLInt cache before the WKC build
         if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success')
         shell: bash
         env:
@@ -1165,18 +1165,6 @@ jobs:
           python3 Tools/wiiu/persistent_oci_cache.py publish \
             --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
             --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
-
-      # A restored full-profile snapshot already contains successful-only outputs.
-      # On a complete full-profile cache hit, both this preflight and the WKC
-      # build are bypassed; the restored successful-output cache is trusted as-is.
-      - name: Preflight changed C++ translation units
-        id: preflight-changed-cpp
-        if: ${{ steps.use_cmake_cache.outputs.full_profile_cache != 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 "$GITHUB_WORKSPACE/Tools/wiiu/preflight_changed_cpp.py"
 
       - name: Build WKC library
         id: build-wkc
@@ -1210,10 +1198,7 @@ jobs:
             printf '%s\n' "refresh-in-progress:${FULL_PROFILE_GRAPH_SHA}" > build/.wkc-deps-refresh-v2
             echo "::notice::This full-profile cache needs its one-time Ninja dependency refresh. Only pending WKC bootstrap object targets will be rebuilt."
           fi
-          CACHE_STATE=""
-          if [ -s .cache-manifests/wkc-preflight-objects-safe ]; then
-            CACHE_STATE="$(cat .cache-manifests/wkc-preflight-objects-safe)"
-          fi
+          # Restored successful outputs are trusted and passed directly to Ninja.
 
           # Keep the original bootstrap-only source inventory separate from the
           # expanded page-engine compile database. The inventory is stored inside
@@ -1225,7 +1210,7 @@ jobs:
               exit 1
             fi
 
-            if [ ! -s "$WKC_INVENTORY" ] || [ "$CACHE_STATE" != "unchanged" ]; then
+            if [ ! -s "$WKC_INVENTORY" ]; then
               WKC_INVENTORY_BUILD="$(mktemp -d "${RUNNER_TEMP:-/tmp}/wkc-inventory.XXXXXX")"
               trap 'rm -rf "$WKC_INVENTORY_BUILD"' EXIT
               CMAKE_LAUNCHER_FLAGS=()
@@ -1270,80 +1255,15 @@ jobs:
             --progress-inventory build/.wkc-build-progress-objects.json \
             --target-list build/.wkc-bootstrap-targets.txt
 
-          # Count cache hits only from the WKC cache manifest, never from the
-          # expanded page-engine compile database. On the first bootstrap build,
-          # use Ninja's success log because no WKC manifest exists yet.
-          python3 - <<'PY'
-          import importlib.util
-          import json
-          import pathlib
-
-          workspace = pathlib.Path.cwd().resolve()
-          build_dir = workspace / "build"
-          helper_path = workspace / "Tools/wiiu/snapshot_successful_ninja_outputs.py"
-          spec = importlib.util.spec_from_file_location("webkit_cache_helpers", helper_path)
-          if spec is None or spec.loader is None:
-              raise SystemExit("Could not load WebKit cache validation helpers.")
-          cache = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(cache)
-
-          inventory = {
-              pathlib.Path(value).resolve()
-              for value in json.loads(
-                  (build_dir / ".wkc-build-progress-objects.json").read_text(encoding="utf-8")
-              )
-          }
-          target_objects = cache.read_target_object_outputs(build_dir, workspace, "WebKitWKC")
-          if not inventory or not inventory.issubset(target_objects):
-              raise SystemExit("The WKC-only inventory is empty or does not match the active CMake graph.")
-
-          pending_objects = cache.read_target_pending_objects(
-              build_dir, workspace, target_objects, "WebKitWKC"
-          )
-          cache_manifest = build_dir / ".wkc-bootstrap-objects"
-          if cache_manifest.is_file():
-              saved_paths = {
-                  cache.target_path(line.strip(), build_dir)
-                  for line in cache_manifest.read_text(encoding="utf-8").splitlines()
-                  if line.strip()
-              }
-              unexpected = sorted(saved_paths - inventory)
-              if unexpected:
-                  raise SystemExit(
-                      f"The WKC cache manifest contains {len(unexpected)} paths outside the WKC-only inventory."
-                  )
-              # Count restored cache objects and objects Ninja already built
-              # successfully in this run (including the dedicated GX2 targets).
-              ninja_log = build_dir / ".ninja_log"
-              successful_outputs = (
-                  cache.read_successful_outputs(build_dir)
-                  if ninja_log.is_file() else set()
-              )
-              reusable_objects = {
-                  path
-                  for path in (saved_paths | (inventory & successful_outputs))
-                  if path.is_file() and path not in pending_objects
-              }
-          else:
-              ninja_log = build_dir / ".ninja_log"
-              successful_outputs = (
-                  cache.read_successful_outputs(build_dir)
-                  if ninja_log.is_file() else set()
-              )
-              reusable_objects = cache.verified_target_objects(
-                  inventory, successful_outputs, pending_objects, set()
-              )
-
-          (build_dir / ".wkc-build-progress-cache-count").write_text(
-              f"{len(reusable_objects)}\n", encoding="utf-8"
-          )
-          print(
-              "Verified WKC-only source files already processed before the WKC build: "
-              f"{len(reusable_objects)}/{len(inventory)}"
-          )
-          PY
-          CACHED_SOURCE_FILE_COUNT="$(cat build/.wkc-build-progress-cache-count)"
-
+          # Trust the successful-only WKC manifest for progress accounting.
+          # Do not stat, hash, or dry-run individual restored object files.
+          if [ -s build/.wkc-bootstrap-objects ]; then
+            CACHED_SOURCE_FILE_COUNT="$(awk 'NF { count++ } END { print count+0 }' build/.wkc-bootstrap-objects)"
+          else
+            CACHED_SOURCE_FILE_COUNT=0
+          fi
+          printf '%s\n' "$CACHED_SOURCE_FILE_COUNT" > build/.wkc-build-progress-cache-count
+          echo "Restored successful WKC object entries: $CACHED_SOURCE_FILE_COUNT"
           # Reset counters so the following report measures WKC only.
           ccache --zero-stats
 
@@ -1373,21 +1293,8 @@ jobs:
               BUILD_STATUS=1
             fi
             set -e
-          elif [ "$CACHE_STATE" = "unchanged" ] && [ -s build/libWebKitWKC.a ]; then
-            echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
-            python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
-              --build-dir build \
-              --inventory build/.wkc-build-progress-objects.json \
-              --initial-count "$CACHED_SOURCE_FILE_COUNT" </dev/null
-            echo "WKC files unchanged: reusing the saved WKC-only cache."
-            : > build.log
-            BUILD_STATUS=0
           else
-            if [ "$CACHE_STATE" = "objects-preflighted" ]; then
-              echo "Validated object cache; Ninja will build missing or source-invalidated WKC outputs."
-            else
-              echo "No verified unchanged-cache marker; Ninja will validate and build the WKC-only source set."
-            fi
+            echo "Using restored WKC outputs directly; Ninja will compile only missing or out-of-date targets."
             set +e
             set -o pipefail
             BUILD_JOBS="$(nproc)"
@@ -1423,7 +1330,7 @@ jobs:
           fi
 
       # ccache stores only completed successful compiler results. Save it after
-      # Ninja, not after the diagnostic preflight, so the next run can reuse the
+      # Ninja, so the next run can reuse the
       # exact commands and outputs used by the actual WKC build.
       - name: Save compiler cache after WKC build attempt
         id: save-ccache-wkc
