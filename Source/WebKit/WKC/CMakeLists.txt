@@ -667,11 +667,6 @@ list(APPEND WEBCORE_PLATFORM_SOURCES
     "${_WKC_PASTEBOARD_COMPAT_SOURCE}"
 )
 
-# DragImageWKC.cpp implements the removed DragImageRef API. The current
-# platform/DragImage.cpp already provides the generic non-native fallback.
-list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES
-    "${WEBCORE_DIR}/platform/WKC/DragImageWKC.cpp"
-)
 
 # The current GraphicsContextGL base class is normally selected from Sources.txt
 # only in the full-WebCore profile. The WKC WebGL adapter depends on its common
