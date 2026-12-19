@@ -2,6 +2,22 @@
 #include <stdint.h>
 
 #if defined(WKC_CUSTOMER_WIIU)
+#include <netinet/in.h>
+
+// WUT's IPv4-only netinet/in.h does not declare in6_addr, but upstream
+// WebCore::IPAddress stores both address families in a Variant. Supply the
+// standard 16-byte storage shape on the WKC side; this is a value type only
+// and does not imply that CafeOS/WUT provides an IPv6 socket implementation.
+struct in6_addr {
+    union {
+        uint8_t s6_addr[16];
+        uint16_t s6_addr16[8];
+        uint32_t s6_addr32[4];
+    };
+};
+#endif
+
+#if defined(WKC_CUSTOMER_WIIU)
 // PlatformCPU.h currently checks CPU(PPC) before deriving CPU(BIG_ENDIAN),
 // then rejects every non-little-endian CPU. Seed the Wii U's truthful native
 // big-endian flag before that check, and temporarily satisfy only the
