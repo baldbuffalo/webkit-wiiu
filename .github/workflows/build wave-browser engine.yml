@@ -1100,6 +1100,7 @@ jobs:
           NEW_HIT="$(sed -n 's/^cache-hit=//p' "$NEW_CACHE_OUTPUT" | tail -n 1)"
 
           if [ "$NEW_HIT" = "true" ]; then
+            CACHE_HIT=true
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
             echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
             echo "Restored the exact LLInt cache key."
@@ -1110,10 +1111,12 @@ jobs:
               --key "$LEGACY_CACHE_KEY" --github-output "$LEGACY_CACHE_OUTPUT"
             LEGACY_HIT="$(sed -n 's/^cache-hit=//p' "$LEGACY_CACHE_OUTPUT" | tail -n 1)"
             if [ "$LEGACY_HIT" = "true" ]; then
+              CACHE_HIT=true
               echo "cache-hit=true" >> "$GITHUB_OUTPUT"
               echo "cache-legacy-hit=true" >> "$GITHUB_OUTPUT"
-              echo "Restored the previous exact LLInt cache; it will be migrated to the precise flags key."
+              echo "Restored the previous exact LLInt cache without rewriting its snapshot."
             else
+              CACHE_HIT=false
               echo "cache-hit=false" >> "$GITHUB_OUTPUT"
               echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
               echo "No exact LLInt cache exists for the current source, flags, and compiler."
@@ -1122,6 +1125,19 @@ jobs:
 
           echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
           echo "flags-base64=$FLAGS_BASE64" >> "$GITHUB_OUTPUT"
+
+          # A cache hit restores into the generator's working directory. Put the
+          # cached header at the canonical source-tree include path right here;
+          # no separate install step is needed.
+          if [ "$CACHE_HIT" = "true" ]; then
+            GENERATED="$GITHUB_WORKSPACE/.llint/LLIntAssembly.h"
+            DEST="$GITHUB_WORKSPACE/Source/JavaScriptCore/llint/LLIntAssembly.h"
+            test -s "$GENERATED" || {
+              echo "::error::Restored LLInt cache does not contain LLIntAssembly.h"
+              exit 1
+            }
+            cp -f "$GENERATED" "$DEST"
+          fi
 
       - name: Generate LLIntAssembly.h
         if: steps.cache-llint.outputs.cache-hit != 'true'
@@ -1167,22 +1183,13 @@ jobs:
             echo "::error::LLIntAssembly.h is missing or empty; LowLevelInterpreter cannot be built correctly"
             exit 1
           }
-          echo "LLIntAssembly.h generated ($(wc -l < "$GEN/LLIntAssembly.h") lines)."
-
-      - name: Install LLIntAssembly.h
-        shell: bash
-        run: |
-          set -euo pipefail
-          GENERATED="$GITHUB_WORKSPACE/.llint/LLIntAssembly.h"
           DEST="$GITHUB_WORKSPACE/Source/JavaScriptCore/llint/LLIntAssembly.h"
-          test -s "$GENERATED" || {
-            echo "::error::Cached/generated LLIntAssembly.h is missing: $GENERATED"
-            exit 1
-          }
-          cp -f "$GENERATED" "$DEST"
+          test -s "$GEN/LLIntAssembly.h"
+          cp -f "$GEN/LLIntAssembly.h" "$DEST"
+          echo "LLIntAssembly.h generated and placed at the canonical include path ($(wc -l < "$GEN/LLIntAssembly.h") lines)."
 
       - name: Save generated LLInt cache
-        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && (steps.cache-llint.outputs.cache-hit != 'true' || steps.cache-llint.outputs.cache-legacy-hit == 'true')
+        if: success() && !cancelled() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.cache-llint.outputs.cache-hit != 'true'
         shell: bash
         env:
           CACHE_KEY: ${{ steps.cache-llint.outputs.cache-key }}
