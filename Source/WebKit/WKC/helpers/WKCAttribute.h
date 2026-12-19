@@ -20,6 +20,8 @@
 #ifndef _WKC_HELPERS_ATTRIBUTE_H_
 #define _WKC_HELPERS_ATTRIBUTE_H_
 
+#include <wkc/wkcbase.h>
+
 namespace WKC {
 class AttributePrivate;
 class AtomString;
