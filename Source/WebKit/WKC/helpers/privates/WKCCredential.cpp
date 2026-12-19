@@ -28,14 +28,14 @@
 #include "helpers/WKCString.h"
 
 
+namespace WKC {
+
 static WTF::String toWebCoreString(const String& value)
 {
     const auto& utf8 = value.utf8();
     return WTF::String::fromUTF8(std::span<const char>(utf8.data(), static_cast<size_t>(utf8.length())));
 }
 
-
-namespace WKC {
 CredentialPrivate::CredentialPrivate(const Credential& cred)
     : m_wkc(cred)
     , m_webcore()
