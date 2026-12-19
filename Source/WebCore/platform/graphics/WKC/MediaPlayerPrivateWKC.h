@@ -43,7 +43,7 @@ public:
 
 private:
     // ---- MediaPlayerPrivateInterface ----
-    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::WKC; }
+    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::GStreamer; }
 
     void load(const String& url) final;
 #if ENABLE(MEDIA_SOURCE)
