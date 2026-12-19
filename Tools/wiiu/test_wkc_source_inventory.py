@@ -102,7 +102,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 targets_file.read_text(encoding="utf-8"),
-                "".join(f"{value}\n" for value in wkc_outputs),
+                "".join(f"{value}\n" for value in sorted(wkc_outputs)),
             )
 
     def test_only_wkc_owned_sources_are_counted(self) -> None:
@@ -206,7 +206,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             self.assertEqual(finalized, sorted(outputs))
             self.assertEqual(
                 manifest.read_text(encoding="utf-8"),
-                "".join(f"{value}\n" for value in outputs),
+                "".join(f"{value}\n" for value in sorted(outputs)),
             )
 
     def test_inventory_rejects_paths_outside_wkc_target(self) -> None:
