@@ -28,6 +28,7 @@
 #include "PopupMenuClient.h"
 
 #include "helpers/DropDownListClientIf.h"
+#include <wkc/WKCInterop.h>
 #include "helpers/privates/WKCFrameViewPrivate.h"
 
 // implementations
@@ -76,7 +77,7 @@ void
 DropDownListClientWKC::show(const WebCore::IntRect& r, WebCore::FrameView* view, int index, WKC::PopupMenuClient *client)
 {
     FrameViewPrivate v(view);
-    m_appClient->show(r, &v.wkc(), index, client);
+    m_appClient->show(WKCInterop::toWKCRect(r), &v.wkc(), index, client);
 }
 
 void
