@@ -54,7 +54,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             captured = capture_inventory(bootstrap, output)
 
             self.assertEqual(captured, sorted(outputs))
-            self.assertEqual(load_inventory(output), outputs)
+            self.assertEqual(load_inventory(output), sorted(outputs))
 
     def test_capture_rejects_full_profile_compile_database(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -98,7 +98,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
             self.assertEqual(prepared, sorted(wkc_outputs))
             self.assertEqual(
                 json.loads(progress_file.read_text(encoding="utf-8")),
-                [str(full / value) for value in wkc_outputs],
+                [str(full / value) for value in sorted(wkc_outputs)],
             )
             self.assertEqual(
                 targets_file.read_text(encoding="utf-8"),
