@@ -217,7 +217,7 @@ FrameLoaderClientWKC::updateFrameURI()
     if (!frame)
         return;
     if (auto* loader = frame->loader().activeDocumentLoader()) {
-        auto uri = loader->url().string().utf8();
+        auto uri = WTF::String(loader->url().string()).utf8();
         m_frame->m_uri = fastStrDup(uri.legacyCStringPointer());
     }
 }
@@ -305,9 +305,9 @@ UNUSED_PARAM(identifier); UNUSED_PARAM(loader); UNUSED_PARAM(resource);
 
 
 void
-FrameLoaderClientWKC::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirect_response)
+FrameLoaderClientWKC::dispatchWillSendRequest(WebCore::DocumentLoader* loader, WebCore::ResourceLoaderIdentifier identifier, WebCore::ResourceRequest& request, const WebCore::ResourceResponse& redirect_response, const std::optional<WebCore::NetworkRequestDetails>& networkRequestDetails)
 {
-UNUSED_PARAM(loader); UNUSED_PARAM(identifier); UNUSED_PARAM(request); UNUSED_PARAM(redirect_response);
+UNUSED_PARAM(loader); UNUSED_PARAM(identifier); UNUSED_PARAM(request); UNUSED_PARAM(redirect_response); UNUSED_PARAM(networkRequestDetails);
 }
 
 bool
@@ -353,9 +353,9 @@ UNUSED_PARAM(loader); UNUSED_PARAM(request); UNUSED_PARAM(response); UNUSED_PARA
 }
 
 void
-FrameLoaderClientWKC::dispatchDidDispatchOnloadEvents()
+FrameLoaderClientWKC::dispatchDidDispatchOnloadEvents(WebCore::DocumentWasOpenedByScript documentWasOpenedByScript)
 {
-
+    UNUSED_PARAM(documentWasOpenedByScript);
 }
 
 void
@@ -401,8 +401,9 @@ FrameLoaderClientWKC::dispatchDidReplaceStateWithinPage()
 }
 
 void
-FrameLoaderClientWKC::dispatchDidPopStateWithinPage()
+FrameLoaderClientWKC::dispatchDidPopStateWithinPage(WebCore::IsNavigationToCurrentFragment isNavigationToCurrentFragment)
 {
+    UNUSED_PARAM(isNavigationToCurrentFragment);
     updateFrameURI();
 }
 
