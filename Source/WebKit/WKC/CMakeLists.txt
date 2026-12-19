@@ -85,6 +85,30 @@ if (NOT _WKC_ATOM_STRINGS_RESULT EQUAL 0
 endif ()
 message(STATUS "Generated WTF AtomStrings headers in the build-only compatibility include root.")
 
+# Upstream AXCoreObject currently provides native wrapper storage only for
+# Cocoa, Windows, ATSPI, PlayStation and Haiku. WKC uses its own retained
+# AccessibilityObject handle instead, so give the build-only header overlay
+# the same empty RefCounted wrapper type used by PlayStation/Haiku. Never edit
+# the tracked upstream AXCoreObject.h.
+set(_WKC_AX_CORE_OBJECT_SOURCE "${WEBCORE_DIR}/accessibility/AXCoreObject.h")
+set(_WKC_AX_CORE_OBJECT_OVERLAY "${_WKC_COMPAT_INCLUDE_ROOT}/WebCore/AXCoreObject.h")
+file(READ "${_WKC_AX_CORE_OBJECT_SOURCE}" _WKC_AX_CORE_OBJECT_CONTENT)
+set(_WKC_AX_CORE_OBJECT_PLATFORM_BRANCH "#elif PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)")
+string(REGEX MATCHALL "PLATFORM\\(PLAYSTATION\\) \\|\\| PLATFORM\\(HAIKU\\)" _WKC_AX_CORE_OBJECT_PLATFORM_BRANCHES "${_WKC_AX_CORE_OBJECT_CONTENT}")
+list(LENGTH _WKC_AX_CORE_OBJECT_PLATFORM_BRANCHES _WKC_AX_CORE_OBJECT_PLATFORM_BRANCH_COUNT)
+if (NOT _WKC_AX_CORE_OBJECT_PLATFORM_BRANCH_COUNT EQUAL 2)
+    message(FATAL_ERROR "AXCoreObject.h no longer has the two expected platform wrapper branches; review the WKC accessibility compatibility overlay.")
+endif ()
+string(REPLACE
+    "${_WKC_AX_CORE_OBJECT_PLATFORM_BRANCH}"
+    "${_WKC_AX_CORE_OBJECT_PLATFORM_BRANCH} || PLATFORM(WKC)"
+    _WKC_AX_CORE_OBJECT_OVERLAY_CONTENT
+    "${_WKC_AX_CORE_OBJECT_CONTENT}")
+file(MAKE_DIRECTORY "${_WKC_COMPAT_INCLUDE_ROOT}/WebCore")
+file(WRITE "${_WKC_AX_CORE_OBJECT_OVERLAY}" "${_WKC_AX_CORE_OBJECT_OVERLAY_CONTENT}")
+message(STATUS "Generated WKC AXCoreObject wrapper overlay; upstream source remains untouched.")
+
+
 # The normal browser profile must include WebCore's DOM, HTML, CSS, loader and
 # rendering sources; without them WKC can build a platform library but cannot
 # display real webpages. Keep OFF available only for explicit bootstrap/diagnostic
@@ -931,6 +955,13 @@ set_property(SOURCE
     "${JSC_DIR}/runtime/JSTypedArrayViewPrototypeFunctions4.cpp"
     "${JSC_DIR}/runtime/JSTypedArrays.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "-Wno-stringop-overflow")
+
+# GCC 16's 32-bit PowerPC bounds analysis cannot infer the fixed four-byte
+# HexNumberBuffer span used by OpenSSLHelper's IPv6 formatter. This warning is
+# emitted only in that one upstream translation unit; leave it enabled for
+# every other WKC source file.
+set_property(SOURCE "${WEBCORE_DIR}/platform/network/curl/OpenSSLHelper.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "-Wno-stringop-overread")
 
 # The upstream CURL OpenSSL helper only defines its ASN.1 string converter on
 # Windows. Supply the same conversion from a WKC-only force-include instead of
