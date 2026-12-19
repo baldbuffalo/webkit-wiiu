@@ -25,8 +25,16 @@
 #include "CachedResourceLoader.h"
 #include "helpers/privates/WKCCachedResourcePrivate.h"
 
+#include <wtf/text/StringView.h>
+
 
 namespace WKC {
+
+static WTF::String toWebCoreString(const String& value)
+{
+    const auto& utf8 = value.utf8();
+    return WTF::String::fromUTF8(std::span<const char>(utf8.data(), static_cast<size_t>(utf8.length())));
+}
 
 CachedResourceLoaderPrivate::CachedResourceLoaderPrivate(WebCore::CachedResourceLoader* parent)
     : m_webcore(parent)
@@ -43,7 +51,7 @@ CachedResourceLoaderPrivate::~CachedResourceLoaderPrivate()
 CachedResource*
 CachedResourceLoaderPrivate::cachedResource(const String& str)
 {
-    WebCore::CachedResource* res = m_webcore->cachedResource(str);
+    WebCore::CachedResource* res = m_webcore->cachedResource(toWebCoreString(str));
     if (!res)
         return 0;
     if (!m_cachedResource || m_cachedResource->webcore()!=res) {
