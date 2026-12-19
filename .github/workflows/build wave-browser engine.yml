@@ -1059,7 +1059,10 @@ jobs:
 
       - name: Test WKC-only source inventory and cache handoff
         shell: bash
-        run: python3 Tools/wiiu/test_wkc_source_inventory.py
+        run: |
+          python3 -m py_compile Tools/wiiu/wkc_source_inventory.py Tools/wiiu/webkit_source_progress.py
+          python3 Tools/wiiu/test_wkc_source_inventory.py
+          python3 Tools/wiiu/test_webkit_source_progress.py
 
       # LLInt's generated assembly and offset-extractor objects depend on the
       # current JSC sources, compile flags and PPC compiler. Restore them before
