@@ -77,8 +77,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             progress_file = root / "progress.json"
             targets_file = root / "targets.txt"
             wkc_outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHTMLExample.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/JavaScriptCore/runtime/Example.cpp.obj",
             ]
             write_build(bootstrap, wkc_outputs, full_profile=False)
             capture_inventory(bootstrap, inventory_file)
@@ -134,8 +134,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             build = root / "build"
             inventory_file = root / "inventory.json"
             outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/wiiu/ThreadingWKC.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/helpers/WKCHTMLExample.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
+                "CMakeFiles/WebKitWKC.dir/Source/JavaScriptCore/runtime/Example.cpp.obj",
             ]
             write_build(build, outputs, full_profile=True)
             inventory_file.write_text(
