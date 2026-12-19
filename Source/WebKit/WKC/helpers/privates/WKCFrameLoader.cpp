@@ -27,6 +27,7 @@
 #include "ResourceRequest.h"
 #include "PolicyChecker.h"
 #include "MIMETypeRegistry.h"
+#include <wkc/WKCInterop.h>
 #include "helpers/privates/WKCDocumentLoaderPrivate.h"
 #include "helpers/privates/WKCResourceRequestPrivate.h"
 #include "helpers/privates/WKCPolicyCheckerPrivate.h"
@@ -101,7 +102,7 @@ FrameLoaderPrivate::defaultObjectContentType(const URL& url, const String& mimeT
     // FrameLoader::defaultObjectContentType was removed; classify by MIME type.
     // NPAPI plugins no longer exist, so the result is only None/Image/Frame.
     (void)url;
-    WTF::String mime = mimeType;
+    WTF::String mime = WKCInterop::toWTFString(mimeType);
     if (mime.isEmpty())
         return (ObjectContentType)WebCore::ObjectContentType::Frame;
     if (WebCore::MIMETypeRegistry::isSupportedImageMIMEType(mime))

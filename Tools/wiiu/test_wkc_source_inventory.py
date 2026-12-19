@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the persistent bootstrap-only WebKitWKC source inventory."""
+"""Tests for WKC-only object selection and its Page-build cache handoff."""
 
 from __future__ import annotations
 
@@ -13,170 +13,195 @@ from unittest.mock import patch
 from wkc_source_inventory import (
     capture_inventory,
     finalize_inventory,
+    is_wkc_source_file,
     load_inventory,
     prepare_inventory,
+    restore_wkc_cache,
+    snapshot_wkc_cache,
 )
 
 
-def write_build(build_dir: Path, outputs: list[str], *, full_profile: bool) -> None:
+def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> dict[str, str]:
     build_dir.mkdir(parents=True, exist_ok=True)
     profile = "ON" if full_profile else "OFF"
     (build_dir / "CMakeCache.txt").write_text(
         f"WKC_ENABLE_FULL_WEBCORE:BOOL={profile}\n", encoding="utf-8"
     )
+    source_root = build_dir.parent
     entries = []
-    for output in outputs:
-        source = output.replace("CMakeFiles/WebKitWKC.dir/", "")
-        if source.endswith(".obj"):
-            source = source[:-4]
+    output_by_source: dict[str, str] = {}
+    for source in sources:
+        output = f"CMakeFiles/WebKitWKC.dir/{source}.obj"
+        output_by_source[source] = output
         entries.append({
             "directory": str(build_dir),
-            "file": str(Path(source)),
-            "arguments": ["powerpc-eabi-g++", "-o", output, "-c", source],
+            "file": str(source_root / source),
+            "arguments": ["powerpc-eabi-g++", "-o", output, "-c", str(source_root / source)],
         })
     (build_dir / "compile_commands.json").write_text(
         json.dumps(entries), encoding="utf-8"
     )
+    return output_by_source
 
 
 class WKCSourceInventoryTests(unittest.TestCase):
-    def test_capture_preserves_complete_wkc_bootstrap_compile_database(self) -> None:
+    def test_source_classifier_includes_only_wkc_owned_paths(self) -> None:
+        included = [
+            "Source/WebKit/WKC/helpers/WKCHelper.cpp",
+            "Source/WebCore/platform/graphics/WKC/GraphicsContextGL.cpp",
+            "Source/WebCore/platform/network/wkc/ResourceHandleWKC.cpp",
+            "Source/WebCore/accessibility/wkc/AccessibilityObjectWKC.cpp",
+            "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
+            "Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp",
+        ]
+        excluded = [
+            "Source/WTF/wtf/ASCIICType.cpp",
+            "Source/JavaScriptCore/runtime/CodeBlock.cpp",
+            "Source/WebCore/dom/Document.cpp",
+            "Source/WebKit/Shared/NetworkStorageSession.cpp",
+            "Source/WebCore/platform/graphics/GraphicsContextGL.cpp",
+            "Source/WebCore/platform/network/curl/ResourceHandleCurl.cpp",
+        ]
+        for source in included:
+            with self.subTest(source=source):
+                self.assertTrue(is_wkc_source_file(source))
+        for source in excluded:
+            with self.subTest(source=source):
+                self.assertFalse(is_wkc_source_file(source))
+
+    def test_capture_selects_wkc_sources_from_the_full_profile_graph(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            bootstrap = root / "bootstrap"
-            output = root / "cache" / ".wkc-bootstrap-inventory.json"
-            outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/JavaScriptCore/runtime/Example.cpp.obj",
+            build = root / "build"
+            sources = [
+                "Source/WebKit/WKC/helpers/privates/WKCFrameSelection.cpp",
+                "Source/WebCore/platform/network/wkc/ResourceHandleWKC.cpp",
+                "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
+                "Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp",
+                "Source/WTF/wtf/ASCIICType.cpp",
+                "Source/JavaScriptCore/runtime/CodeBlock.cpp",
+                "Source/WebCore/dom/Document.cpp",
+                "Source/WebKit/Shared/NetworkStorageSession.cpp",
             ]
-            write_build(bootstrap, outputs, full_profile=False)
+            outputs = write_build(build, sources, full_profile=True)
+            inventory_file = root / ".wkc-bootstrap-inventory.json"
 
-            captured = capture_inventory(bootstrap, output)
+            captured = capture_inventory(build, inventory_file)
 
-            self.assertEqual(captured, sorted(outputs))
-            self.assertEqual(load_inventory(output), sorted(outputs))
+            expected = sorted(outputs[source] for source in sources if is_wkc_source_file(source))
+            self.assertEqual(captured, expected)
+            self.assertEqual(load_inventory(inventory_file), expected)
 
-    def test_capture_rejects_full_profile_compile_database(self) -> None:
+    def test_capture_rejects_bootstrap_only_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            build = root / "full"
+            build = root / "build"
             write_build(
                 build,
-                ["CMakeFiles/WebKitWKC.dir/Source/WebCore/html/Extra.cpp.obj"],
-                full_profile=True,
+                ["Source/WebKit/WKC/helpers/WKCFrameSelection.cpp"],
+                full_profile=False,
             )
             with self.assertRaisesRegex(ValueError, "full-WebCore"):
                 capture_inventory(build, root / "inventory.json")
 
-    def test_prepare_counts_bootstrap_cache_and_excludes_full_page_only_sources(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            bootstrap = root / "bootstrap"
-            full = root / "full"
-            inventory_file = root / ".wkc-bootstrap-inventory.json"
-            progress_file = root / "progress.json"
-            targets_file = root / "targets.txt"
-            wkc_outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/JavaScriptCore/runtime/Example.cpp.obj",
-            ]
-            write_build(bootstrap, wkc_outputs, full_profile=False)
-            capture_inventory(bootstrap, inventory_file)
-            write_build(
-                full,
-                wkc_outputs + [
-                    "CMakeFiles/WebKitWKC.dir/Source/WebCore/css/FullOnly.cpp.obj",
-                    "CMakeFiles/WebKitWKC.dir/Source/WebCore/dom/AnotherFullOnly.cpp.obj",
-                ],
-                full_profile=True,
-            )
-
-            prepared = prepare_inventory(
-                full, inventory_file, progress_file, targets_file
-            )
-
-            self.assertEqual(prepared, sorted(wkc_outputs))
-            self.assertEqual(
-                json.loads(progress_file.read_text(encoding="utf-8")),
-                [str(full / value) for value in sorted(wkc_outputs)],
-            )
-            self.assertEqual(
-                targets_file.read_text(encoding="utf-8"),
-                "".join(f"{value}\n" for value in sorted(wkc_outputs)),
-            )
-
-    def test_prepare_rejects_saved_objects_missing_from_active_graph(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            bootstrap = root / "bootstrap"
-            full = root / "full"
-            inventory_file = root / "inventory.json"
-            write_build(
-                bootstrap,
-                ["CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Removed.cpp.obj"],
-                full_profile=False,
-            )
-            capture_inventory(bootstrap, inventory_file)
-            write_build(
-                full,
-                ["CMakeFiles/WebKitWKC.dir/Source/WebCore/html/OnlyFull.cpp.obj"],
-                full_profile=True,
-            )
-
-            with self.assertRaisesRegex(ValueError, "absent from the active CMake graph"):
-                prepare_inventory(
-                    full, inventory_file, root / "progress.json", root / "targets.txt"
-                )
-
-    def test_finalize_writes_complete_manifest_only_after_ninja_is_clean(self) -> None:
+    def test_prepare_filters_legacy_full_target_manifest_to_wkc_only(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             build = root / "build"
-            inventory_file = root / "inventory.json"
-            outputs = [
-                "CMakeFiles/WebKitWKC.dir/Source/WTF/wtf/Example.cpp.obj",
-                "CMakeFiles/WebKitWKC.dir/Source/JavaScriptCore/runtime/Example.cpp.obj",
+            sources = [
+                "Source/WebKit/WKC/helpers/WKCFrameSelection.cpp",
+                "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
+                "Source/WTF/wtf/ASCIICType.cpp",
+                "Source/JavaScriptCore/runtime/CodeBlock.cpp",
+                "Source/WebCore/dom/Document.cpp",
             ]
-            write_build(build, outputs, full_profile=True)
-            inventory_file.write_text(
-                json.dumps({
-                    "format_version": 1,
-                    "target": "WebKitWKC",
-                    "objects": outputs,
-                }),
+            outputs = write_build(build, sources, full_profile=True)
+            inventory_file = root / "inventory.json"
+            capture_inventory(build, inventory_file)
+            old_manifest = build / ".wkc-bootstrap-objects"
+            old_manifest.write_text(
+                "".join(f"{outputs[source]}\n" for source in sources),
                 encoding="utf-8",
             )
-            for output in outputs:
-                target = build / output
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"compiled-object")
+
+            prepared = prepare_inventory(
+                build,
+                inventory_file,
+                root / "progress.json",
+                root / "targets.txt",
+            )
+
+            expected = sorted(
+                outputs[source] for source in sources if is_wkc_source_file(source)
+            )
+            self.assertEqual(prepared, expected)
+            self.assertEqual(old_manifest.read_text(encoding="utf-8").splitlines(), expected)
+            self.assertEqual(
+                (root / "targets.txt").read_text(encoding="utf-8").splitlines(),
+                expected,
+            )
+            self.assertEqual(
+                json.loads((root / "progress.json").read_text(encoding="utf-8")),
+                [str(build / value) for value in expected],
+            )
+
+    def test_prepare_rejects_wkc_sources_removed_from_active_graph(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bootstrap = root / "bootstrap"
+            build = root / "build"
+            inventory_file = root / "inventory.json"
+            write_build(
+                bootstrap,
+                ["Source/WebKit/WKC/helpers/RemovedWKC.cpp"],
+                full_profile=True,
+            )
+            capture_inventory(bootstrap, inventory_file)
+            write_build(
+                build,
+                ["Source/WebKit/WKC/helpers/StillHereWKC.cpp"],
+                full_profile=True,
+            )
+            with self.assertRaisesRegex(ValueError, "absent from the active WKC source graph"):
+                prepare_inventory(
+                    build, inventory_file, root / "progress.json", root / "targets.txt"
+                )
+
+    def test_finalize_and_wkc_cache_handoff_keep_only_wkc_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = root / "build"
+            sources = [
+                "Source/WebKit/WKC/helpers/WKCFrameSelection.cpp",
+                "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
+                "Source/WTF/wtf/ASCIICType.cpp",
+            ]
+            outputs = write_build(build, sources, full_profile=True)
+            wkc_objects = sorted(
+                outputs[source] for source in sources if is_wkc_source_file(source)
+            )
+            inventory_file = root / "inventory.json"
+            capture_inventory(build, inventory_file)
+            for value in wkc_objects:
+                output = build / value
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"compiled WKC object")
             manifest = build / ".wkc-bootstrap-objects"
 
             with patch(
                 "wkc_source_inventory.subprocess.run",
                 return_value=CompletedProcess([], 0, "ninja: no work to do.\n", ""),
             ):
-                finalized = finalize_inventory(build, inventory_file, manifest)
+                finalize_inventory(build, inventory_file, manifest)
 
-            self.assertEqual(finalized, sorted(outputs))
-            self.assertEqual(
-                manifest.read_text(encoding="utf-8"),
-                "".join(f"{value}\n" for value in sorted(outputs)),
-            )
-
-    def test_inventory_rejects_paths_outside_wkc_target(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "inventory.json"
-            path.write_text(
-                json.dumps({
-                    "format_version": 1,
-                    "target": "WebKitWKC",
-                    "objects": ["CMakeFiles/OtherTarget.dir/Other.cpp.obj"],
-                }),
-                encoding="utf-8",
-            )
-            with self.assertRaisesRegex(ValueError, "Not a WebKitWKC"):
-                load_inventory(path)
+            cache = root / ".wkc-build-cache"
+            self.assertEqual(snapshot_wkc_cache(build, inventory_file, cache), len(wkc_objects))
+            for value in wkc_objects:
+                (build / value).unlink()
+            self.assertEqual(restore_wkc_cache(build, inventory_file, cache), len(wkc_objects))
+            for value in wkc_objects:
+                self.assertEqual((build / value).read_bytes(), b"compiled WKC object")
+            self.assertFalse((cache / outputs["Source/WTF/wtf/ASCIICType.cpp"]).exists())
 
 
 if __name__ == "__main__":

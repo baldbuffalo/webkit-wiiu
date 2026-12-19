@@ -23,6 +23,7 @@
 #include "helpers/privates/WKCFrameSelectionPrivate.h"
 
 #include "FrameSelection.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 
@@ -40,7 +41,7 @@ WKCRect
 FrameSelectionPrivate::absoluteCaretBounds()
 {
     WebCore::IntRect r = m_webcore->absoluteCaretBounds();
-    return (WKCRect)r;
+    return WKCInterop::toWKCRect(r);
 }
 
 bool
