@@ -14,12 +14,20 @@
 #include "FloatRect.h"
 #include "IntPoint.h"
 
+#include <wtf/text/StringView.h>
+
 namespace WKC {
 
 static String toWKCString(const WTF::String& value)
 {
-    auto utf8 = value.utf8();
-    return String::fromUTF8(utf8.legacyCStringPointer(), utf8.length());
+    auto utf8 = WTF::makeUTF8CString(value);
+    return String::fromUTF8(reinterpret_cast<const char*>(utf8.data()), utf8.length());
+}
+
+static WTF::String toWebCoreString(const String& value)
+{
+    const auto& utf8 = value.utf8();
+    return WTF::String::fromUTF8(std::span<const char>(utf8.data(), static_cast<size_t>(utf8.length())));
 }
 
 AccessibilityObject AccessibilityObjectPrivate::create(WebCore::AXCoreObject* object)
@@ -756,7 +764,7 @@ bool AccessibilityObject::press() const
 
 bool AccessibilityObject::setValue(const String& value) const
 {
-    return isValid() && m_private->webcore()->setValue(WTF::String(value));
+    return isValid() && m_private->webcore()->setValue(toWebCoreString(value));
 }
 
 void AccessibilityObject::setFocused(bool focused) const
@@ -774,7 +782,7 @@ void AccessibilityObject::setSelected(bool selected) const
 void AccessibilityObject::setSelectedText(const String& text) const
 {
     if (isValid() && m_private->webcore()->canSetTextRangeAttributes())
-        m_private->webcore()->setSelectedText(WTF::String(text));
+        m_private->webcore()->setSelectedText(toWebCoreString(text));
 }
 
 void AccessibilityObject::setExpanded(bool expanded) const
