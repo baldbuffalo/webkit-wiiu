@@ -710,11 +710,6 @@ jobs:
             echo "full_profile_cache=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Inventory and audit every WKC source tree
-        id: validate-wkc-inventory
-        if: ${{ steps.use_cmake_cache.outputs.full_profile_cache != 'true' }}
-        run: python3 Tools/wiiu/validate_wkc_inventory.py
-
       - name: Add devkitPPC to PATH
         run: |
           echo "/opt/devkitpro/devkitPPC/bin" >> $GITHUB_PATH
@@ -981,44 +976,47 @@ jobs:
             --root .ghcr-cache --name cafeglsl --source .cafeglsl-cache \
             --key "$CACHE_KEY"
 
-      - name: Configure (CMake)
-        if: ${{ steps.use_cmake_cache.outputs.full_profile_cache != 'true' }}
+      - name: Configure full WebKit graph (CMake)
+        id: configure-full-graph
         shell: bash
         run: |
-          CMAKE_LAUNCHER_FLAGS=()
-          # The container image owns the workspace; allow Git to inspect the
-          # checkout before deciding whether the cached CMake/Ninja graph is reusable.
+          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if command -v ccache >/dev/null 2>&1; then
-            CMAKE_LAUNCHER_FLAGS+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
-          else
-            echo "::warning::ccache is unavailable in this runner container; configuring a direct compiler build."
+
+          if ! command -v ccache >/dev/null 2>&1; then
+            echo "::error::ccache is required for the cached full WebKit build."
+            exit 1
           fi
-          # The saved CMake cache is already expanded to the full WebCore profile
-          # after a full-engine attempt. Do not downgrade that cache to the bootstrap
-          # source set: switching OFF and then back ON changes the Ninja graph and
-          # makes previously cached full-WebKit objects rebuild on every run.
-          if [ -s build/CMakeCache.txt ] && grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt; then
-            echo "Restored full-WebCore CMake configuration; preserving it for incremental resume."
-            # Older full-profile snapshots may not have compiler launchers set.
-            # Reapply ccache without downgrading the restored feature profile.
-            if ! command -v ccache >/dev/null 2>&1; then
-              echo "::error::ccache is required to resume the restored full-profile CMake build."
-              exit 1
+
+          REUSE_CACHED_GRAPH=false
+          if [ -s build/CMakeCache.txt ] &&
+             grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt &&
+             [ -s build/build.ninja ] &&
+             [ -s build/compile_commands.json ] &&
+             [ -s build/.wkc-cache-manifest.json ]; then
+            CACHE_REVISION="$(python3 -c 'import json; print(json.load(open("build/.wkc-cache-manifest.json")).get("source_revision", ""))')"
+            if [ -n "$CACHE_REVISION" ] && ! git cat-file -e "$CACHE_REVISION^{commit}" 2>/dev/null; then
+              git fetch --quiet --no-tags --depth=1 origin "$CACHE_REVISION" || true
             fi
-            cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B build \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          else
-            # libwebrtc is validated by the standalone feature build below; keep it out of this bootstrap archive.
+            if [ -n "$CACHE_REVISION" ] &&
+               git cat-file -e "$CACHE_REVISION^{commit}" 2>/dev/null &&
+               git diff --quiet "$CACHE_REVISION" "$GITHUB_SHA" -- \
+                 ':(glob)**/CMakeLists.txt' ':(glob)**/*.cmake'; then
+              REUSE_CACHED_GRAPH=true
+              echo "CMake inputs unchanged: reusing the saved full-profile Ninja graph."
+            fi
+          fi
+
+          if [ "$REUSE_CACHED_GRAPH" != "true" ]; then
+            echo "Configuring one full-profile Ninja graph shared by WKC build and Page build."
             cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B build \
               -G Ninja \
               -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
               -DCMAKE_BUILD_TYPE=Release \
-              "${CMAKE_LAUNCHER_FLAGS[@]}" \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-              -DWKC_ENABLE_FULL_WEBCORE=OFF \
+              -DWKC_ENABLE_FULL_WEBCORE=ON \
               -DWKC_ENABLE_WEB_AUDIO=OFF \
               -DWKC_ENABLE_INDEXED_DATABASE=ON \
               -DWKC_ENABLE_GAMEPAD=ON \
@@ -1027,9 +1025,14 @@ jobs:
               -DWKC_ENABLE_WEB_INSPECTOR=ON \
               -DWKC_ENABLE_WEBGL=ON \
               -DWKC_ENABLE_WEBGPU=OFF \
-              -DWKC_ENABLE_WEBASSEMBLY=OFF
+              -DWKC_ENABLE_WEBASSEMBLY=OFF \
+              -DCMAKE_SUPPRESS_REGENERATION:BOOL=ON
           fi
 
+          grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt || {
+            echo "::error::The shared CMake graph is not configured for full WebCore."
+            exit 1
+          }
           grep -Eq '^CMAKE_C_COMPILER_LAUNCHER:.*=ccache$' build/CMakeCache.txt || {
             echo "::error::CMake C compiler launcher is not set to ccache."
             exit 1
@@ -1038,13 +1041,27 @@ jobs:
             echo "::error::CMake C++ compiler launcher is not set to ccache."
             exit 1
           }
-          ninja -C build -t commands > "$RUNNER_TEMP/wkc-ninja-commands.txt"
-          grep -m1 -E '(^|[[:space:]])ccache[[:space:]]' "$RUNNER_TEMP/wkc-ninja-commands.txt" >/dev/null || {
-            echo "::error::The WKC Ninja graph contains no ccache-wrapped compile commands."
+          ninja -C build -t commands > "$RUNNER_TEMP/webkit-ninja-commands.txt"
+          grep -m1 -E '(^|[[:space:]])ccache[[:space:]]' "$RUNNER_TEMP/webkit-ninja-commands.txt" >/dev/null || {
+            echo "::error::The full WebKit Ninja graph contains no ccache-wrapped compile commands."
             exit 1
           }
-          echo "Verified: WKC Ninja compile commands use ccache."
 
+          # Checkout refreshes source mtimes. Re-stamp only dependency-identical
+          # cached outputs before either stage asks Ninja what needs compiling.
+          if [ -d .cmake-build-cache ]; then
+            python3 Tools/wiiu/snapshot_successful_ninja_outputs.py \
+              --build-dir build \
+              --previous-cache .cmake-build-cache \
+              --align-unchanged-dependency-mtimes
+          fi
+          echo "The full-profile graph is ready for the WKC-only and Page build stages."
+
+      - name: Test WKC-only source inventory and cache handoff
+        shell: bash
+        run: python3 Tools/wiiu/test_wkc_source_inventory.py
+
+      # Keep WebGL explicitly enabled in the shared full-profile graph.
       # Keep WebGL explicitly enabled in the bootstrap configure as well as the
       # full-engine configure. A missing graphics-context adapter must surface as
       # a real configure/compile failure, never be hidden by disabling WebGL.
@@ -1212,188 +1229,60 @@ jobs:
             --root .ghcr-cache --image "$GHCR_CACHE_IMAGE" \
             --username "$GHCR_USERNAME" --password "$GHCR_TOKEN"
 
-      - name: Build WKC library
+      - name: Build WKC-owned source files only
         id: build-wkc
         shell: bash
-        env:
-          FULL_PROFILE_CACHE: ${{ steps.use_cmake_cache.outputs.full_profile_cache }}
         run: |
           set -euo pipefail
-          echo "wkc_cache_reused=false" >> "$GITHUB_OUTPUT"
-          FULL_PROFILE_GRAPH_SHA=""
-          if [ "$FULL_PROFILE_CACHE" = "true" ]; then
-            if [ ! -s build/build.ninja ]; then
-              echo "::error::The restored full-profile cache is missing build/build.ninja."
-              exit 1
-            fi
-            FULL_PROFILE_GRAPH_SHA="$(sha256sum build/build.ninja | awk '{print $1}')"
-            CACHED_GRAPH_SHA=""
-            if [ -s build/.wkc-deps-refresh-v2 ]; then
-              CACHED_GRAPH_SHA="$(cat build/.wkc-deps-refresh-v2)"
-            fi
-            if [ "$CACHED_GRAPH_SHA" = "$FULL_PROFILE_GRAPH_SHA" ] && [ -s build/.ninja_deps ]; then
-              echo "wkc_cache_reused=true" >> "$GITHUB_OUTPUT"
-              echo "wkc_cache_mode=full-profile" >> "$GITHUB_OUTPUT"
-              echo "wkc_deps_migration=false" >> "$GITHUB_OUTPUT"
-              echo "Restored full-profile cache has a completed Ninja dependency refresh for this graph; reusing it without per-object checks or compilation."
-              : > build.log
-              exit 0
-            fi
-            echo "wkc_cache_mode=full-profile" >> "$GITHUB_OUTPUT"
-            echo "wkc_deps_migration=true" >> "$GITHUB_OUTPUT"
-            printf '%s\n' "refresh-in-progress:${FULL_PROFILE_GRAPH_SHA}" > build/.wkc-deps-refresh-v2
-            echo "::notice::This full-profile cache needs its one-time Ninja dependency refresh. Only pending WKC bootstrap object targets will be rebuilt."
-          fi
-          # Restored successful outputs are trusted and passed directly to Ninja.
-
-          # Keep the original bootstrap-only source inventory separate from the
-          # expanded page-engine compile database. The inventory is stored inside
-          # the cumulative CMake cache and survives the full-profile configure.
-          WKC_INVENTORY="build/.wkc-bootstrap-inventory.json"
-          if [ "$FULL_PROFILE_CACHE" = "true" ]; then
-            if [ ! -s build/.wkc-bootstrap-objects ]; then
-              echo "::error::The restored full-profile cache has no WKC bootstrap cache manifest."
-              exit 1
-            fi
-
-            if [ ! -s "$WKC_INVENTORY" ]; then
-              WKC_INVENTORY_BUILD="$(mktemp -d "${RUNNER_TEMP:-/tmp}/wkc-inventory.XXXXXX")"
-              trap 'rm -rf "$WKC_INVENTORY_BUILD"' EXIT
-              CMAKE_LAUNCHER_FLAGS=()
-              if command -v ccache >/dev/null 2>&1; then
-                CMAKE_LAUNCHER_FLAGS+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
-              fi
-              echo "Reconstructing the bootstrap-only source inventory in an isolated temporary CMake directory."
-              cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B "$WKC_INVENTORY_BUILD" \
-                -G Ninja \
-                -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-                "${CMAKE_LAUNCHER_FLAGS[@]}" \
-                -DWKC_ENABLE_FULL_WEBCORE=OFF \
-                -DWKC_ENABLE_WEB_AUDIO=OFF \
-                -DWKC_ENABLE_INDEXED_DATABASE=ON \
-                -DWKC_ENABLE_GAMEPAD=ON \
-                -DWKC_ENABLE_NOTIFICATIONS=ON \
-                -DWKC_ENABLE_WEBRTC_API=OFF \
-                -DWKC_ENABLE_WEB_INSPECTOR=ON \
-                -DWKC_ENABLE_WEBGL=ON \
-                -DWKC_ENABLE_WEBGPU=OFF \
-                -DWKC_ENABLE_WEBASSEMBLY=OFF
-              python3 Tools/wiiu/wkc_source_inventory.py capture \
-                --source-build-dir "$WKC_INVENTORY_BUILD" \
-                --output "$WKC_INVENTORY"
-              rm -rf "$WKC_INVENTORY_BUILD"
-              trap - EXIT
-            else
-              echo "Using the WKC-only inventory restored from the CMake cache."
-            fi
-          else
-            # On a bootstrap-only configure, compile_commands.json still contains
-            # just the WKC source set, so it is safe to capture it directly.
-            python3 Tools/wiiu/wkc_source_inventory.py capture \
-              --source-build-dir build --output "$WKC_INVENTORY"
-          fi
-
+          python3 Tools/wiiu/wkc_source_inventory.py capture \
+            --source-build-dir build \
+            --output build/.wkc-bootstrap-inventory.json
           python3 Tools/wiiu/wkc_source_inventory.py prepare \
             --build-dir build \
-            --inventory-file "$WKC_INVENTORY" \
+            --inventory-file build/.wkc-bootstrap-inventory.json \
             --progress-inventory build/.wkc-build-progress-objects.json \
             --target-list build/.wkc-bootstrap-targets.txt
 
-          if [ -s build/.wkc-bootstrap-objects ]; then
-            SAVED_WKC_OBJECT_COUNT="$(awk 'NF { count++ } END { print count+0 }' build/.wkc-bootstrap-objects)"
-          else
-            SAVED_WKC_OBJECT_COUNT=0
-          fi
-          echo "Restored successful WKC object entries: $SAVED_WKC_OBJECT_COUNT"
-          # Reset counters so the following report measures WKC only.
-          ccache --zero-stats
-
-          mapfile -t BOOTSTRAP_TARGETS < build/.wkc-bootstrap-targets.txt
-          if [ "${#BOOTSTRAP_TARGETS[@]}" -eq 0 ]; then
-            echo "::error::The WKC-only object inventory is empty."
+          WKC_TARGET_COUNT="$(wc -l < build/.wkc-bootstrap-targets.txt)"
+          if [ "$WKC_TARGET_COUNT" -eq 0 ]; then
+            echo "::error::The WKC-owned source inventory is empty."
             exit 1
           fi
-
-          # Use Ninja's own pending-target plan for progress only. This does not
-          # hash or individually validate cache files and is not persisted.
           WKC_PENDING_DRY_RUN="$RUNNER_TEMP/wkc-pending-objects.log"
-          : > "$WKC_PENDING_DRY_RUN"
-          if [ -s build/.wkc-bootstrap-objects ]; then
-            if ! ninja -C build -n "${BOOTSTRAP_TARGETS[@]}" > "$WKC_PENDING_DRY_RUN" 2>&1; then
-              cat "$WKC_PENDING_DRY_RUN"
-              echo "::error::Could not obtain Ninja's pending WKC target list for progress accounting."
-              exit 1
-            fi
-          fi
+          xargs -r ninja -C build -n -d explain < build/.wkc-bootstrap-targets.txt > "$WKC_PENDING_DRY_RUN" 2>&1
+          echo "WKC-owned source object targets: $WKC_TARGET_COUNT"
+          ccache --zero-stats
 
-          if [ "$FULL_PROFILE_CACHE" = "true" ]; then
-            if [ ! -s build/libWebKitWKC.a ]; then
-              echo "::notice::The cached bootstrap archive is missing; Ninja will recreate it from the WKC-only object inventory."
-            fi
-            echo "Refreshing Ninja dependencies for ${#BOOTSTRAP_TARGETS[@]} WKC-only object targets; up-to-date outputs remain cached."
-            set +e
-            set -o pipefail
-            BUILD_JOBS="$(nproc)"
-            if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
-            ninja -C build -d keepdepfile -j "$BUILD_JOBS" -k 1 "${BOOTSTRAP_TARGETS[@]}" 2>&1 |
-              python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
-                --build-dir build \
-                --inventory build/.wkc-build-progress-objects.json \
-                --initial-count 0 \
-                --initial-manifest build/.wkc-bootstrap-objects \
-                --pending-log "$WKC_PENDING_DRY_RUN" \
-                --label WKC |
-              tee build.log
-            PIPELINE_STATUS=("${PIPESTATUS[@]}")
-            BUILD_STATUS="${PIPELINE_STATUS[0]}"
-            if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
-              BUILD_STATUS=1
-            fi
-            set -e
-          else
-            echo "Using restored WKC outputs directly; Ninja will compile only missing or out-of-date targets."
-            set +e
-            set -o pipefail
-            BUILD_JOBS="$(nproc)"
-            if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
-            echo "Building WKC with $BUILD_JOBS parallel compiler jobs."
-            cmake --build build --target WebKitWKC --parallel "$BUILD_JOBS" -- -k 1 2>&1 |
-              python3 "$GITHUB_WORKSPACE/Tools/wiiu/webkit_source_progress.py" \
-                --build-dir build \
-                --inventory build/.wkc-build-progress-objects.json \
-                --initial-count 0 \
-                --initial-manifest build/.wkc-bootstrap-objects \
-                --pending-log "$WKC_PENDING_DRY_RUN" \
-                --label WKC |
-              tee build.log
-            PIPELINE_STATUS=("${PIPESTATUS[@]}")
-            BUILD_STATUS="${PIPELINE_STATUS[0]}"
-            if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
-              BUILD_STATUS=1
-            fi
-            set -e
-          fi
-
-          if [ "$BUILD_STATUS" -eq 0 ] && [ "$FULL_PROFILE_CACHE" = "true" ]; then
-            python3 Tools/wiiu/wkc_source_inventory.py finalize \
+          set +e
+          set -o pipefail
+          BUILD_JOBS="$(nproc)"
+          if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
+          echo "Building only WKC-owned source objects with $BUILD_JOBS compiler jobs."
+          xargs -r ninja -C build -d keepdepfile -j "$BUILD_JOBS" -k 1 < build/.wkc-bootstrap-targets.txt 2>&1 |
+            python3 Tools/wiiu/webkit_source_progress.py \
               --build-dir build \
-              --inventory-file "$WKC_INVENTORY" \
-              --manifest build/.wkc-bootstrap-objects
-            printf '%s\n' "$FULL_PROFILE_GRAPH_SHA" > build/.wkc-deps-refresh-v2
-            echo "Completed the WKC dependency refresh for Ninja graph $FULL_PROFILE_GRAPH_SHA."
-          fi
-          echo "===== ccache stats after WKC build ====="
+              --inventory build/.wkc-build-progress-objects.json \
+              --initial-count 0 \
+              --initial-manifest build/.wkc-bootstrap-objects \
+              --pending-log "$WKC_PENDING_DRY_RUN" \
+              --label WKC |
+            tee build-wkc.log
+          BUILD_STATUS=$?
+          set -e
+
+          echo "===== ccache stats after WKC-only compilation ====="
           ccache --show-stats || true
           if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "::error::WebKit WKC/bootstrap object compilation failed (exit $BUILD_STATUS)."
+            echo "::error::WKC-owned source compilation failed (exit $BUILD_STATUS)."
             exit "$BUILD_STATUS"
           fi
 
-      # ccache stores only completed successful compiler results. Save it after
-      # Ninja, so the next run can reuse the
-      # exact commands and outputs used by the actual WKC build.
+          python3 Tools/wiiu/wkc_source_inventory.py finalize \
+            --build-dir build \
+            --inventory-file build/.wkc-bootstrap-inventory.json \
+            --manifest build/.wkc-bootstrap-objects
+          printf '%s\n' "$GITHUB_SHA" > build/.wkc-cache-base-sha
+
       - name: Save compiler cache after WKC build attempt
         id: save-ccache-wkc
         if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success'
@@ -1403,87 +1292,30 @@ jobs:
           python3 Tools/wiiu/persistent_oci_cache.py update \
             --root .ghcr-cache --name ccache --source .ccache --optional
 
-      # Advance the source baseline before taking the snapshot so the saved
-      # successful-output cache carries the same baseline as its object files.
-      # Failed builds retain the prior SHA so changed files are retried.
-      - name: Record successful WKC source baseline
-        if: steps.build-wkc.outcome == 'success' && steps.build-wkc.outputs.wkc_cache_reused != 'true'
-        shell: bash
-        run: |
-          printf '%s\n' "$GITHUB_SHA" > build/.wkc-cache-base-sha
-
-      - name: Reuse restored WKC bootstrap manifest
+      - name: Copy WKC-only manifest for the page-cache collector
         id: prepare-wkc-manifest
-        # Carry the saved bootstrap manifest outside build/ so cache collection
-        # never writes into the active CMake/Ninja build tree.
         if: always() && steps.build-wkc.outcome != 'skipped'
         shell: bash
-        env:
-          BUILD_OUTCOME: ${{ steps.build-wkc.outcome }}
-          WKC_CACHE_REUSED: ${{ steps.build-wkc.outputs.wkc_cache_reused }}
         run: |
           mkdir -p .cache-manifests
-          if [ "$WKC_CACHE_REUSED" = "true" ]; then
-            if [ ! -s build/.wkc-bootstrap-objects ]; then
-              echo "::error::The restored successful WKC cache is missing its bootstrap object manifest."
-              exit 1
-            fi
+          if [ -s build/.wkc-bootstrap-objects ]; then
             cp build/.wkc-bootstrap-objects .cache-manifests/wkc-bootstrap-objects
-            echo "Carried the previously validated WKC object manifest outside the active build tree."
+            echo "The complete page cache will retain the WKC-only object manifest."
           else
-            # CMake may fail before generating the Ninja graph (for example,
-            # during compiler/link capability checks). In that case there are
-            # no build outputs to inspect and no new object manifest to create.
-            # Leave the restored cache untouched; the following snapshot step
-            # is already gated on build/build.ninja existing.
-            if [ ! -s build/build.ninja ] || [ ! -s build/compile_commands.json ]; then
-              echo "CMake did not generate a Ninja graph; skipping the WKC object-manifest snapshot."
-              exit 0
-            fi
-            SNAPSHOT_ARGS=()
-            if [ "$BUILD_OUTCOME" = "failure" ]; then
-              SNAPSHOT_ARGS+=(--require-failures)
-            fi
-            python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-              --build-dir build --log build.log --manifest-only \
-              --object-manifest .cache-manifests/wkc-bootstrap-objects "${SNAPSHOT_ARGS[@]}"
+            echo "::warning::No complete WKC object manifest was produced by this attempt."
           fi
 
-      # Snapshot after the WKC attempt, including a failed one-time full-profile
-      # dependency refresh. Only successful clean outputs are carried forward.
-      - name: Save successful CMake outputs after WKC attempt
-        id: save-wkc-cmake-cache
-        if: always() && steps.upstream-file-precheck.outputs.cache_allowed == 'true' && steps.pull-ghcr-cache.outcome == 'success' && (steps.build-wkc.outputs.wkc_cache_mode != 'full-profile' || steps.build-wkc.outputs.wkc_deps_migration == 'true') && hashFiles('build/build.ninja') != '' && hashFiles('build/.ninja_log', 'build/compile_commands.json') != ''
+      - name: Snapshot WKC-only objects for Page build
+        id: snapshot-wkc-page-cache
+        if: steps.build-wkc.outcome == 'success'
         shell: bash
         run: |
-          set -euo pipefail
-          mkdir -p .cache-manifests
-          if [ ! -s .cache-manifests/wkc-bootstrap-objects ] && [ -s build/.wkc-bootstrap-objects ]; then
-            cp build/.wkc-bootstrap-objects .cache-manifests/wkc-bootstrap-objects
-          fi
-          SNAPSHOT_ARGS=()
-          if [ -s .cache-manifests/wkc-bootstrap-objects ]; then
-            SNAPSHOT_ARGS+=(--trusted-object-manifest .cache-manifests/wkc-bootstrap-objects)
-          fi
-          python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
-            --build-dir build --destination .cmake-build-cache-after-wkc --log build.log \
-            --previous-cache .cmake-build-cache "${SNAPSHOT_ARGS[@]}"
-          python3 Tools/wiiu/persistent_oci_cache.py update \
-            --root .ghcr-cache --name cmake-build --source .cmake-build-cache-after-wkc
+          python3 Tools/wiiu/wkc_source_inventory.py snapshot \
+            --build-dir build \
+            --inventory-file build/.wkc-bootstrap-inventory.json \
+            --cache-dir .wkc-build-cache
 
-      # The object manifest was generated from successful, clean Ninja outputs
-      # by the snapshot step. Preserve only the verified bootstrap archive here.
-      - name: Preserve successful WKC bootstrap archive
-        if: steps.build-wkc.outcome == 'success' && steps.build-wkc.outputs.wkc_cache_mode != 'full-profile'
-        shell: bash
-        run: |
-          test -s .cache-manifests/wkc-bootstrap-objects
-          echo "Saved $(wc -l < .cache-manifests/wkc-bootstrap-objects) successful clean bootstrap WKC object paths for full-engine reuse."
-          mkdir -p dist-bootstrap/lib
-          cp build/libWebKitWKC.a dist-bootstrap/lib/libWebKitWKC.a
-          test -s dist-bootstrap/lib/libWebKitWKC.a
-          echo "Preserved the bootstrap archive separately before the full-engine expansion."
-
+      # Prepare port-only compatibility edits in a fork-only overlay before the
       # Prepare port-only compatibility edits in a fork-only overlay before the
       # standalone WebRTC build. The upstream vendored checkout remains read-only.
       - name: Prepare fork-only WebRTC compatibility source overlay
@@ -1537,117 +1369,53 @@ jobs:
             find build-webrtc -name '*.obj' -exec touch {} + 2>/dev/null || true
           fi
 
-      # The engine artifact required by Wave Browser is the complete in-process
-      # page path: networking/TLS, response delivery, DOM, HTML, CSS, resource
-      # loading, layout/rendering, SVG and JavaScriptCore. Keep WebGL enabled
-      # through the native GX2/CafeGLSL backend. WebRTC is a separate optional
-      # feature: it is not used for normal page loading or Google Search, and its
-      # BoringSSL build currently conflicts with the host OpenSSL headers. Build
-      # the browser page engine without that independent RTC stack; RTC remains
-      # a separate follow-up feature build.
-      # WebGL is explicitly enabled so its incomplete Wii U adapter/backend is
-      # exposed by the build and can be implemented; never silently omit it.
-      # This job must fail rather than publish a bootstrap-only archive when the
-      # full engine does not build.
+      - name: Restore WKC-only cache into the full page build
+        id: restore-wkc-page-cache
+        if: steps.build-wkc.outcome == 'success'
+        shell: bash
+        run: |
+          python3 Tools/wiiu/wkc_source_inventory.py restore \
+            --build-dir build \
+            --inventory-file build/.wkc-bootstrap-inventory.json \
+            --cache-dir .wkc-build-cache
+
       - name: Build full WebKit page engine (Wii U PPC)
         id: build-full-engine
         shell: bash
-        env:
-          FULL_PROFILE_CACHE: ${{ steps.use_cmake_cache.outputs.full_profile_cache }}
         run: |
           set -euo pipefail
-          # The container runs as root while checkout files are owned by the runner.
-          # Mark this workspace safe before git cat-file/diff so we can reuse the
-          # cached CMake graph instead of accidentally reconfiguring every build.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           echo "compile_started=false" >> "$GITHUB_OUTPUT"
 
-          CMAKE_LAUNCHER_FLAGS=()
-          if command -v ccache >/dev/null 2>&1; then
-            CMAKE_LAUNCHER_FLAGS+=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
-          fi
-
-          # A complete GHCR cache already contains its full-profile CMakeCache,
-          # build.ninja and compile database. Re-running CMake here rewrites the
-          # Ninja command graph and can invalidate every cached object. Reuse the
-          # saved graph verbatim unless a CMake input or this workflow's configure
-          # options changed since the cache snapshot was created.
-          REUSE_CACHED_GRAPH=false
-          if [ "$FULL_PROFILE_CACHE" = "true" ] &&
-             [ -s build/build.ninja ] &&
-             [ -s build/compile_commands.json ] &&
-             [ -s build/.wkc-cache-manifest.json ]; then
-            CACHE_REVISION="$(python3 -c 'import json; print(json.load(open("build/.wkc-cache-manifest.json")).get("source_revision", ""))')"
-            if [ -n "$CACHE_REVISION" ] && ! git cat-file -e "$CACHE_REVISION^{commit}" 2>/dev/null; then
-              git fetch --quiet --no-tags --depth=1 origin "$CACHE_REVISION" || true
-            fi
-            if [ -n "$CACHE_REVISION" ] && git cat-file -e "$CACHE_REVISION^{commit}" 2>/dev/null &&
-               git diff --quiet "$CACHE_REVISION" "$GITHUB_SHA" -- \
-                 ':(glob)**/CMakeLists.txt' ':(glob)**/*.cmake'; then
-              REUSE_CACHED_GRAPH=true
-              echo "CMake inputs unchanged: reusing the exact build.ninja graph restored from the GHCR image."
-            else
-              echo "CMake inputs changed or cache revision unavailable: regenerating the full-profile Ninja graph."
-            fi
-          fi
-
-          if [ "$REUSE_CACHED_GRAPH" != "true" ]; then
-            cmake -S "$GITHUB_WORKSPACE/Source/WebKit/WKC" -B build \
-              -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/Source/WebKit/WKC/cmake/WiiUToolchain.cmake" \
-              -DCMAKE_BUILD_TYPE=Release \
-              "${CMAKE_LAUNCHER_FLAGS[@]}" \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-              -DWKC_ENABLE_FULL_WEBCORE=ON \
-              -DWKC_ENABLE_WEBASSEMBLY=OFF \
-              -DWKC_ENABLE_WEB_AUDIO=OFF \
-              -DWKC_ENABLE_INDEXED_DATABASE=ON \
-              -DWKC_ENABLE_GAMEPAD=ON \
-              -DWKC_ENABLE_NOTIFICATIONS=ON \
-              -DWKC_ENABLE_WEB_INSPECTOR=ON \
-              -DWKC_ENABLE_WEBGL=ON \
-              -DWKC_ENABLE_WEBGPU=OFF \
-              -DWKC_ENABLE_WEBRTC_API=OFF \
-              -DCMAKE_SUPPRESS_REGENERATION:BOOL=ON \
-              > build-full-configure.log 2>&1
-          else
-            printf '%s\\n' "Reusing the saved full-profile CMake/Ninja configuration from GHCR." > build-full-configure.log
-          fi
-
-          # Checkout refreshes source mtimes on every run. Re-stamp only cached
-          # objects whose saved dependency hashes still match this checkout;
-          # changed translation units/headers remain stale and Ninja rebuilds them.
-          if [ "$FULL_PROFILE_CACHE" = "true" ]; then
-            python3 Tools/wiiu/snapshot_successful_ninja_outputs.py \
-              --build-dir build \
-              --previous-cache .cmake-build-cache \
-              --align-unchanged-dependency-mtimes
-          fi
-
-          # Ninja's dry-run count is only the work pending in this run. Keep it
-          # separate from the fixed total number of WebKit translation units.
+          # The WKC-only object cache is restored immediately before this stage.
+          # Continue the same full-profile graph: Ninja builds shared WTF/JSC/WebCore
+          # sources that were deliberately excluded from the WKC-only object list.
           ninja -C build -n -d explain WebKitWKC > "$RUNNER_TEMP/webkit-page-cache-dry-run.log" 2>&1
-          PENDING_COMMANDS="$(grep -cE '^\[[0-9]+/[0-9]+\]' "$RUNNER_TEMP/webkit-page-cache-dry-run.log" || true)"
-          echo "Ninja commands scheduled for this incremental build: ${PENDING_COMMANDS:-0}"
+          PENDING_COMMANDS="$(grep -cE 'Building (C|CXX) object ' "$RUNNER_TEMP/webkit-page-cache-dry-run.log" || true)"
+          echo "Remaining WebKit object commands scheduled: $PENDING_COMMANDS"
           grep -m 12 '^ninja explain:' "$RUNNER_TEMP/webkit-page-cache-dry-run.log" || true
 
-          # One complete inventory from the full-profile compile database. It
-          # includes the WKC bootstrap objects and all full WebCore/JSC objects.
           PROGRESS_INVENTORY="$RUNNER_TEMP/webkit-source-progress-objects.json"
           PROGRESS_INITIAL_COUNT="$RUNNER_TEMP/webkit-source-progress-initial-count"
-          python3 Tools/wiiu/webkit_source_progress.py --build-dir build --inventory "$PROGRESS_INVENTORY" --prepare-full-target --dry-run-log "$RUNNER_TEMP/webkit-page-cache-dry-run.log" --initial-count-output "$PROGRESS_INITIAL_COUNT"
+          python3 Tools/wiiu/webkit_source_progress.py \
+            --build-dir build \
+            --inventory "$PROGRESS_INVENTORY" \
+            --prepare-full-target \
+            --dry-run-log "$RUNNER_TEMP/webkit-page-cache-dry-run.log" \
+            --initial-count-output "$PROGRESS_INITIAL_COUNT"
           INITIAL_SOURCE_COUNT="$(cat "$PROGRESS_INITIAL_COUNT")"
 
           echo "compile_started=true" >> "$GITHUB_OUTPUT"
-          echo "Building the full WebKit page engine; progress counts the complete WebKit source inventory, including WKC."
+          echo "Building the remaining full WebKit page engine sources and linking libWebKitWKC.a."
           set +e
           set -o pipefail
-          cmake --build build --target WebKitWKC --parallel 1 -- -d keepdepfile -d explain -k 1 2>&1 | python3 Tools/wiiu/webkit_source_progress.py --build-dir build --inventory "$PROGRESS_INVENTORY" --initial-count "$INITIAL_SOURCE_COUNT" | tee build-full.log
-          PIPELINE_STATUS=("${PIPESTATUS[@]}")
-          BUILD_STATUS="${PIPELINE_STATUS[0]}"
-          if [ "${PIPELINE_STATUS[1]:-0}" -ne 0 ] || [ "${PIPELINE_STATUS[2]:-0}" -ne 0 ]; then
-            BUILD_STATUS=1
-          fi
+          cmake --build build --target WebKitWKC --parallel 1 -- -d keepdepfile -d explain -k 1 2>&1 |
+            python3 Tools/wiiu/webkit_source_progress.py \
+              --build-dir build \
+              --inventory "$PROGRESS_INVENTORY" \
+              --initial-count "$INITIAL_SOURCE_COUNT" |
+            tee build-full.log
+          BUILD_STATUS=$?
           set -e
 
           echo "===== ccache stats after full page-engine build ====="
@@ -1660,7 +1428,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist-full/lib" "$GITHUB_WORKSPACE/dist-full/diagnostics"
           cmake --install build --prefix "$GITHUB_WORKSPACE/dist-full"
           find build -type f -name '*.a' -exec cp -f {} "$GITHUB_WORKSPACE/dist-full/lib/" \;
-          cp build-full-configure.log "$GITHUB_WORKSPACE/dist-full/diagnostics/"
+          cp build-wkc.log "$GITHUB_WORKSPACE/dist-full/diagnostics/"
           cp build-full.log "$GITHUB_WORKSPACE/dist-full/diagnostics/"
           if [ -s build/wkc-missing-webcore-sources.txt ]; then
             cp build/wkc-missing-webcore-sources.txt "$GITHUB_WORKSPACE/dist-full/diagnostics/"
@@ -1672,13 +1440,14 @@ jobs:
             echo "WebAssembly: disabled in page-loading baseline; follow-up feature build"
             echo "Web Audio: disabled in page-loading baseline; follow-up feature build"
             echo "WebRTC: disabled in page-loading baseline; follow-up feature build"
-            echo "Build: incremental CMake/Ninja build resumed from the restored successful-output cache"
+            echo "Build: WKC-only objects restored, remaining page-engine objects compiled incrementally"
             echo
             echo "Static archives included:"
             find "$GITHUB_WORKSPACE/dist-full/lib" -maxdepth 1 -type f -name '*.a' -printf '%f\n' | sort
           } > "$GITHUB_WORKSPACE/dist-full/BUILD_PROFILE.txt"
           echo "Full WebKit page-engine bundle ready at dist-full/."
 
+      # The full page cache is saved once, after Page build. It includes the
       # Some cache snapshots are prepared before the full-engine stage. The
       # precheck above gates those writes; this post-build gate applies the same
       # result to every cache snapshot/save/publish step that follows.
@@ -1702,18 +1471,19 @@ jobs:
         if: always() && steps.upstream-cache-final-gate.outputs.cache_writes_allowed == 'true' && (steps.build-full-engine.outputs.compile_started == 'true' && hashFiles('build/.ninja_log') != '')
         shell: bash
         run: |
-          # Always snapshot after a build attempt. The collector includes only
-          # successful, clean Ninja outputs and carries forward unchanged successes.
-          # Failed, incomplete, and dirty outputs are excluded.
-          PREVIOUS_CACHE=.cmake-build-cache-after-wkc
-          if [ ! -d "$PREVIOUS_CACHE" ]; then
-            PREVIOUS_CACHE=.cmake-build-cache
+          # Save the complete Page build cache. Its object tree includes the
+          # WKC-only objects restored immediately before the full page compilation.
+          # Keep only successful clean outputs and carry unchanged previous successes.
+          SNAPSHOT_ARGS=()
+          if [ -d .cmake-build-cache ]; then
+            SNAPSHOT_ARGS+=(--previous-cache .cmake-build-cache)
           fi
-          echo "Using prior successful-output cache snapshot: $PREVIOUS_CACHE"
+          if [ -s .cache-manifests/wkc-bootstrap-objects ]; then
+            SNAPSHOT_ARGS+=(--trusted-object-manifest .cache-manifests/wkc-bootstrap-objects)
+          fi
           python3 "$GITHUB_WORKSPACE/Tools/wiiu/snapshot_successful_ninja_outputs.py" \
             --build-dir build --destination .cmake-build-cache-next --log build-full.log \
-            --previous-cache "$PREVIOUS_CACHE" \
-            --trusted-object-manifest .cache-manifests/wkc-bootstrap-objects \
+            "${SNAPSHOT_ARGS[@]}" \
             --require-no-cmake-regeneration
 
       - name: Save full-engine CMake cache
@@ -1873,7 +1643,7 @@ jobs:
       # Its original toolchain layers remain intact; BuildKit's registry cache
       # is maintained separately because it uses BuildKit's cache-manifest format.
       - name: Publish combined GHCR toolchain and build caches
-        if: always() && steps.upstream-cache-final-gate.outputs.cache_writes_allowed == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success' && (steps.save-wkc-cmake-cache.outcome == 'success' || steps.save-full-engine-cache.outcome == 'success' || steps.save-ccache-wkc.outcome == 'success' || steps.save-ccache-full.outcome == 'success'))
+        if: always() && steps.upstream-cache-final-gate.outputs.cache_writes_allowed == 'true' && (github.event_name != 'pull_request' && steps.pull-ghcr-cache.outcome == 'success' && (steps.save-full-engine-cache.outcome == 'success' || steps.save-ccache-wkc.outcome == 'success' || steps.save-ccache-full.outcome == 'success'))
         shell: bash
         env:
           GHCR_CACHE_IMAGE: ghcr.io/baldbuffalo/webkit-wiiu-cache:latest
@@ -1888,14 +1658,14 @@ jobs:
         run: |
           mkdir -p dist/lib dist/include dist/diagnostics
           cat > dist/BUILD_PROFILE.txt <<'PROFILE'
-          Profile: WKC bootstrap archive (not the complete WebCore engine)
-          Includes: selected WTF/JSC interpreter sources, WKC glue and selected platform backends
-          Excludes: the full DOM/HTML/CSS/rendering source list and the experimental WebRTC linkage
-          This is the bootstrap WKC archive only; Wave Browser must use the separately published webkit-wiiu-full-engine bundle.
+          Profile: Full WebKit page-engine static library
+          Includes: WKC adapters, shared WTF, JavaScriptCore CLoop and full WebCore page-loading sources
+          Excludes: WebAssembly, Web Audio, WebRTC and WebGPU in this baseline
+          The WKC-only object cache is included inside the complete Page build cache.
           PROFILE
           # Preserve build logs with the library artifact so porting errors can be
           # inspected without relying on truncated Actions console output.
-          for log in build.log build-full-configure.log build-full.log \
+          for log in build-wkc.log build-full.log \
                      webrtc-pycompile.log webrtc-patches.log \
                      webrtc-configure.log webrtc-build.log; do
             if [ -f "$log" ]; then cp "$log" dist/diagnostics/; fi
@@ -1904,7 +1674,7 @@ jobs:
           # Use the archive produced by CMake itself. Never fabricate a named
           # but empty archive or quietly rebuild a different archive from a partial
           # set of object files; a successful artifact must pass a real archive check.
-          ARCHIVE="$GITHUB_WORKSPACE/dist-bootstrap/lib/libWebKitWKC.a"
+          ARCHIVE="$GITHUB_WORKSPACE/build/libWebKitWKC.a"
           if [ ! -s "$ARCHIVE" ]; then
             echo "ERROR: CMake did not produce a non-empty libWebKitWKC.a"
             exit 1
