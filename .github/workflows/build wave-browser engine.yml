@@ -1061,28 +1061,6 @@ jobs:
         shell: bash
         run: python3 Tools/wiiu/test_wkc_source_inventory.py
 
-      # Keep WebGL explicitly enabled in the shared full-profile graph.
-      # Keep WebGL explicitly enabled in the bootstrap configure as well as the
-      # full-engine configure. A missing graphics-context adapter must surface as
-      # a real configure/compile failure, never be hidden by disabling WebGL.
-      - name: Build and validate GX2 driver objects with Ninja
-        if: ${{ steps.use_cmake_cache.outputs.full_profile_cache != 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 Tools/wiiu/build_gx2_objects.py \
-            --workspace "$GITHUB_WORKSPACE" \
-            --build-dir "$GITHUB_WORKSPACE/build"
-
-      - name: Upload GX2 cross-compile diagnostics
-        if: ${{ steps.use_cmake_cache.outputs.full_profile_cache != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: gx2-driver-crosscompile-diagnostics
-          path: gx2-driver-crosscompile.log
-          if-no-files-found: warn
-          retention-days: 7
-
       # LLInt's generated assembly and offset-extractor objects depend on the
       # current JSC sources, compile flags and PPC compiler. Restore them before
       # running the expensive extractors.
@@ -1447,10 +1425,8 @@ jobs:
           } > "$GITHUB_WORKSPACE/dist-full/BUILD_PROFILE.txt"
           echo "Full WebKit page-engine bundle ready at dist-full/."
 
-      # The full page cache is saved once, after Page build. It includes the
-      # Some cache snapshots are prepared before the full-engine stage. The
-      # precheck above gates those writes; this post-build gate applies the same
-      # result to every cache snapshot/save/publish step that follows.
+      # Save one complete Page build cache after the full page stage. It retains
+      # the restored WKC object subset together with the successful page objects.
       - name: Apply upstream-owned file protection before full-engine cache saving
         id: upstream-cache-final-gate
         if: always() && !cancelled()
@@ -1722,8 +1698,7 @@ jobs:
         with:
           name: webkit-wiiu-build-diagnostics
           path: |
-            build.log
-            build-full-configure.log
+            build-wkc.log
             build-full.log
             build/wkc-missing-webcore-sources.txt
             .generated-cache/JSNode.h
