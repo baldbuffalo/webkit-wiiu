@@ -1028,7 +1028,9 @@ jobs:
               -DCMAKE_SUPPRESS_REGENERATION:BOOL=ON
           fi
 
-          # Remove any stale database restored from an older cache image.
+          # Remove the legacy export setting even when reusing a graph
+          # configured by an older run, then remove its leftover JSON file.
+          sed -i '/^CMAKE_EXPORT_COMPILE_COMMANDS:/d' build/CMakeCache.txt
           rm -f build/compile_commands.json
 
           grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt || {
