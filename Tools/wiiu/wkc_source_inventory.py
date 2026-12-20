@@ -37,6 +37,16 @@ def _ninja_object_sources(build_dir: Path, ninja_commands: Path) -> dict[str, st
             arguments = shlex.split(command)
         except ValueError as error:
             raise ValueError(f"Could not parse a Ninja compile command: {error}") from error
+        # Ninja emits CMake compile commands as either a direct compiler
+        # invocation or "cd <working-directory> && <compiler> ...".
+        command_directory = build_dir
+        if len(arguments) >= 4 and arguments[0] == "cd" and arguments[2] == "&&":
+            command_directory = Path(arguments[1])
+            if not command_directory.is_absolute():
+                command_directory = build_dir / command_directory
+            command_directory = command_directory.resolve()
+            arguments = arguments[3:]
+
         try:
             compile_index = arguments.index("-c")
         except ValueError:
@@ -57,7 +67,7 @@ def _ninja_object_sources(build_dir: Path, ninja_commands: Path) -> dict[str, st
 
         output = Path(output_value)
         if not output.is_absolute():
-            output = build_dir / output
+            output = command_directory / output
         output = Path(os.path.abspath(str(output)))
         try:
             relative_output = output.relative_to(build_dir).as_posix()
@@ -73,7 +83,7 @@ def _ninja_object_sources(build_dir: Path, ninja_commands: Path) -> dict[str, st
 
         source = Path(arguments[compile_index + 1])
         if not source.is_absolute():
-            source = build_dir / source
+            source = command_directory / source
         source_text = Path(os.path.abspath(str(source))).as_posix()
 
         previous_source = objects.get(relative_output)
