@@ -33,14 +33,17 @@ def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> t
         object_name = source.removeprefix("Source/").replace("/", "_")
         output = f"CMakeFiles/WebKitWKC.dir/{object_name}.obj"
         output_by_source[source] = output
-        commands.append(shlex.join([
-            "ccache",
-            "powerpc-eabi-g++",
-            "-o",
-            output,
-            "-c",
-            str(source_root / source),
-        ]))
+        commands.append(
+            f"cd {shlex.quote(str(build_dir.resolve()))} && "
+            + shlex.join([
+                "ccache",
+                "powerpc-eabi-g++",
+                "-o",
+                output,
+                "-c",
+                str(source_root / source),
+            ])
+        )
     ninja_commands = build_dir.parent / "ninja-commands.txt"
     ninja_commands.write_text("\n".join(commands) + "\n", encoding="utf-8")
     return output_by_source, ninja_commands
