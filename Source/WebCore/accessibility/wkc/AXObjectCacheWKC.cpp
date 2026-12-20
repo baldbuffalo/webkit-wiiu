@@ -11,7 +11,7 @@
 #include "AXNotifications.h"
 #include "AccessibilityObject.h"
 #include "Chrome.h"
-#include "ChromeClient.h"
+#include <WebCore/ChromeClient.h>
 #include "DocumentPage.h"
 #include "DocumentView.h"
 #include "FrameDestructionObserverInlines.h"
