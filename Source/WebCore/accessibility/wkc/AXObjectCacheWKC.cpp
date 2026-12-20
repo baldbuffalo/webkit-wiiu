@@ -8,7 +8,6 @@
 
 #include "AXObjectCache.h"
 
-#include "AXCoreObject.h"
 #include "AXNotifications.h"
 #include "AccessibilityObject.h"
 #include "Chrome.h"
@@ -26,7 +25,7 @@ namespace WebCore {
 
 void AXObjectCache::attachWrapper(AccessibilityObject& object)
 {
-    auto wrapper = adoptRef(*new AccessibilityObjectWrapper(object));
+    auto wrapper = adoptRef(*new AccessibilityObjectWrapper());
     object.setWrapper(wrapper.ptr());
 }
 
