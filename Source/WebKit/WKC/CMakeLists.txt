@@ -14,24 +14,40 @@ get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 # contains "WKC" (case-insensitive). CONFIGURE_DEPENDS makes newly added matching
 # files enter the Wii U graph automatically.
 function(_wkc_collect_sources_with_marker output_variable search_root)
-    file(GLOB_RECURSE _wkc_source_candidates CONFIGURE_DEPENDS
-        "${search_root}/*.c"
-        "${search_root}/*.cc"
-        "${search_root}/*.cpp"
-        "${search_root}/*.cxx"
-        "${search_root}/*.m"
-        "${search_root}/*.mm"
+    # Use Git-tracked repository files, never filesystem globs that can see
+    # generated sources or build outputs.
+    get_filename_component(_wkc_repo_root "${CMAKE_SOURCE_DIR}/../../.." ABSOLUTE)
+    file(RELATIVE_PATH _wkc_search_prefix "${_wkc_repo_root}" "${search_root}")
+    file(TO_CMAKE_PATH "${_wkc_search_prefix}" _wkc_search_prefix)
+    execute_process(
+        COMMAND git -C "${_wkc_repo_root}" ls-files --full-name -- Source
+        RESULT_VARIABLE _wkc_git_result
+        OUTPUT_VARIABLE _wkc_tracked_paths
+        ERROR_VARIABLE _wkc_git_error
+        OUTPUT_STRIP_TRAILING_WHITESPACE
     )
-
+    if (NOT _wkc_git_result EQUAL 0)
+        message(FATAL_ERROR "Could not enumerate Git-tracked WKC sources: ${_wkc_git_error}")
+    endif ()
+    string(REPLACE "\n" ";" _wkc_tracked_paths "${_wkc_tracked_paths}")
     set(_wkc_selected_sources)
-    foreach (_wkc_source IN LISTS _wkc_source_candidates)
-        get_filename_component(_wkc_filename "${_wkc_source}" NAME)
+    foreach (_wkc_relative_path IN LISTS _wkc_tracked_paths)
+        if (_wkc_relative_path STREQUAL "")
+            continue()
+        endif ()
+        if (NOT _wkc_search_prefix STREQUAL "."
+            AND NOT _wkc_relative_path MATCHES "^${_wkc_search_prefix}/")
+            continue()
+        endif ()
+        if (NOT _wkc_relative_path MATCHES "\\.(c|cc|cpp|cxx|m|mm)$")
+            continue()
+        endif ()
+        get_filename_component(_wkc_filename "${_wkc_relative_path}" NAME)
         string(TOLOWER "${_wkc_filename}" _wkc_filename_lower)
         if (_wkc_filename_lower MATCHES "wkc")
-            list(APPEND _wkc_selected_sources "${_wkc_source}")
+            list(APPEND _wkc_selected_sources "${_wkc_repo_root}/${_wkc_relative_path}")
         endif ()
     endforeach ()
-
     list(REMOVE_DUPLICATES _wkc_selected_sources)
     set(${output_variable} "${_wkc_selected_sources}" PARENT_SCOPE)
 endfunction()
@@ -998,6 +1014,16 @@ file(GLOB WEBCORE_BUILTINS_SOURCES
     ${JSC_DIR}/JavaScriptCore/WebCore*.cpp
 )
 
+# Route every Git-tracked WKC-named source through the WKC target. Remove
+# matches from their normal component lists so each TU is compiled once.
+_wkc_collect_sources_with_marker(_WKC_ALL_TRACKED_SOURCES "${SOURCE_DIR}")
+list(REMOVE_ITEM WTF_CORE_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(REMOVE_ITEM JSC_CORE_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(REMOVE_ITEM WEBCORE_CORE_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(REMOVE_ITEM WKC_WEBKIT_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(APPEND WKC_WEBKIT_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
+list(REMOVE_DUPLICATES WKC_WEBKIT_SOURCES)
 add_library(WebKitWKC STATIC
     ${WTF_CORE_SOURCES}
     ${JSC_CORE_SOURCES}
