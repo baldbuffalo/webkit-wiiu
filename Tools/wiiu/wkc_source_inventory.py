@@ -104,7 +104,7 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
     API files such as WKContext.cpp also contain the letters "WKC" but are not
     WKC platform implementations.
     """
-    path = PurePosixPath(str(source_path).replace("\\\\", "/"))
+    path = PurePosixPath(str(source_path).replace("\\", "/"))
     if path.suffix.casefold() not in _SOURCE_SUFFIXES:
         return False
 
