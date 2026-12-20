@@ -1104,13 +1104,14 @@ jobs:
                       continue
                   source = arguments[compile_index + 1]
                   if "/JavaScriptCore/" in source and source.endswith(".cpp"):
-                      entries.append((source, arguments))
+                      entries.append((source, arguments, compile_index))
 
           if not entries:
               raise SystemExit("No JavaScriptCore C++ compile command is available in the Ninja graph.")
 
           entries.sort(key=lambda entry: entry[0])
           arguments = entries[0][1]
+          compile_index = entries[0][2]
           flags = []
           index = 2  # Skip ccache/compiler, as in the former compile-database path.
           while index < compile_index:
