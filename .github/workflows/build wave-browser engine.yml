@@ -114,7 +114,7 @@ jobs:
               awk -F/ '
                 {
                   filename = tolower($NF)
-                  if (filename ~ /wkc/ && filename ~ /\\.(c|cc|cpp|cxx|m|mm)$/) {
+                  if (filename ~ /wkc/ && filename ~ /\.(c|cc|cpp|cxx|m|mm)$/) {
                     sub("/[^/]+$", "", $0)
                     print $0
                   }
@@ -122,7 +122,7 @@ jobs:
               ' | sort -u
           )
 
-          if (("${#WKC_SOURCE_DIRS[@]}" -gt 0)); then
+          if ((${#WKC_SOURCE_DIRS[@]} > 0)); then
             echo "Expanding sparse checkout to include ${#WKC_SOURCE_DIRS[@]} directories containing tracked WKC-named sources."
             git sparse-checkout add "${WKC_SOURCE_DIRS[@]}"
           else
