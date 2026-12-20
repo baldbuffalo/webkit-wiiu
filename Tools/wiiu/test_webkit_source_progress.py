@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,23 +25,25 @@ class WebKitSourceProgressTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"object")
 
-            compile_commands = [
-                {
-                    "directory": str(build_dir),
-                    "arguments": ["c++", "-c", "WKC.cpp", "-o", str(wkc_object)],
-                },
-                {
-                    "directory": str(build_dir),
-                    "arguments": ["c++", "-c", "Node.cpp", "-o", str(webcore_object)],
-                },
-                {
-                    "directory": str(build_dir),
-                    "arguments": ["c++", "-c", "Other.cpp", "-o", str(unrelated_object)],
-                },
+            ninja_commands = root / "ninja-commands.txt"
+            command_lines = [
+                shlex.join([
+                    "ccache", "c++", "-o",
+                    str(wkc_object.relative_to(build_dir)), "-c",
+                    str(root / "Source/WebKit/WKC/WKC.cpp"),
+                ]),
+                shlex.join([
+                    "ccache", "c++", "-o",
+                    str(webcore_object.relative_to(build_dir)), "-c",
+                    str(root / "Source/WebCore/dom/Node.cpp"),
+                ]),
+                shlex.join([
+                    "ccache", "c++", "-o",
+                    str(unrelated_object.relative_to(build_dir)), "-c",
+                    str(root / "Source/Other/Other.cpp"),
+                ]),
             ]
-            (build_dir / "compile_commands.json").write_text(
-                json.dumps(compile_commands), encoding="utf-8"
-            )
+            ninja_commands.write_text("\n".join(command_lines) + "\n", encoding="utf-8")
             (build_dir / ".ninja_log").write_text(
                 "# ninja log v5\n"
                 "0\t1\t2\tCMakeFiles/WebKitWKC.dir/Source/WebKit/WKC/WKC.cpp.obj\t0\n",
@@ -59,6 +62,7 @@ class WebKitSourceProgressTests(unittest.TestCase):
 
             total, initial = prepare_full_target_inventory(
                 build_dir=build_dir,
+                ninja_commands_path=ninja_commands,
                 inventory_path=inventory_path,
                 dry_run_log=dry_run,
                 initial_count_output=initial_count_path,
