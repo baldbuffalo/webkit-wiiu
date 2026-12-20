@@ -26,6 +26,7 @@
 
 #include <wtf/text/WTFString.h>
 #include "helpers/WKCString.h"
+#include <wkc/WKCInterop.h>
 
 namespace WKC {
 
@@ -42,7 +43,7 @@ FileChooserPrivate::~FileChooserPrivate()
 void
 FileChooserPrivate::chooseFile(const String& str)
 {
-    m_webcore->chooseFile(str);
+    m_webcore->chooseFile(WKCInterop::toWTFString(str));
 }
 
 void
@@ -51,7 +52,7 @@ FileChooserPrivate::chooseFiles(const String* str, int items)
     WTF::Vector<WTF::String> ws;
 
     for (int i=0; i<items; i++) {
-        ws.append(str[i]);
+        ws.append(WKCInterop::toWTFString(str[i]));
     }
     m_webcore->chooseFiles(ws);
 }
@@ -78,7 +79,7 @@ StringVectorPrivate::StringVectorPrivate(const WTF::Vector<WTF::String>& v)
     const size_t size = v.size();
     m_vector.grow(size);
     for (int i = 0; i < size; i++) {
-        m_vector[i] = v[i];
+        m_vector[i] = WKCInterop::toWKCString(v[i]);
     }
 }
 
