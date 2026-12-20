@@ -19,35 +19,29 @@ _BUILD_OBJECT = re.compile(r"Building (?:C|CXX) object\s+(.+?\.(?:obj|o))(?:\s|$
 _SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 
 
-def _arguments(entry: dict) -> list[str]:
-    raw = entry.get("arguments")
-    if isinstance(raw, list):
-        return [str(value) for value in raw]
-    command = entry.get("command")
-    if not isinstance(command, str):
-        return []
-    return shlex.split(command)
-
-
-def _compile_object_sources(build_dir: Path) -> dict[str, str]:
-    """Map every CMake object output to its translation-unit source path."""
+def _ninja_object_sources(build_dir: Path, ninja_commands: Path) -> dict[str, str]:
+    """Map WebKitWKC object outputs to source files using Ninja's real build graph."""
     build_dir = build_dir.resolve()
-    compile_commands = build_dir / "compile_commands.json"
-    if not compile_commands.is_file():
-        raise ValueError(f"Compile commands database is missing: {compile_commands}")
-    try:
-        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"Could not read compile commands database: {error}") from error
-    if not isinstance(entries, list):
-        raise ValueError("Compile commands database must contain a JSON array.")
+    ninja_commands = ninja_commands.resolve()
+    if not ninja_commands.is_file():
+        raise ValueError(f"Ninja command listing is missing: {ninja_commands}")
 
     objects: dict[str, str] = {}
-    for entry in entries:
-        if not isinstance(entry, dict):
+    try:
+        command_lines = ninja_commands.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ValueError(f"Could not read Ninja command listing: {error}") from error
+
+    for command in command_lines:
+        try:
+            arguments = shlex.split(command)
+        except ValueError as error:
+            raise ValueError(f"Could not parse a Ninja compile command: {error}") from error
+        try:
+            compile_index = arguments.index("-c")
+        except ValueError:
             continue
-        arguments = _arguments(entry)
-        if not arguments:
+        if compile_index + 1 >= len(arguments):
             continue
 
         output_value = None
@@ -58,28 +52,28 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
             if argument.startswith("-o") and argument != "-o":
                 output_value = argument[2:]
                 break
-        source_value = entry.get("file")
-        if not output_value or not isinstance(source_value, str) or not source_value:
+        if not output_value:
             continue
-
-        directory = Path(entry.get("directory") or str(build_dir))
-        if not directory.is_absolute():
-            directory = build_dir / directory
 
         output = Path(output_value)
         if not output.is_absolute():
-            output = directory / output
+            output = build_dir / output
         output = Path(os.path.abspath(str(output)))
         try:
             relative_output = output.relative_to(build_dir).as_posix()
         except ValueError:
             continue
-        if output.suffix not in (".obj", ".o") or "CMakeFiles" not in Path(relative_output).parts:
+        output_parts = PurePosixPath(relative_output).parts
+        if (
+            output.suffix not in (".obj", ".o")
+            or "CMakeFiles" not in output_parts
+            or "WebKitWKC.dir" not in output_parts
+        ):
             continue
 
-        source = Path(source_value)
+        source = Path(arguments[compile_index + 1])
         if not source.is_absolute():
-            source = directory / source
+            source = build_dir / source
         source_text = Path(os.path.abspath(str(source))).as_posix()
 
         previous_source = objects.get(relative_output)
@@ -92,7 +86,7 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
 
     if not objects:
         raise ValueError(
-            f"No CMake compiler object outputs were found in {compile_commands}."
+            f"No WebKitWKC object outputs were found in Ninja command listing {ninja_commands}."
         )
     return objects
 
@@ -116,22 +110,20 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
     }
     return not any(part.casefold() in generated_or_build for part in parts)
 
-def read_target_object_inventory(build_dir: Path) -> list[str]:
-    """Return all CMake object outputs from the active compile database."""
-    return sorted(_compile_object_sources(build_dir))
+def read_target_object_inventory(build_dir: Path, ninja_commands: Path) -> list[str]:
+    """Return all WebKitWKC object outputs from the active Ninja graph."""
+    return sorted(_ninja_object_sources(build_dir, ninja_commands))
 
 
-def read_wkc_source_object_inventory(build_dir: Path) -> list[str]:
-    """Return only object outputs owned by WKC adapters/platform implementations."""
-    source_by_object = _compile_object_sources(build_dir)
+def read_wkc_source_object_inventory(build_dir: Path, ninja_commands: Path) -> list[str]:
+    """Return WebKitWKC objects whose repository source filename contains WKC."""
+    source_by_object = _ninja_object_sources(build_dir, ninja_commands)
     objects = sorted(
         output for output, source in source_by_object.items()
         if is_wkc_source_file(source)
     )
     if not objects:
-        raise ValueError(
-            f"No WKC-owned source objects were found in {build_dir / 'compile_commands.json'}."
-        )
+        raise ValueError("No WKC-named repository source objects were found in the WebKitWKC Ninja graph.")
     return objects
 
 
@@ -175,7 +167,7 @@ def _write_json(path: Path, payload: dict | list) -> None:
     temporary.replace(path)
 
 
-def capture_inventory(source_build_dir: Path, output: Path) -> list[str]:
+def capture_inventory(source_build_dir: Path, output: Path, ninja_commands: Path) -> list[str]:
     """Capture WKC-owned objects from the same full-profile graph used by Page build."""
     source_build_dir = source_build_dir.resolve()
     cache_file = source_build_dir / "CMakeCache.txt"
@@ -188,7 +180,7 @@ def capture_inventory(source_build_dir: Path, output: Path) -> list[str]:
             "WKC and Page build must use the same compile graph and flags."
         )
 
-    objects = read_wkc_source_object_inventory(source_build_dir)
+    objects = read_wkc_source_object_inventory(source_build_dir, ninja_commands)
     _write_json(
         output,
         {"format_version": FORMAT_VERSION, "target": TARGET, "objects": objects},
@@ -202,11 +194,12 @@ def prepare_inventory(
     inventory_file: Path,
     progress_inventory: Path,
     target_list: Path,
+    ninja_commands: Path,
 ) -> list[str]:
     """Emit WKC-only Ninja object targets and the matching progress inventory."""
     build_dir = build_dir.resolve()
     objects = load_inventory(inventory_file)
-    current_objects = set(read_wkc_source_object_inventory(build_dir))
+    current_objects = set(read_wkc_source_object_inventory(build_dir, ninja_commands))
     missing = sorted(set(objects) - current_objects)
     if missing:
         preview = "\n".join(f"  - {value}" for value in missing[:30])
@@ -240,7 +233,7 @@ def prepare_inventory(
     return objects
 
 
-def finalize_inventory(build_dir: Path, inventory_file: Path, manifest: Path) -> list[str]:
+def finalize_inventory(build_dir: Path, inventory_file: Path, manifest: Path, ninja_commands: Path) -> list[str]:
     """Record WKC membership after Ninja successfully builds the explicit object targets."""
     build_dir = build_dir.resolve()
     objects = load_inventory(inventory_file)
@@ -330,6 +323,7 @@ def parse_args() -> argparse.Namespace:
 
     capture = subparsers.add_parser("capture")
     capture.add_argument("--source-build-dir", required=True)
+    capture.add_argument("--ninja-commands", required=True)
     capture.add_argument("--output", required=True)
 
     prepare = subparsers.add_parser("prepare")
@@ -337,11 +331,13 @@ def parse_args() -> argparse.Namespace:
     prepare.add_argument("--inventory-file", required=True)
     prepare.add_argument("--progress-inventory", required=True)
     prepare.add_argument("--target-list", required=True)
+    prepare.add_argument("--ninja-commands", required=True)
 
     finalize = subparsers.add_parser("finalize")
     finalize.add_argument("--build-dir", required=True)
     finalize.add_argument("--inventory-file", required=True)
     finalize.add_argument("--manifest", required=True)
+    finalize.add_argument("--ninja-commands", required=True)
 
     snapshot = subparsers.add_parser("snapshot")
     snapshot.add_argument("--build-dir", required=True)
@@ -360,17 +356,19 @@ def main() -> int:
     args = parse_args()
     try:
         if args.command == "capture":
-            capture_inventory(Path(args.source_build_dir), Path(args.output))
+            capture_inventory(Path(args.source_build_dir), Path(args.output), Path(args.ninja_commands))
         elif args.command == "prepare":
             prepare_inventory(
                 Path(args.build_dir),
                 Path(args.inventory_file),
                 Path(args.progress_inventory),
                 Path(args.target_list),
+                Path(args.ninja_commands),
             )
         elif args.command == "finalize":
             finalize_inventory(
-                Path(args.build_dir), Path(args.inventory_file), Path(args.manifest)
+                Path(args.build_dir), Path(args.inventory_file), Path(args.manifest),
+                Path(args.ninja_commands)
             )
         elif args.command == "snapshot":
             snapshot_wkc_cache(
