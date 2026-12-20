@@ -98,35 +98,10 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
 
 
 def is_wkc_source_file(source_path: str | Path) -> bool:
-    """Identify WKC adapters and Wii U/WKC platform sources, excluding shared engine TUs."""
-    normalized = str(source_path).replace("\\", "/")
-    path = PurePosixPath(normalized)
-    parts = tuple(part.casefold() for part in path.parts)
+    """Select source translation units whose filename contains WKC, case-insensitively."""
+    path = PurePosixPath(str(source_path).replace("\\", "/"))
     if path.suffix.casefold() not in _SOURCE_SUFFIXES:
         return False
-
-    def has_sequence(sequence: tuple[str, ...]) -> bool:
-        width = len(sequence)
-        return any(
-            parts[index:index + width] == sequence
-            for index in range(len(parts) - width + 1)
-        )
-
-    if has_sequence(("source", "webkit", "wkc")):
-        return True
-
-    webcore_index = next(
-        (
-            index for index in range(len(parts) - 1)
-            if parts[index:index + 2] == ("source", "webcore")
-        ),
-        None,
-    )
-    if webcore_index is not None and any(
-        part in {"wkc", "wiiu"} for part in parts[webcore_index + 2:]
-    ):
-        return True
-
     return "wkc" in path.stem.casefold()
 
 

@@ -62,21 +62,20 @@ class WKCSourceInventoryTests(unittest.TestCase):
     def test_source_classifier_includes_only_wkc_owned_paths(self) -> None:
         included = [
             "Source/WebKit/WKC/helpers/WKCHelper.cpp",
-            "Source/WebCore/platform/graphics/WKC/GraphicsContextGL.cpp",
             "Source/WebCore/platform/network/wkc/ResourceHandleWKC.cpp",
             "Source/WebCore/accessibility/wkc/AccessibilityObjectWKC.cpp",
             "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
             "Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp",
             "Source/WebCore/platform/graphics/GraphicsWKCContext.cpp",
-            "Source/WebCore/html/shadow/wKc/MediaControlRootElement.cpp",
-            "Source/WebCore/platform/graphics/GraphicsContextWkCAdapter.cpp",
+            "Source/WebCore/platform/graphics/GraphicsContextWkCAdapter.mm",
         ]
         excluded = [
             "Source/WTF/wtf/ASCIICType.cpp",
             "Source/JavaScriptCore/runtime/CodeBlock.cpp",
             "Source/WebCore/dom/Document.cpp",
             "Source/WebKit/Shared/NetworkStorageSession.cpp",
-            "Source/WebCore/platform/graphics/GraphicsContextGL.cpp",
+            "Source/WebCore/platform/graphics/WKC/GraphicsContextGL.cpp",
+            "Source/WebCore/html/shadow/WKC/MediaControlRootElement.cpp",
             "Source/WebCore/platform/network/curl/ResourceHandleCurl.cpp",
         ]
         for source in included:

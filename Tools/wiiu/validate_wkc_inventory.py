@@ -23,11 +23,10 @@ def error(message):
 
 def is_wkc_source(path):
     source = Path(path)
-    if source.suffix.casefold() not in SOURCE_EXTENSIONS:
-        return False
-    if "wkc" in source.stem.casefold():
-        return True
-    return any(part.casefold() == "wkc" for part in source.parts[:-1])
+    return (
+        source.suffix.casefold() in SOURCE_EXTENSIONS
+        and "wkc" in source.stem.casefold()
+    )
 
 
 def main():

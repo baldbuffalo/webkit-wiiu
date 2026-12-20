@@ -19,16 +19,15 @@ function(_wkc_collect_sources_with_marker output_variable search_root)
         "${search_root}/*.cc"
         "${search_root}/*.cpp"
         "${search_root}/*.cxx"
+        "${search_root}/*.m"
+        "${search_root}/*.mm"
     )
 
     set(_wkc_selected_sources)
     foreach (_wkc_source IN LISTS _wkc_source_candidates)
         get_filename_component(_wkc_filename "${_wkc_source}" NAME)
-        get_filename_component(_wkc_directory "${_wkc_source}" DIRECTORY)
         string(TOLOWER "${_wkc_filename}" _wkc_filename_lower)
-        string(TOLOWER "${_wkc_directory}" _wkc_directory_lower)
-        if (_wkc_filename_lower MATCHES "wkc"
-            OR _wkc_directory_lower MATCHES "/wkc(/|$)")
+        if (_wkc_filename_lower MATCHES "wkc")
             list(APPEND _wkc_selected_sources "${_wkc_source}")
         endif ()
     endforeach ()
