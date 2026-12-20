@@ -992,7 +992,6 @@ jobs:
           if [ -s build/CMakeCache.txt ] &&
              grep -qx 'WKC_ENABLE_FULL_WEBCORE:BOOL=ON' build/CMakeCache.txt &&
              [ -s build/build.ninja ] &&
-             [ -s build/compile_commands.json ] &&
              [ -s build/.wkc-cache-manifest.json ]; then
             CACHE_REVISION="$(python3 -c 'import json; print(json.load(open("build/.wkc-cache-manifest.json")).get("source_revision", ""))')"
             if [ -n "$CACHE_REVISION" ] && ! git cat-file -e "$CACHE_REVISION^{commit}" 2>/dev/null; then
@@ -1015,7 +1014,6 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
               -DWKC_ENABLE_FULL_WEBCORE=ON \
               -DWKC_ENABLE_WEB_AUDIO=OFF \
               -DWKC_ENABLE_INDEXED_DATABASE=ON \
@@ -1079,47 +1077,55 @@ jobs:
           GXX_HASH="$(sha256sum "$GXX" | awk '{print $1}')"
           TOOLCHAIN_FINGERPRINT="$("$GXX" -dumpfullversion -dumpversion)-$("$GXX" -dumpmachine)-$GXX_HASH"
 
-          # Hash only the JSC compiler flags actually passed to the LLInt extractor.
-          # The full compile_commands.json also contains every WKC source command;
-          # adding a WKC file must not invalidate unchanged LLInt outputs.
-          LLINT_FLAGS="$(python3 -c 'import json,shlex,sys; cc=json.load(open(sys.argv[1])); entries=sorted((e for e in cc if "/JavaScriptCore/" in e.get("file","") and e.get("file","").endswith(".cpp")), key=lambda e:e["file"]); e=entries[0] if entries else None; e or sys.exit("No JavaScriptCore C++ compile command is available for LLInt flags."); a=list(e.get("arguments") or shlex.split(e["command"])); skip=("-c","-o","-MT","-MF","-MD"); print(" ".join(t for k,t in enumerate(a) if k>=2 and t not in skip and not t.endswith((".cpp",".obj",".d"))))' build/compile_commands.json)"
+          # Use the JSC compile command already emitted by Ninja for the full
+          # graph. No separate compilation database is generated or read.
+          LLINT_FLAGS="$(python3 - "$RUNNER_TEMP/webkit-ninja-commands.txt" <<'PY'
+          import shlex
+          import sys
+
+          entries = []
+          with open(sys.argv[1], encoding="utf-8") as commands:
+              for line in commands:
+                  try:
+                      arguments = shlex.split(line)
+                      compile_index = arguments.index("-c")
+                  except (ValueError, IndexError):
+                      continue
+                  if compile_index + 1 >= len(arguments):
+                      continue
+                  source = arguments[compile_index + 1]
+                  if "/JavaScriptCore/" in source and source.endswith(".cpp"):
+                      entries.append((source, arguments))
+
+          if not entries:
+              raise SystemExit("No JavaScriptCore C++ compile command is available in the Ninja graph.")
+
+          entries.sort(key=lambda entry: entry[0])
+          arguments = entries[0][1]
+          skip = ("-c", "-o", "-MT", "-MF", "-MD")
+          print(" ".join(
+              token
+              for index, token in enumerate(arguments)
+              if index >= 2 and token not in skip
+              and not token.endswith((".cpp", ".obj", ".o", ".d"))
+          ))
+          PY
+          )"
           LLINT_FLAGS_HASH="$(printf '%s' "$LLINT_FLAGS" | sha256sum | awk '{print $1}')"
           FLAGS_BASE64="$(printf '%s' "$LLINT_FLAGS" | base64 -w0)"
           CACHE_KEY="${SOURCE_CACHE_KEY}-${LLINT_FLAGS_HASH}-${TOOLCHAIN_FINGERPRINT}"
 
-          # Compatibility restore for the last cache snapshot, which used the
-          # entire compile_commands.json hash. This lets us reuse the already
-          # saved LLIntAssembly.h and migrate its metadata without regenerating it.
-          COMMANDS_HASH="$(sha256sum build/compile_commands.json | awk '{print $1}')"
-          LEGACY_CACHE_KEY="${SOURCE_CACHE_KEY}-${COMMANDS_HASH}-${TOOLCHAIN_FINGERPRINT}"
-          NEW_CACHE_OUTPUT="$RUNNER_TEMP/llint-new-cache-output"
+          NEW_CACHE_OUTPUT="$RUNNER_TEMP/llint-cache-output"
           python3 Tools/wiiu/persistent_oci_cache.py restore \
             --root .ghcr-cache --name generated-llint --destination .llint \
             --key "$CACHE_KEY" --github-output "$NEW_CACHE_OUTPUT"
-          NEW_HIT="$(sed -n 's/^cache-hit=//p' "$NEW_CACHE_OUTPUT" | tail -n 1)"
-
-          if [ "$NEW_HIT" = "true" ]; then
-            CACHE_HIT=true
+          CACHE_HIT="$(sed -n 's/^cache-hit=//p' "$NEW_CACHE_OUTPUT" | tail -n 1)"
+          if [ "$CACHE_HIT" = "true" ]; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
-            echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
             echo "Restored the exact LLInt cache key."
           else
-            LEGACY_CACHE_OUTPUT="$RUNNER_TEMP/llint-legacy-cache-output"
-            python3 Tools/wiiu/persistent_oci_cache.py restore \
-              --root .ghcr-cache --name generated-llint --destination .llint \
-              --key "$LEGACY_CACHE_KEY" --github-output "$LEGACY_CACHE_OUTPUT"
-            LEGACY_HIT="$(sed -n 's/^cache-hit=//p' "$LEGACY_CACHE_OUTPUT" | tail -n 1)"
-            if [ "$LEGACY_HIT" = "true" ]; then
-              CACHE_HIT=true
-              echo "cache-hit=true" >> "$GITHUB_OUTPUT"
-              echo "cache-legacy-hit=true" >> "$GITHUB_OUTPUT"
-              echo "Restored the previous exact LLInt cache without rewriting its snapshot."
-            else
-              CACHE_HIT=false
-              echo "cache-hit=false" >> "$GITHUB_OUTPUT"
-              echo "cache-legacy-hit=false" >> "$GITHUB_OUTPUT"
-              echo "No exact LLInt cache exists for the current source, flags, and compiler."
-            fi
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+            echo "No exact LLInt cache exists for the current source, flags, and compiler."
           fi
 
           echo "cache-key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
@@ -1218,12 +1224,14 @@ jobs:
           set -euo pipefail
           python3 Tools/wiiu/wkc_source_inventory.py capture \
             --source-build-dir build \
+            --ninja-commands "$RUNNER_TEMP/webkit-ninja-commands.txt" \
             --output build/.wkc-bootstrap-inventory.json
           python3 Tools/wiiu/wkc_source_inventory.py prepare \
             --build-dir build \
             --inventory-file build/.wkc-bootstrap-inventory.json \
             --progress-inventory build/.wkc-build-progress-objects.json \
-            --target-list build/.wkc-bootstrap-targets.txt
+            --target-list build/.wkc-bootstrap-targets.txt \
+            --ninja-commands "$RUNNER_TEMP/webkit-ninja-commands.txt"
 
           WKC_TARGET_COUNT="$(wc -l < build/.wkc-bootstrap-targets.txt)"
           if [ "$WKC_TARGET_COUNT" -eq 0 ]; then
@@ -1260,7 +1268,8 @@ jobs:
           python3 Tools/wiiu/wkc_source_inventory.py finalize \
             --build-dir build \
             --inventory-file build/.wkc-bootstrap-inventory.json \
-            --manifest build/.wkc-bootstrap-objects
+            --manifest build/.wkc-bootstrap-objects \
+            --ninja-commands "$RUNNER_TEMP/webkit-ninja-commands.txt"
           printf '%s\n' "$GITHUB_SHA" > build/.wkc-cache-base-sha
 
       - name: Save compiler cache after WKC build attempt
@@ -1381,6 +1390,7 @@ jobs:
             --build-dir build \
             --inventory "$PROGRESS_INVENTORY" \
             --prepare-full-target \
+            --ninja-commands "$RUNNER_TEMP/webkit-ninja-commands.txt" \
             --dry-run-log "$RUNNER_TEMP/webkit-page-cache-dry-run.log" \
             --initial-count-output "$PROGRESS_INITIAL_COUNT"
           INITIAL_SOURCE_COUNT="$(cat "$PROGRESS_INITIAL_COUNT")"
