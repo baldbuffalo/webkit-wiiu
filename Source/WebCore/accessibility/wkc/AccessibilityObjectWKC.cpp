@@ -12,9 +12,9 @@ namespace WebCore {
 
 void AccessibilityObject::detachPlatformWrapper(AccessibilityDetachmentType)
 {
-    // Invalidate weak platform handles before AXCoreObject releases its wrapper.
-    if (auto* platformWrapper = wrapper())
-        platformWrapper->detach();
+    // WKC's build-only compatibility wrapper is an empty RefCounted marker.
+    // The WKC embedder retains its own AccessibilityObject handle, which is
+    // invalidated by the normal AccessibilityObject detachment lifecycle.
 }
 
 bool AccessibilityObject::accessibilityIgnoreAttachment() const
