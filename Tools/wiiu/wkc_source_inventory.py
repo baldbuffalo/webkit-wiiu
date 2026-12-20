@@ -98,32 +98,23 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
 
 
 def is_wkc_source_file(source_path: str | Path) -> bool:
-    """Select WKC-named translation units inside the Wii U engine source roots.
+    """Select repository translation units with WKC anywhere in the filename.
 
-    Source/WebKit is intentionally limited to its WKC port subtree: ordinary
-    API files such as WKContext.cpp also contain the letters "WKC" but are not
-    WKC platform implementations.
+    Git-tracked membership is enforced by the CMake collector and CI audit.
+    This predicate also rejects obvious build and generated-output paths.
     """
     path = PurePosixPath(str(source_path).replace("\\", "/"))
     if path.suffix.casefold() not in _SOURCE_SUFFIXES:
         return False
-
     parts = path.parts
-    if "Source" in parts:
-        parts = parts[parts.index("Source"):]
-    if len(parts) < 3 or parts[0] != "Source":
+    if "Source" not in parts or "wkc" not in path.stem.casefold():
         return False
-
-    in_engine_root = (
-        parts[:2] in {
-            ("Source", "WebCore"),
-            ("Source", "WTF"),
-            ("Source", "JavaScriptCore"),
-        }
-        or parts[:3] == ("Source", "WebKit", "WKC")
-    )
-    return in_engine_root and "wkc" in path.stem.casefold()
-
+    generated_or_build = {
+        "build", "build-debug", "build-release", "cmakefiles",
+        "derivedsources", "derivedsources-input", "generated",
+        ".wkc-build", "out", "obj",
+    }
+    return not any(part.casefold() in generated_or_build for part in parts)
 
 def read_target_object_inventory(build_dir: Path) -> list[str]:
     """Return all CMake object outputs from the active compile database."""
