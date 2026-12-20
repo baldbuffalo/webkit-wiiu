@@ -21,7 +21,7 @@
 #ifndef ChromeClientWKC_h
 #define ChromeClientWKC_h
 
-#include "ChromeClient.h"
+#include <WebCore/ChromeClient.h>
 #include <optional>
 #include <wtf/CompletionHandler.h>
 #include <wtf/URL.h>
