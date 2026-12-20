@@ -43,7 +43,7 @@ void
 HTMLElementPrivate::setInnerText(const String& text, int& ec)
 {
     // setInnerText now takes String&& and returns ExceptionOr<void> (no ec out-param).
-    ec = webcore()->setInnerText(WTF::String(text)).hasException() ? 1 : 0;
+    ec = webcore()->setInnerText(WKCInterop::toWTFString(text)).hasException() ? 1 : 0;
 }
 
 HTMLElement::HTMLElement(HTMLElementPrivate& parent)
