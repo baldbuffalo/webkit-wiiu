@@ -114,6 +114,34 @@ file(MAKE_DIRECTORY "${_WKC_COMPAT_INCLUDE_ROOT}/WebCore")
 file(WRITE "${_WKC_AX_CORE_OBJECT_OVERLAY}" "${_WKC_AX_CORE_OBJECT_OVERLAY_CONTENT}")
 message(STATUS "Generated WKC AXCoreObject wrapper overlay; upstream source remains untouched.")
 
+# ChromeClient exposes platform accessibility notifications only to the
+# PlayStation/Haiku ports upstream. WKC already implements the same callbacks
+# in ChromeClientWKC; expose those declarations through a build-only overlay
+# rather than modifying the tracked upstream header.
+set(_WKC_CHROME_CLIENT_SOURCE "${WEBCORE_DIR}/page/ChromeClient.h")
+set(_WKC_CHROME_CLIENT_OVERLAY "${_WKC_COMPAT_INCLUDE_ROOT}/WebCore/ChromeClient.h")
+file(READ "${_WKC_CHROME_CLIENT_SOURCE}" _WKC_CHROME_CLIENT_CONTENT)
+set(_WKC_CHROME_CLIENT_PLATFORM_BRANCH "#if PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)")
+set(_WKC_CHROME_CLIENT_PLATFORM_MARKER "__WKC_CHROME_CLIENT_PLATFORM_BRANCH__")
+string(REPLACE
+    "${_WKC_CHROME_CLIENT_PLATFORM_BRANCH}"
+    "${_WKC_CHROME_CLIENT_PLATFORM_MARKER}"
+    _WKC_CHROME_CLIENT_MARKED_CONTENT
+    "${_WKC_CHROME_CLIENT_CONTENT}")
+string(REGEX MATCHALL "__WKC_CHROME_CLIENT_PLATFORM_BRANCH__" _WKC_CHROME_CLIENT_PLATFORM_BRANCHES "${_WKC_CHROME_CLIENT_MARKED_CONTENT}")
+list(LENGTH _WKC_CHROME_CLIENT_PLATFORM_BRANCHES _WKC_CHROME_CLIENT_PLATFORM_BRANCH_COUNT)
+if (NOT _WKC_CHROME_CLIENT_PLATFORM_BRANCH_COUNT EQUAL 1)
+    message(FATAL_ERROR "ChromeClient.h no longer has the expected platform accessibility notification branch; review the WKC compatibility overlay.")
+endif ()
+string(REPLACE
+    "${_WKC_CHROME_CLIENT_PLATFORM_MARKER}"
+    "${_WKC_CHROME_CLIENT_PLATFORM_BRANCH} || PLATFORM(WKC)"
+    _WKC_CHROME_CLIENT_OVERLAY_CONTENT
+    "${_WKC_CHROME_CLIENT_MARKED_CONTENT}")
+file(WRITE "${_WKC_CHROME_CLIENT_OVERLAY}" "${_WKC_CHROME_CLIENT_OVERLAY_CONTENT}")
+message(STATUS "Generated WKC ChromeClient accessibility overlay; upstream source remains untouched.")
+
+
 
 # The normal browser profile must include WebCore's DOM, HTML, CSS, loader and
 # rendering sources; without them WKC can build a platform library but cannot
