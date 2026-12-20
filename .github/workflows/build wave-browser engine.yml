@@ -1092,8 +1092,13 @@ jobs:
               for line in commands:
                   try:
                       arguments = shlex.split(line)
+                  except ValueError:
+                      continue
+                  if len(arguments) >= 4 and arguments[0] == "cd" and arguments[2] == "&&":
+                      arguments = arguments[3:]
+                  try:
                       compile_index = arguments.index("-c")
-                  except (ValueError, IndexError):
+                  except ValueError:
                       continue
                   if compile_index + 1 >= len(arguments):
                       continue
@@ -1106,13 +1111,19 @@ jobs:
 
           entries.sort(key=lambda entry: entry[0])
           arguments = entries[0][1]
-          skip = ("-c", "-o", "-MT", "-MF", "-MD")
-          print(" ".join(
-              token
-              for index, token in enumerate(arguments)
-              if index >= 2 and token not in skip
-              and not token.endswith((".cpp", ".obj", ".o", ".d"))
-          ))
+          flags = []
+          index = 2  # Skip ccache/compiler, as in the former compile-database path.
+          while index < compile_index:
+              token = arguments[index]
+              if token in ("-o", "-MT", "-MF"):
+                  index += 2
+                  continue
+              if token == "-MD":
+                  index += 1
+                  continue
+              flags.append(token)
+              index += 1
+          print(" ".join(flags))
           PY
           )"
           LLINT_FLAGS_HASH="$(printf '%s' "$LLINT_FLAGS" | sha256sum | awk '{print $1}')"
