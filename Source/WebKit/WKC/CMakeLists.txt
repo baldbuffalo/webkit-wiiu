@@ -799,13 +799,6 @@ list(REMOVE_ITEM _WKC_WEBKIT_MARKED_SOURCES
 list(APPEND WKC_WEBKIT_SOURCES ${_WKC_WEBKIT_MARKED_SOURCES})
 list(REMOVE_DUPLICATES WKC_WEBKIT_SOURCES)
 
-# WKCWebView.cpp is the canonical address-bar implementation: it validates the
-# final URL with WebCore's URL parser and routes ordinary text to Google Search.
-# Exclude the provisional helper, which defines the same WKCWebView method with
-# different search behavior; keeping both in the static archive risks ambiguous
-# symbol resolution in the final Wave Browser link.
-list(REMOVE_ITEM WKC_WEBKIT_SOURCES "${WKC_DIR}/webkit/WKCBrowserNavigation.cpp")
-
 if (WKC_ENABLE_WEB_INSPECTOR)
     # InspectorBackendClientWKC is the boundary between WebCore's DevTools
     # Protocol implementation and the public ChromeClientIf message callbacks.
@@ -990,10 +983,6 @@ if (WKC_ENABLE_WEBRTC_API)
 else ()
     add_definitions(-DUSE_LIBWEBRTC=0)
 endif ()
-
-list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES
-    ${WEBCORE_DIR}/platform/WKC/ClipboardWKC.cpp
-)
 
 # JSC builtins — per-builtin .cpp files generated from .js sources
 file(GLOB JSC_BUILTINS_SOURCES ${JSC_DIR}/JavaScriptCore/*Builtins.cpp)
