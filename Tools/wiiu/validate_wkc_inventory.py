@@ -2,9 +2,9 @@
 """Audit automatic discovery of WKC-marked Wii U source files.
 
 The build uses the same convention as the inventory: a translation unit is WKC
-when its filename contains 'WKC' (case-insensitive) or one of its parent
-directories is named 'WKC'. The CMake collector discovers these sources
-recursively, so this audit deliberately contains no per-directory allowlist.
+when its filename contains 'WKC' (case-insensitive), regardless of its directory.
+The CMake collector discovers these sources recursively, so this audit deliberately
+contains no per-directory allowlist.
 """
 from pathlib import Path
 import os
@@ -65,6 +65,8 @@ def main():
         "function(_wkc_collect_sources_with_marker",
         '_wkc_collect_sources_with_marker(_WKC_WTF_ADAPTER_SOURCES "${WTF_DIR}")',
         '_wkc_collect_sources_with_marker(_WKC_WEBCORE_ADAPTER_SOURCES "${WEBCORE_DIR}")',
+        '_wkc_collect_sources_with_marker(_WKC_JSC_ADAPTER_SOURCES "${JSC_DIR}")',
+        '_wkc_collect_sources_with_marker(_WKC_WEBKIT_MARKED_SOURCES "${WKC_DIR}")',
     )
     missing = [fragment for fragment in required_cmake_fragments if fragment not in cmake]
     if missing:

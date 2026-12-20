@@ -9,10 +9,10 @@ set(BMALLOC_DIR ${CMAKE_SOURCE_DIR}/../../bmalloc)
 
 get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 
-# Discover WKC translation units by convention instead of maintaining a list of
-# individual WKC directories. A source is selected when its filename contains
-# "WKC" (case-insensitive) or it lives in a directory named "WKC". CONFIGURE_DEPENDS
-# makes newly added matching files enter the Wii U graph automatically.
+# Discover WKC translation units by filename instead of maintaining a list of
+# individual source files or directories. A source is selected when its filename
+# contains "WKC" (case-insensitive). CONFIGURE_DEPENDS makes newly added matching
+# files enter the Wii U graph automatically.
 function(_wkc_collect_sources_with_marker output_variable search_root)
     file(GLOB_RECURSE _wkc_source_candidates CONFIGURE_DEPENDS
         "${search_root}/*.c"
@@ -613,6 +613,13 @@ list(REMOVE_ITEM JSC_CORE_SOURCES
     ${JSC_DIR}/runtime/SideEffectCheckScope.cpp
 )
 
+# Include all WKC-named JavaScriptCore sources automatically, wherever they
+# are added within the JSC source tree.
+_wkc_collect_sources_with_marker(_WKC_JSC_ADAPTER_SOURCES "${JSC_DIR}")
+list(APPEND JSC_CORE_SOURCES ${_WKC_JSC_ADAPTER_SOURCES})
+list(REMOVE_DUPLICATES JSC_CORE_SOURCES)
+
+
 # JavaScript Inspector is portable enough to use with the CLoop interpreter,
 # but its protocol/agent sources must be compiled explicitly in this standalone
 # target. Read the canonical JSC source list instead of globbing inspector/
@@ -692,25 +699,13 @@ file(GLOB_RECURSE WEBCORE_PLATFORM_SOURCES CONFIGURE_DEPENDS
     ${WEBCORE_DIR}/platform/text/WKC/*.cpp
 )
 
-# Automatically discover every WebCore translation unit marked WKC by its
-# filename or by a WKC directory component. This picks up new and legacy WKC
-# locations without maintaining per-directory allowlists.
+# Automatically discover every WebCore translation unit whose filename contains
+# WKC. This includes current and future adapters wherever they live in WebCore.
 _wkc_collect_sources_with_marker(_WKC_WEBCORE_ADAPTER_SOURCES "${WEBCORE_DIR}")
-set(_WKC_WEBCORE_ENABLED_ADAPTER_SOURCES)
-foreach (_wkc_source IN LISTS _WKC_WEBCORE_ADAPTER_SOURCES)
-    # Optional backends remain controlled by their feature switches.
-    if (NOT WKC_ENABLE_WEB_AUDIO AND _wkc_source MATCHES "/platform/audio/")
-        continue()
-    endif ()
-    if (NOT WKC_ENABLE_WEBRTC_API AND _wkc_source MATCHES "/platform/mediastream/")
-        continue()
-    endif ()
-    list(APPEND _WKC_WEBCORE_ENABLED_ADAPTER_SOURCES "${_wkc_source}")
-endforeach ()
-list(APPEND WEBCORE_PLATFORM_SOURCES ${_WKC_WEBCORE_ENABLED_ADAPTER_SOURCES})
+list(APPEND WEBCORE_PLATFORM_SOURCES ${_WKC_WEBCORE_ADAPTER_SOURCES})
 list(REMOVE_DUPLICATES WEBCORE_PLATFORM_SOURCES)
-list(LENGTH _WKC_WEBCORE_ENABLED_ADAPTER_SOURCES _WKC_AUTO_WEBCORE_ADAPTER_COUNT)
-message(STATUS "WKC automatic WebCore discovery: ${_WKC_AUTO_WEBCORE_ADAPTER_COUNT} filename/directory-marked sources selected")
+list(LENGTH _WKC_WEBCORE_ADAPTER_SOURCES _WKC_AUTO_WEBCORE_ADAPTER_COUNT)
+message(STATUS "WKC automatic WebCore discovery: ${_WKC_AUTO_WEBCORE_ADAPTER_COUNT} filename-marked sources selected")
 
 # The upstream WKC filesystem peer still uses the removed String::utf8() API.
 # Keep the Wii U implementation in this fork-only path, where it uses the
@@ -791,6 +786,18 @@ foreach (_WKC_NETWORK_STORAGE_SESSION_SOURCE IN LISTS _WKC_NETWORK_STORAGE_SESSI
     endif ()
 endforeach ()
 list(APPEND WKC_WEBKIT_SOURCES ${_WKC_NETWORK_STORAGE_SESSION_SOURCES})
+
+# Discover every WKC-named translation unit in the complete WKC port tree,
+# including CustomJS, InspectorServer, Wii U platform support and future folders.
+# Sources already assigned to WTF/JSC/WebCore remain in their owning source list.
+_wkc_collect_sources_with_marker(_WKC_WEBKIT_MARKED_SOURCES "${WKC_DIR}")
+list(REMOVE_ITEM _WKC_WEBKIT_MARKED_SOURCES
+    ${WTF_CORE_SOURCES}
+    ${JSC_CORE_SOURCES}
+    ${WEBCORE_PLATFORM_SOURCES}
+)
+list(APPEND WKC_WEBKIT_SOURCES ${_WKC_WEBKIT_MARKED_SOURCES})
+list(REMOVE_DUPLICATES WKC_WEBKIT_SOURCES)
 
 # WKCWebView.cpp is the canonical address-bar implementation: it validates the
 # final URL with WebCore's URL parser and routes ordinary text to Google Search.
