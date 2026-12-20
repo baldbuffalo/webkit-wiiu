@@ -23,6 +23,7 @@
 #include "helpers/privates/WKCHTMLAreaElementPrivate.h"
 
 #include "IntRect.h"
+#include <wkc/WKCInterop.h>
 #include "HTMLAreaElement.h"
 #include "HTMLImageElement.h"
 
@@ -65,8 +66,8 @@ HTMLAreaElementPrivate::getRect(RenderObject* wobj)
     if (wobj) {
         obj = const_cast<WebCore::RenderObject*>(wobj->priv().webcore());
     }
-    // computeRect returns LayoutRect now; round to IntRect (converts to WKCRect).
-    return WebCore::enclosingIntRect(((WebCore::HTMLAreaElement *)webcore())->computeRect(obj));
+    // computeRect returns LayoutRect now; round to IntRect before converting to WKCRect.
+    return WKCInterop::toWKCRect(WebCore::enclosingIntRect(((WebCore::HTMLAreaElement *)webcore())->computeRect(obj)));
 }
 
 HTMLImageElement*
