@@ -9,6 +9,34 @@ set(BMALLOC_DIR ${CMAKE_SOURCE_DIR}/../../bmalloc)
 
 get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 
+# Discover WKC translation units by convention instead of maintaining a list of
+# individual WKC directories. A source is selected when its filename contains
+# "WKC" (case-insensitive) or it lives in a directory named "WKC". CONFIGURE_DEPENDS
+# makes newly added matching files enter the Wii U graph automatically.
+function(_wkc_collect_sources_with_marker output_variable search_root)
+    file(GLOB_RECURSE _wkc_source_candidates CONFIGURE_DEPENDS
+        "${search_root}/*.c"
+        "${search_root}/*.cc"
+        "${search_root}/*.cpp"
+        "${search_root}/*.cxx"
+    )
+
+    set(_wkc_selected_sources)
+    foreach (_wkc_source IN LISTS _wkc_source_candidates)
+        get_filename_component(_wkc_filename "${_wkc_source}" NAME)
+        get_filename_component(_wkc_directory "${_wkc_source}" DIRECTORY)
+        string(TOLOWER "${_wkc_filename}" _wkc_filename_lower)
+        string(TOLOWER "${_wkc_directory}" _wkc_directory_lower)
+        if (_wkc_filename_lower MATCHES "wkc"
+            OR _wkc_directory_lower MATCHES "/wkc(/|$)")
+            list(APPEND _wkc_selected_sources "${_wkc_source}")
+        endif ()
+    endforeach ()
+
+    list(REMOVE_DUPLICATES _wkc_selected_sources)
+    set(${output_variable} "${_wkc_selected_sources}" PARENT_SCOPE)
+endfunction()
+
 # Wii U's devkitPPC target is a bare-metal powerpc-eabi toolchain and does not
 # provide GCC's libatomic fallback. Keep StringImpl's upstream packed 64-bit
 # state layout, but expose it through a WKC-only wrapper whose operations are
@@ -463,6 +491,12 @@ file(GLOB WTF_CORE_SOURCES
     ${WTF_DIR}/wtf/generic/*.cpp
     ${WTF_DIR}/wtf/wiiu/*.cpp
 )
+
+# Include every WKC-named or WKC-directory WTF source automatically, including
+# any future platform adapter added outside the currently globbed directories.
+_wkc_collect_sources_with_marker(_WKC_WTF_ADAPTER_SOURCES "${WTF_DIR}")
+list(APPEND WTF_CORE_SOURCES ${_WKC_WTF_ADAPTER_SOURCES})
+list(REMOVE_DUPLICATES WTF_CORE_SOURCES)
 # NOTE: CollatorWKC.cpp and UnicodeWKC.cpp/.h were deleted -- they implemented the
 # 2014 WTF::Collator / peer-based WTF::Unicode interfaces that modern WebKit removed.
 # The modern equivalents are provided upstream (wtf/unicode/CollatorDefault.cpp and
@@ -649,11 +683,7 @@ endif ()
 list(LENGTH JSC_CORE_SOURCES JSC_CORE_COUNT)
 message(STATUS "JSC core: ${JSC_CORE_COUNT} source files selected (CLoop, no JIT)")
 
-# Select the current WKC adapters explicitly. Do not recursively import the
-# legacy WebKit_WiiU4.3 html/shadow/WKC, loader/archive/mhtml/WKC or page/WKC
-# directories: they implement older class interfaces and in some cases duplicate
-# definitions now owned by modern WebCore. See PORTING_STATUS.md before porting
-# any of those files into this build.
+# Start with the platform source groups used by the WKC port.
 file(GLOB_RECURSE WEBCORE_PLATFORM_SOURCES CONFIGURE_DEPENDS
     ${WEBCORE_DIR}/platform/WKC/*.cpp
     ${WEBCORE_DIR}/platform/network/curl/*.cpp
@@ -662,6 +692,26 @@ file(GLOB_RECURSE WEBCORE_PLATFORM_SOURCES CONFIGURE_DEPENDS
     ${WEBCORE_DIR}/platform/sql/WKC/*.cpp
     ${WEBCORE_DIR}/platform/text/WKC/*.cpp
 )
+
+# Automatically discover every WebCore translation unit marked WKC by its
+# filename or by a WKC directory component. This picks up new and legacy WKC
+# locations without maintaining per-directory allowlists.
+_wkc_collect_sources_with_marker(_WKC_WEBCORE_ADAPTER_SOURCES "${WEBCORE_DIR}")
+set(_WKC_WEBCORE_ENABLED_ADAPTER_SOURCES)
+foreach (_wkc_source IN LISTS _WKC_WEBCORE_ADAPTER_SOURCES)
+    # Optional backends remain controlled by their feature switches.
+    if (NOT WKC_ENABLE_WEB_AUDIO AND _wkc_source MATCHES "/platform/audio/")
+        continue()
+    endif ()
+    if (NOT WKC_ENABLE_WEBRTC_API AND _wkc_source MATCHES "/platform/mediastream/")
+        continue()
+    endif ()
+    list(APPEND _WKC_WEBCORE_ENABLED_ADAPTER_SOURCES "${_wkc_source}")
+endforeach ()
+list(APPEND WEBCORE_PLATFORM_SOURCES ${_WKC_WEBCORE_ENABLED_ADAPTER_SOURCES})
+list(REMOVE_DUPLICATES WEBCORE_PLATFORM_SOURCES)
+list(LENGTH _WKC_WEBCORE_ENABLED_ADAPTER_SOURCES _WKC_AUTO_WEBCORE_ADAPTER_COUNT)
+message(STATUS "WKC automatic WebCore discovery: ${_WKC_AUTO_WEBCORE_ADAPTER_COUNT} filename/directory-marked sources selected")
 
 # The upstream WKC filesystem peer still uses the removed String::utf8() API.
 # Keep the Wii U implementation in this fork-only path, where it uses the

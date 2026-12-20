@@ -68,6 +68,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
             "Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp",
             "Source/WebCore/platform/graphics/GraphicsWKCContext.cpp",
+            "Source/WebCore/html/shadow/wKc/MediaControlRootElement.cpp",
+            "Source/WebCore/platform/graphics/GraphicsContextWkCAdapter.cpp",
         ]
         excluded = [
             "Source/WTF/wtf/ASCIICType.cpp",
