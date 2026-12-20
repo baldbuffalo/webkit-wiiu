@@ -68,17 +68,20 @@ class WKCSourceInventoryTests(unittest.TestCase):
             "Source/WebCore/platform/graphics/GraphicsContextGLWKC.cpp",
             "Source/WebCore/platform/graphics/GraphicsWKCContext.cpp",
             "Source/WebCore/platform/graphics/GraphicsContextWkCAdapter.mm",
+            "Source/WebKit/UIProcess/API/C/WKContext.cpp",
+            "Source/WebKit/Shared/WKCookieManager.cpp",
         ]
         excluded = [
             "Source/WTF/wtf/ASCIICType.cpp",
             "Source/JavaScriptCore/runtime/CodeBlock.cpp",
             "Source/WebCore/dom/Document.cpp",
             "Source/WebKit/Shared/NetworkStorageSession.cpp",
-            "Source/WebKit/UIProcess/API/C/WKContext.cpp",
-            "Source/WebKit/Shared/WKCookieManager.cpp",
             "Source/WebCore/platform/graphics/WKC/GraphicsContextGL.cpp",
             "Source/WebCore/html/shadow/WKC/MediaControlRootElement.cpp",
             "Source/WebCore/platform/network/curl/ResourceHandleCurl.cpp",
+            "build/Source/WebCore/WKCGenerated.cpp",
+            "Source/WebCore/DerivedSources/GeneratedWKC.cpp",
+            "Source/WebCore/generated/GeneratedWKC.cpp",
         ]
         for source in included:
             with self.subTest(source=source):
