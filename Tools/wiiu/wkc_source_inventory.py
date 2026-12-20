@@ -237,7 +237,7 @@ def finalize_inventory(build_dir: Path, inventory_file: Path, manifest: Path, ni
     """Record WKC membership after Ninja successfully builds the explicit object targets."""
     build_dir = build_dir.resolve()
     objects = load_inventory(inventory_file)
-    current_objects = set(read_wkc_source_object_inventory(build_dir))
+    current_objects = set(read_wkc_source_object_inventory(build_dir, ninja_commands))
     missing_from_graph = sorted(set(objects) - current_objects)
     if missing_from_graph:
         raise ValueError(
