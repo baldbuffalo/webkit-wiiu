@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,43 +20,30 @@ from wkc_source_inventory import (
 )
 
 
-def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> dict[str, str]:
+def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> tuple[dict[str, str], Path]:
     build_dir.mkdir(parents=True, exist_ok=True)
     profile = "ON" if full_profile else "OFF"
     (build_dir / "CMakeCache.txt").write_text(
         f"WKC_ENABLE_FULL_WEBCORE:BOOL={profile}\n", encoding="utf-8"
     )
     source_root = build_dir.parent
-    entries = []
+    commands = []
     output_by_source: dict[str, str] = {}
     for source in sources:
-        if source.startswith("Source/WTF/"):
-            target = "WTF"
-        elif source.startswith("Source/WebCore/"):
-            target = "WebCore"
-        elif source.startswith("Source/JavaScriptCore/"):
-            target = "JavaScriptCore"
-        else:
-            target = "WebKitWKC"
         object_name = source.removeprefix("Source/").replace("/", "_")
-        if target == "WTF":
-            output = f"Source/WTF/CMakeFiles/{target}.dir/{object_name}.obj"
-        elif target == "WebCore":
-            output = f"Source/WebCore/CMakeFiles/{target}.dir/{object_name}.obj"
-        elif target == "JavaScriptCore":
-            output = f"Source/JavaScriptCore/CMakeFiles/{target}.dir/{object_name}.obj"
-        else:
-            output = f"CMakeFiles/{target}.dir/{object_name}.obj"
+        output = f"CMakeFiles/WebKitWKC.dir/{object_name}.obj"
         output_by_source[source] = output
-        entries.append({
-            "directory": str(build_dir),
-            "file": str(source_root / source),
-            "arguments": ["powerpc-eabi-g++", "-o", output, "-c", str(source_root / source)],
-        })
-    (build_dir / "compile_commands.json").write_text(
-        json.dumps(entries), encoding="utf-8"
-    )
-    return output_by_source
+        commands.append(shlex.join([
+            "ccache",
+            "powerpc-eabi-g++",
+            "-o",
+            output,
+            "-c",
+            str(source_root / source),
+        ]))
+    ninja_commands = build_dir.parent / "ninja-commands.txt"
+    ninja_commands.write_text("\n".join(commands) + "\n", encoding="utf-8")
+    return output_by_source, ninja_commands
 
 
 class WKCSourceInventoryTests(unittest.TestCase):
@@ -104,10 +92,10 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 "Source/WebCore/dom/Document.cpp",
                 "Source/WebKit/Shared/NetworkStorageSession.cpp",
             ]
-            outputs = write_build(build, sources, full_profile=True)
+            outputs, ninja_commands = write_build(build, sources, full_profile=True)
             inventory_file = root / ".wkc-bootstrap-inventory.json"
 
-            captured = capture_inventory(build, inventory_file)
+            captured = capture_inventory(build, inventory_file, ninja_commands)
 
             expected = sorted(outputs[source] for source in sources if is_wkc_source_file(source))
             self.assertEqual(captured, expected)
@@ -117,13 +105,13 @@ class WKCSourceInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             build = root / "build"
-            write_build(
+            _, ninja_commands = write_build(
                 build,
                 ["Source/WebKit/WKC/helpers/WKCFrameSelection.cpp"],
                 full_profile=False,
             )
             with self.assertRaisesRegex(ValueError, "full-WebCore"):
-                capture_inventory(build, root / "inventory.json")
+                capture_inventory(build, root / "inventory.json", ninja_commands)
 
     def test_prepare_filters_legacy_full_target_manifest_to_wkc_only(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -136,9 +124,9 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 "Source/JavaScriptCore/runtime/CodeBlock.cpp",
                 "Source/WebCore/dom/Document.cpp",
             ]
-            outputs = write_build(build, sources, full_profile=True)
+            outputs, ninja_commands = write_build(build, sources, full_profile=True)
             inventory_file = root / "inventory.json"
-            capture_inventory(build, inventory_file)
+            capture_inventory(build, inventory_file, ninja_commands)
             old_manifest = build / ".wkc-bootstrap-objects"
             old_manifest.write_text(
                 "".join(f"{outputs[source]}\n" for source in sources),
@@ -150,6 +138,7 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 inventory_file,
                 root / "progress.json",
                 root / "targets.txt",
+                ninja_commands,
             )
 
             expected = sorted(
@@ -172,20 +161,21 @@ class WKCSourceInventoryTests(unittest.TestCase):
             bootstrap = root / "bootstrap"
             build = root / "build"
             inventory_file = root / "inventory.json"
-            write_build(
+            _, bootstrap_commands = write_build(
                 bootstrap,
                 ["Source/WebKit/WKC/helpers/RemovedWKC.cpp"],
                 full_profile=True,
             )
-            capture_inventory(bootstrap, inventory_file)
-            write_build(
+            capture_inventory(bootstrap, inventory_file, bootstrap_commands)
+            _, build_commands = write_build(
                 build,
                 ["Source/WebKit/WKC/helpers/StillHereWKC.cpp"],
                 full_profile=True,
             )
             with self.assertRaisesRegex(ValueError, "absent from the active WKC source graph"):
                 prepare_inventory(
-                    build, inventory_file, root / "progress.json", root / "targets.txt"
+                    build, inventory_file, root / "progress.json", root / "targets.txt",
+                    build_commands,
                 )
 
     def test_finalize_and_wkc_cache_handoff_keep_only_wkc_objects(self) -> None:
@@ -197,19 +187,19 @@ class WKCSourceInventoryTests(unittest.TestCase):
                 "Source/WTF/wtf/wiiu/ThreadingWKC.cpp",
                 "Source/WTF/wtf/ASCIICType.cpp",
             ]
-            outputs = write_build(build, sources, full_profile=True)
+            outputs, ninja_commands = write_build(build, sources, full_profile=True)
             wkc_objects = sorted(
                 outputs[source] for source in sources if is_wkc_source_file(source)
             )
             inventory_file = root / "inventory.json"
-            capture_inventory(build, inventory_file)
+            capture_inventory(build, inventory_file, ninja_commands)
             for value in wkc_objects:
                 output = build / value
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(b"compiled WKC object")
             manifest = build / ".wkc-bootstrap-objects"
 
-            finalize_inventory(build, inventory_file, manifest)
+            finalize_inventory(build, inventory_file, manifest, ninja_commands)
 
             cache = root / ".wkc-build-cache"
             self.assertEqual(snapshot_wkc_cache(build, inventory_file, cache), len(wkc_objects))
