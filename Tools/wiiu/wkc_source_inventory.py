@@ -115,8 +115,6 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
 
     if has_sequence(("source", "webkit", "wkc")):
         return True
-    if has_sequence(("source", "wtf", "wtf", "wiiu")):
-        return True
 
     webcore_index = next(
         (
