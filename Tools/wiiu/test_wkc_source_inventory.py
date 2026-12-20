@@ -74,6 +74,8 @@ class WKCSourceInventoryTests(unittest.TestCase):
             "Source/JavaScriptCore/runtime/CodeBlock.cpp",
             "Source/WebCore/dom/Document.cpp",
             "Source/WebKit/Shared/NetworkStorageSession.cpp",
+            "Source/WebKit/UIProcess/API/C/WKContext.cpp",
+            "Source/WebKit/Shared/WKCookieManager.cpp",
             "Source/WebCore/platform/graphics/WKC/GraphicsContextGL.cpp",
             "Source/WebCore/html/shadow/WKC/MediaControlRootElement.cpp",
             "Source/WebCore/platform/network/curl/ResourceHandleCurl.cpp",
