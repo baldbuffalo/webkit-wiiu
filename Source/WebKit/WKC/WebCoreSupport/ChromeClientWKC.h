@@ -138,9 +138,9 @@ public:
     WebCore::IntRect rootViewToScreen(const WebCore::IntRect& r) const final { return r; }
     WebCore::IntPoint accessibilityScreenToRootView(const WebCore::IntPoint& p) const final { return p; }
     WebCore::IntRect rootViewToAccessibilityScreen(const WebCore::IntRect& r) const final { return r; }
-    void postAccessibilityNotification(WebCore::AccessibilityObject&, WebCore::AXNotification);
-    void postAccessibilityNodeTextChangeNotification(WebCore::AccessibilityObject*, WebCore::AXTextChange, unsigned, const WTF::String&);
-    void postAccessibilityFrameLoadingEventNotification(WebCore::AccessibilityObject*, WebCore::AXLoadingEvent);
+    void postAccessibilityNotification(WebCore::AccessibilityObject&, WebCore::AXNotification) override;
+    void postAccessibilityNodeTextChangeNotification(WebCore::AccessibilityObject*, WebCore::AXTextChange, unsigned, const WTF::String&) override;
+    void postAccessibilityFrameLoadingEventNotification(WebCore::AccessibilityObject*, WebCore::AXLoadingEvent) override;
     void didFinishLoadingImageForElement(WebCore::HTMLImageElement&) final { }
     PlatformPageClient platformPageClient() const final { return (PlatformPageClient)m_view; }
     void intrinsicContentsSizeChanged(const WebCore::IntSize&) const final { }
