@@ -1236,10 +1236,8 @@ jobs:
 
           set +e
           set -o pipefail
-          BUILD_JOBS="$(nproc)"
-          if [ "$BUILD_JOBS" -gt 4 ]; then BUILD_JOBS=4; fi
-          echo "Building only WKC-owned source objects with $BUILD_JOBS compiler jobs."
-          xargs -r ninja -C build -d keepdepfile -j "$BUILD_JOBS" -k 1 < build/.wkc-bootstrap-targets.txt 2>&1 |
+          echo "Building only WKC-owned source objects sequentially; the first compiler failure stops the WKC stage."
+          xargs -r ninja -C build -d keepdepfile -j 1 -k 1 < build/.wkc-bootstrap-targets.txt 2>&1 |
             python3 Tools/wiiu/webkit_source_progress.py \
               --build-dir build \
               --inventory build/.wkc-build-progress-objects.json \
