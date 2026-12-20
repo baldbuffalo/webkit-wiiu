@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 CMAKE = ROOT / "Source/WebKit/WKC/CMakeLists.txt"
-SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx"}
+SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 
 
 def error(message):
