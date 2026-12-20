@@ -130,7 +130,7 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
     ):
         return True
 
-    return path.stem.casefold().endswith("wkc")
+    return "wkc" in path.stem.casefold()
 
 
 def read_target_object_inventory(build_dir: Path) -> list[str]:
