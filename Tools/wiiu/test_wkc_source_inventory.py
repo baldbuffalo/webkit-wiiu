@@ -29,7 +29,16 @@ def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> d
     entries = []
     output_by_source: dict[str, str] = {}
     for source in sources:
-        output = f"CMakeFiles/WebKitWKC.dir/{source}.obj"
+        if source.startswith("Source/WTF/"):
+            target = "WTF"
+        elif source.startswith("Source/WebCore/"):
+            target = "WebCore"
+        elif source.startswith("Source/JavaScriptCore/"):
+            target = "JavaScriptCore"
+        else:
+            target = "WebKitWKC"
+        object_name = source.removeprefix("Source/").replace("/", "_")
+        output = f"CMakeFiles/{target}.dir/{object_name}.obj"
         output_by_source[source] = output
         entries.append({
             "directory": str(build_dir),

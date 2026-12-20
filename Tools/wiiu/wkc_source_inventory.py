@@ -13,9 +13,8 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-FORMAT_VERSION = 2
-TARGET = "WebKitWKC"
-_TARGET_MARKER = f"CMakeFiles/{TARGET}.dir/"
+FORMAT_VERSION = 3
+TARGET = "WKC-owned-objects"
 _BUILD_OBJECT = re.compile(r"Building (?:C|CXX) object\s+(.+?\.(?:obj|o))(?:\s|$)")
 _SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 
@@ -31,7 +30,7 @@ def _arguments(entry: dict) -> list[str]:
 
 
 def _compile_object_sources(build_dir: Path) -> dict[str, str]:
-    """Map WebKitWKC object outputs to their translation-unit source paths."""
+    """Map every CMake object output to its translation-unit source path."""
     build_dir = build_dir.resolve()
     compile_commands = build_dir / "compile_commands.json"
     if not compile_commands.is_file():
@@ -75,7 +74,7 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
             relative_output = output.relative_to(build_dir).as_posix()
         except ValueError:
             continue
-        if output.suffix not in (".obj", ".o") or _TARGET_MARKER not in relative_output:
+        if output.suffix not in (".obj", ".o") or not relative_output.startswith("CMakeFiles/"):
             continue
 
         source = Path(source_value)
@@ -93,7 +92,7 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
 
     if not objects:
         raise ValueError(
-            f"No {TARGET} compiler object outputs were found in {compile_commands}."
+            f"No CMake compiler object outputs were found in {compile_commands}."
         )
     return objects
 
@@ -132,7 +131,7 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
 
 
 def read_target_object_inventory(build_dir: Path) -> list[str]:
-    """Return all WebKitWKC object outputs from the active compile database."""
+    """Return all CMake object outputs from the active compile database."""
     return sorted(_compile_object_sources(build_dir))
 
 
@@ -161,8 +160,8 @@ def _validate_object_paths(values: object) -> list[str]:
         path = PurePosixPath(value)
         if path.is_absolute() or ".." in path.parts:
             raise ValueError(f"WKC object path escapes the build directory: {value}")
-        if _TARGET_MARKER not in value or path.suffix not in (".obj", ".o"):
-            raise ValueError(f"Not a {TARGET} object output: {value}")
+        if not path.parts or path.parts[0] != "CMakeFiles" or path.suffix not in (".obj", ".o"):
+            raise ValueError(f"Not a CMake object output: {value}")
         normalized = path.as_posix()
         if normalized in seen:
             raise ValueError(f"Duplicate WKC object path in inventory: {normalized}")
@@ -250,7 +249,7 @@ def prepare_inventory(
     target_list.write_text("".join(f"{value}\n" for value in objects), encoding="utf-8")
     print(
         f"Prepared WKC-only build inventory: {len(objects)} WKC-owned translation units. "
-        "Shared WTF, JavaScriptCore and full-page WebCore sources are excluded."
+        "Non-WKC shared engine sources are excluded."
     )
     return objects
 
