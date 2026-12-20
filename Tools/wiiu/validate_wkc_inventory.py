@@ -35,10 +35,9 @@ def main():
             return 1
         print("Git tree walk unavailable; using the tracked index for the source inventory.")
 
-    # Source/WebKit's public API tree is not a WKC port directory: names such
-    # as WKContext and WKCookieManager contain "WKC" by coincidence. The
-    # WebKit port sources live under Source/WebKit/WKC; WebCore, WTF and JSC
-    # are scanned recursively by their component collectors.
+    # Include every Git-tracked Source translation unit with WKC in its
+    # filename, regardless of component. Generated and build-tree outputs are
+    # not part of git ls-tree and therefore cannot enter this inventory.
     tracked_sources = [
         path for path in result.stdout.splitlines()
         if is_wkc_source_file(path)
@@ -50,10 +49,8 @@ def main():
     cmake = CMAKE.read_text(encoding="utf-8")
     required_cmake_fragments = (
         "function(_wkc_collect_sources_with_marker",
-        '_wkc_collect_sources_with_marker(_WKC_WTF_ADAPTER_SOURCES "${WTF_DIR}")',
-        '_wkc_collect_sources_with_marker(_WKC_WEBCORE_ADAPTER_SOURCES "${WEBCORE_DIR}")',
-        '_wkc_collect_sources_with_marker(_WKC_JSC_ADAPTER_SOURCES "${JSC_DIR}")',
-        '_wkc_collect_sources_with_marker(_WKC_WEBKIT_MARKED_SOURCES "${WKC_DIR}")',
+        '_wkc_collect_sources_with_marker(_WKC_ALL_TRACKED_SOURCES "${SOURCE_DIR}")',
+        "list(APPEND WKC_WEBKIT_SOURCES ${_WKC_ALL_TRACKED_SOURCES})",
     )
     missing = [fragment for fragment in required_cmake_fragments if fragment not in cmake]
     if missing:
@@ -65,7 +62,7 @@ def main():
         error("A one-off WKCBrowserNavigation.cpp source exclusion remains in CMake.")
         return 1
 
-    print(f"Tracked WKC-port translation units in engine roots: {len(tracked_sources)}")
+    print(f"Git-tracked WKC-named repository translation units: {len(tracked_sources)}")
     print("WKC source audit passed: recursive filename discovery is case-insensitive and has no per-file allowlist.")
     return 0
 
