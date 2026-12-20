@@ -109,8 +109,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          # The repository is mounted from the runner into the build container
+          # with different ownership. Configure Git safety before any Git
+          # inventory command; otherwise git ls-files fails and process
+          # substitution can misleadingly produce an empty directory list.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          # Capture git ls-files directly so an inventory failure is fatal
+          # instead of being swallowed by process substitution.
+          TRACKED_SOURCE_FILES="$(git -C "$GITHUB_WORKSPACE" ls-files -- Source)"
           mapfile -t WKC_SOURCE_DIRS < <(
-            git ls-files -- Source |
+            printf '%s\n' "$TRACKED_SOURCE_FILES" |
               awk -F/ '
                 {
                   filename = tolower($NF)
@@ -122,9 +132,9 @@ jobs:
               ' | sort -u
           )
 
-          if ((${#WKC_SOURCE_DIRS[@]} > 0)); then
+          if (("${#WKC_SOURCE_DIRS[@]}" > 0)); then
             echo "Expanding sparse checkout to include ${#WKC_SOURCE_DIRS[@]} directories containing tracked WKC-named sources."
-            git sparse-checkout add "${WKC_SOURCE_DIRS[@]}"
+            git -C "$GITHUB_WORKSPACE" sparse-checkout add "${WKC_SOURCE_DIRS[@]}"
           else
             echo "No tracked WKC-named source directories were found."
           fi
