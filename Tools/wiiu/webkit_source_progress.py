@@ -7,10 +7,11 @@ import argparse
 import json
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
+
+from wkc_source_inventory import read_target_object_inventory
 
 _PROGRESS = re.compile(r"^\s*\[\d+/\d+\]\s*(.*)$")
 _BUILD_OBJECT = re.compile(r"^Building (?:C|CXX) object\s+(.+?\.(?:obj|o))(?:\s|$)")
@@ -26,66 +27,19 @@ def normalize_output(value: str, build_dir: Path) -> str:
 def prepare_full_target_inventory(
     *,
     build_dir: Path,
+    ninja_commands_path: Path,
     inventory_path: Path,
     dry_run_log: Path,
     initial_count_output: Path,
 ) -> tuple[int, int]:
-    """Capture every WebKitWKC target translation unit, including WKC and full WebCore."""
+    """Capture every WebKitWKC target translation unit from Ninja's graph."""
     build_dir = build_dir.resolve()
-    compile_commands = build_dir / "compile_commands.json"
-    try:
-        entries = json.loads(compile_commands.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"Could not read full-profile compile database: {error}") from error
-    if not isinstance(entries, list):
-        raise ValueError("Full-profile compile database must contain a JSON array.")
-
-    inventory: set[str] = set()
-    target_directory = "CMakeFiles/WebKitWKC.dir/"
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        raw_arguments = entry.get("arguments")
-        if isinstance(raw_arguments, list):
-            arguments = [str(value) for value in raw_arguments]
-        else:
-            command = entry.get("command")
-            if not isinstance(command, str):
-                continue
-            try:
-                arguments = shlex.split(command)
-            except ValueError as error:
-                raise ValueError(f"Could not parse a full-profile compile command: {error}") from error
-
-        output_value = None
-        for index, argument in enumerate(arguments):
-            if argument == "-o" and index + 1 < len(arguments):
-                output_value = arguments[index + 1]
-                break
-            if argument.startswith("-o") and argument != "-o":
-                output_value = argument[2:]
-                break
-        if not output_value:
-            continue
-
-        directory = Path(entry.get("directory") or str(build_dir))
-        if not directory.is_absolute():
-            directory = build_dir / directory
-        output = Path(output_value)
-        if not output.is_absolute():
-            output = directory / output
-        output = Path(os.path.abspath(str(output)))
-        try:
-            relative = output.relative_to(build_dir).as_posix()
-        except ValueError:
-            continue
-        if relative.startswith(target_directory) and output.suffix in (".obj", ".o"):
-            inventory.add(str(output))
-
+    inventory = {
+        normalize_output(output, build_dir)
+        for output in read_target_object_inventory(build_dir, ninja_commands_path)
+    }
     if not inventory:
-        raise ValueError(
-            "No WebKitWKC target object outputs were found in the full-profile compile database."
-        )
+        raise ValueError("No WebKitWKC object outputs were found in the Ninja build graph.")
 
     inventory_path.parent.mkdir(parents=True, exist_ok=True)
     inventory_path.write_text(
@@ -129,7 +83,6 @@ def prepare_full_target_inventory(
     initial_count_output.parent.mkdir(parents=True, exist_ok=True)
     initial_count_output.write_text(f"{initial_count}\n", encoding="utf-8")
     return len(inventory), initial_count
-
 
 def read_initial_outputs(manifest_path: Path, build_dir: Path, inventory: set[str]) -> set[str]:
     """Read trusted successful output paths without checking the output files."""
@@ -253,14 +206,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--prepare-full-target",
         action="store_true",
-        help="capture all WebKitWKC target objects, including WKC and full WebCore, from compile_commands.json",
+        help="capture all WebKitWKC target objects, including WKC and full WebCore, from the Ninja target graph",
     )
     parser.add_argument("--dry-run-log", help="saved full-target Ninja dry-run used to identify pending objects")
+    parser.add_argument("--ninja-commands", help="saved Ninja command listing for the configured target graph")
     parser.add_argument("--initial-count-output", help="write the clean cached-object count to this file")
     args = parser.parse_args()
     if args.prepare_full_target:
-        if not args.dry_run_log or not args.initial_count_output:
-            parser.error("--prepare-full-target requires --dry-run-log and --initial-count-output")
+        if not args.dry_run_log or not args.initial_count_output or not args.ninja_commands:
+            parser.error("--prepare-full-target requires --dry-run-log, --initial-count-output, and --ninja-commands")
     elif args.initial_count is None:
         parser.error("--initial-count is required when filtering build output")
     return args
@@ -274,6 +228,7 @@ def main() -> int:
         try:
             total_count, initial_count = prepare_full_target_inventory(
                 build_dir=build_dir,
+                ninja_commands_path=Path(args.ninja_commands),
                 inventory_path=inventory_path,
                 dry_run_log=Path(args.dry_run_log),
                 initial_count_output=Path(args.initial_count_output),
