@@ -74,7 +74,7 @@ def _compile_object_sources(build_dir: Path) -> dict[str, str]:
             relative_output = output.relative_to(build_dir).as_posix()
         except ValueError:
             continue
-        if output.suffix not in (".obj", ".o") or not relative_output.startswith("CMakeFiles/"):
+        if output.suffix not in (".obj", ".o") or "CMakeFiles" not in Path(relative_output).parts:
             continue
 
         source = Path(source_value)
@@ -160,7 +160,7 @@ def _validate_object_paths(values: object) -> list[str]:
         path = PurePosixPath(value)
         if path.is_absolute() or ".." in path.parts:
             raise ValueError(f"WKC object path escapes the build directory: {value}")
-        if not path.parts or path.parts[0] != "CMakeFiles" or path.suffix not in (".obj", ".o"):
+        if "CMakeFiles" not in path.parts or path.suffix not in (".obj", ".o"):
             raise ValueError(f"Not a CMake object output: {value}")
         normalized = path.as_posix()
         if normalized in seen:

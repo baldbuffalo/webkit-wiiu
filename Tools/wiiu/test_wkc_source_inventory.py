@@ -38,7 +38,14 @@ def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> d
         else:
             target = "WebKitWKC"
         object_name = source.removeprefix("Source/").replace("/", "_")
-        output = f"CMakeFiles/{target}.dir/{object_name}.obj"
+        if target == "WTF":
+            output = f"Source/WTF/CMakeFiles/{target}.dir/{object_name}.obj"
+        elif target == "WebCore":
+            output = f"Source/WebCore/CMakeFiles/{target}.dir/{object_name}.obj"
+        elif target == "JavaScriptCore":
+            output = f"Source/JavaScriptCore/CMakeFiles/{target}.dir/{object_name}.obj"
+        else:
+            output = f"CMakeFiles/{target}.dir/{object_name}.obj"
         output_by_source[source] = output
         entries.append({
             "directory": str(build_dir),
