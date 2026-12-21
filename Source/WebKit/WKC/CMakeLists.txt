@@ -8,6 +8,7 @@ set(JSC_DIR     ${CMAKE_SOURCE_DIR}/../../JavaScriptCore)
 set(BMALLOC_DIR ${CMAKE_SOURCE_DIR}/../../bmalloc)
 
 get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
+get_filename_component(_WKC_REPO_ROOT "${CMAKE_SOURCE_DIR}/../../.." ABSOLUTE)
 
 # Discover WKC translation units by filename instead of maintaining a list of
 # individual source files or directories. A source is selected when its filename
@@ -16,11 +17,11 @@ get_filename_component(SOURCE_DIR "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
 function(_wkc_collect_sources_with_marker output_variable search_root)
     # Use Git-tracked repository files, never filesystem globs that can see
     # generated sources or build outputs.
-    get_filename_component(_wkc_repo_root "${CMAKE_SOURCE_DIR}/../../.." ABSOLUTE)
+    set(_wkc_repo_root "${_WKC_REPO_ROOT}")
     file(RELATIVE_PATH _wkc_search_prefix "${_wkc_repo_root}" "${search_root}")
     file(TO_CMAKE_PATH "${_wkc_search_prefix}" _wkc_search_prefix)
     execute_process(
-        COMMAND git -C "${_wkc_repo_root}" ls-files --full-name -- Source
+        COMMAND git -C "${_wkc_repo_root}" ls-files --full-name
         RESULT_VARIABLE _wkc_git_result
         OUTPUT_VARIABLE _wkc_tracked_paths
         ERROR_VARIABLE _wkc_git_error
@@ -39,7 +40,8 @@ function(_wkc_collect_sources_with_marker output_variable search_root)
             AND NOT _wkc_relative_path MATCHES "^${_wkc_search_prefix}/")
             continue()
         endif ()
-        if (NOT _wkc_relative_path MATCHES "\\.(c|cc|cpp|cxx|m|mm)$")
+        string(TOLOWER "${_wkc_relative_path}" _wkc_relative_path_lower)
+        if (NOT _wkc_relative_path_lower MATCHES "\\.(c|cc|cpp|cxx|m|mm)$")
             continue()
         endif ()
         get_filename_component(_wkc_filename "${_wkc_relative_path}" NAME)
@@ -1016,7 +1018,7 @@ file(GLOB WEBCORE_BUILTINS_SOURCES
 
 # Route every Git-tracked WKC-named source through the WKC target. Remove
 # matches from their normal component lists so each TU is compiled once.
-_wkc_collect_sources_with_marker(_WKC_ALL_TRACKED_SOURCES "${SOURCE_DIR}")
+_wkc_collect_sources_with_marker(_WKC_ALL_TRACKED_SOURCES "${_WKC_REPO_ROOT}")
 list(REMOVE_ITEM WTF_CORE_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
 list(REMOVE_ITEM JSC_CORE_SOURCES ${_WKC_ALL_TRACKED_SOURCES})
 list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES ${_WKC_ALL_TRACKED_SOURCES})

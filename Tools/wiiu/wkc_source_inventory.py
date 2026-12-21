@@ -102,23 +102,17 @@ def _ninja_object_sources(build_dir: Path, ninja_commands: Path) -> dict[str, st
 
 
 def is_wkc_source_file(source_path: str | Path) -> bool:
-    """Select repository translation units with WKC anywhere in the filename.
+    """Match source translation units anywhere in the repository by filename.
 
-    Git-tracked membership is enforced by the CMake collector and CI audit.
-    This predicate also rejects obvious build and generated-output paths.
+    The Git-tracked repository scan is responsible for excluding untracked
+    generated files and build outputs. This predicate deliberately has no
+    directory restriction: a matching file may live anywhere in the repo.
     """
     path = PurePosixPath(str(source_path).replace("\\", "/"))
-    if path.suffix.casefold() not in _SOURCE_SUFFIXES:
-        return False
-    parts = path.parts
-    if "Source" not in parts or "wkc" not in path.stem.casefold():
-        return False
-    generated_or_build = {
-        "build", "build-debug", "build-release", "cmakefiles",
-        "derivedsources", "derivedsources-input", "generated",
-        ".wkc-build", "out", "obj",
-    }
-    return not any(part.casefold() in generated_or_build for part in parts)
+    return (
+        path.suffix.casefold() in _SOURCE_SUFFIXES
+        and "wkc" in path.stem.casefold()
+    )
 
 def read_target_object_inventory(build_dir: Path, ninja_commands: Path) -> list[str]:
     """Return all WebKitWKC object outputs from the active Ninja graph."""

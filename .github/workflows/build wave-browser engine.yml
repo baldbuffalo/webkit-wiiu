@@ -101,10 +101,9 @@ jobs:
             .github/workflows
           fetch-depth: 6
 
-      # CMake intentionally routes every Git-tracked source under Source whose
-      # filename contains "WKC" into WebKitWKC. Expand cone-mode sparse checkout
-      # from that same tracked-file inventory so no selected source is missing
-      # from the worktree, including WKC-named files outside the usual WKC dirs.
+      # CMake routes every Git-tracked repository source whose filename contains
+      # "WKC" into WebKitWKC. Expand cone-mode sparse checkout from that same
+      # full-repository inventory so no selected source is missing from the worktree.
       - name: Include all tracked WKC-named source files in checkout
         shell: bash
         run: |
@@ -112,31 +111,34 @@ jobs:
 
           # The repository is mounted from the runner into the build container
           # with different ownership. Configure Git safety before any Git
-          # inventory command; otherwise git ls-files fails and process
-          # substitution can misleadingly produce an empty directory list.
+          # inventory command; otherwise git ls-files can fail unexpectedly.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-          # Capture git ls-files directly so an inventory failure is fatal
-          # instead of being swallowed by process substitution.
-          TRACKED_SOURCE_FILES="$(git -C "$GITHUB_WORKSPACE" ls-files -- Source)"
+          # Capture git ls-files directly so an inventory failure is fatal.
+          TRACKED_REPO_FILES="$(git -C "$GITHUB_WORKSPACE" ls-files)"
           mapfile -t WKC_SOURCE_DIRS < <(
-            printf '%s\n' "$TRACKED_SOURCE_FILES" |
+            printf '%s\n' "$TRACKED_REPO_FILES" |
               awk -F/ '
                 {
                   filename = tolower($NF)
                   if (filename ~ /wkc/ && filename ~ /\.(c|cc|cpp|cxx|m|mm)$/) {
-                    sub("/[^/]+$", "", $0)
-                    print $0
+                    if (NF == 1) {
+                      print "."
+                    } else {
+                      directory = $1
+                      for (i = 2; i < NF; i++) directory = directory "/" $i
+                      print directory
+                    }
                   }
                 }
               ' | sort -u
           )
 
           if (("${#WKC_SOURCE_DIRS[@]}" > 0)); then
-            echo "Expanding sparse checkout to include ${#WKC_SOURCE_DIRS[@]} directories containing tracked WKC-named sources."
+            echo "Expanding sparse checkout to include ${#WKC_SOURCE_DIRS[@]} repository directories containing tracked WKC-named sources."
             git -C "$GITHUB_WORKSPACE" sparse-checkout add "${WKC_SOURCE_DIRS[@]}"
           else
-            echo "No tracked WKC-named source directories were found."
+            echo "No tracked WKC-named repository source directories were found."
           fi
 
       # Never modify files that already exist in WebKit/WebKit upstream,
