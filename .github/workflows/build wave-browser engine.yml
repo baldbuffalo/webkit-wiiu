@@ -1654,8 +1654,9 @@ jobs:
           mkdir -p dist/lib dist/include dist/diagnostics
           cat > dist/BUILD_PROFILE.txt <<'PROFILE'
           Profile: Full WebKit page-engine static library
-          Includes: WKC adapters, shared WTF, JavaScriptCore CLoop and full WebCore page-loading sources
-          Excludes: WebAssembly, Web Audio, WebRTC and WebGPU in this baseline
+          Includes: WKC adapters, shared WTF, JavaScriptCore CLoop/JIT/DFG/FTL, WebAssembly and full WebCore feature sources
+          Enabled feature attempts: Web Audio, WebRTC, WebGL, WebGPU, IndexedDB, Notifications, Inspector and XSLT
+          Unsupported Wii U backends are reported as CMake warnings; see diagnostics for any compile failures.
           The WKC-only object cache is included inside the complete Page build cache.
           PROFILE
           # Preserve build logs with the library artifact so porting errors can be
