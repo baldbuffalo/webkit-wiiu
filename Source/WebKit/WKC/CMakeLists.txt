@@ -1020,8 +1020,8 @@ file(GLOB WEBCORE_BUILTINS_SOURCES
     ${JSC_DIR}/JavaScriptCore/WebCore*.cpp
 )
 
-# Route every Git-tracked WKC-named source through the WKC target. Remove
-# matches from their normal component lists so each TU is compiled once.
+# Route every WKC-named source found anywhere in the repository through the
+# WKC target. Remove matches from component lists so each TU is compiled once.
 _wkc_collect_sources_with_marker(_WKC_ALL_REPOSITORY_SOURCES "${_WKC_REPO_ROOT}")
 list(REMOVE_ITEM WTF_CORE_SOURCES ${_WKC_ALL_REPOSITORY_SOURCES})
 list(REMOVE_ITEM JSC_CORE_SOURCES ${_WKC_ALL_REPOSITORY_SOURCES})
