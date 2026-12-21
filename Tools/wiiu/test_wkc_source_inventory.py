@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,10 +28,18 @@ def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> t
         f"WKC_ENABLE_FULL_WEBCORE:BOOL={profile}\n", encoding="utf-8"
     )
     source_root = build_dir.parent
+    if not (source_root / ".git").exists():
+        subprocess.run(
+            ["git", "init", "--quiet"], cwd=source_root, check=True,
+            capture_output=True, text=True,
+        )
     commands = []
     output_by_source: dict[str, str] = {}
     for source in sources:
-        object_name = source.removeprefix("Source/").replace("/", "_")
+        source_file = source_root / source
+        source_file.parent.mkdir(parents=True, exist_ok=True)
+        source_file.touch(exist_ok=True)
+        object_name = source.replace("/", "_")
         output = f"CMakeFiles/WebKitWKC.dir/{object_name}.obj"
         output_by_source[source] = output
         commands.append(
@@ -44,6 +53,10 @@ def write_build(build_dir: Path, sources: list[str], *, full_profile: bool) -> t
                 str(source_root / source),
             ])
         )
+    subprocess.run(
+        ["git", "add", "--", *sources], cwd=source_root, check=True,
+        capture_output=True, text=True,
+    )
     ninja_commands = build_dir.parent / "ninja-commands.txt"
     ninja_commands.write_text("\n".join(commands) + "\n", encoding="utf-8")
     return output_by_source, ninja_commands

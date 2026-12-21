@@ -114,17 +114,49 @@ def is_wkc_source_file(source_path: str | Path) -> bool:
         and "wkc" in path.stem.casefold()
     )
 
+def _git_tracked_wkc_source_paths(build_dir: Path) -> set[str]:
+    """Return absolute paths for all Git-tracked WKC-named sources in the repo."""
+    root_result = subprocess.run(
+        ["git", "-c", "safe.directory=*", "-C", str(build_dir.resolve()),
+         "rev-parse", "--show-toplevel"],
+        check=False, capture_output=True, text=True, encoding="utf-8",
+    )
+    if root_result.returncode:
+        raise ValueError(
+            "Could not locate the Git repository for the WKC build inventory: "
+            + root_result.stderr.strip()
+        )
+    repo_root = Path(root_result.stdout.strip()).resolve()
+
+    tracked_result = subprocess.run(
+        ["git", "-c", f"safe.directory={repo_root}", "-C", str(repo_root),
+         "ls-files", "--full-name"],
+        check=False, capture_output=True, text=True, encoding="utf-8",
+    )
+    if tracked_result.returncode:
+        raise ValueError(
+            "Could not enumerate Git-tracked repository files for the WKC build inventory: "
+            + tracked_result.stderr.strip()
+        )
+
+    return {
+        (repo_root / relative_path).resolve().as_posix()
+        for relative_path in tracked_result.stdout.splitlines()
+        if is_wkc_source_file(relative_path)
+    }
+
 def read_target_object_inventory(build_dir: Path, ninja_commands: Path) -> list[str]:
     """Return all WebKitWKC object outputs from the active Ninja graph."""
     return sorted(_ninja_object_sources(build_dir, ninja_commands))
 
 
 def read_wkc_source_object_inventory(build_dir: Path, ninja_commands: Path) -> list[str]:
-    """Return WebKitWKC objects whose repository source filename contains WKC."""
+    """Return WebKitWKC objects backed by Git-tracked WKC-named repo sources."""
     source_by_object = _ninja_object_sources(build_dir, ninja_commands)
+    tracked_sources = _git_tracked_wkc_source_paths(build_dir)
     objects = sorted(
         output for output, source in source_by_object.items()
-        if is_wkc_source_file(source)
+        if Path(source).resolve().as_posix() in tracked_sources
     )
     if not objects:
         raise ValueError("No WKC-named repository source objects were found in the WebKitWKC Ninja graph.")
