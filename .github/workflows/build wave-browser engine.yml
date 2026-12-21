@@ -1003,15 +1003,15 @@ jobs:
               -U CMAKE_EXPORT_COMPILE_COMMANDS \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DWKC_ENABLE_FULL_WEBCORE=ON \
-              -DWKC_ENABLE_WEB_AUDIO=OFF \
+              -DWKC_ENABLE_WEB_AUDIO=ON \
               -DWKC_ENABLE_INDEXED_DATABASE=ON \
               -DWKC_ENABLE_GAMEPAD=ON \
               -DWKC_ENABLE_NOTIFICATIONS=ON \
-              -DWKC_ENABLE_WEBRTC_API=OFF \
+              -DWKC_ENABLE_WEBRTC_API=ON \
               -DWKC_ENABLE_WEB_INSPECTOR=ON \
               -DWKC_ENABLE_WEBGL=ON \
-              -DWKC_ENABLE_WEBGPU=OFF \
-              -DWKC_ENABLE_WEBASSEMBLY=OFF \
+              -DWKC_ENABLE_WEBGPU=ON \
+              -DWKC_ENABLE_WEBASSEMBLY=ON \
               -DCMAKE_SUPPRESS_REGENERATION:BOOL=ON
           fi
 
@@ -1431,10 +1431,12 @@ jobs:
           {
             echo "Profile: Full WebKit page engine (DOM/HTML/CSS/loader/layout/rendering + JavaScriptCore)"
             echo "Target: Wii U PowerPC 750 / devkitPPC"
-            echo "JavaScriptCore: CLoop interpreter; JIT disabled for Wii U"
-            echo "WebAssembly: disabled in page-loading baseline; follow-up feature build"
-            echo "Web Audio: disabled in page-loading baseline; follow-up feature build"
-            echo "WebRTC: disabled in page-loading baseline; follow-up feature build"
+            echo "JavaScriptCore: CLoop plus JIT/DFG/FTL sources enabled (PowerPC support unvalidated; build may fail)"
+            echo "WebAssembly: enabled (PowerPC support unvalidated; build may fail)"
+            echo "Web Audio: enabled (Wii U backend compatibility unvalidated; build may fail)"
+            echo "WebRTC: enabled (Wii U libwebrtc integration unvalidated; build may fail)"
+            echo "WebGPU: enabled (no validated Wii U backend; build may fail)"
+            echo "XSLT: enabled (libxslt/Wii U integration unvalidated; build may fail)"
             echo "Build: WKC-only objects restored, remaining page-engine objects compiled incrementally"
             echo
             echo "Static archives included:"
