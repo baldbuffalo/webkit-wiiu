@@ -270,7 +270,7 @@ endif ()
 # WebAssembly interpreter path is not yet compatible with this target's pointer
 # representation and calling-convention support. Keep it disabled in the WKC
 # profile until that port is implemented and validated.
-set(_WKC_WEBASSEMBLY_DEFAULT OFF)
+set(_WKC_WEBASSEMBLY_DEFAULT ON)
 
 option(WKC_ENABLE_WEB_AUDIO "Compile Web Audio against the WKC audio backend" ${_WKC_WEB_AUDIO_DEFAULT})
 if (WKC_ENABLE_WEB_AUDIO)
@@ -279,13 +279,16 @@ else ()
     set(_WKC_WEB_AUDIO_DEFINE 0)
 endif ()
 
-# Experimental opt-in only. The Wii U profile defaults this off until
-# JavaScriptCore's IPInt/LLInt path has a validated 32-bit PowerPC port.
-option(WKC_ENABLE_WEBASSEMBLY "Compile WebAssembly with the JSC interpreter tier" ${_WKC_WEBASSEMBLY_DEFAULT})
+# WebAssembly is not yet validated on the Wii U PowerPC 750 target. Keep its
+# interpreter and JIT sources enabled so the build exposes porting failures
+# instead of silently shipping a browser without the feature.
+option(WKC_ENABLE_WEBASSEMBLY "Compile WebAssembly and its interpreter/JIT sources for Wii U" ${_WKC_WEBASSEMBLY_DEFAULT})
 if (WKC_ENABLE_WEBASSEMBLY)
     set(_WKC_WEBASSEMBLY_DEFINE 1)
+    message(WARNING "WKC WebAssembly is not yet validated on 32-bit PowerPC; all upstream WebAssembly sources are included and compilation may fail.")
 else ()
     set(_WKC_WEBASSEMBLY_DEFINE 0)
+    message(WARNING "WKC WebAssembly was explicitly disabled; the WebAssembly feature will be missing from this build.")
 endif ()
 
 # IndexedDB uses WebCore's SQLite layer with the WKC-specific SQLite filesystem.
@@ -330,22 +333,24 @@ if (WKC_ENABLE_WEBGL)
         HINTS "${PORTLIBS}/lib"
         NO_DEFAULT_PATH)
     if (NOT CAFEGLSL_INCLUDE_DIR OR NOT CAFEGLSL_LIBRARY)
-        message(FATAL_ERROR "WKC_ENABLE_WEBGL=ON requires CafeGLSL in ${PORTLIBS}/include and ${PORTLIBS}/lib. Install the Wii U CafeGLSL portlib before configuring.")
+        message(WARNING "WKC WebGL is enabled but CafeGLSL headers/library were not found under ${PORTLIBS}; the WebGL sources remain included and compilation/linking may fail.")
     endif ()
     set(_WKC_WEBGL_DEFINE 1)
 else ()
     set(_WKC_WEBGL_DEFINE 0)
 endif ()
 
-# WebGPU currently has no Wii U implementation. Its upstream implementation
-# requires the external WebGPU C++ API header and a native WebGPU backend; neither
-# is part of this WUT/GX2 port. Keep WebGPU explicitly disabled without affecting
-# WebGL, which remains enabled through GraphicsContextGLWKC + CafeGLSL/GX2.
-option(WKC_ENABLE_WEBGPU "Compile WebGPU for Wii U" OFF)
+# WebGPU has no validated WKC/Wii U backend yet. Do not filter its upstream
+# implementation or generated bindings out of Sources.txt: attempt to compile
+# them and make the limitation visible in the configure log.
+option(WKC_ENABLE_WEBGPU "Compile WebGPU for Wii U" ON)
 if (WKC_ENABLE_WEBGPU)
-    message(FATAL_ERROR "WKC_ENABLE_WEBGPU is not supported on Wii U. Use WebGL through the GX2 backend.")
+    set(_WKC_WEBGPU_DEFINE 1)
+    message(WARNING "WKC WebGPU is not yet supported/validated on Wii U; upstream WebGPU sources are included and the build may fail.")
+else ()
+    set(_WKC_WEBGPU_DEFINE 0)
+    message(WARNING "WKC WebGPU was explicitly disabled; the WebGPU feature will be missing from this build.")
 endif ()
-set(_WKC_WEBGPU_DEFINE 0)
 
 # Enable Web Notifications only in the full WebCore profile by default.
 # WebCore owns the JavaScript API; WKC forwards permission and display operations
@@ -363,15 +368,16 @@ else ()
     set(_WKC_NOTIFICATIONS_DEFINE 0)
 endif ()
 
-# Keep WebRTC opt-in for Wii U. The required page-loading baseline omits the
-# separate RTC stack, and CI validates libwebrtc in its own cross-build. Enable
-# this only for a consumer profile that intentionally links the RTC backend.
-set(_WKC_WEBRTC_API_DEFAULT OFF)
+# Include WebRTC in the full browser target. The Wii U port is not yet fully
+# validated, so warn and attempt the sources instead of silently omitting RTC.
+set(_WKC_WEBRTC_API_DEFAULT ON)
 option(WKC_ENABLE_WEBRTC_API "Compile WebRTC API support for Wii U" ${_WKC_WEBRTC_API_DEFAULT})
 if (WKC_ENABLE_WEBRTC_API)
     set(_WKC_WEBRTC_API_DEFINE 1)
+    message(WARNING "WKC WebRTC/libwebrtc integration is not yet fully validated on Wii U; the engine and libwebrtc sources are included and compilation may fail.")
 else ()
     set(_WKC_WEBRTC_API_DEFINE 0)
+    message(WARNING "WKC WebRTC was explicitly disabled; media-stream/WebRTC features will be missing from this build.")
 endif ()
 
 include_directories(BEFORE "${_WKC_COMPAT_INCLUDE_ROOT}")
@@ -450,6 +456,9 @@ include_directories(
     ${WKC_DIR}/accessor/privates
 )
 
+message(WARNING "WKC JavaScriptCore JIT/DFG/FTL tiers and XSLT are not validated for the Wii U PowerPC 750 toolchain; their upstream sources/features are being enabled and the build may fail.")
+message(WARNING "WKC XSLT is enabled, but a Wii U-compatible libxslt dependency/backend has not been validated; the WebCore sources are included and compilation may fail.")
+
 add_definitions(
     -DENABLE_WKC=1
     -DWTF_PLATFORM_WKC=1
@@ -474,16 +483,17 @@ add_definitions(
     -DENABLE_CSS_ANIMATIONS=1
     -DENABLE_WEB_ARCHIVE=1
     -DENABLE_MHTML=1
-    -DENABLE_XSLT=0
-    # --- JavaScriptCore: interpreter (CLoop) tier, no JIT (Wii U PowerPC) ---
+    -DENABLE_XSLT=1
+    # Attempt the complete JSC execution tiers. The Wii U PowerPC 750 JIT
+    # backend is not validated; configure warnings below make that risk clear.
     -DENABLE_C_LOOP=1
-    -DENABLE_JIT=0
-    -DENABLE_DFG_JIT=0
-    -DENABLE_FTL_JIT=0
+    -DENABLE_JIT=1
+    -DENABLE_DFG_JIT=1
+    -DENABLE_FTL_JIT=1
     -DENABLE_WEBASSEMBLY=${_WKC_WEBASSEMBLY_DEFINE}
-    -DENABLE_WEBASSEMBLY_BBQJIT=0
-    -DENABLE_WEBASSEMBLY_OMGJIT=0
-    -DENABLE_SAMPLING_PROFILER=0
+    -DENABLE_WEBASSEMBLY_BBQJIT=${_WKC_WEBASSEMBLY_DEFINE}
+    -DENABLE_WEBASSEMBLY_OMGJIT=${_WKC_WEBASSEMBLY_DEFINE}
+    -DENABLE_SAMPLING_PROFILER=1
     "-DWEBCORE_EXPORT="
     "-DPAL_EXPORT="
     "-DWTF_EXPORT_PRIVATE="
@@ -614,31 +624,41 @@ file(GLOB JSC_CORE_SOURCES
     ${JSC_DIR}/JavaScriptCore/BytecodeDumperGenerated.cpp
 )
 
+# Include the upstream JSC JIT, DFG, FTL, B3, assembler and disassembler
+# source families. The Wii U PPC750 backend is not validated, but those sources
+# must be attempted so unsupported code is reported by the compiler.
+file(GLOB_RECURSE JSC_JIT_SOURCES CONFIGURE_DEPENDS
+    "${JSC_DIR}/assembler/*.cpp"
+    "${JSC_DIR}/b3/*.cpp"
+    "${JSC_DIR}/dfg/*.cpp"
+    "${JSC_DIR}/ftl/*.cpp"
+    "${JSC_DIR}/jit/*.cpp"
+    "${JSC_DIR}/lol/*.cpp"
+    "${JSC_DIR}/disassembler/*.cpp"
+    "${JSC_DIR}/disassembler/*.c"
+)
+list(APPEND JSC_CORE_SOURCES ${JSC_JIT_SOURCES})
+message(WARNING "JavaScriptCore JIT/DFG/FTL/B3/assembler/disassembler sources are included but not validated for Wii U PowerPC 750; compilation may fail.")
+
 if (WKC_ENABLE_WEBASSEMBLY)
-    # WebAssembly has a portable IPInt interpreter; architecture-specific JIT
-    # tiers remain disabled for Wii U. Guarded JIT TUs compile empty when off.
-    file(GLOB JSC_WASM_SOURCES
-        ${JSC_DIR}/wasm/*.cpp
-        ${JSC_DIR}/wasm/js/*.cpp
+    # Include all nested upstream WebAssembly sources, including its debugger.
+    file(GLOB_RECURSE JSC_WASM_SOURCES CONFIGURE_DEPENDS
+        "${JSC_DIR}/wasm/*.cpp"
+        "${JSC_DIR}/wasm/*.c"
     )
     list(APPEND JSC_CORE_SOURCES ${JSC_WASM_SOURCES})
     include_directories("${CMAKE_BINARY_DIR}/wkc-generated/jsc")
 endif ()
-# Drop upstream files the globs pick up that must NOT be in a Wii U library:
-#  - JSStringRefBSTR.cpp  : Windows BSTR API
-#  - JSStringRefCF.cpp    : Apple CoreFoundation API
-#  - LLIntOffsetsExtractor / LLIntSettingsExtractor : build-time TOOLS with their
-#    own main(); they generate offsets, they are not engine code.
-#  - SideEffectCheckScope.cpp : optional evaluation-preview implementation. It
-#    is not part of JavaScriptCore's canonical Sources.txt list and requires VM
-#    hooks that are not present in the Wii U CLoop configuration.
+# These LLInt offset/settings extractors are standalone build-time tools, not
+# JavaScriptCore engine features; keep their executable entry points out of the
+# WebKitWKC archive. Windows BSTR, Apple CoreFoundation and experimental
+# SideEffectCheckScope sources remain in the target so compatibility is tested.
 list(REMOVE_ITEM JSC_CORE_SOURCES
-    ${JSC_DIR}/API/JSStringRefBSTR.cpp
-    ${JSC_DIR}/API/JSStringRefCF.cpp
     ${JSC_DIR}/llint/LLIntOffsetsExtractor.cpp
     ${JSC_DIR}/llint/LLIntSettingsExtractor.cpp
-    ${JSC_DIR}/runtime/SideEffectCheckScope.cpp
 )
+message(STATUS "JSC build-tool ownership: LLIntOffsetsExtractor.cpp and LLIntSettingsExtractor.cpp are standalone tools, not engine sources.")
+message(WARNING "JSC Windows BSTR and Apple CoreFoundation glue is included for Wii U; these platform APIs are unsupported here and compilation may fail.")
 
 # Include all WKC-named JavaScriptCore sources automatically, wherever they
 # are added within the JSC source tree.
@@ -734,9 +754,9 @@ list(REMOVE_DUPLICATES WEBCORE_PLATFORM_SOURCES)
 list(LENGTH _WKC_WEBCORE_ADAPTER_SOURCES _WKC_AUTO_WEBCORE_ADAPTER_COUNT)
 message(STATUS "WKC automatic WebCore discovery: ${_WKC_AUTO_WEBCORE_ADAPTER_COUNT} filename-marked sources selected")
 
-# The upstream WKC filesystem peer still uses the removed String::utf8() API.
-# Keep the Wii U implementation in this fork-only path, where it uses the
-# current UTF-8 conversion helpers without editing upstream-owned WebCore files.
+# Upstream conflict: the original WKC filesystem peer still uses the removed
+# String::utf8() API. Replace it with the fork-only compatible source while
+# retaining the filesystem feature in the Wii U target.
 set(_WKC_FILESYSTEM_UPSTREAM_SOURCE "${WEBCORE_DIR}/platform/WKC/FileSystemWKC.cpp")
 set(_WKC_FILESYSTEM_COMPAT_SOURCE "${WKC_DIR}/compat/FileSystemWKC.cpp")
 if (NOT EXISTS "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
@@ -744,6 +764,7 @@ if (NOT EXISTS "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
 endif ()
 list(REMOVE_ITEM WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_UPSTREAM_SOURCE}")
 list(APPEND WEBCORE_PLATFORM_SOURCES "${_WKC_FILESYSTEM_COMPAT_SOURCE}")
+message(STATUS "WKC upstream conflict: ${_WKC_FILESYSTEM_UPSTREAM_SOURCE} is replaced by ${_WKC_FILESYSTEM_COMPAT_SOURCE}; filesystem support remains included.")
 
 # The upstream mouse and pasteboard peers predate the current WebCore event
 # and WTF string APIs. Compile their fork-only compatibility implementations
@@ -765,6 +786,7 @@ list(APPEND WEBCORE_PLATFORM_SOURCES
     "${_WKC_MOUSE_EVENT_COMPAT_SOURCE}"
     "${_WKC_PASTEBOARD_COMPAT_SOURCE}"
 )
+message(STATUS "WKC upstream conflict: MouseEventWKC.cpp and PasteboardWKC.cpp use fork-only API-compatible replacements; mouse and pasteboard features remain included.")
 
 
 # The current GraphicsContextGL base class is normally selected from Sources.txt
@@ -865,21 +887,6 @@ if (WKC_ENABLE_FULL_WEBCORE)
             continue()
         endif ()
 
-        # WebGPU is a separate API/backend from WebGL. The Wii U port currently
-        # implements WebGL via GX2, but has no WebGPU C++ API/runtime. Do not pull
-        # unsupported WebGPU implementation and generated binding TUs into the
-        # full WebCore target merely because they appear in upstream Sources.txt.
-        if (NOT WKC_ENABLE_WEBGPU)
-            if (_source_entry MATCHES "^Modules/WebGPU/"
-                OR _source_entry MATCHES "^Modules/webxr/XRGP"
-                OR _source_entry MATCHES "^bindings/js/JSGPUErrorCustom\\.cpp$"
-                OR _source_entry MATCHES "^html/canvas/(GPUBasedCanvasRenderingContext|GPUCanvasContext)\\.cpp$"
-                OR _source_entry MATCHES "^platform/graphics/WebGPUFramePacer\\.cpp$"
-                OR _source_entry MATCHES "^(JSGPU[^/]*|JSNavigatorGPU|JSXRGP[^/]*)\\.cpp$")
-                continue()
-            endif ()
-        endif ()
-
         if (EXISTS "${WEBCORE_DIR}/${_source_entry}")
             list(APPEND WEBCORE_CORE_SOURCES "${WEBCORE_DIR}/${_source_entry}")
         elseif (EXISTS "${WEBCORE_DIR}/WebCore/${_source_entry}")
@@ -896,22 +903,17 @@ if (WKC_ENABLE_FULL_WEBCORE)
     endforeach ()
 
     file(GLOB _WKC_GENERATED_WEBCORE_SOURCES "${WEBCORE_DIR}/WebCore/*.cpp")
-    if (NOT WKC_ENABLE_WEBGPU)
-        # The IDL generation stage may still produce these upstream WebGPU
-        # wrappers. Keep them out of the Wii U engine until a real backend exists.
-        list(FILTER _WKC_GENERATED_WEBCORE_SOURCES EXCLUDE
-            REGEX "/(JSGPU[^/]*|JSNavigatorGPU|JSXRGP[^/]*)\\.cpp$")
-    endif ()
     list(APPEND WEBCORE_CORE_SOURCES ${_WKC_GENERATED_WEBCORE_SOURCES})
 
-    # ResourceHandle.cpp's platform implementation is replaced by the WKC
-    # in-process bridge in platform/WKC/ResourceHandleWKC.cpp. Do not keep the
-    # upstream TU in the full Sources.txt list: undefining USE_CURL on its
-    # compile command is not reliable because config.h can define it again,
-    # and compiling both implementations risks duplicate ResourceHandle symbols.
+    # Upstream conflict: ResourceHandle.cpp delegates to the NetworkProcess,
+    # but WKC uses a single-process in-process implementation. Keep the WKC
+    # replacement and report the substitution so it is never a silent omission.
     list(REMOVE_ITEM WEBCORE_CORE_SOURCES
         "${WEBCORE_DIR}/platform/network/ResourceHandle.cpp"
     )
+    message(STATUS "WKC upstream conflict: upstream ResourceHandle.cpp is replaced by platform/WKC/ResourceHandleWKC.cpp; in-process networking remains included.")
+    # Platform sources remain included in WEBCORE_PLATFORM_SOURCES; remove only
+    # their duplicate entries from the common source-list collection.
     list(REMOVE_ITEM WEBCORE_CORE_SOURCES ${WEBCORE_PLATFORM_SOURCES})
 
     # WKC exposes WebCore's live accessibility tree and forwards its platform
@@ -922,8 +924,10 @@ if (WKC_ENABLE_FULL_WEBCORE)
 
     list(REMOVE_DUPLICATES WEBCORE_CORE_SOURCES)
     list(LENGTH WEBCORE_CORE_SOURCES _WKC_WEBCORE_SOURCE_COUNT)
-    message(STATUS "WKC full WebCore probe: ${_WKC_WEBCORE_SOURCE_COUNT} source files selected from Sources.txt/generated outputs")
-    message(STATUS "WKC WebGPU: disabled (no Wii U WebGPU backend); WebGL/GX2 remains enabled")
+    message(STATUS "WKC full WebCore: ${_WKC_WEBCORE_SOURCE_COUNT} source files selected from Sources.txt/generated outputs")
+    if (WKC_ENABLE_WEBGPU)
+        message(WARNING "WKC WebGPU sources and generated bindings are included; no validated Wii U WebGPU backend is available yet, so compilation may fail.")
+    endif ()
 
     # Emit a complete omission report even while the full engine is still being
     # brought up. This prevents missing Sources.txt entries from going unnoticed.
@@ -931,7 +935,7 @@ if (WKC_ENABLE_FULL_WEBCORE)
         list(LENGTH _WKC_WEBCORE_MISSING_SOURCES _WKC_WEBCORE_MISSING_COUNT)
         string(JOIN "\n" _WKC_WEBCORE_MISSING_REPORT ${_WKC_WEBCORE_MISSING_SOURCES})
         file(WRITE "${CMAKE_BINARY_DIR}/wkc-missing-webcore-sources.txt" "${_WKC_WEBCORE_MISSING_REPORT}\n")
-        message(WARNING "WKC full WebCore omitted ${_WKC_WEBCORE_MISSING_COUNT} Sources.txt entries; full list: ${CMAKE_BINARY_DIR}/wkc-missing-webcore-sources.txt")
+        message(WARNING "WKC full WebCore could not resolve ${_WKC_WEBCORE_MISSING_COUNT} upstream Sources.txt entries. They cannot be compiled until the missing/generated files are provided; full list: ${CMAKE_BINARY_DIR}/wkc-missing-webcore-sources.txt")
         set(_WKC_WEBCORE_MISSING_SAMPLE_COUNT 0)
         foreach (_missing_source IN LISTS _WKC_WEBCORE_MISSING_SOURCES)
             if (_WKC_WEBCORE_MISSING_SAMPLE_COUNT GREATER_EQUAL 40)
@@ -946,12 +950,11 @@ if (WKC_ENABLE_FULL_WEBCORE)
     endif ()
 endif ()
 
-# Optional audio and media-stream platform files must follow their feature
-# switches. The page-loading baseline intentionally builds without Web Audio or
-# WebRTC; compiling the legacy WKC audio/RTC adapters anyway drags removed APIs
-# and the unported libwebrtc tree into an otherwise unrelated browser build.
-# Re-enable these source groups only alongside their corresponding backend.
+# Include Web Audio and WebRTC platform sources in the full engine. These Wii U
+# integrations are not yet fully validated, so warn rather than silently leaving
+# their APIs and sources out of the browser.
 if (WKC_ENABLE_FULL_WEBCORE AND WKC_ENABLE_WEB_AUDIO)
+    message(WARNING "WKC Web Audio sources are enabled; the Wii U audio backend is not yet fully validated and compilation may fail.")
     file(GLOB_RECURSE WEBCORE_AUDIO_WKC_SOURCES CONFIGURE_DEPENDS "${WEBCORE_DIR}/platform/audio/WKC/*.cpp")
     file(GLOB WEBCORE_AUDIO_COMMON_SOURCES "${WEBCORE_DIR}/platform/audio/*.cpp")
     list(APPEND WEBCORE_PLATFORM_SOURCES
@@ -977,7 +980,10 @@ if (WKC_ENABLE_WEBRTC_API)
 
     # Give interface enumeration its own archive. It must be linked after
     # libwebrtc because the latter references getifaddrs/freeifaddrs.
+    # WKCIfAddrs.cpp is moved into WKCNetworkCompat below and linked after
+    # libwebrtc; it is not dropped from the WebRTC feature.
     list(REMOVE_ITEM WKC_WEBKIT_SOURCES "${WKC_DIR}/webkit/WKCIfAddrs.cpp")
+    message(STATUS "WKC source ownership: WKCIfAddrs.cpp is compiled into WKCNetworkCompat to satisfy libwebrtc symbols.")
 
     list(APPEND WEBCORE_PLATFORM_SOURCES
         ${WEBCORE_DIR}/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
@@ -1138,14 +1144,15 @@ target_include_directories(WebKitWKC PUBLIC
 )
 
 if (WKC_ENABLE_WEBGL)
-    target_include_directories(WebKitWKC PRIVATE "${CAFEGLSL_INCLUDE_DIR}")
-    target_link_libraries(WebKitWKC PUBLIC "${CAFEGLSL_LIBRARY}")
-    # Export CafeGLSL with the standalone WebKitWKC SDK so Wave Browser's final
-    # Wii U link can resolve CompileShaderPair/FreeShaders without rebuilding
-    # the shader compiler itself.
-    install(FILES "${CAFEGLSL_LIBRARY}" DESTINATION lib)
-    install(DIRECTORY "${CAFEGLSL_INCLUDE_DIR}/cafeglsl/" DESTINATION include/cafeglsl
-        FILES_MATCHING PATTERN "*.h")
+    if (CAFEGLSL_INCLUDE_DIR)
+        target_include_directories(WebKitWKC PRIVATE "${CAFEGLSL_INCLUDE_DIR}")
+        install(DIRECTORY "${CAFEGLSL_INCLUDE_DIR}/cafeglsl/" DESTINATION include/cafeglsl
+            FILES_MATCHING PATTERN "*.h")
+    endif ()
+    if (CAFEGLSL_LIBRARY)
+        target_link_libraries(WebKitWKC PUBLIC "${CAFEGLSL_LIBRARY}")
+        install(FILES "${CAFEGLSL_LIBRARY}" DESTINATION lib)
+    endif ()
 endif ()
 
 if (WKC_ENABLE_WEBRTC_API)
