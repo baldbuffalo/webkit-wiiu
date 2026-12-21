@@ -35,6 +35,20 @@ function(_wkc_collect_sources_with_marker output_variable search_root)
 
     set(_wkc_selected_sources)
     foreach (_wkc_source_path IN LISTS _wkc_repository_paths)
+        # GLOB_RECURSE returns a CMake list. Full-repository test fixtures can
+        # contain semicolons in their filenames, which CMake splits into
+        # separate list elements. Reject those non-source fragments before
+        # passing a candidate to file(RELATIVE_PATH).
+        get_filename_component(_wkc_filename "${_wkc_source_path}" NAME)
+        string(TOLOWER "${_wkc_filename}" _wkc_filename_lower)
+        if (NOT _wkc_filename_lower MATCHES "wkc"
+            OR NOT _wkc_filename_lower MATCHES "\\.(c|cc|cpp|cxx|m|mm)$")
+            continue()
+        endif ()
+        if (NOT IS_ABSOLUTE "${_wkc_source_path}" OR NOT EXISTS "${_wkc_source_path}")
+            continue()
+        endif ()
+
         file(RELATIVE_PATH _wkc_relative_path "${_wkc_repo_root}" "${_wkc_source_path}")
         if (NOT _wkc_search_prefix STREQUAL ""
             AND NOT _wkc_search_prefix STREQUAL "."
@@ -42,16 +56,7 @@ function(_wkc_collect_sources_with_marker output_variable search_root)
             continue()
         endif ()
 
-        string(TOLOWER "${_wkc_relative_path}" _wkc_relative_path_lower)
-        if (NOT _wkc_relative_path_lower MATCHES "\\.(c|cc|cpp|cxx|m|mm)$")
-            continue()
-        endif ()
-
-        get_filename_component(_wkc_filename "${_wkc_relative_path}" NAME)
-        string(TOLOWER "${_wkc_filename}" _wkc_filename_lower)
-        if (_wkc_filename_lower MATCHES "wkc")
-            list(APPEND _wkc_selected_sources "${_wkc_source_path}")
-        endif ()
+        list(APPEND _wkc_selected_sources "${_wkc_source_path}")
     endforeach ()
 
     list(REMOVE_DUPLICATES _wkc_selected_sources)
