@@ -264,12 +264,11 @@ if (WKC_ENABLE_GAMEPAD)
     set(_WKC_GAMEPAD_DEFINE 1)
 else ()
     set(_WKC_GAMEPAD_DEFINE 0)
+    message(WARNING "WKC Gamepad API was disabled; Wii U controller support will be missing from this build.")
 endif ()
 
-# The Wii U target is 32-bit PowerPC/CLoop. The current upstream JSC
-# WebAssembly interpreter path is not yet compatible with this target's pointer
-# representation and calling-convention support. Keep it disabled in the WKC
-# profile until that port is implemented and validated.
+# WebAssembly is not yet validated on 32-bit PowerPC. Keep the feature enabled
+# by default and let the compiler expose any required porting work.
 set(_WKC_WEBASSEMBLY_DEFAULT ON)
 
 option(WKC_ENABLE_WEB_AUDIO "Compile Web Audio against the WKC audio backend" ${_WKC_WEB_AUDIO_DEFAULT})
@@ -277,6 +276,7 @@ if (WKC_ENABLE_WEB_AUDIO)
     set(_WKC_WEB_AUDIO_DEFINE 1)
 else ()
     set(_WKC_WEB_AUDIO_DEFINE 0)
+    message(WARNING "WKC Web Audio was disabled; audio APIs will be missing from this build.")
 endif ()
 
 # WebAssembly is not yet validated on the Wii U PowerPC 750 target. Keep its
@@ -297,6 +297,7 @@ if (WKC_ENABLE_INDEXED_DATABASE)
     set(_WKC_INDEXED_DATABASE_DEFINE 1)
 else ()
     set(_WKC_INDEXED_DATABASE_DEFINE 0)
+    message(WARNING "WKC IndexedDB was disabled; IndexedDB will be missing from this build.")
 endif ()
 
 # Use WebKit's existing Web Inspector implementation (Inspector agents and the
@@ -309,13 +310,12 @@ if (WKC_ENABLE_WEB_INSPECTOR)
     set(_WKC_WEB_INSPECTOR_DEFINE 1)
 else ()
     set(_WKC_WEB_INSPECTOR_DEFINE 0)
+    message(WARNING "WKC Web Inspector was disabled; browser inspection/debugging support will be missing from this build.")
 endif ()
 
-# WebGL uses the current GraphicsContextGLWKC adapter, which routes the
-# supported WebGL 1 path through CafeGLSL and the native WUT/GX2 backend. The
-# legacy 4.3 GraphicsContext3D implementation is not a replacement for this
-# modern interface. Keep WebGL enabled by default and fail configuration when
-# its required adapter or shader compiler dependency is missing.
+# WebGL uses the current GraphicsContextGLWKC adapter and CafeGLSL/GX2 backend.
+# Keep it enabled; if its shader compiler dependency is absent, warn and still
+# attempt the source build so the missing integration is visible.
 option(WKC_ENABLE_WEBGL "Enable WebGL 1 through the native WUT/GX2 backend and CafeGLSL runtime compiler" ON)
 if (WKC_ENABLE_WEBGL)
     if (NOT EXISTS "${WEBCORE_DIR}/platform/graphics/WKC/GraphicsContextGLWKC.cpp")
@@ -338,6 +338,7 @@ if (WKC_ENABLE_WEBGL)
     set(_WKC_WEBGL_DEFINE 1)
 else ()
     set(_WKC_WEBGL_DEFINE 0)
+    message(WARNING "WKC WebGL was disabled; WebGL will be missing from this build.")
 endif ()
 
 # WebGPU has no validated WKC/Wii U backend yet. Do not filter its upstream
@@ -366,6 +367,7 @@ if (WKC_ENABLE_NOTIFICATIONS)
     set(_WKC_NOTIFICATIONS_DEFINE 1)
 else ()
     set(_WKC_NOTIFICATIONS_DEFINE 0)
+    message(WARNING "WKC Web Notifications were disabled; notification APIs will be missing from this build.")
 endif ()
 
 # Include WebRTC in the full browser target. The Wii U port is not yet fully
@@ -563,6 +565,7 @@ list(REMOVE_ITEM WTF_CORE_SOURCES
     # backend behind the slim stubs/wtf/simdutf/simdutf_impl.h header instead.
     ${WTF_DIR}/wtf/SIMDUTF.cpp
 )
+message(STATUS "WKC upstream conflicts: StackBounds.cpp, PageBlock.cpp, MemoryFootprintGeneric.cpp, RandomDevice.cpp, OSRandomSource.cpp and SIMDUTF.cpp are replaced by Wii U implementations; their services remain in the engine.")
 #
 # Threading strategy: the capability probe proved devkitPPC/WUT lacks POSIX
 # semaphores (sem_t) and siginfo signals (sa_sigaction), so upstream
@@ -598,12 +601,10 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# Engine bring-up, step 2: JavaScriptCore core (interpreter/CLoop tier).
-# Compile the non-JIT engine. JIT/DFG/FTL/B3 and architecture-specific assembler/
-# disassembler code remain excluded for Wii U's PowerPC CLoop build. The portable
-# Inspector protocol and agent sources are selected from Sources.txt below when
-# the debugger feature is enabled. Generated builtin/Yarr/bytecode files are
-# copied into the working tree by the CI generation steps.
+# JavaScriptCore engine sources.
+# Keep the CLoop interpreter and include the upstream JIT/DFG/FTL/B3, assembler,
+# disassembler and WebAssembly source families. PowerPC backend gaps are reported
+# as configure warnings and then tested by compilation.
 # ---------------------------------------------------------------------------
 file(GLOB JSC_CORE_SOURCES
     ${JSC_DIR}/runtime/*.cpp
