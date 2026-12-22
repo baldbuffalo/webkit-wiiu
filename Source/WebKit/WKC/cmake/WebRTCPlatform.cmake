@@ -6,6 +6,11 @@
 get_filename_component(WKC_WIIU_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(WKC_WIIU_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
 
+# Expose the target platform to the copied upstream libwebrtc CMakeLists. It
+# suppresses only desktop Linux package probes/linkage; bundled WebRTC sources
+# and the WKC networking integration remain enabled.
+set(WKC_WIIU_WEBRTC TRUE)
+
 # Standalone libwebrtc builds do not load WebKit's full CMake macro set.
 # Provide the same helper used upstream: enable the requested language and
 # restore the empty PCH prologue after CMake resets it during language setup.
