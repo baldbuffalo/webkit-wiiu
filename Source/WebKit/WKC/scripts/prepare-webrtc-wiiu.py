@@ -438,7 +438,7 @@ inline bool hwaes_capable() { return false; }
         str(vendor / "CMakeLists.txt"),
         [
             (
-                "if (NOT APPLE)\\n    find_package(LibEvent)",
+                "if (NOT APPLE)\n    find_package(LibEvent)",
                 "if (NOT APPLE AND NOT WKC_WIIU_WEBRTC)\\n    find_package(LibEvent)",
             ),
             (
