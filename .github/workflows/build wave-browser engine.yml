@@ -963,6 +963,28 @@ jobs:
             --root .ghcr-cache --name cafeglsl --source .cafeglsl-cache \
             --key "$CACHE_KEY"
 
+      # This overlay must exist before CMake adds the WebRTC child project.
+      # The upstream vendored source tree remains read-only.
+      # Prepare port-only compatibility edits in a fork-only overlay before the
+      # Prepare port-only compatibility edits in a fork-only overlay before the
+      # standalone WebRTC build. The upstream vendored checkout remains read-only.
+      - name: Prepare fork-only WebRTC compatibility source overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! python3 -m py_compile "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py" > webrtc-pycompile.log 2>&1; then
+            cat webrtc-pycompile.log
+            echo "::error::Wii U WebRTC patch script has a Python syntax error."
+            exit 1
+          fi
+          cat webrtc-pycompile.log
+          if ! python3 "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py" --repo-root "$GITHUB_WORKSPACE" > webrtc-patches.log 2>&1; then
+            cat webrtc-patches.log
+            echo "::error::Wii U WebRTC compatibility patching failed."
+            exit 1
+          fi
+          cat webrtc-patches.log
+
       - name: Configure full WebKit graph (CMake)
         id: configure-full-graph
         shell: bash
@@ -1308,26 +1330,6 @@ jobs:
             --build-dir build \
             --inventory-file build/.wkc-bootstrap-inventory.json \
             --cache-dir .wkc-build-cache
-
-      # Prepare port-only compatibility edits in a fork-only overlay before the
-      # Prepare port-only compatibility edits in a fork-only overlay before the
-      # standalone WebRTC build. The upstream vendored checkout remains read-only.
-      - name: Prepare fork-only WebRTC compatibility source overlay
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! python3 -m py_compile "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py" > webrtc-pycompile.log 2>&1; then
-            cat webrtc-pycompile.log
-            echo "::error::Wii U WebRTC patch script has a Python syntax error."
-            exit 1
-          fi
-          cat webrtc-pycompile.log
-          if ! python3 "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py" --repo-root "$GITHUB_WORKSPACE" > webrtc-patches.log 2>&1; then
-            cat webrtc-patches.log
-            echo "::error::Wii U WebRTC compatibility patching failed."
-            exit 1
-          fi
-          cat webrtc-patches.log
 
       - name: Restore libwebrtc build
         id: cache-webrtc
