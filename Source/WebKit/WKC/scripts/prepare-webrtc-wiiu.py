@@ -443,6 +443,16 @@ inline bool hwaes_capable() { return false; }
             ),
             (
                 """else ()
+    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+endif ()""",
+                """elseif (NOT WKC_WIIU_WEBRTC)
+    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+endif ()""",
+            ),
+            (
+                """else ()
     target_compile_definitions(webrtc PRIVATE
         SCTP_PROCESS_LEVEL_LOCKS
         SCTP_SIMPLE_ALLOCATOR
