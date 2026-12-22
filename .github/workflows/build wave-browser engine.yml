@@ -965,9 +965,9 @@ jobs:
 
       # This overlay must exist before CMake adds the WebRTC child project.
       # The upstream vendored source tree remains read-only.
-      # Prepare port-only compatibility edits in a fork-only overlay before the
-      # Prepare port-only compatibility edits in a fork-only overlay before the
-      # standalone WebRTC build. The upstream vendored checkout remains read-only.
+      # Prepare port-only compatibility edits in a fork-only overlay before
+      # CMake configures the WebKit target and adds the standalone WebRTC project.
+      # The upstream vendored checkout remains read-only.
       - name: Prepare fork-only WebRTC compatibility source overlay
         shell: bash
         run: |
