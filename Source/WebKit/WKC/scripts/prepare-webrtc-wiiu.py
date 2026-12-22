@@ -427,6 +427,32 @@ inline bool hwaes_capable() { return false; }
     changed = 0
     for relative_path, replacements in patches:
         changed += patch_file(root, str(vendor / relative_path), replacements)
+
+    # The upstream non-Apple dependency block assumes a desktop Linux host:
+    # libevent, ALSA and system libopus. This is a Wii U cross-build. WKC
+    # supplies the networking boundary and libwebrtc compiles its vendored
+    # Opus sources, so those host audio/network packages must not be probed or
+    # linked into the PowerPC archive. Keep the WebRTC source set intact.
+    changed += patch_file(
+        root,
+        str(vendor / "CMakeLists.txt"),
+        [
+            (
+                "if (NOT APPLE)\\n    find_package(LibEvent)",
+                "if (NOT APPLE AND NOT WKC_WIIU_WEBRTC)\\n    find_package(LibEvent)",
+            ),
+            (
+                """else ()
+    target_link_libraries(webrtc \${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc \${LIBOPUS_LIBRARY})
+endif ()""",
+                """elseif (NOT WKC_WIIU_WEBRTC)
+    target_link_libraries(webrtc \${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc \${LIBOPUS_LIBRARY})
+endif ()""",
+            ),
+        ],
+    )
     changed += patch_big_endian_wav_header(
         root, str(vendor / "webrtc/common_audio/wav_header.cc")
     )
