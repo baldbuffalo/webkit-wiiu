@@ -443,12 +443,35 @@ inline bool hwaes_capable() { return false; }
             ),
             (
                 """else ()
-    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
-    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+    target_compile_definitions(webrtc PRIVATE
+        SCTP_PROCESS_LEVEL_LOCKS
+        SCTP_SIMPLE_ALLOCATOR
+        SCTP_USE_OPENSSL_SHA1
+        WEBRTC_ENABLE_LINUX_ALSA
+        WEBRTC_LINUX
+        __Userspace__
+        __Userspace_os_Linux
+    )
 endif ()""",
-                """elseif (NOT WKC_WIIU_WEBRTC)
-    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
-    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+                """elseif (WKC_WIIU_WEBRTC)
+    # Wii U uses the generic POSIX/SCTP userspace path, not Linux or ALSA.
+    # Keep SCTP enabled while leaving desktop-only audio and OS macros unset.
+    target_compile_definitions(webrtc PRIVATE
+        SCTP_PROCESS_LEVEL_LOCKS
+        SCTP_SIMPLE_ALLOCATOR
+        SCTP_USE_OPENSSL_SHA1
+        __Userspace__
+    )
+else ()
+    target_compile_definitions(webrtc PRIVATE
+        SCTP_PROCESS_LEVEL_LOCKS
+        SCTP_SIMPLE_ALLOCATOR
+        SCTP_USE_OPENSSL_SHA1
+        WEBRTC_ENABLE_LINUX_ALSA
+        WEBRTC_LINUX
+        __Userspace__
+        __Userspace_os_Linux
+    )
 endif ()""",
             ),
         ],
