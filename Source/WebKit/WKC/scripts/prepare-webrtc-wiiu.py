@@ -435,7 +435,7 @@ inline bool hwaes_capable() { return false; }
     # linked into the PowerPC archive. Keep the WebRTC source set intact.
     changed += patch_file(
         root,
-        str(vendor / "CMakeLists.txt"),
+        str(overlay_tree / "CMakeLists.txt"),
         [
             (
                 "if (NOT APPLE)\n    find_package(LibEvent)",
