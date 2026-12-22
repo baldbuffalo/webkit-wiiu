@@ -443,12 +443,12 @@ inline bool hwaes_capable() { return false; }
             ),
             (
                 """else ()
-    target_link_libraries(webrtc \${LIBEVENT_LIBRARY})
-    target_link_libraries(webrtc \${LIBOPUS_LIBRARY})
+    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
 endif ()""",
                 """elseif (NOT WKC_WIIU_WEBRTC)
-    target_link_libraries(webrtc \${LIBEVENT_LIBRARY})
-    target_link_libraries(webrtc \${LIBOPUS_LIBRARY})
+    target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+    target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
 endif ()""",
             ),
         ],
