@@ -260,6 +260,15 @@ def main() -> int:
     shutil.copytree(source_tree, overlay_tree, copy_function=shutil.copy2)
     vendor = Path(".wkc-build/libwebrtc/Source")
 
+    # libvpx has x86-64, ARM64 and ARM32 target setup in upstream CMake, but
+    # no 32-bit big-endian PowerPC target. Copy its portable generic config
+    # into a Wii U-specific overlay directory and set the actual PPC endian.
+    vpx_config_source = vendor / "third_party/libvpx/source/config/linux/generic"
+    vpx_config_target = vendor / "third_party/libvpx/source/config/wiiu"
+    if not (vpx_config_source / "vpx_config.h").is_file():
+        raise FileNotFoundError(f"libvpx generic config is missing: {vpx_config_source}")
+    shutil.copytree(vpx_config_source, vpx_config_target)
+
     patches = [
         (
             "third_party/abseil-cpp/absl/debugging/internal/elf_mem_image.h",
@@ -484,6 +493,49 @@ else ()
     )
 endif ()""",
             ),
+            (
+                """if (APPLE)
+    if (WTF_CPU_X86_64)
+        list(APPEND vpx_INCLUDE_DIRECTORIES""",
+                """if (WKC_WIIU_WEBRTC)
+    list(APPEND vpx_INCLUDE_DIRECTORIES
+        Source/third_party/libvpx/source/config/wiiu
+    )
+    list(APPEND vpx_SOURCES
+        Source/third_party/libvpx/source/config/wiiu/vpx_config.c
+    )
+elseif (APPLE)
+    if (WTF_CPU_X86_64)
+        list(APPEND vpx_INCLUDE_DIRECTORIES""",
+            ),
+            (
+                """elseif (WTF_CPU_ARM64)
+    add_library(vpx OBJECT ${vpx_SOURCES})
+    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+dotprod>)
+    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-march=armv8.2-a+dotprod>)
+endif ()
+
+target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})""",
+                """elseif (WTF_CPU_ARM64)
+    add_library(vpx OBJECT ${vpx_SOURCES})
+    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+dotprod>)
+    target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-march=armv8.2-a+dotprod>)
+elseif (WKC_WIIU_WEBRTC)
+    # Use the portable codec sources and Wii U config for 32-bit big-endian PPC.
+    add_library(vpx OBJECT ${vpx_SOURCES})
+endif ()
+
+target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})""",
+            ),
+        ],
+    )
+    changed += patch_file(
+        root,
+        str(vpx_config_target / "vpx_config.h"),
+        [
+            ("#define VPX_ARCH_PPC 0", "#define VPX_ARCH_PPC 1"),
+            ("#define ARCH_PPC 0", "#define ARCH_PPC 1"),
+            ("#define CONFIG_BIG_ENDIAN 0", "#define CONFIG_BIG_ENDIAN 1"),
         ],
     )
     changed += patch_big_endian_wav_header(
