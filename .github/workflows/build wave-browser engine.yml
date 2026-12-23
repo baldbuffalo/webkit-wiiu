@@ -963,15 +963,16 @@ jobs:
             --root .ghcr-cache --name cafeglsl --source .cafeglsl-cache \
             --key "$CACHE_KEY"
 
-      # This overlay must exist before CMake adds the WebRTC child project.
-      # The upstream vendored source tree remains read-only.
-      # Prepare port-only compatibility edits in a fork-only overlay before
-      # CMake configures the WebKit target and adds the standalone WebRTC project.
-      # The upstream vendored checkout remains read-only.
-      - name: Prepare fork-only WebRTC compatibility source overlay
+      - name: Configure full WebKit graph (CMake)
+        id: configure-full-graph
         shell: bash
         run: |
           set -euo pipefail
+
+          # Keep feature-specific source preparation inside the generic configure
+          # phase instead of adding a separate Actions step for every feature.
+          # WebRTC needs a private copy of its vendored sources before CMake adds
+          # the child project; the upstream-owned source tree remains untouched.
           if ! python3 -m py_compile "$GITHUB_WORKSPACE/Source/WebKit/WKC/scripts/prepare-webrtc-wiiu.py" > webrtc-pycompile.log 2>&1; then
             cat webrtc-pycompile.log
             echo "::error::Wii U WebRTC patch script has a Python syntax error."
@@ -985,11 +986,6 @@ jobs:
           fi
           cat webrtc-patches.log
 
-      - name: Configure full WebKit graph (CMake)
-        id: configure-full-graph
-        shell: bash
-        run: |
-          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
           if ! command -v ccache >/dev/null 2>&1; then
