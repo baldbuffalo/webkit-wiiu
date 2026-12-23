@@ -527,6 +527,24 @@ endif ()
 
 target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})""",
             ),
+            (
+                """if (APPLE AND WTF_CPU_ARM64)
+    # Each generated file is #if-guarded for one OS and CPU the others assemble to nothing.
+    list(FILTER BCM_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+    list(FILTER CRYPTO_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+endif ()""",
+                """if (WKC_WIIU_WEBRTC)
+    # The vendored BoringSSL perlasm inventory contains ARM and x86 outputs,
+    # but no 32-bit PowerPC assembly. Keep WebRTC/crypto enabled and let
+    # BoringSSL use its portable C implementations on Wii U.
+    set(BCM_SOURCES_ASM "")
+    set(CRYPTO_SOURCES_ASM "")
+elseif (APPLE AND WTF_CPU_ARM64)
+    # Each generated file is #if-guarded for one OS and CPU the others assemble to nothing.
+    list(FILTER BCM_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+    list(FILTER CRYPTO_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+endif ()""",
+            ),
         ],
     )
     changed += patch_file(
